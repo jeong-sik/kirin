@@ -6,23 +6,26 @@
 
 (** {1 Types} *)
 
+(** A per-request deadline: the clock that measures it and how many seconds
+    each request may wait for its response. Clock and duration travel as one
+    value, so a client cannot hold one without the other. *)
+type deadline = float Eio.Time.clock_ty Eio.Resource.t * float
+
 (** MCP Client.
 
-    [default_clock] and [default_timeout] are forwarded to
-    [Transport.send_request] on every request. When both are set, the HTTP
-    transport bounds the [Promise.await] with [Eio.Time.with_timeout] and
-    deregisters the pending entry on expiry (raises [Transport_error]).
+    [default_deadline] is forwarded to [Transport.send_request] on every
+    request. On the HTTP transport it bounds the [Promise.await] with
+    [Eio.Time.with_timeout] and deregisters the pending entry on expiry
+    (raises [Transport.Transport_error]). The stdio transport ignores it.
 
-    Omitting either keeps the historical unbounded await — clients running
-    outside a cancelling [Eio.Switch] should always pass both at construction
-    time. *)
+    [None] keeps the historical unbounded await: the request is released only
+    when the enclosing [Eio.Switch] is cancelled. *)
 type t = {
   transport : Transport.t;
   mutable server_capabilities : Protocol.server_capabilities option;
   mutable server_info : Protocol.implementation_info option;
   mutable request_id : int;
-  default_clock : float Eio.Time.clock_ty Eio.Resource.t option;
-  default_timeout : float option;
+  default_deadline : deadline option;
 }
 
 (** Client error *)
@@ -32,18 +35,18 @@ exception Client_error of string
 
 (** Create a client connected to a transport.
 
-    Pass [?clock] + [?timeout] to install a per-client deadline that applies
-    to every HTTP request the client makes. Per-call override is not yet
-    exposed at the helper layer — use [Transport.send_request] directly or
-    wrap the call in [Eio.Time.with_timeout] for fine-grained control. *)
-let create ?clock ?timeout transport =
+    Pass [~deadline:(clock, seconds)] to bound every request this client
+    sends over the HTTP transport. The stdio transport ignores the deadline:
+    it reads lines until the matching response arrives. Per-call override is
+    not exposed at the helper layer; use [Transport.send_request] directly or
+    wrap the call in [Eio.Time.with_timeout] for finer control. *)
+let create ?deadline transport =
   {
     transport;
     server_capabilities = None;
     server_info = None;
     request_id = 0;
-    default_clock = clock;
-    default_timeout = timeout;
+    default_deadline = deadline;
   }
 
 (** {1 Request ID Generation} *)
@@ -58,18 +61,17 @@ let next_id t =
 
 (** Send a request and wait for response.
 
-    Forwards the client's [default_clock]/[default_timeout] to
-    [Transport.send_request]. When both are set on the client and the
-    transport is HTTP, the await is bounded — on expiry a
-    [Transport.Transport_error] is raised (not [Client_error]). *)
+    Forwards the client's [default_deadline] to [Transport.send_request].
+    On the HTTP transport an expired deadline raises
+    [Transport.Transport_error] (not [Client_error]). *)
 let send_request t ~method_ ?params () =
   let id = next_id t in
   let request = Jsonrpc.make_request ~id ~method_ ?params () in
   let response =
-    Transport.send_request
-      ?clock:t.default_clock
-      ?timeout:t.default_timeout
-      t.transport request
+    match t.default_deadline with
+    | Some (clock, timeout) ->
+      Transport.send_request ~clock ~timeout t.transport request
+    | None -> Transport.send_request t.transport request
   in
   match response.error with
   | Some err ->

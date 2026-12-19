@@ -17,8 +17,5 @@ val create_server :
   ?version:string ->
   ?log_level:Logging.log_level ->
   ?log_handler:(Logging.log_message -> unit) -> unit -> Server.t
-val create_client :
-  ?clock:float Eio.Time.clock_ty Eio.Resource.t ->
-  ?timeout:float ->
-  Transport.t -> Client.t
+val create_client : ?deadline:Client.deadline -> Transport.t -> Client.t
 val version : string

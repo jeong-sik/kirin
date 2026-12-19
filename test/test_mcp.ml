@@ -919,29 +919,54 @@ let test_client_next_id_monotonic () =
   in
   check bool "100 IDs strictly increasing" true (is_sorted ints)
 
-let test_client_create_with_deadline_fields_set () =
+let test_client_create_with_deadline_set () =
   Eio_main.run @@ fun env ->
   let clock = Eio.Stdenv.clock env in
   let transport = Tr.of_streamable_http () in
-  let client = C.create ~clock ~timeout:2.5 transport in
-  check bool "default_clock set" true (Option.is_some client.C.default_clock);
-  check (option (float 0.0001)) "default_timeout set" (Some 2.5) client.C.default_timeout
+  let client = C.create ~deadline:(clock, 2.5) transport in
+  check (option (float 0.0001)) "deadline seconds stored" (Some 2.5)
+    (Option.map snd client.C.default_deadline)
 
 let test_client_create_no_deadline_defaults_to_none () =
   Eio_main.run @@ fun _env ->
   let transport = Tr.of_streamable_http () in
   let client = C.create transport in
-  check bool "default_clock None" true (Option.is_none client.C.default_clock);
-  check (option (float 0.0001)) "default_timeout None" None client.C.default_timeout
+  check bool "default_deadline None" true
+    (Option.is_none client.C.default_deadline)
+
+(* The client deadline is short and the outer guard is 20x longer, so the
+   test does not depend on a tight wall-clock margin. If send_request stops
+   forwarding the deadline, the request waits forever and the outer guard
+   turns that hang into a failure. *)
+let client_deadline_s = 0.05
+let outer_guard_s = 1.0
+
+let test_client_send_request_applies_deadline () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env in
+  (* Nothing ever resolves this transport's pending requests. *)
+  let transport = Tr.of_streamable_http () in
+  let client = C.create ~deadline:(clock, client_deadline_s) transport in
+  match
+    Eio.Time.with_timeout clock outer_guard_s (fun () ->
+      match C.send_request client ~method_:"test/nop" () with
+      | _ -> Ok `Answered
+      | exception Tr.Transport_error _ -> Ok `Transport_timeout)
+  with
+  | Ok `Transport_timeout -> ()
+  | Ok `Answered -> fail "transport that never answers returned a response"
+  | Error `Timeout -> fail "client deadline was not forwarded: outer guard fired"
 
 let client_tests = [
   test_case "create" `Quick test_client_create;
   test_case "next_id" `Quick test_client_next_id;
   test_case "next_id monotonic" `Quick test_client_next_id_monotonic;
-  test_case "create with deadline fields set" `Quick
-    test_client_create_with_deadline_fields_set;
+  test_case "create with deadline set" `Quick
+    test_client_create_with_deadline_set;
   test_case "create without deadline defaults to None" `Quick
     test_client_create_no_deadline_defaults_to_none;
+  test_case "send_request applies the client deadline" `Quick
+    test_client_send_request_applies_deadline;
 ]
 
 (** {1 Governance Tests} *)
