@@ -292,6 +292,23 @@ let locale_management_tests = [
       (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"ko" i18n))
   );
 
+  "set fallback rejects a 20-locale cycle", `Quick, (fun () ->
+    let size = 20 in
+    let locale i = Printf.sprintf "c%02d" i in
+    let i18n =
+      List.fold_left
+        (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
+        (I18n.create ())
+        (List.init (size - 1) Fun.id)
+    in
+    let last = locale (size - 1) and first = locale 0 in
+    Alcotest.check_raises "closing link rejected"
+      (Invalid_argument
+         (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle"
+            last first))
+      (fun () -> ignore (I18n.set_fallback ~locale:last ~fallback:first i18n))
+  );
+
   "18-step fallback chain translates", `Quick, (fun () ->
     let steps = 18 in
     let locale i = Printf.sprintf "l%02d" i in
