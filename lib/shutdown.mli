@@ -38,10 +38,21 @@ val on_shutdown : t -> hook -> unit
 (** {1 Shutdown Process} *)
 
 val initiate : t -> unit
+
+(** [setup_signals t] installs SIGTERM and SIGINT handlers that only record
+    the signal for {!run}, which reacts to it.  A program that calls
+    [setup_signals] without {!run} no longer stops on those signals. *)
 val setup_signals : t -> unit
 
 (** {1 Server Integration} *)
 
+(** [run t server_fn] must be called inside Eio.  It installs the signal
+    handlers and runs [server_fn ()].  On SIGTERM or SIGINT it calls
+    {!initiate} while [server_fn] keeps serving the connections being
+    drained, then cancels [server_fn] and returns.  If [server_fn] raises,
+    the error is logged and the same shutdown runs.  [server_fn] runs in
+    the caller's Eio loop, so it must not start its own: use [Kirin.run],
+    not [Kirin.start]. *)
 val run : t -> (unit -> unit) -> unit
 val middleware : t -> ('a -> Response.t) -> 'a -> Response.t
 
