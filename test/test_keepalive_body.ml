@@ -45,32 +45,32 @@ let post_announcing ?(extra_headers = "") path ~length sent =
 let expect_continue = "Expect: 100-continue\r\n"
 let connection_close = "Connection: close\r\n"
 
-let free_port () =
-  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-  Fun.protect ~finally:(fun () -> Unix.close s) (fun () ->
-    Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
-    match Unix.getsockname s with
-    | Unix.ADDR_INET (_, port) -> port
-    | Unix.ADDR_UNIX _ -> Alcotest.fail "a TCP socket has no port")
+(* Pending connections the test's listening socket queues. *)
+let listen_backlog = 8
 
 (* Writes [wire] on one connection and returns everything the server sends
    until it closes the connection. *)
 let exchange wire =
   Eio_main.run @@ fun env ->
-  let port = free_port () in
+  let net = Eio.Stdenv.net env in
   let config =
     { Kirin.Server.default_config with
-      port; max_body_size; request_timeout = server_request_timeout_s }
+      max_body_size; request_timeout = server_request_timeout_s }
   in
   Eio.Switch.run @@ fun sw ->
+  (* The test listens before the server and the client start, so the client
+     cannot connect before the socket is listening. Kirin.Server.run listens
+     inside its own fiber, and on eio_linux listening suspends that fiber. *)
+  let socket =
+    Eio.Net.listen net ~sw ~backlog:listen_backlog (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
+  in
+  let addr = Eio.Net.listening_addr socket in
   Eio.Fiber.first
     (fun () ->
-      Kirin.Server.run ~config ~sw ~env routes;
+      Kirin.Server.serve ~config ~sw ~env ~socket routes;
       "")
     (fun () ->
-      let flow =
-        Eio.Net.connect ~sw (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
-      in
+      let flow = Eio.Net.connect ~sw net addr in
       Eio.Flow.copy_string wire flow;
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) client_timeout_s (fun () ->
         Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow))

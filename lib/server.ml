@@ -267,18 +267,22 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
            | Read_to_end -> ()
            | Left_unread -> raise Close_after_response)
 
+(** Serve [handler] on [socket], which the caller is already listening on. *)
+let serve ?(config = default_config) ~sw ~env ~socket handler =
+  let clock = Eio.Stdenv.clock env in
+  let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
+  Cohttp_eio.Server.run socket server ~on_error:(on_server_error ~where:"Server error")
+
 (** Run the server with given handler *)
 let run ?(config = default_config) ~sw ~env handler =
   let net = Eio.Stdenv.net env in
-  let clock = Eio.Stdenv.clock env in
   let addr = `Tcp (Eio.Net.Ipaddr.V4.any, config.port) in
   (* Enable SO_REUSEPORT/ADDR to allow fast restarts and multicore sharing *)
   let socket = Eio.Net.listen net ~sw ~backlog:config.backlog ~reuse_addr:true ~reuse_port:true addr in
 
   Printf.printf "🦒 Kirin running on http://%s:%d\n%!" config.host config.port;
 
-  let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
-  Cohttp_eio.Server.run socket server ~on_error:(on_server_error ~where:"Server error")
+  serve ~config ~sw ~env ~socket handler
 
 (** Main entry point - sets up Eio and runs multicore server
 
