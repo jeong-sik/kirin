@@ -238,11 +238,37 @@ let test_csrf_wrong_secret () =
   | Ok () -> fail "Should have rejected token with wrong secret"
   | Error _ -> ()
 
+(** A rejected token gets a uniform body, whatever check failed.
+    The header value below is not base64url; the specific reason
+    ("Invalid token encoding") must not reach the client. *)
+let test_csrf_middleware_uniform_rejection () =
+  let raw =
+    Http.Request.make ~meth:`POST
+      ~headers:(Http.Header.of_list [("x-csrf-token", "garbage!!")]) "/form"
+  in
+  let body_source =
+    Eio.Buf_read.of_flow ~max_size:1024 (Eio.Flow.string_source "")
+  in
+  let req = Kirin.Request.make ~raw ~body_source in
+  let handler _req = fail "handler must not run for a rejected token" in
+  let protected =
+    Kirin_auth.Csrf.middleware ~secret:"csrf-secret" (fun _req -> Some "sess-123")
+      handler
+  in
+  let resp = protected req in
+  check int "403" 403 (Http.Status.to_int (Kirin.Response.status resp));
+  match Kirin.Response.body resp with
+  | Kirin.Response.String body ->
+      check string "uniform body" "CSRF validation failed" body
+  | _ -> fail "expected a string body"
+
 let csrf_tests = [
   test_case "generate" `Quick test_csrf_generate;
   test_case "validate" `Quick test_csrf_validate;
   test_case "wrong session" `Quick test_csrf_wrong_session;
   test_case "wrong secret" `Quick test_csrf_wrong_secret;
+  test_case "middleware uniform rejection" `Quick
+    test_csrf_middleware_uniform_rejection;
 ]
 
 (** {1 OAuth2 Tests} *)
