@@ -2,7 +2,7 @@
 
 (name kirin)
 
-(version 2.1.4)
+(version 3.0.0)
 
 (generate_opam_files true)
 

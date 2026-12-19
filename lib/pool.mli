@@ -49,7 +49,7 @@ type error =
       (** [acquire] had to wait for a connection, but no Eio clock is set to
           measure [max_wait_time].  Call
           [Time_compat.set_clock (Eio.Stdenv.clock env)] first, or run under
-          [Kirin.start], which sets it. *)
+          [Kirin.run] or [Kirin.start], which set it. *)
 
 (** Exception raised on pool errors. *)
 exception Pool_error of error

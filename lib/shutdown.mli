@@ -13,8 +13,10 @@ type hook = unit -> unit
     active and no Eio clock is set to measure the drain [timeout].  It is
     raised before the state changes, so the state stays [Running]; only a
     clock cleared from another domain while the drain runs raises it later,
-    from [ShuttingDown].  Call [Time_compat.set_clock (Eio.Stdenv.clock env)]
-    inside [Eio_main.run] before {!run}: [Kirin.run] does not set it. *)
+    from [ShuttingDown].  [Kirin.run] and [Kirin.start] set the clock when
+    they start serving; other callers call
+    [Time_compat.set_clock (Eio.Stdenv.clock env)] inside [Eio_main.run]
+    before {!run}. *)
 exception Clock_not_set
 
 type t
