@@ -229,24 +229,38 @@ let interpolate template args =
     Str.global_replace re value acc
   ) template args
 
+(** [fallback_walk_exceeded t steps] is true once a walk along fallback
+    links has taken more steps than [t] has locales. A chain without a
+    cycle reaches a different locale of [t.locales] on every step (a
+    step to a locale outside the table ends the walk), so a longer walk
+    has revisited a locale and is going round a cycle.
+
+    Two [set_fallback] calls can build a cycle (en -> ko, ko -> en).
+    The walk below is a tail call, so without this bound a lookup on a
+    cycle never returns. A fixed cap would also cut legitimate chains
+    longer than the cap; the locale count bounds every acyclic chain. *)
+let fallback_walk_exceeded t steps = steps > Hashtbl.length t.locales
+
 (** Get translation for a key in a locale *)
 let get_translation t locale key =
-  let rec find_in_locale loc =
-    match Hashtbl.find_opt t.locales loc with
-    | None -> None
-    | Some ld ->
-      match Hashtbl.find_opt ld.translations key with
-      | Some tr -> Some tr
-      | None ->
-        match ld.fallback with
-        | None -> None
-        | Some fb -> find_in_locale fb
+  let rec find_in_locale steps loc =
+    if fallback_walk_exceeded t steps then None
+    else
+      match Hashtbl.find_opt t.locales loc with
+      | None -> None
+      | Some ld ->
+        match Hashtbl.find_opt ld.translations key with
+        | Some tr -> Some tr
+        | None ->
+          match ld.fallback with
+          | None -> None
+          | Some fb -> find_in_locale (steps + 1) fb
   in
-  match find_in_locale locale with
+  match find_in_locale 0 locale with
   | Some tr -> Some tr
   | None ->
     if locale <> t.default_locale then
-      find_in_locale t.default_locale
+      find_in_locale 0 t.default_locale
     else
       None
 

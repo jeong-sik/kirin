@@ -291,6 +291,19 @@ let locale_management_tests = [
          "I18n.set_fallback: \"en\" -> \"ko\" would create a fallback cycle")
       (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"ko" i18n))
   );
+
+  "18-step fallback chain translates", `Quick, (fun () ->
+    let steps = 18 in
+    let locale i = Printf.sprintf "l%02d" i in
+    let i18n =
+      List.fold_left
+        (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
+        (I18n.create () |> I18n.add_translations (locale steps) [("greeting", "end")])
+        (List.init steps Fun.id)
+    in
+    Alcotest.(check string) "last locale reached" "end"
+      (I18n.translate i18n ~locale:(locale 0) "greeting")
+  );
 ]
 
 let formatting_tests = [
