@@ -108,6 +108,95 @@ let format_tests = [
     | Ok _ -> ()
     | Error _ -> Alcotest.fail "Should be valid datetime"
   );
+
+  (* Anchor-bypass regression tests. OCaml [Str]'s [^]/[$] match at
+     newline boundaries, so a value with an embedded CR/LF was sailing
+     through "^...$" patterns. Each rejection reason is pinned
+     individually so a future "simplification" that drops one defense
+     trips a specific test rather than silently re-opening the hole. *)
+
+  "email rejects embedded LF (CRLF injection)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema
+            (`String "user@example.com\nSet-Cookie: evil=1") with
+    | Ok _ -> Alcotest.fail "embedded LF must NOT pass email format"
+    | Error errs ->
+      Alcotest.(check string) "error code" "format_invalid" (List.hd errs).code
+  );
+
+  (* Regression guards: the next three inputs were already rejected
+     before the CR/LF/NUL check and the full-match check existed,
+     because email_pattern ends in [$] and its character classes
+     exclude CR, NUL and '<'. They keep that true if the pattern is
+     ever loosened. *)
+
+  "email rejects embedded CR (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema
+            (`String "user@example.com\rX-Injected: 1") with
+    | Ok _ -> Alcotest.fail "embedded CR must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "email rejects embedded NUL (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema (`String "user@example.com\x00evil") with
+    | Ok _ -> Alcotest.fail "embedded NUL must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "email rejects trailing garbage after match (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema (`String "user@example.com<script>") with
+    | Ok _ -> Alcotest.fail "trailing junk must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "uuid rejects embedded newline", `Quick, (fun () ->
+    let schema = Validation.uuid () in
+    match Validation.validate schema
+            (`String "550e8400-e29b-41d4-a716-446655440000\nINJECTED") with
+    | Ok _ -> Alcotest.fail "embedded newline must NOT pass uuid format"
+    | Error _ -> ()
+  );
+
+  "date rejects embedded newline", `Quick, (fun () ->
+    let schema = Validation.date () in
+    match Validation.validate schema (`String "2024-12-25\nINJECTED") with
+    | Ok _ -> Alcotest.fail "embedded newline must NOT pass date format"
+    | Error _ -> ()
+  );
+
+  "datetime accepts RFC 3339 offsets and fractions", `Quick, (fun () ->
+    let schema = Validation.datetime () in
+    List.iter (fun s ->
+      match Validation.validate schema (`String s) with
+      | Ok _ -> ()
+      | Error _ -> Alcotest.failf "should accept %S" s)
+      [ "2024-12-25T10:30:00Z";
+        "2024-12-25T10:30:00z";
+        "2024-12-25T10:30:00+09:00";
+        "2024-12-25T10:30:00-05:30";
+        "2024-12-25T10:30:00.123Z";
+        "2024-12-25T10:30:00.5+09:00";
+        "2024-12-25t10:30:00Z";
+        "2024-12-25T10:30:00" ]
+  );
+
+  "datetime rejects malformed offsets", `Quick, (fun () ->
+    let schema = Validation.datetime () in
+    List.iter (fun s ->
+      match Validation.validate schema (`String s) with
+      | Ok _ -> Alcotest.failf "should reject %S" s
+      | Error errs ->
+        Alcotest.(check string) "error code" "format_invalid" (List.hd errs).code)
+      [ "2024-12-25T10:30:00ZZ";
+        "2024-12-25T10:30:00+0900";
+        "2024-12-25T10:30:00+09";
+        "2024-12-25T10:30:00.Z";
+        "2024-12-25T10:30:00Z\nX-Injected: 1";
+        "2024-12-25 10:30:00Z" ]
+  );
 ]
 
 let number_tests = [
