@@ -108,8 +108,21 @@ val create :
 
 (** [submit ?priority ?max_retries t task] submits a job to the queue.
     @return Job ID for tracking
-    @raise Failure if the queue is full *)
+    @raise Failure if the queue is full or has been stopped *)
 val submit : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) -> job_id
+
+(** [try_submit ?priority ?max_retries t task] submits a job without
+    raising. It returns [Error `Queue_full] when the queue is at capacity
+    and [Error `Stopped] after {!stop}, because no worker would ever run
+    the job.
+
+    The running check, the capacity check and the enqueue happen in one
+    mutex critical section, so neither check can go stale before the
+    enqueue. Use this in request paths and producer loops where saturation
+    is a recoverable condition. *)
+val try_submit :
+  ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) ->
+  (job_id, [> `Queue_full | `Stopped ]) result
 
 (** [submit_all ?priority ?max_retries t tasks] submits multiple jobs. *)
 val submit_all : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) list -> job_id list
@@ -148,7 +161,9 @@ val try_wait :
 
 (** {1 Queue Control} *)
 
-(** [stop t] stops the queue and wakes all waiting workers/callers. *)
+(** [stop t] stops the queue and wakes all waiting workers/callers. Later
+    submissions are rejected ([submit] raises, [try_submit] returns
+    [Error `Stopped]). *)
 val stop : 'a t -> unit
 
 (** [is_running t] returns [true] if the queue is still running. *)
