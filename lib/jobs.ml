@@ -8,7 +8,8 @@
     - Eio.Mutex for fiber-safe state access
     - Eio.Condition for non-blocking wait
     - Priority queues
-    - Retry with exponential backoff
+    - Retry after a fixed delay ([retry_delay]); a job waiting for its
+      retry does not hold a worker
 
     {b Example:}
     {[
@@ -43,6 +44,12 @@ type 'a status =
 
 type job_id = string
 
+(** A failed attempt waiting for its retry. *)
+type retry = {
+  not_before : float;  (** No worker takes the job before this clock time. *)
+  last_error : exn;    (** The exception the failed attempt raised. *)
+}
+
 type 'a job = {
   id : job_id;
   task : unit -> 'a;
@@ -53,6 +60,9 @@ type 'a job = {
   created_at : float;
   mutable started_at : float option;
   mutable completed_at : float option;
+  mutable pending_retry : retry option;
+      (** [Some] while the job sits in the queue after a failed attempt;
+          [None] for a job that has not failed yet or is running. *)
 }
 
 type config = {
@@ -115,14 +125,38 @@ let insert_by_priority job jobs =
 
 (** {1 Internal — Worker} *)
 
-(** Take next job from the queue. Must be called under [t.mutex]. *)
+(** [true] if a worker may take [job] at time [now]. *)
+let is_ready ~now job =
+  match job.pending_retry with
+  | None -> true
+  | Some r -> r.not_before <= now
+
+(** The earliest [not_before] among jobs waiting for a retry. *)
+let earliest_retry jobs =
+  List.fold_left (fun earliest job ->
+    match job.pending_retry, earliest with
+    | None, _ -> earliest
+    | Some r, None -> Some r.not_before
+    | Some r, Some e -> Some (Float.min e r.not_before))
+    None jobs
+
+(** Take the highest-priority job that is ready to run. Must be called under
+    [t.mutex]. *)
 let take_job t =
-  match t.jobs with
-  | [] -> None
-  | job :: rest ->
+  let now = Eio.Time.now t.clock in
+  let rec split_first_ready skipped = function
+    | [] -> None
+    | job :: rest when is_ready ~now job ->
+      Some (job, List.rev_append skipped rest)
+    | job :: rest -> split_first_ready (job :: skipped) rest
+  in
+  match split_first_ready [] t.jobs with
+  | None -> None
+  | Some (job, rest) ->
     t.jobs <- rest;
     job.status <- Running;
-    job.started_at <- Some (Eio.Time.now t.clock);
+    job.pending_retry <- None;
+    job.started_at <- Some now;
     Hashtbl.replace t.results job.id Running;
     t.stats <- {
       t.stats with
@@ -131,7 +165,32 @@ let take_job t =
     };
     Some job
 
-(** Process a single job, updating state under mutex on completion. *)
+(** Record [exn] as the job's final result. Must be called under [t.mutex]. *)
+let record_failure t job exn =
+  job.status <- Failed exn;
+  job.pending_retry <- None;
+  job.completed_at <- Some (Eio.Time.now t.clock);
+  Hashtbl.replace t.results job.id (Failed exn);
+  t.stats <- { t.stats with total_failed = t.stats.total_failed + 1 };
+  Eio.Condition.broadcast t.job_completed
+
+(** Put a failed job back in the queue as Pending. Workers skip it until
+    [retry_delay] has passed, so the delay holds no worker and a healthy job
+    behind it runs meanwhile. Must be called under [t.mutex]. *)
+let schedule_retry t job exn =
+  job.status <- Pending;
+  job.pending_retry <- Some {
+    not_before = Eio.Time.now t.clock +. t.config.retry_delay;
+    last_error = exn;
+  };
+  Hashtbl.replace t.results job.id Pending;
+  t.jobs <- insert_by_priority job t.jobs;
+  t.stats <- { t.stats with queue_size = t.stats.queue_size + 1 };
+  Eio.Condition.broadcast t.job_available
+
+(** Process a single job and record its outcome under the mutex. A failure
+    with retries left is scheduled for a retry, unless the queue has stopped:
+    no worker would take the retry, so the failure is final. *)
 let process_job t job =
   let result =
     try Ok (job.task ())
@@ -140,6 +199,10 @@ let process_job t job =
     | exn -> Error exn
   in
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
+    t.stats <- {
+      t.stats with
+      currently_running = t.stats.currently_running - 1;
+    };
     match result with
     | Ok value ->
       job.status <- Completed value;
@@ -148,51 +211,47 @@ let process_job t job =
       t.stats <- {
         t.stats with
         total_completed = t.stats.total_completed + 1;
-        currently_running = t.stats.currently_running - 1;
       };
       Eio.Condition.broadcast t.job_completed
     | Error exn ->
       job.retries <- job.retries + 1;
-      if job.retries < job.max_retries then begin
-        job.status <- Pending;
-        Hashtbl.replace t.results job.id Pending;
-        t.jobs <- insert_by_priority job t.jobs;
-        t.stats <- {
-          t.stats with
-          currently_running = t.stats.currently_running - 1;
-          queue_size = t.stats.queue_size + 1;
-        };
-        Eio.Condition.broadcast t.job_available;
-        (* If the queue stopped while this job ran, no worker will take it
-           again; its waiter has to wake up and see Pending after stop. *)
-        Eio.Condition.broadcast t.job_completed
-      end else begin
-        job.status <- Failed exn;
-        job.completed_at <- Some (Eio.Time.now t.clock);
-        Hashtbl.replace t.results job.id (Failed exn);
-        t.stats <- {
-          t.stats with
-          total_failed = t.stats.total_failed + 1;
-          currently_running = t.stats.currently_running - 1;
-        };
-        Eio.Condition.broadcast t.job_completed
-      end
+      if job.retries < job.max_retries && t.running then
+        schedule_retry t job exn
+      else
+        record_failure t job exn
   )
+
+(** Suspend until a job is ready to run or the queue stops. Must be called
+    under [t.mutex].
+
+    When every queued job waits for a retry, the wait also ends at the
+    earliest [not_before]. If that sleep wins, [Eio.Fiber.first] cancels the
+    [Eio.Condition.await], which locks the mutex again before it returns. *)
+let rec await_ready_job t =
+  if t.running then begin
+    let now = Eio.Time.now t.clock in
+    if not (List.exists (is_ready ~now) t.jobs) then begin
+      (match earliest_retry t.jobs with
+       | None -> Eio.Condition.await t.job_available t.mutex
+       | Some not_before ->
+         Eio.Fiber.first
+           (fun () -> Eio.Condition.await t.job_available t.mutex)
+           (fun () -> Eio.Time.sleep_until t.clock not_before));
+      await_ready_job t
+    end
+  end
 
 (** Worker fiber loop: take jobs and process them until stopped.
 
-    The wait for work only reads, so it runs under [use_ro]: when the
-    owning switch is cancelled, [Eio.Condition.await] raises [Cancelled],
-    the mutex is unlocked without being poisoned, and the worker ends.
-    Taking a job mutates state and runs under [use_rw ~protect:true], which
-    neither blocks nor raises. Another worker may take the job between the
-    two sections; [take_job] then returns [None] and the loop waits again. *)
+    The wait only reads, so it runs under [use_ro]: when the owning switch
+    is cancelled, the wait raises [Cancelled], the mutex is unlocked without
+    being poisoned, and the worker ends. Taking a job mutates state and runs
+    under [use_rw ~protect:true], which neither blocks nor raises. Another
+    worker may take the job between the two sections; [take_job] then
+    returns [None] and the loop waits again. *)
 let worker_loop t =
   let rec loop () =
-    Eio.Mutex.use_ro t.mutex (fun () ->
-      while t.running && List.is_empty t.jobs do
-        Eio.Condition.await t.job_available t.mutex
-      done);
+    Eio.Mutex.use_ro t.mutex (fun () -> await_ready_job t);
     let next =
       Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
         if t.running then `Took (take_job t) else `Stopped)
@@ -216,7 +275,9 @@ let worker_loop t =
     @param workers Number of worker fibers (default: 4)
     @param max_queue_size Maximum pending jobs (default: 10000)
     @param default_max_retries Default retry count (default: 3)
-    @param retry_delay Base delay between retries in seconds (default: 1.0)
+    @param retry_delay Fixed delay before each retry, in seconds (default:
+      1.0). A job waiting for its retry stays Pending and holds no worker.
+    @raise Invalid_argument if [retry_delay] is negative or not finite
 *)
 let create
     ~sw
@@ -226,6 +287,8 @@ let create
     ?(default_max_retries = 3)
     ?(retry_delay = 1.0)
     () =
+  if not (Float.is_finite retry_delay && retry_delay >= 0.0) then
+    invalid_arg "Jobs.create: retry_delay must be finite and >= 0";
   let config = { workers; max_queue_size; default_max_retries; retry_delay } in
   let t = {
     config;
@@ -282,6 +345,7 @@ let do_submit_locked ?priority ?max_retries t task =
         created_at = Eio.Time.now t.clock;
         started_at = None;
         completed_at = None;
+        pending_retry = None;
       } in
       t.jobs <- insert_by_priority job t.jobs;
       Hashtbl.replace t.results job.id Pending;
@@ -373,9 +437,19 @@ let wait t job_id =
 
 (** {1 Queue Control} *)
 
+(** Stop the queue. A job waiting for its retry has already failed once and
+    no worker will retry it, so its last failure becomes its result. Jobs
+    that never ran stay Pending. *)
 let stop t =
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
     t.running <- false;
+    let fail_waiting_retry job =
+      match job.pending_retry with
+      | Some r -> record_failure t job r.last_error; None
+      | None -> Some job
+    in
+    t.jobs <- List.filter_map fail_waiting_retry t.jobs;
+    t.stats <- { t.stats with queue_size = List.length t.jobs };
     Eio.Condition.broadcast t.job_available;
     Eio.Condition.broadcast t.job_completed
   )
