@@ -92,7 +92,7 @@ let test_jobs_try_submit_ok () =
   let queue = J.create ~sw ~clock ~workers:2 () in
   (match J.try_submit queue (fun () -> "x") with
    | Ok id -> check bool "got id" true (String.length id > 0)
-   | Error `Queue_full -> fail "fresh queue should not be full");
+   | Error (`Queue_full | `Stopped) -> fail "fresh queue should accept");
   J.stop queue
 
 let test_jobs_try_submit_queue_full () =
@@ -101,13 +101,14 @@ let test_jobs_try_submit_queue_full () =
   let queue = J.create ~sw ~clock ~workers:0 ~max_queue_size:2 () in
   (match J.try_submit queue (fun () -> "a") with
    | Ok _ -> ()
-   | Error `Queue_full -> fail "1st submit should succeed");
+   | Error (`Queue_full | `Stopped) -> fail "1st submit should succeed");
   (match J.try_submit queue (fun () -> "b") with
    | Ok _ -> ()
-   | Error `Queue_full -> fail "2nd submit should succeed");
+   | Error (`Queue_full | `Stopped) -> fail "2nd submit should succeed");
   (match J.try_submit queue (fun () -> "c") with
    | Ok _ -> fail "3rd submit should be rejected"
-   | Error `Queue_full -> ());
+   | Error `Queue_full -> ()
+   | Error `Stopped -> fail "queue is running, not stopped");
   J.stop queue
 
 let test_jobs_submit_still_raises_when_full () =
@@ -118,6 +119,43 @@ let test_jobs_submit_still_raises_when_full () =
    | _ -> fail "submit should raise on full queue"
    | exception Failure _ -> ());
   J.stop queue
+
+(* On main, [submit] raised [Failure] inside [Eio.Mutex.use_rw], which
+   poisons the mutex: every later call on the queue raised
+   [Eio.Mutex.Poisoned]. A rejection must leave the queue usable. *)
+let test_jobs_queue_usable_after_full_rejection () =
+  with_eio_jobs @@ fun ~sw ~clock ->
+  let queue = J.create ~sw ~clock ~workers:0 ~max_queue_size:1 () in
+  let first = J.submit queue (fun () -> "a") in
+  (match J.submit queue (fun () -> "b") with
+   | _ -> fail "submit on a full queue should raise"
+   | exception Failure _ -> ());
+  (match J.try_submit queue (fun () -> "b") with
+   | Ok _ -> fail "try_submit on a full queue should be rejected"
+   | Error `Queue_full -> ()
+   | Error `Stopped -> fail "queue is running, not stopped");
+  check int "pending after rejections" 1 (J.pending_count queue);
+  check bool "cancel frees the slot" true (J.cancel queue first);
+  (match J.try_submit queue (fun () -> "c") with
+   | Ok _ -> ()
+   | Error (`Queue_full | `Stopped) -> fail "freed slot should accept a job");
+  check int "pending after resubmit" 1 (J.pending_count queue);
+  J.stop queue
+
+(* After [stop] no worker takes jobs, so an accepted job would stay Pending
+   forever. Both submit paths must refuse instead. *)
+let test_jobs_submit_after_stop_rejected () =
+  with_eio_jobs @@ fun ~sw ~clock ->
+  let queue = J.create ~sw ~clock ~workers:1 () in
+  J.stop queue;
+  (match J.try_submit queue (fun () -> "late") with
+   | Ok _ -> fail "stopped queue accepted a job that will never run"
+   | Error `Stopped -> ()
+   | Error `Queue_full -> fail "empty queue reported Queue_full");
+  (match J.submit queue (fun () -> "late") with
+   | _ -> fail "submit on a stopped queue should raise"
+   | exception Failure _ -> ());
+  check int "nothing pending" 0 (J.pending_count queue)
 
 let tests = [
   test_case "jobs create" `Quick test_jobs_create;
@@ -133,4 +171,8 @@ let tests = [
   test_case "jobs try_submit queue full" `Quick test_jobs_try_submit_queue_full;
   test_case "jobs submit still raises when full" `Quick
     test_jobs_submit_still_raises_when_full;
+  test_case "jobs queue usable after full rejection" `Quick
+    test_jobs_queue_usable_after_full_rejection;
+  test_case "jobs submit after stop rejected" `Quick
+    test_jobs_submit_after_stop_rejected;
 ]

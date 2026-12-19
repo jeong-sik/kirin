@@ -241,14 +241,18 @@ let create
 (** {1 Job Submission} *)
 
 (** Internal: atomic check-then-insert under the queue mutex.
-    Returns [Error `Queue_full] when capacity is reached so [submit] and
-    [try_submit] can share the same critical section without racing the
-    [is_full] check against the actual insert. *)
+    Returns [Error `Stopped] after {!stop} (no worker would ever take the
+    job) and [Error `Queue_full] when capacity is reached, so [submit] and
+    [try_submit] share one critical section without racing either check
+    against the insert. Nothing in the critical section raises, so a
+    rejection cannot poison the mutex. *)
 let do_submit_locked ?priority ?max_retries t task =
   let priority = Option.value ~default:Normal priority in
   let max_retries = Option.value ~default:t.config.default_max_retries max_retries in
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-    if List.length t.jobs >= t.config.max_queue_size then
+    if not t.running then
+      Error `Stopped
+    else if List.length t.jobs >= t.config.max_queue_size then
       Error `Queue_full
     else begin
       let id =
@@ -284,20 +288,22 @@ let do_submit_locked ?priority ?max_retries t task =
     @param priority Job priority (default: Normal)
     @param max_retries Maximum retry attempts (default: config value)
     @return Job ID for tracking
-    @raise Failure when the queue is at [max_queue_size]
+    @raise Failure when the queue is at [max_queue_size] or has been stopped
 *)
 let submit ?priority ?max_retries t task =
   match do_submit_locked ?priority ?max_retries t task with
   | Ok id -> id
   | Error `Queue_full -> failwith "Job queue full"
+  | Error `Stopped -> failwith "Job queue stopped"
 
-(** Submit a job, returning [Error `Queue_full] instead of raising when the
-    queue is at capacity. Use this in request paths and producer loops where
-    queue saturation is a recoverable condition (apply backpressure, return
-    503, drop low-priority work, etc.).
+(** Submit a job, returning [Error `Queue_full] when the queue is at
+    capacity and [Error `Stopped] after {!stop}, instead of raising. Use
+    this in request paths and producer loops where queue saturation is a
+    recoverable condition (apply backpressure, return 503, drop
+    low-priority work, etc.).
 
-    The single critical section guarantees the capacity check and the
-    insert are atomic — no TOCTOU window between [is_full] and [submit]. *)
+    The running check, the capacity check and the insert happen in one
+    critical section, so neither check can go stale before the insert. *)
 let try_submit ?priority ?max_retries t task =
   do_submit_locked ?priority ?max_retries t task
 
