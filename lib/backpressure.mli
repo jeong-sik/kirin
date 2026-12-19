@@ -80,8 +80,12 @@ module Channel : sig
       @raise Invalid_argument if [capacity <= 0]. *)
   val create : ?capacity:int -> ?strategy:strategy -> unit -> 'a t
 
-  (** [send t value] sends a value into the channel.
-      @raise Channel_closed if the channel is closed. *)
+  (** [send t value] sends a value into the channel, waiting for room
+      when the strategy is [Block].
+      @raise Channel_closed if the channel is closed, including when
+      [close] is called while [send] waits for room.
+      @raise Buffer_overflow if the strategy is [Error] and the channel
+      is full. *)
   val send : 'a t -> 'a -> unit
 
   (** [recv t] receives a value, waiting while the channel is empty and
@@ -93,8 +97,9 @@ module Channel : sig
   (** [try_recv t] receives without blocking. Returns [None] if empty or closed. *)
   val try_recv : 'a t -> 'a option
 
-  (** [close t] closes the channel. Further sends raise [Channel_closed],
-      and receivers waiting on an empty channel raise [Channel_closed]. *)
+  (** [close t] closes the channel. Further sends raise [Channel_closed].
+      Receivers waiting on an empty channel and senders waiting on a full
+      one wake and raise [Channel_closed]. *)
   val close : 'a t -> unit
 
   (** [is_closed t] returns [true] if the channel is closed. *)
@@ -106,7 +111,9 @@ module Channel : sig
   (** [iter f t] calls [f] on each received value until the channel closes. *)
   val iter : ('a -> unit) -> 'a t -> unit
 
-  (** [to_seq t] converts the channel to a lazy sequence. *)
+  (** [to_seq t] converts the channel to a lazy sequence. Forcing a step
+      waits like [recv]; the sequence ends once the channel is closed and
+      its buffered values are consumed. *)
   val to_seq : 'a t -> 'a Seq.t
 end
 
