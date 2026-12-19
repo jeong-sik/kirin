@@ -46,6 +46,10 @@ type config = {
 (** Shutdown hook *)
 type hook = unit -> unit
 
+(** Raised by {!initiate} when connections are still active and no Eio
+    clock is set to measure the drain [timeout]. *)
+exception Clock_not_set
+
 (** Shutdown manager *)
 type t = {
   config : config;
@@ -63,8 +67,6 @@ type t = {
 }
 
 (** {1 Helpers} *)
-
-let now () = Time_compat.now ()
 
 (** Run [f] with the mutex locked.
 
@@ -172,27 +174,59 @@ let run_hooks t =
 
 (** {1 Shutdown Process} *)
 
-(** Wait for connections to drain *)
-let wait_for_drain t =
-  let deadline = now () +. t.config.timeout in
-  Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-    while t.active_connections > 0 && now () < deadline do
-      Eio.Condition.await t.condition t.mutex
-    done;
-    t.active_connections = 0
-  )
+(** [Time_compat.sleep] without a clock does not suspend the fiber: it
+    either blocks the whole domain in [Unix.sleepf] (mcp_protocol 1.2.0),
+    so no fiber can reach [connection_end], or raises [Failure] (later
+    versions).  The drain checks for a clock before it waits. *)
+let require_clock () =
+  if not (Time_compat.has_clock ()) then raise Clock_not_set
 
-(** Initiate graceful shutdown *)
+(** Wait for active connections to drain, for at most [config.timeout]
+    seconds on the [Time_compat] clock.  Returns whether they drained.
+
+    The wait is [Eio.Time.with_timeout] spelled out with [Time_compat.sleep],
+    because the global clock is only reachable through [Time_compat].  The
+    drained check and [await] share one lock, so a [connection_end] in
+    between is not missed; [use_ro] unlocks rather than poisons the mutex
+    when the wait is cancelled. *)
+let wait_for_drain t =
+  let drained () = t.active_connections = 0 in
+  let await_drained () =
+    Eio.Mutex.use_ro t.mutex (fun () ->
+      while not (drained ()) do
+        Eio.Condition.await t.condition t.mutex
+      done)
+  in
+  if not (Eio.Mutex.use_ro t.mutex drained) then begin
+    require_clock ();
+    Eio.Fiber.first
+      (fun () -> Time_compat.sleep t.config.timeout)
+      await_drained
+  end;
+  Eio.Mutex.use_ro t.mutex drained
+
+(** Initiate graceful shutdown
+
+    Raises [Clock_not_set], and leaves the state [Running], when
+    connections are active but no clock is set to time their drain.  The
+    check runs under the same lock as the state change: once the state is
+    [ShuttingDown], [connection_start] refuses new connections, so a drain
+    that needed no clock at that moment never needs one. *)
 let initiate t =
-  let should_shutdown = with_lock t (fun () ->
-    if t.state = Running then begin
+  let start = with_lock t (fun () ->
+    match t.state with
+    | Running when t.active_connections > 0 && not (Time_compat.has_clock ()) ->
+      `Needs_clock
+    | Running ->
       t.state <- ShuttingDown;
-      true
-    end else
-      false
+      `Started
+    | ShuttingDown | Stopped -> `Already_started
   ) in
 
-  if should_shutdown then begin
+  match start with
+  | `Needs_clock -> raise Clock_not_set
+  | `Already_started -> ()
+  | `Started -> begin
     Printf.printf "\n🛑 Initiating graceful shutdown...\n%!";
 
     (* Wait for active connections to drain *)
