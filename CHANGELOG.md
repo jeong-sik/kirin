@@ -5,6 +5,69 @@ All notable changes to Kirin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Source-incompatible changes and their migrations are listed in
+[BREAKING-CHANGES.md](./BREAKING-CHANGES.md#unreleased).
+
+### Security
+- **MCP adapter**: `handle_post` re-raises `Eio.Cancel.Cancelled`. Any other handler exception is logged server-side, and the client gets a JSON-RPC `Internal_error` with the message `"Internal error"`. (#94)
+- **Qwik, Astro**: a worker response that fails to decode returns the fixed message `"Worker response parse error"` (Qwik batches: `"Worker batch response parse error"`). The exception is logged server-side. (#95)
+- **TanStack**: `Handler.default_error_handler` logs the exception and returns a plain-text 500 `Internal Server Error` without the exception text. `create_handler` passes handler exceptions to `config.error_handler` and re-raises `Eio.Cancel.Cancelled`. (#96)
+- **Password**: `generate_salt` reads 32 bytes from `/dev/urandom` instead of hashing the time, `Random.int` and the PID. Existing hashes still verify. (#97)
+- **Random values**: WebRTC peer ids are `peer_` followed by 24 hex characters from `/dev/urandom`. The React CSP nonce uses 16 bytes from `/dev/urandom`. The new `Kirin.Secure_random` (`random_bytes`, `random_string`, `random_base64url`, `random_hex`) backs these values, the auth module and MCP session ids. (#98)
+- **GraphQL**: `execute` returns `Error` when variables nest deeper than 64 levels. `handler`, `middleware` and `batched_handler` report it as a GraphQL error. (#101)
+- **Validation**: `validate` returns a single `schema_too_deep` error when the value nests deeper than 64 levels. (#102)
+- **CSRF**: a rejected request gets the 403 body `CSRF validation failed`. The specific reason is logged as a warning. (#103)
+- **JWT middleware**: the default `on_error` answers 401 with `{"error":"Unauthorized"}` and logs the reason for a rejected token. A missing token is not logged. A custom `~on_error` still receives the reason. (#104)
+- **Static**: a file whose real path, after following symlinks, is outside `dir` falls through to the next handler. New `Static.resolve_under`. (#107)
+- **WebSocket**: `decode_frame` and `Kirin.ws_decode` return `Error` for a frame that announces more than `max_payload_size` bytes (default `default_max_payload_size`, 16 MiB). A 64-bit length that overflows OCaml `int` is reported as oversized, not as an incomplete header. (#108)
+- **Cookie**: `build_set_cookie`, and `set` and `delete` through it, raise `Invalid_argument` when the name, `path`, `domain` or `expires` contains CR, LF or NUL. (#109)
+- **ETag**: `If-Match` uses strong comparison, so a weak tag on either side does not match. `*` still matches. `generate` and `generate_from_stats` hash with SHA-256 (64 hex characters) instead of MD5. (#111)
+- **Session**: the middleware sets a session cookie whenever it creates a new session, including when the request carried an expired or evicted session id. Before, such a request created another server-side session on every call and the client kept the dead id. (#112)
+- **Validation formats**: `email`, `uuid`, `uri`, `date` and `datetime` must match the whole value and reject CR, LF and NUL. `datetime` accepts RFC 3339 fractional seconds and a `Z` or `±hh:mm` offset. (#113)
+- **OAuth2**: `verify_state` compares the state with `Eqaf.equal`. `login_handler` sets the `oauth_state` cookie with `Secure` unless `~secure:false` is passed. (#115)
+- **JWT**: `decode` and `decode_unsafe` return `Error` instead of raising on malformed input. `decode` returns `Error "Invalid claim: <name>"` for a standard claim with the wrong JSON type, and treats a token as expired when `exp <= now`. New optional `?now` argument. (#116)
+- **Response headers**: `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`, `htmx`, `Stream.file_response` and `Stream.file_inline` raise `Invalid_argument` when a header name or value contains CR, LF or NUL. The server checks every response with the new `Response.unsafe_header_name` and answers 500 instead of sending such a header. `file_response` escapes `"` and `\` in `filename`. (#118)
+- **SSE**: `event`, `event_typed` and `with_id` raise `Invalid_argument` on CR or LF. `encode` splits `data` on CR, LF and CRLF. `Sse.event` is a private record. The Vue, Solid, Svelte, tRPC and React adapters write SSE through `Sse.encode`. (#126)
+- **Multipart**: `extract_boundary` returns `None` for a boundary that is empty, longer than 70 characters, ends in a space or has characters outside RFC 2046, and unquotes a quoted boundary. `parse` and `from_request` take `?max_parts` (default `default_max_parts`, 1000) and return no parts when a body has more. (#127)
+
+### Fixed
+- **Install**: `kirin` depends on the `mcp_protocol` opam package (>= 1.0.0) and its `mcp_protocol.eio` library. The `mcp_protocol_eio` package no longer exists in opam, so `opam install kirin` failed. (#81)
+- **Tests**: the `with_eio` test helper sets the `Time_compat` clock, so the cache TTL, cache cleanup and metrics histogram tests pass. (#82)
+- **Svelte, Solid**: data loaders receive the matched route parameters from `Request.params` instead of `[]`. The Solid `data_handler` and `data_routes` loaders take `params:Kirin.Request.params`. (#85)
+- **I18n**: `set_fallback` raises `Invalid_argument` when the new link would close a fallback cycle, including `locale = fallback`. Before, looking up a missing key in a cycle never returned. (#106)
+- **Template**: partial includes nest at most 32 deep and expand at most `max_partial_expansions` (100_000) times per render. An include past either limit renders as an empty string and logs one warning. Before, a cyclic `partials` resolver overflowed the stack. (#110)
+- **Cache**: `create ~default_ttl`, `set ~ttl` and `get_or_set ~ttl` raise `Invalid_argument` for a NaN TTL. Before, such an entry never expired. (#117)
+- **Cluster**: the supervisor waits `min_restart_interval` (default 1.0 s) before respawning a slot that crashed sooner than that. After `max_consecutive_crashes` (default 10) such crashes in a row, it stops the other workers and raises `Crash_loop`. A worker exits with status 0 when its entry point returns and 1 when it raises. (#119)
+- **Jobs**: `retry_delay` is applied before each retry. A job waiting for its retry stays `Pending` in the queue and holds no worker. `stop` records such a job as `Failed` with its last exception. (#120)
+- **Health**: a check that raises reports `Unhealthy` and the other checks still run. The exception text is logged, not served. `ready_handler` returns 503 after `set_ready t false`. New `ready_status`. (#121)
+- **WebRTC signaling**: `leave_room` removes a room when its last peer leaves. `join_room`, `leave_room` and `get_peers` find rooms under the server mutex. New `room_exists`. (#122)
+- **Backpressure**: a `Drop_newest` push on a full buffer discards the item instead of spinning. `Buffer.create` and `Channel.create` raise `Invalid_argument` when `capacity <= 0`. `Channel.close` wakes waiting `send` and `recv` calls, which raise `Channel_closed`. A `Buffer_overflow` no longer poisons the buffer mutex. (#123)
+- **Compress**: `parse_accept_encoding` reads coding names case-insensitively and honours RFC 9110 weights, `*` and `x-gzip`. It picks the acceptable coding with the highest weight, gzip on a tie. (#124)
+- **Shutdown**: `initiate` waits at most `timeout` seconds for active connections and returns as soon as the last one ends. It raises `Clock_not_set` when it has connections to drain and no `Time_compat` clock is set. (#128)
+- **Pool**: `acquire` waits at most `max_wait_time` seconds and wakes when a connection is released. It raises `Pool_error Clock_not_set` when it must wait and no `Time_compat` clock is set. `Kirin.run` and `Server.serve` now set the clock, as `Kirin.start` already did. (#129)
+- **Backpressure**: `Window.create`, `reserve`, `release` and `update_size` raise `Invalid_argument` on sizes that would hang or corrupt the window. A window of size 0 is allowed, and `reserve` waits for `update_size`. `with_window` releases its reservation when the yield raises. (#130)
+- **Server**: when a handler answers without reading the request body, the server reads and drops the rest, up to `max_body_size` bytes within `request_timeout`, so the next keep-alive request is parsed from the right bytes. A larger or slower body, a 413 response and an unread `Expect: 100-continue` body close the connection after the response. (#131)
+- **Server**: `Response.Producer` responses (`Sse.response`, `Stream.response`, `Stream.file_response`) stream while the response is written. Before, they stalled once 16 chunks were queued. The producer is cancelled when the client disconnects. New `Server.serve` serves on a socket the caller already listens on. (#146)
+- **Pool**: `create`, `destroy` and `validate` run outside the pool lock, so a raising callback no longer poisons the pool. A failing `destroy` is counted in `total_errors` and logged. `use` combines the exceptions of `f` and `release` with `Eio.Exn.combine`. (#148)
+- **Shutdown**: the SIGTERM and SIGINT handlers only record the signal. `Shutdown.run` reacts in a fiber: it drains, runs the hooks, cancels `server_fn` and returns. A program that calls `setup_signals` without `run` no longer stops on those signals. (#149)
+- **Server**: an exception raised by a route handler, other than `Eio.Cancel.Cancelled`, becomes a 500 with the body `{"error":"Internal server error"}`, and the connection closes after it. The exception text goes to the server log only. Before, the exception reached cohttp-eio, which wrote no response and dropped the connection. (#91)
+
+### Added
+- **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
+- **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)
+- **Parallel**: `Pool.try_map`, `try_iter` and `try_reduce` return ``Error `Pool_shutdown`` instead of raising `Failure`. Each call reads the pool's active flag once. (#87)
+- **Jobs**: `try_submit` returns ``Error `Queue_full`` or ``Error `Stopped`` instead of raising. `submit` after `stop` raises `Failure`. A full queue no longer poisons the queue mutex. (#88)
+- **Jobs**: `try_status` and `try_wait` return ``Error `Unknown_job`` instead of raising, and `try_wait` returns ``Error `Stopped`` for a job left `Pending` by `stop`. `wait` can be cancelled. `cancel` and `clear` wake the waiters of the jobs they remove. (#89)
+- **Parallel**: `try_race` returns ``Error `Empty_task_list`` for an empty list. The docs now state that `race` waits for every task and returns the first result in list order. (#90)
+- **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
+
+### Changed
+- **Tests**: test code waits with `Eio.Time.sleep` instead of `Unix.sleepf`. (#83)
+- **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
+- **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.1 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133)
+
 ## [2.1.0] - 2026-03-22
 
 ### Security
