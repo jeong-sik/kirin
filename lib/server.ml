@@ -210,6 +210,26 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
             ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
             (`String (Printf.sprintf "{\"error\":\"Request body too large\",\"max_bytes\":%d}" config.max_body_size)),
           Settled Left_unread )
+      | exception (Eio.Cancel.Cancelled _ as exn) ->
+        (* Cancellation unwinds the fiber; turning it into a 500 would keep
+           a cancelled request running. *)
+        raise exn
+      | exception exn ->
+        (* Any other handler exception becomes a generic 500. Without this
+           arm the exception escapes to cohttp-eio, which writes no response
+           and drops the connection, so the client sees a reset instead of a
+           status. The exception text goes to the server log only. The
+           handler may have stopped anywhere in the body, so the connection
+           closes after the 500. *)
+        Logger.error "Unhandled handler exception on %s %s: %s"
+          (Http.Method.to_string (Cohttp.Request.meth request))
+          (Cohttp.Request.resource request)
+          (Printexc.to_string exn);
+        ( Response.make
+            ~status:`Internal_server_error
+            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
+            (`String "{\"error\":\"Internal server error\"}"),
+          Settled Left_unread )
     in
 
     (* Convert to cohttp-eio response *)

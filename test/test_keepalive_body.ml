@@ -12,10 +12,13 @@ let server_request_timeout_s = 30.0
 (* How long the client waits for the server to close the connection. *)
 let client_timeout_s = 5.0
 
+(* What the /boom handler fails with; it must never reach the client. *)
+let secret = "secret-db-password"
+
 (* GET /ok answers "ok", POST /echo reads its body, POST /stream-echo reads
    its body while the streamed response is written, POST /stream-ignore
-   streams without reading it; any other path is a 404 that never reads the
-   body. *)
+   streams without reading it, POST /boom raises before reading its body;
+   any other path is a 404 that never reads the body. *)
 let routes =
   Kirin.router
     [ Kirin.get "/ok" (fun _ -> Kirin.text "ok");
@@ -23,7 +26,8 @@ let routes =
       Kirin.post "/stream-echo" (fun req ->
         Kirin.Stream.response (fun yield -> yield ("got:" ^ Kirin.body req)));
       Kirin.post "/stream-ignore" (fun _ ->
-        Kirin.Stream.response (fun yield -> yield "streamed")) ]
+        Kirin.Stream.response (fun yield -> yield "streamed"));
+      Kirin.post "/boom" (fun _ -> failwith secret) ]
 
 let post path body =
   Printf.sprintf "POST %s HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\n\r\n%s" path
@@ -209,6 +213,18 @@ let test_not_keep_alive_skips_drain () =
   Alcotest.check statuses "answered without waiting for the body"
     [ "HTTP/1.1 404 Not Found" ] (status_lines out)
 
+let contains s needle =
+  let n = String.length needle in
+  let rec at i = i + n <= String.length s && (String.sub s i n = needle || at (i + 1)) in
+  at 0
+
+let test_handler_exception_is_500_and_closes () =
+  let out = exchange (post "/boom" {|{"a":1}|} ^ get_then_close "/ok") in
+  Alcotest.check statuses "one 500, nothing read from the unread body"
+    [ "HTTP/1.1 500 Internal Server Error" ] (status_lines out);
+  Alcotest.(check bool) "the exception text stays on the server" false (contains out secret);
+  Alcotest.(check bool) "connection: close" true (has_close (only_response out))
+
 let () =
   Alcotest.run "Keep-alive body"
     [ ( "body",
@@ -229,4 +245,6 @@ let () =
           Alcotest.test_case "Expect: 100-continue with a read body keeps the connection"
             `Quick test_expect_continue_read_body_keeps_connection;
           Alcotest.test_case "a request that closes the connection is not drained" `Quick
-            test_not_keep_alive_skips_drain ] ) ]
+            test_not_keep_alive_skips_drain;
+          Alcotest.test_case "a handler exception is a 500 that closes" `Quick
+            test_handler_exception_is_500_and_closes ] ) ]
