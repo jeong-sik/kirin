@@ -549,6 +549,103 @@ let any_of_tests = [
   test_case "preserves auth_info" `Quick test_any_of_preserves_auth_info;
 ]
 
+(** {1 OAuth2 Response Parsing Tests} *)
+
+(* try_parse_tokens / try_parse_user_info take provider JSON, which is
+   external input: every shape must come back as Ok or Error, never as a
+   raised Type_error. *)
+
+let github_provider () =
+  Kirin_auth.Oauth2.Provider.github ~client_id:"id" ~client_secret:"secret"
+    ~redirect_uri:"https://app.test/cb"
+
+let google_provider () =
+  Kirin_auth.Oauth2.Provider.google ~client_id:"id" ~client_secret:"secret"
+    ~redirect_uri:"https://app.test/cb"
+
+let check_error name = function
+  | Error _ -> ()
+  | Ok _ -> fail (name ^ ": must be Error")
+
+let test_oauth2_try_parse_tokens_valid () =
+  let json = Yojson.Safe.from_string
+    {|{"access_token":"at-1","token_type":"bearer","expires_in":3600,
+       "refresh_token":"rt-1","scope":"read"}|}
+  in
+  match Kirin_auth.Oauth2.try_parse_tokens json with
+  | Ok t ->
+      check string "access_token" "at-1" t.access_token;
+      check string "token_type" "bearer" t.token_type;
+      check (option int) "expires_in" (Some 3600) t.expires_in;
+      check (option string) "refresh_token" (Some "rt-1") t.refresh_token
+  | Error msg -> fail ("valid token response must parse: " ^ msg)
+
+let test_oauth2_try_parse_tokens_error_response () =
+  (* RFC 6749 §5.2 error response: no access_token, an [error] code and
+     an optional [error_description]. *)
+  let parse s = Kirin_auth.Oauth2.try_parse_tokens (Yojson.Safe.from_string s) in
+  (match parse {|{"error":"invalid_grant","error_description":"Code expired"}|} with
+   | Error msg ->
+       check string "error and description"
+         "OAuth2 error response: invalid_grant: Code expired" msg
+   | Ok _ -> fail "error response must not parse as tokens");
+  match parse {|{"error":"invalid_client"}|} with
+  | Error msg ->
+      check string "error only" "OAuth2 error response: invalid_client" msg
+  | Ok _ -> fail "error response must not parse as tokens"
+
+let test_oauth2_try_parse_tokens_non_object () =
+  check_error "array" (Kirin_auth.Oauth2.try_parse_tokens (`List []));
+  check_error "string" (Kirin_auth.Oauth2.try_parse_tokens (`String "at"))
+
+let test_oauth2_try_parse_tokens_string_expires_in () =
+  (* RFC 6749 §5.1: expires_in is a number of seconds. A string is
+     rejected, and so is a float, because [tokens.expires_in] is an int. *)
+  let parse s = Kirin_auth.Oauth2.try_parse_tokens (Yojson.Safe.from_string s) in
+  check_error "string expires_in" (parse {|{"access_token":"at","expires_in":"3600"}|});
+  check_error "float expires_in" (parse {|{"access_token":"at","expires_in":3600.0}|})
+
+let test_oauth2_try_parse_user_info_github_id () =
+  let parse s =
+    Kirin_auth.Oauth2.try_parse_user_info (github_provider ())
+      (Yojson.Safe.from_string s)
+  in
+  (match parse {|{"id":12345,"login":"octo","avatar_url":"https://a.test/x"}|} with
+   | Ok u ->
+       check string "numeric id" "12345" u.id;
+       check (option string) "avatar" (Some "https://a.test/x") u.picture
+   | Error msg -> fail ("numeric GitHub id must parse: " ^ msg));
+  (* GitHub sends a number; a string id is a different API shape. *)
+  check_error "string GitHub id" (parse {|{"id":"12345"}|})
+
+let test_oauth2_try_parse_user_info_valid_and_non_object () =
+  let provider = google_provider () in
+  (match Kirin_auth.Oauth2.try_parse_user_info provider
+           (Yojson.Safe.from_string
+              {|{"id":"g-1","email":"a@b.test","name":"A"}|})
+   with
+   | Ok u ->
+       check string "id" "g-1" u.id;
+       check (option string) "email" (Some "a@b.test") u.email
+   | Error msg -> fail ("valid user info must parse: " ^ msg));
+  check_error "array" (Kirin_auth.Oauth2.try_parse_user_info provider (`List []));
+  check_error "missing id"
+    (Kirin_auth.Oauth2.try_parse_user_info provider (`Assoc []))
+
+let oauth2_parse_tests = [
+  test_case "try_parse_tokens valid" `Quick test_oauth2_try_parse_tokens_valid;
+  test_case "try_parse_tokens RFC 6749 error response" `Quick
+    test_oauth2_try_parse_tokens_error_response;
+  test_case "try_parse_tokens non-object" `Quick
+    test_oauth2_try_parse_tokens_non_object;
+  test_case "try_parse_tokens string expires_in" `Quick
+    test_oauth2_try_parse_tokens_string_expires_in;
+  test_case "try_parse_user_info GitHub id" `Quick
+    test_oauth2_try_parse_user_info_github_id;
+  test_case "try_parse_user_info valid and non-object" `Quick
+    test_oauth2_try_parse_user_info_valid_and_non_object;
+]
+
 (** {1 Main} *)
 
 let () =
@@ -558,6 +655,7 @@ let () =
     ("Session", session_tests);
     ("Csrf", csrf_tests);
     ("Oauth2", oauth2_tests);
+    ("Oauth2_parse", oauth2_parse_tests);
     ("Middleware", middleware_tests);
     ("Any_of", any_of_tests);
   ]

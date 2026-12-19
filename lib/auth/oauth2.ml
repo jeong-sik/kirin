@@ -134,7 +134,13 @@ let authorization_url ?(scope = []) ?(state = generate_state ())
 
 (** {1 Token Exchange} *)
 
-(** Parse token response *)
+(** Parse token response.
+
+    OAuth2 provider responses are external input — a misbehaving provider
+    or an error response in an unexpected shape can leave [access_token]
+    missing or wrong-typed, which would [Yojson.Safe.Util.Type_error] out
+    of [to_string]. Use [try_parse_tokens] in any caller that wants a
+    structured failure instead of an escaping exception. *)
 let parse_tokens json =
   let open Yojson.Safe.Util in
   {
@@ -145,6 +151,36 @@ let parse_tokens json =
     scope = json |> member "scope" |> to_string_option;
     id_token = json |> member "id_token" |> to_string_option;
   }
+
+let token_error_response_prefix = "OAuth2 error response: "
+
+(* RFC 6749 §5.2: a failed token request answers with an object whose
+   [error] member is the error code, with an optional
+   [error_description]. *)
+let token_error_response = function
+  | `Assoc fields ->
+      (match List.assoc_opt "error" fields with
+       | Some (`String error) ->
+           let description =
+             match List.assoc_opt "error_description" fields with
+             | Some (`String d) -> Some d
+             | _ -> None
+           in
+           Some (error, description)
+       | _ -> None)
+  | _ -> None
+
+(** Result-returning variant of [parse_tokens]. An RFC 6749 §5.2 error
+    response becomes [Error "OAuth2 error response: <error>[: <error_description>]"];
+    any shape [parse_tokens] would raise on becomes [Error msg]. *)
+let try_parse_tokens json =
+  match token_error_response json with
+  | Some (error, None) -> Error (token_error_response_prefix ^ error)
+  | Some (error, Some description) ->
+      Error (token_error_response_prefix ^ error ^ ": " ^ description)
+  | None ->
+      (try Ok (parse_tokens json)
+       with Yojson.Safe.Util.Type_error (msg, _) -> Error msg)
 
 (** Exchange authorization code for tokens (blocking, needs HTTP client) *)
 let exchange_code_params provider code =
@@ -207,6 +243,12 @@ let parse_user_info (provider : provider) json =
          json |> member "picture" |> to_string_option)
   in
   { id; email; name = user_name; picture; raw = json }
+
+(** Result-returning variant of [parse_user_info]. Any shape
+    [parse_user_info] would raise on becomes [Error msg]. *)
+let try_parse_user_info provider json =
+  try Ok (parse_user_info provider json)
+  with Yojson.Safe.Util.Type_error (msg, _) -> Error msg
 
 (** {1 PKCE Support} *)
 
