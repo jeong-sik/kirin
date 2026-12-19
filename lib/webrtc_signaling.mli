@@ -44,16 +44,36 @@ type server = {
 val create_server : unit -> server
 
 (** [get_or_create_room server room_id] returns the room for [room_id],
-    creating it if it does not exist. *)
+    creating it if it does not exist.
+
+    The returned handle is a snapshot. When the last peer leaves,
+    [leave_room] drops the room from [server.rooms], and a peer added to a
+    dropped handle is not seen by [get_peers] or [room_exists]. A room
+    created here and never joined stays tracked although it is empty. Use
+    [join_room] to add peers: it finds the room and adds the peer while
+    holding [server.mutex]. *)
 val get_or_create_room : server -> string -> room
 
-(** [join_room server ~room_id ~peer_id] adds a peer to a room. *)
+(** [join_room server ~room_id ~peer_id] adds a peer to a room, creating
+    the room if needed. Safe to call concurrently with [leave_room] on the
+    same room from other domains: the peer always ends up in the room that
+    [server.rooms] tracks. *)
 val join_room : server -> room_id:string -> peer_id:string -> unit
 
 (** [leave_room server ~room_id ~peer_id] removes a peer from a room.
-    No-op if the room or peer does not exist. *)
+    No-op if the room or peer does not exist.
+
+    Removes the room itself from [server.rooms] when the last peer
+    leaves, so a stream of unique room ids cannot accumulate empty
+    entries forever. *)
 val leave_room : server -> room_id:string -> peer_id:string -> unit
 
 (** [get_peers server room_id] returns the list of peer IDs in a room.
     Returns an empty list if the room does not exist. *)
 val get_peers : server -> string -> string list
+
+(** [room_exists server room_id] reports whether the server is
+    currently tracking a room with this id.  Contract: an empty
+    room is *not* tracked — once the last peer leaves,
+    [leave_room] collects the entry. *)
+val room_exists : server -> string -> bool

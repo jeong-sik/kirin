@@ -13,14 +13,67 @@ type t = {
   parts : part list;
 }
 
-(** Extract boundary from Content-Type header *)
+(** RFC 2046 §5.1.1: a boundary has at most 70 characters. *)
+let max_boundary_length = 70
+
+(* RFC 2046 §5.1.1 — boundary is 1..70 characters from a restricted
+   character class.  Beyond the spec, three concrete misparses fall
+   out of accepting anything:
+
+   - empty boundary  → delimiter is just "--", which appears all
+     over real bodies and turns the parser into garbage
+   - whitespace-only / CR-LF in boundary → splitter aligns on bytes
+     that occur naturally in part headers, again producing garbage
+   - 70+ char boundary → spec-violating sender; tolerating it
+     makes denial-of-service easier (the value still has to be
+     searched linearly against the whole body)
+
+   Reject these at [extract_boundary] so an attacker-shaped header
+   never reaches [parse].  Returning [None] is the existing failure
+   shape: [from_request] already maps it to a no-multipart request. *)
+let is_valid_boundary_char c =
+  (c >= 'a' && c <= 'z')
+  || (c >= 'A' && c <= 'Z')
+  || (c >= '0' && c <= '9')
+  || c = '\'' || c = '(' || c = ')' || c = '+' || c = '_'
+  || c = ',' || c = '-' || c = '.' || c = '/' || c = ':'
+  || c = '=' || c = '?' || c = ' '
+
+(* RFC 2046 §5.1.1 grammar:
+     boundary := 0*69<bchars> bcharsnospace
+   so the last character is any bchar except space. *)
+let boundary_is_rfc2046_valid s =
+  let n = String.length s in
+  if n < 1 || n > max_boundary_length then false
+  else if s.[n - 1] = ' ' then false
+  else begin
+    let ok = ref true in
+    String.iter (fun c -> if not (is_valid_boundary_char c) then ok := false) s;
+    !ok
+  end
+
+(* Strip a single layer of double-quotes if present (some senders
+   wrap the boundary as [boundary="..."]).  Done before the
+   character-class check so [boundary="abc"] passes. *)
+let unquote s =
+  let n = String.length s in
+  if n >= 2 && s.[0] = '"' && s.[n - 1] = '"'
+  then String.sub s 1 (n - 2)
+  else s
+
+(** Extract boundary from Content-Type header.
+    Returns [None] when the boundary parameter is absent, empty,
+    longer than RFC 2046's 70-char limit, ends in a space, or contains
+    bytes outside the spec's allowed class. *)
 let extract_boundary content_type =
   (* Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW *)
   let parts = String.split_on_char ';' content_type in
   List.find_map (fun part ->
     let part = String.trim part in
     if String.length part > 9 && String.sub part 0 9 = "boundary=" then
-      Some (String.sub part 9 (String.length part - 9))
+      let raw = String.sub part 9 (String.length part - 9) in
+      let b = unquote raw in
+      if boundary_is_rfc2046_valid b then Some b else None
     else
       None
   ) parts
@@ -104,15 +157,30 @@ let parse_part content =
   | Some name -> Some { name; filename; content_type; content = body }
   | None -> None
 
-(** Parse multipart form data *)
-let parse ~boundary body =
+(** Default cap on the number of parts the splitter will accumulate.
+    A normal form has a handful; anything past the cap is almost
+    certainly a denial-of-service shape (an attacker driving the
+    parser into [O(N * body)] [String.sub] allocations by repeating
+    boundaries).  Real forms never approach this. *)
+let default_max_parts = 1000
+
+(** Parse multipart form data.
+
+    [?max_parts] caps the number of part fragments the splitter
+    keeps.  Once the cap is hit, the entire result is discarded
+    and an empty [{parts = []}] is returned — *not* a truncated
+    partial parse — because a partial result is attacker-shaped
+    and may be more dangerous than no result at all. *)
+let parse ?(max_parts = default_max_parts) ~boundary body =
   let delimiter = "--" ^ boundary in
   let _end_delimiter = delimiter ^ "--" in
 
-  (* Split by delimiter *)
-  let rec split_parts acc start =
+  (* Split by delimiter. [count] is the length of [acc], carried so the
+     cap check is O(1) per part. Returns [None] once a part beyond
+     [max_parts] is found. *)
+  let rec split_parts acc count start =
     match find_substring body delimiter start with
-    | None -> List.rev acc
+    | None -> Some (List.rev acc)
     | Some idx ->
       if idx > start then begin
         (* Content before this delimiter *)
@@ -124,17 +192,17 @@ let parse ~boundary body =
           then String.sub part_content 0 (len - 2)
           else part_content
         in
-        if String.length part_content > 0 then
-          split_parts (part_content :: acc) (idx + String.length delimiter)
-        else
-          split_parts acc (idx + String.length delimiter)
+        let next = idx + String.length delimiter in
+        if String.length part_content = 0 then split_parts acc count next
+        else if count >= max_parts then None
+        else split_parts (part_content :: acc) (count + 1) next
       end else begin
         (* Skip to after delimiter *)
         let after_delim = idx + String.length delimiter in
         (* Check if this is end delimiter *)
         if after_delim + 2 <= String.length body &&
            String.sub body after_delim 2 = "--"
-        then List.rev acc
+        then Some (List.rev acc)
         else begin
           (* Skip \r\n after delimiter *)
           let next_start =
@@ -143,24 +211,31 @@ let parse ~boundary body =
             then after_delim + 2
             else after_delim
           in
-          split_parts acc next_start
+          split_parts acc count next_start
         end
       end
   in
 
-  let raw_parts = split_parts [] 0 in
-  let parts = List.filter_map parse_part raw_parts in
-  { parts }
+  match split_parts [] 0 0 with
+  | None ->
+    (* Refuse to expose a partial parse — log nothing here (the
+       caller's middleware decides on telemetry) and return the
+       empty multipart so the request looks like one with no
+       parts. *)
+    { parts = [] }
+  | Some raw_parts ->
+    let parts = List.filter_map parse_part raw_parts in
+    { parts }
 
-(** Parse multipart from request *)
-let from_request req =
+(** Parse multipart from request. [?max_parts] is passed to [parse]. *)
+let from_request ?max_parts req =
   match Request.header "content-type" req with
   | Some ct when String.length ct > 30 &&
                  String.lowercase_ascii (String.sub ct 0 19) = "multipart/form-data" ->
     (match extract_boundary ct with
     | Some boundary ->
       let body = Request.body req in
-      Some (parse ~boundary body)
+      Some (parse ?max_parts ~boundary body)
     | None -> None)
   | _ -> None
 
