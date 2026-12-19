@@ -147,4 +147,4 @@
 (test
  (name test_server_stream)
  (modules test_server_stream)
- (libraries kirin alcotest eio eio_main))
+ (libraries kirin alcotest eio test_socket))
