@@ -121,17 +121,41 @@ let get_args first after last before =
 
 (** Default cap on [first] / [last] page size.
 
-    Relay best practice is to bound the requested page size at the
-    server. A resolver that forwards the client's [first]/[last]
-    unchanged exposes an in-memory traversal whose cost the attacker
-    chooses — [first: 1_000_000] against [connection_from_list] is
-    a million-element [List.filteri] plus a million [encode_cursor]
-    base64 allocations. 1000 is permissive enough that legitimate UI
-    use is unaffected (typical paginated lists request <= 50) while
-    keeping the worst case bounded. *)
+    A resolver that passes the client's [first]/[last] through unchanged
+    lets the client choose the cost of the traversal: [first: 1_000_000]
+    against {!connection_from_list} walks a million elements and encodes
+    a million cursors.  Typical paginated lists ask for 50 or fewer, so
+    1000 does not shorten a normal page. *)
 let default_max_page_size = 1000
 
-(** Create a simple connection from a list (in-memory pagination).
+type connection_error =
+  | Malformed_cursor of string
+  | Cursor_out_of_range of int
+  | Negative_first of int
+  | Negative_last of int
+
+let connection_error_message = function
+  | Malformed_cursor _ -> "invalid cursor: not issued by this server"
+  | Cursor_out_of_range _ -> "invalid cursor: out of range for this list"
+  | Negative_first n -> Printf.sprintf "first must not be negative (got %d)" n
+  | Negative_last n -> Printf.sprintf "last must not be negative (got %d)" n
+
+let encode_cursor i = Base64.encode_string (string_of_int i)
+
+(* A cursor this module issues is the base64 of [string_of_int i], where
+   [i] is the index of an edge: [0 <= i < count].  [int_of_string_opt]
+   also reads "0x1", "1_0" and "+1", so the decoded text must be the
+   canonical form of the integer it parses to. *)
+let decode_cursor ~count cursor =
+  match Base64.decode cursor with
+  | Error _ -> Error (Malformed_cursor cursor)
+  | Ok decoded ->
+    match int_of_string_opt decoded with
+    | Some i when string_of_int i = decoded ->
+      if i < 0 || i >= count then Error (Cursor_out_of_range i) else Ok i
+    | Some _ | None -> Error (Malformed_cursor cursor)
+
+(** Create a connection from a list (in-memory pagination).
 
     Implements the Relay Connection Specification pagination algorithm:
     {ol
@@ -141,71 +165,36 @@ let default_max_page_size = 1000
       {- If [last] is set, keep only the last [last] edges from the slice.}
     }
 
-    @param max_page_size caps [first] and [last] independently.
-           Defaults to [default_max_page_size]. A request larger than
-           the cap is silently clamped — Relay returns a smaller page
-           than requested, which the spec allows.
-    @raise Invalid_argument when [after] / [before] decodes to
-           something that is not a valid server-issued cursor. The
-           previous code fell back to index 0 on parse failure, which
-           silently turned a malformed cursor into "page from the
-           start" or "empty page" depending on which field carried it
-           — a Relay spec violation (cursors are opaque and
-           server-issued only) and a workaround-class silent
-           permissive default. Loud failure lets the GraphQL layer
-           surface the bad argument rather than paper over it.
-
     For large datasets, use database-level pagination instead.
 *)
 let connection_from_list ?(max_page_size = default_max_page_size)
     ?(total_count) list args =
+  if max_page_size < 1 then
+    invalid_arg "Graphql_relay.connection_from_list: max_page_size must be positive";
+  let ( let* ) = Result.bind in
   let count = List.length list in
   let total = Option.value total_count ~default:count in
-
-  let decode_cursor c =
-    (* Each step is allowed to fail; both produce a structural reject
-       rather than a silent fallback to 0. The decoded index must
-       also be in range — a negative or far-beyond-count value cannot
-       be a valid server-issued cursor for [list]. *)
-    match Base64.decode c with
-    | Error _ ->
-      invalid_arg
-        "Relay.connection_from_list: invalid cursor (not base64)"
-    | Ok decoded ->
-      (match int_of_string_opt decoded with
-       | None ->
-         invalid_arg
-           "Relay.connection_from_list: invalid cursor (not an integer index)"
-       | Some i when i < 0 || i > count ->
-         invalid_arg
-           "Relay.connection_from_list: cursor out of range"
-       | Some i -> i)
+  (* Reject a negative count (the Relay spec requires an error) and clamp
+     a large one before it reaches the slice math. *)
+  let page_size ~negative = function
+    | None -> Ok None
+    | Some n when n < 0 -> Error (negative n)
+    | Some n -> Ok (Some (min n max_page_size))
   in
-  let encode_cursor i =
-    Base64.encode_string (string_of_int i)
-  in
-
-  (* Clamp first/last to max_page_size before they reach the slice
-     math. Done up front so the rest of the function operates on
-     bounded values regardless of what the client requested. *)
-  let clamp_opt = function
-    | Some n when n > max_page_size -> Some max_page_size
-    | other -> other
-  in
-  let first = clamp_opt args.first in
-  let last = clamp_opt args.last in
+  let* first = page_size ~negative:(fun n -> Negative_first n) args.first in
+  let* last = page_size ~negative:(fun n -> Negative_last n) args.last in
 
   (* Step 1-2: apply after/before to narrow the index range *)
-  let after_idx = match args.after with
-    | Some cursor -> decode_cursor cursor + 1
-    | None -> 0
+  let* after_idx = match args.after with
+    | Some cursor -> Result.map succ (decode_cursor ~count cursor)
+    | None -> Ok 0
   in
-  let before_idx = match args.before with
-    | Some cursor -> decode_cursor cursor  (* exclusive: up to but not including *)
-    | None -> count
+  let* before_idx = match args.before with
+    | Some cursor -> decode_cursor ~count cursor  (* exclusive: up to but not including *)
+    | None -> Ok count
   in
   let range_start = after_idx in
-  let range_end = min before_idx count in  (* clamp to list length *)
+  let range_end = min before_idx count in
 
   (* Step 3: apply first to the narrowed range *)
   let range_start, range_end =
@@ -234,12 +223,12 @@ let connection_from_list ?(max_page_size = default_max_page_size)
      hasNextPage is true when first is set and more edges exist after
      the returned slice within the after..before range. *)
   let has_previous_page =
-    match args.last with
+    match last with
     | Some _ -> range_start > after_idx
     | None -> range_start > 0
   in
   let has_next_page =
-    match args.first with
+    match first with
     | Some _ -> range_end < (min before_idx count)
     | None -> range_end < count
   in
@@ -251,7 +240,7 @@ let connection_from_list ?(max_page_size = default_max_page_size)
     end_cursor = (match List.rev edges with [] -> None | e :: _ -> Some e.cursor);
   } in
 
-  { edges; page_info; total_count = Some total }
+  Ok { edges; page_info; total_count = Some total }
 
 (** {1 Node Interface} *)
 

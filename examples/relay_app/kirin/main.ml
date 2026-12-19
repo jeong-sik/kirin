@@ -37,13 +37,16 @@ let (user_connection, _) = connection_definitions "User" user_type
 
 let schema = schema [
   (* Root field: users(first: Int, after: String) *)
-  field "users"
+  (* io_field: a bad cursor or a negative count goes to the [errors]
+     array of the response instead of failing the whole request. *)
+  io_field "users"
     ~typ:(non_null user_connection)
     ~args:(Kirin.Graphql_relay.args ())
     ~resolve:(fun _ () first after last before ->
       let args = get_args first after last before in
       let nodes = List.map (fun u -> User u) users_db in
       connection_from_list nodes args
+      |> Result.map_error connection_error_message
     )
 ]
 
