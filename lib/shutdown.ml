@@ -11,6 +11,9 @@
 
     {b Example:}
     {[
+      Eio_main.run @@ fun env ->
+      Time_compat.set_clock (Eio.Stdenv.clock env);
+      Eio.Switch.run @@ fun sw ->
       let shutdown = Shutdown.create ~timeout:30.0 () in
 
       (* Register cleanup hooks *)
@@ -18,9 +21,11 @@
         Printf.printf "Closing database connections...\n";
         Db.close_all ());
 
-      (* Start server with graceful shutdown *)
+      (* Serve until SIGTERM/SIGINT, then drain and run the hooks.
+         [Kirin.run] serves inside this Eio loop; [Kirin.start] starts
+         its own loop and cannot be used here. *)
       Shutdown.run shutdown (fun () ->
-        Kirin.start ~port:8080 @@ routes)
+        Kirin.run ~sw ~env (Shutdown.middleware shutdown routes))
     ]}
 *)
 
@@ -49,6 +54,12 @@ type t = {
   mutable active_connections : int;
   mutex : Eio.Mutex.t;
   condition : Eio.Condition.t;
+      (** Broadcast when [active_connections] drops to 0 and when [state]
+          becomes [Stopped]. *)
+  signalled : bool Atomic.t;
+      (** Set by the SIGTERM/SIGINT handler. *)
+  signal_received : Eio.Condition.t;
+      (** Broadcast by the SIGTERM/SIGINT handler. *)
 }
 
 (** {1 Helpers} *)
@@ -74,6 +85,8 @@ let create ?(timeout = 30.0) ?(force_after = 60.0) () = {
   active_connections = 0;
   mutex = Eio.Mutex.create ();
   condition = Eio.Condition.create ();
+  signalled = Atomic.make false;
+  signal_received = Eio.Condition.create ();
 }
 
 (** {1 State Management} *)
@@ -212,39 +225,88 @@ let initiate t =
     run_hooks t;
 
     (* Mark as stopped *)
-    with_lock t (fun () -> t.state <- Stopped);
+    with_lock t (fun () ->
+      t.state <- Stopped;
+      Eio.Condition.broadcast t.condition);
     Printf.printf "👋 Shutdown complete\n%!"
   end
 
+(** Wait until [state] is [Stopped], whoever ran the shutdown sequence. *)
+let await_stopped t =
+  let stopped () =
+    match t.state with
+    | Stopped -> true
+    | Running | ShuttingDown -> false
+  in
+  Eio.Mutex.use_ro t.mutex (fun () ->
+    while not (stopped ()) do
+      Eio.Condition.await t.condition t.mutex
+    done)
+
+(** Run the shutdown sequence, or wait for the one already running.
+    [initiate] returns at once when another fiber has started it, so
+    without the wait a caller could go on while hooks are still running. *)
+let shutdown_and_wait t =
+  initiate t;
+  await_stopped t
+
 (** {1 Signal Handling} *)
 
-(** Setup signal handlers *)
+(** Setup signal handlers
+
+    The handler only records the signal: it sets an atomic flag and calls
+    [Eio.Condition.broadcast], the one Eio operation its README lists as
+    safe in a signal handler.  OCaml runs a handler wherever the program
+    is, often inside the Eio scheduler outside any fiber, where Eio
+    effects such as taking a mutex are unhandled.  The shutdown itself
+    runs in a fiber that waits for the signal; {!run} starts that fiber. *)
 let setup_signals t =
-  let handler _ = initiate t in
+  let handler _signum =
+    Atomic.set t.signalled true;
+    Eio.Condition.broadcast t.signal_received
+  in
   Sys.set_signal Sys.sigterm (Sys.Signal_handle handler);
   Sys.set_signal Sys.sigint (Sys.Signal_handle handler);
   Printf.printf "📡 Signal handlers installed (SIGTERM, SIGINT)\n%!"
+
+(** Wait until a handler from {!setup_signals} has run.  [loop_no_mutex]
+    registers for the broadcast before it reads the flag, so a signal that
+    lands between the two is not missed; one that came earlier has set the
+    flag. *)
+let await_signal t =
+  Eio.Condition.loop_no_mutex t.signal_received (fun () ->
+    if Atomic.get t.signalled then Some () else None)
 
 (** {1 Server Integration} *)
 
 (** Run with graceful shutdown support
 
-    Sets up signal handlers and wraps the server runner.
+    Must be called inside Eio.  Sets up signal handlers and runs
+    [server_fn] next to a fiber that waits for SIGTERM/SIGINT.
     When a shutdown signal is received, it will:
-    1. Stop accepting new connections
-    2. Wait for active connections to drain
+    1. Stop accepting new connections (through {!middleware})
+    2. Wait for active connections to drain, while [server_fn] keeps
+       serving them
     3. Run cleanup hooks
-    4. Exit
+    4. Cancel [server_fn] and return
+
+    If [server_fn] raises, the error is logged and the same shutdown
+    runs.  If it returns, [run] returns without shutting down.
 *)
 let run t server_fn =
   setup_signals t;
-  try
-    server_fn ()
-  with
-  | Eio.Cancel.Cancelled _ as exn -> raise exn
-  | exn ->
-    Logger.error "Server error: %s" (Printexc.to_string exn);
-    initiate t
+  Eio.Fiber.first
+    (fun () ->
+      await_signal t;
+      shutdown_and_wait t)
+    (fun () ->
+      try
+        server_fn ()
+      with
+      | Eio.Cancel.Cancelled _ as exn -> raise exn
+      | exn ->
+        Logger.error "Server error: %s" (Printexc.to_string exn);
+        shutdown_and_wait t)
 
 (** Middleware that tracks connections and handles shutdown *)
 let middleware t handler req =
