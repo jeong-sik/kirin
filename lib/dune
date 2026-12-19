@@ -29,6 +29,7 @@
   caqti-eio
   caqti-eio.unix
   unix
+  kirin_secure_random
   threads
   str
   dune-build-info

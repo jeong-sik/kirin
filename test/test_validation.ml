@@ -108,6 +108,95 @@ let format_tests = [
     | Ok _ -> ()
     | Error _ -> Alcotest.fail "Should be valid datetime"
   );
+
+  (* Anchor-bypass regression tests. OCaml [Str]'s [^]/[$] match at
+     newline boundaries, so a value with an embedded CR/LF was sailing
+     through "^...$" patterns. Each rejection reason is pinned
+     individually so a future "simplification" that drops one defense
+     trips a specific test rather than silently re-opening the hole. *)
+
+  "email rejects embedded LF (CRLF injection)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema
+            (`String "user@example.com\nSet-Cookie: evil=1") with
+    | Ok _ -> Alcotest.fail "embedded LF must NOT pass email format"
+    | Error errs ->
+      Alcotest.(check string) "error code" "format_invalid" (List.hd errs).code
+  );
+
+  (* Regression guards: the next three inputs were already rejected
+     before the CR/LF/NUL check and the full-match check existed,
+     because email_pattern ends in [$] and its character classes
+     exclude CR, NUL and '<'. They keep that true if the pattern is
+     ever loosened. *)
+
+  "email rejects embedded CR (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema
+            (`String "user@example.com\rX-Injected: 1") with
+    | Ok _ -> Alcotest.fail "embedded CR must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "email rejects embedded NUL (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema (`String "user@example.com\x00evil") with
+    | Ok _ -> Alcotest.fail "embedded NUL must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "email rejects trailing garbage after match (guard)", `Quick, (fun () ->
+    let schema = Validation.email () in
+    match Validation.validate schema (`String "user@example.com<script>") with
+    | Ok _ -> Alcotest.fail "trailing junk must NOT pass email format"
+    | Error _ -> ()
+  );
+
+  "uuid rejects embedded newline", `Quick, (fun () ->
+    let schema = Validation.uuid () in
+    match Validation.validate schema
+            (`String "550e8400-e29b-41d4-a716-446655440000\nINJECTED") with
+    | Ok _ -> Alcotest.fail "embedded newline must NOT pass uuid format"
+    | Error _ -> ()
+  );
+
+  "date rejects embedded newline", `Quick, (fun () ->
+    let schema = Validation.date () in
+    match Validation.validate schema (`String "2024-12-25\nINJECTED") with
+    | Ok _ -> Alcotest.fail "embedded newline must NOT pass date format"
+    | Error _ -> ()
+  );
+
+  "datetime accepts RFC 3339 offsets and fractions", `Quick, (fun () ->
+    let schema = Validation.datetime () in
+    List.iter (fun s ->
+      match Validation.validate schema (`String s) with
+      | Ok _ -> ()
+      | Error _ -> Alcotest.failf "should accept %S" s)
+      [ "2024-12-25T10:30:00Z";
+        "2024-12-25T10:30:00z";
+        "2024-12-25T10:30:00+09:00";
+        "2024-12-25T10:30:00-05:30";
+        "2024-12-25T10:30:00.123Z";
+        "2024-12-25T10:30:00.5+09:00";
+        "2024-12-25t10:30:00Z";
+        "2024-12-25T10:30:00" ]
+  );
+
+  "datetime rejects malformed offsets", `Quick, (fun () ->
+    let schema = Validation.datetime () in
+    List.iter (fun s ->
+      match Validation.validate schema (`String s) with
+      | Ok _ -> Alcotest.failf "should reject %S" s
+      | Error errs ->
+        Alcotest.(check string) "error code" "format_invalid" (List.hd errs).code)
+      [ "2024-12-25T10:30:00ZZ";
+        "2024-12-25T10:30:00+0900";
+        "2024-12-25T10:30:00+09";
+        "2024-12-25T10:30:00.Z";
+        "2024-12-25T10:30:00Z\nX-Injected: 1";
+        "2024-12-25 10:30:00Z" ]
+  );
 ]
 
 let number_tests = [
@@ -274,6 +363,60 @@ let array_tests = [
     | Ok _ -> Alcotest.fail "Should fail"
     | Error errs ->
       Alcotest.(check bool) "has path" true (List.length (List.hd errs).path > 0)
+  );
+]
+
+(* Depth limit: the root is depth 0, each object field value, array item
+   or composition branch adds 1, and validation stops past 64. *)
+let no_array_constraints =
+  { Validation.min_items = None; max_items = None; unique_items = false }
+
+let rec recursive_array = Validation.Array (recursive_array, no_array_constraints)
+
+let rec recursive_pair =
+  Validation.Object {
+    properties = [("a", Validation.Array (recursive_pair, no_array_constraints))];
+    required = [];
+    additional_properties = false;
+  }
+
+(* [nested_lists d] is [d + 1] lists, the innermost empty. *)
+let rec nested_lists d = if d = 0 then `List [] else `List [nested_lists (d - 1)]
+
+(* [nested_pairs n] is [n] {"a": [...]} pairs, the innermost {"a": []}. *)
+let rec nested_pairs n =
+  if n = 1 then `Assoc [("a", `List [])]
+  else `Assoc [("a", `List [nested_pairs (n - 1)])]
+
+let check_depth_result label ~ok result =
+  match ok, result with
+  | true, Ok _ -> ()
+  | true, Error errs ->
+    Alcotest.failf "%s: expected Ok, got %s" label (Validation.errors_to_string errs)
+  | false, Error [e] -> Alcotest.(check string) label "schema_too_deep" e.code
+  | false, Error errs ->
+    Alcotest.failf "%s: expected one schema_too_deep error, got %s" label
+      (Validation.errors_to_string errs)
+  | false, Ok _ -> Alcotest.failf "%s: expected schema_too_deep, got Ok" label
+
+let depth_tests = [
+  "recursive array schema on 2000-deep lists", `Quick, (fun () ->
+    check_depth_result "2000 deep" ~ok:false
+      (Validation.validate recursive_array (nested_lists 2000))
+  );
+
+  "nested arrays: depth 64 passes, 65 fails", `Quick, (fun () ->
+    check_depth_result "depth 64" ~ok:true
+      (Validation.validate recursive_array (nested_lists 64));
+    check_depth_result "depth 65" ~ok:false
+      (Validation.validate recursive_array (nested_lists 65))
+  );
+
+  "object/array pairs use two levels: 32 pass, 33 fail", `Quick, (fun () ->
+    check_depth_result "32 pairs" ~ok:true
+      (Validation.validate recursive_pair (nested_pairs 32));
+    check_depth_result "33 pairs" ~ok:false
+      (Validation.validate recursive_pair (nested_pairs 33))
   );
 ]
 
@@ -532,6 +675,7 @@ let () =
     ("Number", number_tests);
     ("Bool/Null", bool_null_tests);
     ("Array", array_tests);
+    ("Depth", depth_tests);
     ("Object", object_tests);
     ("Enum/Const", enum_const_tests);
     ("Composition", composition_tests);

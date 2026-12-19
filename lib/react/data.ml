@@ -128,13 +128,12 @@ let script_tag_with_nonce ~nonce ?(var_name = "__INITIAL_DATA__") json =
   Printf.sprintf {|<script nonce="%s">window.%s=%s</script>|}
     (Meta.escape_html nonce) var_name safe_json
 
-(** Generate random nonce *)
+(** Random bytes in a CSP nonce (128 bits, the minimum CSP Level 3 asks for). *)
+let nonce_random_bytes = 16
+
+(** Generate a CSP nonce: base64 of random bytes from the OS CSPRNG. *)
 let generate_nonce () =
-  let bytes = Bytes.create 16 in
-  for i = 0 to 15 do
-    Bytes.set bytes i (Char.chr (Random.int 256))
-  done;
-  Base64.encode_string (Bytes.to_string bytes)
+  Base64.encode_string (Kirin.Secure_random.random_string nonce_random_bytes)
 
 (** Module-level state for nonce *)
 let current_nonce : string option ref = ref None

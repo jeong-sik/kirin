@@ -69,7 +69,9 @@ val create_answer : Peer.t -> remote_sdp:string -> (session_description, string)
 (** {1 HTTP/WebSocket Handlers} *)
 
 (** [signaling_handler ()] creates a WebSocket handler for WebRTC signaling.
-    Clients connect with a [?room=<id>] query parameter. *)
+    Clients connect with a [?room=<id>] query parameter. The upgrade response
+    carries the assigned peer id in the [X-Peer-Id] header: ["peer_"]
+    followed by 24 lowercase hex characters from {!Kirin_secure_random}. *)
 val signaling_handler : unit -> (Request.t -> Response.t)
 
 (** [stun_servers_handler req] returns the configured ICE/STUN servers as JSON. *)

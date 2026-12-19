@@ -30,6 +30,7 @@ let () =
     ("Metrics", Test_metrics_suite.tests);
     ("Shutdown", Test_shutdown_suite.tests);
     ("WebRTC", Test_webrtc_suite.tests);
+    ("Secure_random", Test_secure_random_suite.tests);
     ("Query", Test_query_suite.query_tests);
     ("Migrate", Test_query_suite.migrate_tests);
     ("Db", Test_query_suite.db_tests);

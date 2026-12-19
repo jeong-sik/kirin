@@ -130,7 +130,14 @@ val make_error : ?path:string list -> code:string -> string -> error
 
 (** {1 Public API} *)
 
-(** Validate JSON against schema. *)
+(** Validate JSON against schema.
+
+    Validation stops at a nesting limit of 64. The root value is at
+    depth 0, and each step into an object field value, an array item or
+    a [one_of]/[any_of]/[all_of] branch adds 1. Past depth 64 the result
+    is [Error] with a single error whose code is ["schema_too_deep"].
+    Alternating objects and arrays ([{"a":[{"a":[...]}]}]) use two
+    levels per object-and-array pair, so 32 pairs pass and 33 fail. *)
 val validate : schema -> Yojson.Safe.t -> Yojson.Safe.t result
 
 (** Validate and return typed result. *)

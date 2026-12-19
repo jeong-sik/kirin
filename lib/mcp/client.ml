@@ -6,12 +6,26 @@
 
 (** {1 Types} *)
 
-(** MCP Client *)
+(** A per-request deadline: the clock that measures it and how many seconds
+    each request may wait for its response. Clock and duration travel as one
+    value, so a client cannot hold one without the other. *)
+type deadline = float Eio.Time.clock_ty Eio.Resource.t * float
+
+(** MCP Client.
+
+    [default_deadline] is forwarded to [Transport.send_request] on every
+    request. On the HTTP transport it bounds the [Promise.await] with
+    [Eio.Time.with_timeout] and deregisters the pending entry on expiry
+    (raises [Transport.Transport_error]). The stdio transport ignores it.
+
+    [None] keeps the historical unbounded await: the request is released only
+    when the enclosing [Eio.Switch] is cancelled. *)
 type t = {
   transport : Transport.t;
   mutable server_capabilities : Protocol.server_capabilities option;
   mutable server_info : Protocol.implementation_info option;
   mutable request_id : int;
+  default_deadline : deadline option;
 }
 
 (** Client error *)
@@ -19,13 +33,20 @@ exception Client_error of string
 
 (** {1 Constructor} *)
 
-(** Create a client connected to a transport *)
-let create transport =
+(** Create a client connected to a transport.
+
+    Pass [~deadline:(clock, seconds)] to bound every request this client
+    sends over the HTTP transport. The stdio transport ignores the deadline:
+    it reads lines until the matching response arrives. Per-call override is
+    not exposed at the helper layer; use [Transport.send_request] directly or
+    wrap the call in [Eio.Time.with_timeout] for finer control. *)
+let create ?deadline transport =
   {
     transport;
     server_capabilities = None;
     server_info = None;
     request_id = 0;
+    default_deadline = deadline;
   }
 
 (** {1 Request ID Generation} *)
@@ -38,11 +59,20 @@ let next_id t =
 
 (** {1 Low-Level Communication} *)
 
-(** Send a request and wait for response *)
+(** Send a request and wait for response.
+
+    Forwards the client's [default_deadline] to [Transport.send_request].
+    On the HTTP transport an expired deadline raises
+    [Transport.Transport_error] (not [Client_error]). *)
 let send_request t ~method_ ?params () =
   let id = next_id t in
   let request = Jsonrpc.make_request ~id ~method_ ?params () in
-  let response = Transport.send_request t.transport request in
+  let response =
+    match t.default_deadline with
+    | Some (clock, timeout) ->
+      Transport.send_request ~clock ~timeout t.transport request
+    | None -> Transport.send_request t.transport request
+  in
   match response.error with
   | Some err ->
     raise (Client_error (Printf.sprintf "RPC error %d: %s"

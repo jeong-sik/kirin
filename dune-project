@@ -2,7 +2,7 @@
 
 (name kirin)
 
-(version 2.1.4)
+(version 3.0.0)
 
 (generate_opam_files true)
 
@@ -37,7 +37,7 @@ Features:
 - gRPC integration (via grpc-direct)
 - Unified HTTP + gRPC server")
  (depends
-  (ocaml (>= "5.1"))
+  (ocaml (>= "5.2"))
   (dune (>= "3.16"))
   (eio (>= "1.0"))
   (eio_main (>= "1.0"))
@@ -52,8 +52,8 @@ Features:
   (digestif (>= "1.0"))
   (decompress (>= "1.5"))
   (bigstringaf (>= "0.9"))
-  (caqti (>= "2.1"))
-  (caqti-eio (>= "2.1"))
+  (caqti (and (>= "2.1") (< "3.0")))
+  (caqti-eio (and (>= "2.1") (< "3.0")))
   (ppx_deriving (>= "5.0"))
   (ppx_deriving_yojson (>= "3.0"))
   (grpc-direct (>= "0.1.0"))
@@ -65,6 +65,8 @@ Features:
   (mcp_protocol (>= "1.0.0"))
   (bisect_ppx (and (>= 2.8) :with-dev-setup))
   (alcotest :with-test)
+  (qcheck-core (and (>= "0.21") :with-test))
+  (qcheck-alcotest (and (>= "0.21") :with-test))
   (odoc :with-doc))
  (tags
   (web eio http framework websocket sse templates grpc graphql)))
