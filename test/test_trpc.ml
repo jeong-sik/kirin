@@ -356,6 +356,10 @@ let test_subscription () =
     assert_true "has event:" (String.sub event 0 7 = "event: ");
     assert_true "has data:" (String.length event > 20)
   );
+  test "sse_event writes one data line per line" (fun () ->
+    assert_eq "multi-line data" "event: message\ndata: a\ndata: b\n\n"
+      (Subscription.sse_event ~event:"message" ~data:"a\nb")
+  );
   test_eio "Registry create" (fun () ->
     let reg = Subscription.Registry.create () in
     assert_eq "count" "0" (string_of_int (Subscription.Registry.count reg))

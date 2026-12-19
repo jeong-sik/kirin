@@ -584,6 +584,10 @@ let streaming_tests = [
     Alcotest.(check bool) "has event" true
       (String.sub event 0 6 = "event:"));
 
+  test "sse event writes one data line per line" (fun () ->
+    Alcotest.(check string) "multi-line data" "event: test\ndata: a\ndata: b\n\n"
+      (Streaming.sse_event ~event:"test" ~data:"a\nb"));
+
   test "chunk to json" (fun () ->
     let json = Streaming.chunk_to_json (Streaming.Shell "<html>") in
     let type_ = Yojson.Safe.Util.(json |> member "type" |> to_string) in

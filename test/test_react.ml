@@ -254,6 +254,19 @@ let data_tests = [
       (try let _ = Str.search_forward (Str.regexp_string "__MY_DATA__") tag 0 in true
        with Not_found -> false)
   );
+
+  (* A CSP nonce must not be derivable from Stdlib.Random state: resetting
+     the PRNG to the same seed must not reproduce the nonce. *)
+  "generate_nonce independent of Stdlib.Random", `Quick, (fun () ->
+    Random.init 7;
+    let a = Data.generate_nonce () in
+    Random.init 7;
+    let b = Data.generate_nonce () in
+    Alcotest.(check bool) "nonces differ under the same Random seed" false
+      (String.equal a b);
+    Alcotest.(check int) "16 random bytes" 16
+      (String.length (Base64.decode_exn a))
+  );
 ]
 
 (* ========== Hydrate Tests ========== *)
@@ -490,6 +503,11 @@ let streaming_tests = [
     Alcotest.(check bool) "has data" true
       (try let _ = Str.search_forward (Str.regexp_string "data: hello") event 0 in true
        with Not_found -> false)
+  );
+
+  "sse event writes one data line per line", `Quick, (fun () ->
+    Alcotest.(check string) "multi-line data" "event: test\ndata: a\ndata: b\n\n"
+      (Streaming.SSE.event ~name:"test" ~data:"a\nb")
   );
 
   "sse complete", `Quick, (fun () ->

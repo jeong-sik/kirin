@@ -1,12 +1,26 @@
+type deadline = float Eio.Time.clock_ty Eio.Resource.t * float
+(** A per-request deadline: the clock that measures it and how many seconds
+    each request may wait for its response. *)
+
 type t = {
   transport : Transport.t;
   mutable server_capabilities :
     Protocol.server_capabilities option;
   mutable server_info : Protocol.implementation_info option;
   mutable request_id : int;
+  default_deadline : deadline option;
 }
 exception Client_error of string
-val create : Transport.t -> t
+
+val create : ?deadline:deadline -> Transport.t -> t
+(** Create an MCP client.
+
+    Pass [~deadline:(clock, seconds)] to bound every request sent over the
+    HTTP transport; on expiry the transport raises
+    [Transport.Transport_error]. The stdio transport ignores the deadline.
+    Without [~deadline] each request waits until a response arrives or the
+    enclosing [Eio.Switch] is cancelled. *)
+
 val next_id : t -> Jsonrpc.id
 val send_request :
   t ->
