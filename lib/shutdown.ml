@@ -68,8 +68,17 @@ type t = {
 
 (** {1 Helpers} *)
 
+(** Run [f] with the mutex locked.
+
+    Every [f] passed here only reads and writes manager fields and cannot
+    raise.  The lock is taken inside [Eio.Cancel.protect] because
+    [use_rw ~protect] still lets the wait for the lock be cancelled: a
+    cancelled request handler would then skip [connection_end] in
+    {!track_connection}, leaving [active_connections] too high for good,
+    and [Fun.protect] would turn the [Cancelled] into
+    [Fun.Finally_raised]. *)
 let with_lock t f =
-  Eio.Mutex.use_rw ~protect:true t.mutex f
+  Eio.Cancel.protect (fun () -> Eio.Mutex.use_rw ~protect:false t.mutex f)
 
 (** {1 Creation} *)
 
@@ -298,7 +307,9 @@ let await_signal t =
     4. Cancel [server_fn] and return
 
     If [server_fn] raises, the error is logged and the same shutdown
-    runs.  If it returns, [run] returns without shutting down.
+    runs.  If it returns, [run] returns without shutting down, unless a
+    shutdown has started: then [run] waits for it to finish, because
+    returning would cancel it halfway.
 *)
 let run t server_fn =
   setup_signals t;
@@ -307,11 +318,14 @@ let run t server_fn =
       await_signal t;
       shutdown_and_wait t)
     (fun () ->
-      try
-        server_fn ()
-      with
-      | Eio.Cancel.Cancelled _ as exn -> raise exn
-      | exn ->
+      match server_fn () with
+      | () ->
+        begin match state t with
+        | Running -> ()
+        | ShuttingDown | Stopped -> await_stopped t
+        end
+      | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
+      | exception exn ->
         Logger.error "Server error: %s" (Printexc.to_string exn);
         shutdown_and_wait t)
 

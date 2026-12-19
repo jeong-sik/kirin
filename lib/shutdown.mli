@@ -63,7 +63,9 @@ val setup_signals : t -> unit
     handlers and runs [server_fn ()].  On SIGTERM or SIGINT it calls
     {!initiate} while [server_fn] keeps serving the connections being
     drained, then cancels [server_fn] and returns.  If [server_fn] raises,
-    the error is logged and the same shutdown runs.  [server_fn] runs in
+    the error is logged and the same shutdown runs.  If [server_fn]
+    returns after a shutdown has started, [run] waits for it to finish.
+    [server_fn] runs in
     the caller's Eio loop, so it must not start its own: use [Kirin.run],
     not [Kirin.start]. *)
 val run : t -> (unit -> unit) -> unit
