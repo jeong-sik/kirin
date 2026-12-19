@@ -140,36 +140,26 @@ let add_plural locale ~key ~one ~other ?zero ?few ?many t =
   Hashtbl.replace t.locales locale locale_data;
   t
 
-(** [fallback_walk_exceeded t steps] is true once a walk along fallback
-    links has taken more steps than [t] has locales. A chain without a
-    cycle reaches a different locale of [t.locales] on every step (a
-    step to a locale outside the table ends the walk), so a longer walk
-    has revisited a locale and is going round a cycle. A fixed cap would
-    also cut legitimate chains longer than the cap; the locale count
-    bounds every acyclic chain.
+(** [creates_cycle t ~origin ~fallback] is true when installing
+    [origin -> fallback] would close a cycle: the existing chain that
+    starts at [fallback] reaches [origin].
 
-    [creates_cycle] and [get_translation] share this bound. *)
-let fallback_walk_exceeded t steps = steps > Hashtbl.length t.locales
-
-(** Check whether following [fallback] in [t] would land back on
-    [origin] — i.e. installing [origin → fallback] would close a cycle.
-
-    Walks the existing fallback chain from [fallback]. A walk longer
-    than the locale count is already going round a cycle, so it counts
-    as one too. Without this check, a cycle makes every key that is
-    missing in its locales fall through to the default locale, and the
-    configuration mistake stays hidden. *)
+    Invariant: the fallback links in [t] never form a cycle, because
+    [set_fallback] is the only place that installs a link and it
+    refuses any link this function reports. So the walk below always
+    ends, at [origin], at a locale without a fallback, or at a locale
+    missing from the table, and it needs no step limit. A fixed limit
+    would also reject or accept long chains by length instead of by
+    shape. *)
 let creates_cycle t ~origin ~fallback =
-  let rec walk steps loc =
-    if loc = origin || fallback_walk_exceeded t steps then true
-    else match Hashtbl.find_opt t.locales loc with
-      | None -> false
-      | Some ld ->
-        match ld.fallback with
-        | None -> false
-        | Some next -> walk (steps + 1) next
+  let rec walk loc =
+    loc = origin
+    || match Hashtbl.find_opt t.locales loc with
+       | None -> false
+       | Some { fallback = None; _ } -> false
+       | Some { fallback = Some next; _ } -> walk next
   in
-  walk 0 fallback
+  walk fallback
 
 (** Set fallback locale.
 
@@ -233,31 +223,25 @@ let interpolate template args =
     Str.global_replace re value acc
   ) template args
 
-(** Get translation for a key in a locale.
-
-    [set_fallback] rejects cycles, so the bound below does not trip on a
-    table built through this module. The walk is a tail call: if a
-    cycle ever got in, an unbounded walk would loop forever instead of
-    returning [None]. *)
+(** Get translation for a key in a locale, following fallback links.
+    The walk ends because [set_fallback] keeps the links acyclic. *)
 let get_translation t locale key =
-  let rec find_in_locale steps loc =
-    if fallback_walk_exceeded t steps then None
-    else
-      match Hashtbl.find_opt t.locales loc with
-      | None -> None
-      | Some ld ->
-        match Hashtbl.find_opt ld.translations key with
-        | Some tr -> Some tr
-        | None ->
-          match ld.fallback with
-          | None -> None
-          | Some fb -> find_in_locale (steps + 1) fb
+  let rec find_in_locale loc =
+    match Hashtbl.find_opt t.locales loc with
+    | None -> None
+    | Some ld ->
+      match Hashtbl.find_opt ld.translations key with
+      | Some tr -> Some tr
+      | None ->
+        match ld.fallback with
+        | None -> None
+        | Some fb -> find_in_locale fb
   in
-  match find_in_locale 0 locale with
+  match find_in_locale locale with
   | Some tr -> Some tr
   | None ->
     if locale <> t.default_locale then
-      find_in_locale 0 t.default_locale
+      find_in_locale t.default_locale
     else
       None
 
