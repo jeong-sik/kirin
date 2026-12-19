@@ -58,12 +58,186 @@ let test_jwt_custom_claims () =
        | _ -> fail "role claim missing or wrong")
   | Error msg -> fail ("JWT decode failed: " ^ msg)
 
+(* Robust-decode regression tests.
+
+   These pin three hardening paths in [Jwt.decode]:
+
+   - Malformed-token shapes must surface as [Error _], never as a
+     raised [Yojson.Json_error] or [Type_error]. The decoder receives
+     attacker-controlled bytes on every request; a raise here makes a
+     bad token into a 500.
+
+   - A claim with the wrong JSON type is an [Error], not a missing
+     claim. Reading a non-string [sub] or a string [exp] as [None]
+     silently drops the expiry check, so an expired token would be
+     accepted.
+
+   - The exp boundary is strict: [exp = now] means the token has
+     already crossed its expiration. RFC 7519 §4.1.4 says the current
+     time MUST be *before* exp. *)
+
+let b64url s =
+  Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet s
+
+let hs256_header = {|{"alg":"HS256","typ":"JWT"}|}
+
+(* Sign raw header / payload bytes with [jwt_secret], so the token gets
+   past signature verification and reaches header and payload parsing. *)
+let sign_raw ?(header = hs256_header) payload =
+  let signing_input = b64url header ^ "." ^ b64url payload in
+  let signature =
+    Kirin_auth.Jwt.sign ~algorithm:Kirin_auth.Jwt.HS256 ~secret:jwt_secret
+      signing_input
+  in
+  signing_input ^ "." ^ Kirin_auth.Jwt.base64url_encode signature
+
+let check_decode_error ?now name expected token =
+  match Kirin_auth.Jwt.decode ?now ~secret:jwt_secret token with
+  | Error msg -> check string name expected msg
+  | Ok _ -> fail (name ^ ": token must not decode")
+
+let test_jwt_decode_garbage_header_does_not_raise () =
+  (* Three dots so we hit the [_; _; _] arm, but the header b64 is
+     garbage that decodes to non-JSON. *)
+  check_decode_error "garbage header" "Invalid header JSON"
+    "Z2FyYmFnZQ.Z2FyYmFnZQ.Z2FyYmFnZQ"
+
+let test_jwt_decode_alg_not_string_does_not_raise () =
+  (* Header decodes to JSON but [alg] is an int — to_string would have
+     raised Type_error in the old code. *)
+  let token = b64url {|{"alg":42,"typ":"JWT"}|} ^ ".Zm9v.YmFy" in
+  check_decode_error "non-string alg" "Missing or invalid alg in header" token
+
+let test_jwt_decode_header_not_object_does_not_raise () =
+  let token = b64url {|["HS256"]|} ^ ".Zm9v.YmFy" in
+  check_decode_error "array header" "Missing or invalid alg in header" token
+
+let test_jwt_decode_garbage_payload_does_not_raise () =
+  (* The signature is valid, so decoding reaches payload parsing and
+     must report the non-JSON payload instead of raising. *)
+  check_decode_error "garbage payload" "Invalid payload JSON"
+    (sign_raw "not-json")
+
+let test_jwt_decode_payload_not_object () =
+  check_decode_error "array payload" "Invalid payload: not a JSON object"
+    (sign_raw {|[1,2,3]|})
+
+let test_jwt_decode_non_string_sub_with_expired_exp () =
+  (* [sub] is an int. Before the fix the whole claims record fell back to
+     all-None, so [exp] was never checked and this expired token was
+     accepted. *)
+  let token = Kirin_auth.Jwt.encode ~secret:jwt_secret
+    ~payload:(`Assoc [("sub", `Int 42)])
+    ~exp:(Unix.gettimeofday () -. 60.) ()
+  in
+  check_decode_error "int sub" "Invalid claim: sub" token
+
+let test_jwt_decode_string_exp () =
+  check_decode_error "string exp" "Invalid claim: exp"
+    (sign_raw {|{"sub":"u","exp":"1"}|})
+
+let test_jwt_decode_non_finite_exp () =
+  (* Yojson accepts NaN as an extension. [nan <= now] is false, so a
+     NaN exp would never expire. *)
+  check_decode_error "NaN exp" "Invalid claim: exp"
+    (sign_raw {|{"sub":"u","exp":NaN}|})
+
+let test_jwt_decode_string_nbf () =
+  check_decode_error "string nbf" "Invalid claim: nbf"
+    (sign_raw {|{"sub":"u","nbf":"1"}|})
+
+let test_jwt_decode_array_aud () =
+  (* RFC 7519 allows an array [aud], but [claims.aud] is a single
+     string, so an array is rejected rather than dropped. *)
+  check_decode_error "array aud" "Invalid claim: aud"
+    (sign_raw {|{"sub":"u","aud":["a","b"]}|})
+
+let test_jwt_decode_null_and_large_int_claims () =
+  (* [null] means absent. A JSON integer too large for an OCaml int
+     ([`Intlit]) is still a number. *)
+  match Kirin_auth.Jwt.decode ~now:1000. ~secret:jwt_secret
+          (sign_raw {|{"sub":null,"exp":99999999999999999999}|})
+  with
+  | Ok decoded ->
+      check (option string) "null sub is absent" None decoded.claims.sub;
+      check (option (float 1.)) "large int exp" (Some 1e20) decoded.claims.exp
+  | Error msg -> fail ("null / large int claims must decode: " ^ msg)
+
+let fixed_now = 1_700_000_000.
+
+let test_jwt_decode_exp_boundary_strict () =
+  (* [exp = now] is expired; one second earlier is still valid. *)
+  let token_with_exp exp =
+    Kirin_auth.Jwt.encode ~secret:jwt_secret ~payload:(`Assoc []) ~exp ()
+  in
+  check_decode_error ~now:fixed_now "exp = now" "Token expired"
+    (token_with_exp fixed_now);
+  match Kirin_auth.Jwt.decode ~now:(fixed_now -. 1.) ~secret:jwt_secret
+          (token_with_exp fixed_now)
+  with
+  | Ok _ -> ()
+  | Error msg -> fail ("exp one second ahead must decode: " ^ msg)
+
+let test_jwt_decode_nbf_boundary () =
+  (* RFC 7519 §4.1.5: valid when now >= nbf. *)
+  let token_with_nbf nbf =
+    Kirin_auth.Jwt.encode ~secret:jwt_secret ~payload:(`Assoc []) ~nbf ()
+  in
+  (match Kirin_auth.Jwt.decode ~now:fixed_now ~secret:jwt_secret
+           (token_with_nbf fixed_now)
+   with
+   | Ok _ -> ()
+   | Error msg -> fail ("nbf = now must decode: " ^ msg));
+  check_decode_error ~now:fixed_now "nbf one second ahead"
+    "Token not yet valid" (token_with_nbf (fixed_now +. 1.))
+
+let check_decode_unsafe_error name expected token =
+  match Kirin_auth.Jwt.decode_unsafe token with
+  | Error msg -> check string name expected msg
+  | Ok _ -> fail (name ^ ": token must not decode")
+
+let test_jwt_decode_unsafe_no_raise_on_garbage () =
+  check_decode_unsafe_error "garbage header" "Invalid header JSON"
+    "Z2FyYmFnZQ.Z2FyYmFnZQ.Z2FyYmFnZQ"
+
+let test_jwt_decode_unsafe_distinguishes_payload () =
+  check_decode_unsafe_error "garbage payload" "Invalid payload JSON"
+    (b64url hs256_header ^ "." ^ b64url "not-json" ^ ".sig");
+  check_decode_unsafe_error "bad payload base64" "Invalid payload encoding"
+    (b64url hs256_header ^ ".%%%%.sig");
+  check_decode_unsafe_error "string exp" "Invalid claim: exp"
+    (b64url hs256_header ^ "." ^ b64url {|{"exp":"1"}|} ^ ".sig")
+
 let jwt_tests = [
   test_case "encode" `Quick test_jwt_encode;
   test_case "decode" `Quick test_jwt_decode;
   test_case "expired" `Quick test_jwt_expired;
   test_case "wrong secret" `Quick test_jwt_wrong_secret;
   test_case "custom claims" `Quick test_jwt_custom_claims;
+  test_case "garbage header JSON returns Error not raise" `Quick
+    test_jwt_decode_garbage_header_does_not_raise;
+  test_case "alg not a string returns Error not raise" `Quick
+    test_jwt_decode_alg_not_string_does_not_raise;
+  test_case "header not an object returns Error not raise" `Quick
+    test_jwt_decode_header_not_object_does_not_raise;
+  test_case "garbage payload JSON returns Error not raise" `Quick
+    test_jwt_decode_garbage_payload_does_not_raise;
+  test_case "payload not an object returns Error" `Quick
+    test_jwt_decode_payload_not_object;
+  test_case "int sub with expired exp returns Error" `Quick
+    test_jwt_decode_non_string_sub_with_expired_exp;
+  test_case "string exp returns Error" `Quick test_jwt_decode_string_exp;
+  test_case "NaN exp returns Error" `Quick test_jwt_decode_non_finite_exp;
+  test_case "string nbf returns Error" `Quick test_jwt_decode_string_nbf;
+  test_case "array aud returns Error" `Quick test_jwt_decode_array_aud;
+  test_case "null and large int claims decode" `Quick
+    test_jwt_decode_null_and_large_int_claims;
+  test_case "exp boundary strict (<=)" `Quick test_jwt_decode_exp_boundary_strict;
+  test_case "nbf boundary inclusive" `Quick test_jwt_decode_nbf_boundary;
+  test_case "decode_unsafe no raise on garbage" `Quick
+    test_jwt_decode_unsafe_no_raise_on_garbage;
+  test_case "decode_unsafe reports payload failures" `Quick
+    test_jwt_decode_unsafe_distinguishes_payload;
 ]
 
 (** {1 Password Tests} *)
