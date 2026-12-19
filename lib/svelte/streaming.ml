@@ -166,9 +166,9 @@ let resolve_suspense ~id content =
 
 (** {1 SSE Streaming} *)
 
-(** Format chunk as SSE event *)
-let sse_event ~event ~data =
-  Printf.sprintf "event: %s\ndata: %s\n\n" event data
+(** Format chunk as SSE event, through [Kirin.Sse.encode]: multi-line
+    [data] gets one [data:] line per line. *)
+let sse_event ~event ~data = Kirin.Sse.encode (Kirin.Sse.event event data)
 
 (** Stream as SSE *)
 let to_sse stream =
