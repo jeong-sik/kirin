@@ -145,7 +145,7 @@ let test_template_partial_mutual_cycle_terminates () =
 let test_template_partial_fan_out_cycle_is_bounded () =
   (* Each expansion includes itself twice. Within depth 32 that is
      2^32 - 1 expansions, so the depth cap alone never finishes. The
-     per-render budget (Template.max_partial_expansions, 10_000) stops
+     per-render budget (Template.max_partial_expansions) stops
      it, and each expansion that ran emits one "x". *)
   let partials = function
     | "a" -> Some "x{{> a}}{{> a}}"
@@ -155,7 +155,7 @@ let test_template_partial_fan_out_cycle_is_bounded () =
     with_timeout ~seconds:hang_guard_seconds (fun () ->
       Kirin.Template.render ~partials (`Assoc []) "{{> a}}")
   in
-  check string "one x per budgeted expansion" (String.make 10_000 'x') out
+  check string "one x per budgeted expansion" (String.make Kirin.Template.max_partial_expansions 'x') out
 
 let test_template_partial_budget_is_per_render () =
   (* The budget resets for every render call, so a render after one

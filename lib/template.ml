@@ -259,9 +259,10 @@ let max_partial_depth = 32
     itself twice, [{{> a}}{{> a}}], stays within depth 32 while
     expanding 2^32 - 1 times. Counting every expansion against a
     per-render budget stops that. Every include that renders counts
-    once, including each iteration of an [each]: a 1_000-row loop with
-    10 includes per row uses the whole budget. *)
-let max_partial_expansions = 10_000
+    once, including each iteration of an [each]: a 10_000-row loop with
+    10 includes per row uses the whole budget. Even when the budget is
+    spent by a fan-out cycle, the render finishes in milliseconds. *)
+let max_partial_expansions = 100_000
 
 (* Per-render state, created by each public entry point and shared by
    the whole render, including partials and [each] iterations. The two
