@@ -98,6 +98,10 @@ let on_server_error ~where = function
   | Close_after_response -> ()
   | exn -> Logger.error "%s: %s" where (Printexc.to_string exn)
 
+(** Chunks a [Response.Producer] may queue ahead of the response writer.
+    A producer that gets this far ahead waits for the client to catch up. *)
+let producer_queue_length = 16
+
 (** Convert Kirin handler to cohttp-eio handler *)
 let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
   fun _socket request body ->
@@ -161,22 +165,28 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
         Cohttp_eio.Server.respond ~status ~headers ~body ()
 
     | Response.Producer p ->
-        (* Create a per-request switch so the producer fiber is cancelled
-           when the response finishes (e.g. client disconnect). Without
-           this, the fiber lives on the server switch and outlives the
-           request. *)
-        Eio.Switch.run @@ fun request_sw ->
-        let stream = Eio.Stream.create 16 in
-        Eio.Fiber.fork ~sw:request_sw (fun () ->
-          try p stream with
-          | Eio.Cancel.Cancelled _ as exn -> raise exn
-          | exn ->
-            Logger.error "Stream producer error: %s" (Printexc.to_string exn);
-            (* Signal end of stream on error *)
-            Eio.Stream.add stream None
-        );
-        let body = make_stream_source stream in
-        Cohttp_eio.Server.respond ~status ~headers ~body ()
+        (* The producer fills a bounded queue that the response writer
+           drains, so the two must run at the same time. cohttp-eio calls the
+           writer only after this handler has returned it, so the per-request
+           switch is opened inside the writer: a switch opened here would wait
+           for the producer before a single byte was written, and a producer
+           that outruns the queue (or never stops, as SSE does) would block
+           forever. The producer is a daemon of that switch: it is cancelled
+           once the response is written, or when writing fails (client
+           disconnect). *)
+        fun writer ->
+          Eio.Switch.run @@ fun request_sw ->
+          let stream = Eio.Stream.create producer_queue_length in
+          Eio.Fiber.fork_daemon ~sw:request_sw (fun () ->
+            (try p stream with
+             | Eio.Cancel.Cancelled _ as exn -> raise exn
+             | exn ->
+               Logger.error "Stream producer error: %s" (Printexc.to_string exn);
+               (* Signal end of stream on error *)
+               Eio.Stream.add stream None);
+            `Stop_daemon);
+          let body = make_stream_source stream in
+          Cohttp_eio.Server.respond ~status ~headers ~body () writer
     in
     match body_end with
     | Read_to_end -> respond
