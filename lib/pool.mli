@@ -95,14 +95,23 @@ val size : 'a t -> int * int * int
     on the {!Time_compat} clock, and wakes as soon as a connection is
     released.  Raises [Pool_error Timeout] when the time runs out, and
     [Pool_error Clock_not_set] at once if it has to wait but no clock is
-    set.  A call that does not have to wait needs no clock. *)
+    set.  A call that does not have to wait needs no clock.
+    An exception from [create], or from [validate] other than [Eio.Io] and
+    [Failure], propagates after the slot is given back (and the connection
+    being checked is destroyed). *)
 val acquire : 'a t -> 'a pooled
 
-(** [release pool pooled] returns a connection to the pool. *)
+(** [release pool pooled] returns a connection to the pool, or destroys it
+    when [validate] rejects it.  An exception from [validate] other than
+    [Eio.Io] and [Failure] propagates after the connection is destroyed.
+    A failing [destroy] is counted in [total_errors] and logged, not
+    raised. *)
 val release : 'a t -> 'a pooled -> unit
 
 (** [use pool f] acquires a connection, applies [f], and releases it.
-    The connection is released even if [f] raises an exception. *)
+    The connection is released even if [f] raises an exception.  It can
+    raise what {!release} raises even when [f] returned; when both raise,
+    the exceptions are combined with [Eio.Exn.combine]. *)
 val use : 'a t -> ('a -> 'b) -> 'b
 
 (** [use_pooled pool f] like [use] but passes the pooled wrapper with metadata. *)
