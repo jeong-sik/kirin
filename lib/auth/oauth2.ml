@@ -281,13 +281,22 @@ let exchange_code_params_pkce provider code verifier =
 
 (** {1 Route Helpers} *)
 
-(** Create login route handler *)
-let login_handler provider ?(scope = []) () =
+(** Create login route handler.
+
+    @param secure controls the [Secure] flag on the [oauth_state]
+           cookie. Defaults to [true]. The OAuth state cookie is the
+           sole CSRF guard for the callback — if it leaks to a
+           cleartext channel a network attacker can read it and
+           forge a callback that satisfies [verify_state]. Local-dev
+           callers using plain HTTP can pass [~secure:false] but
+           production must keep the default. *)
+let login_handler provider ?(scope = []) ?(secure = true) () =
   fun _req ->
     let (url, state) = authorization_url ~scope provider in
     (* Store state in session for verification *)
     let attrs = Kirin.Cookie.{
       default_attributes with
+      secure;
       http_only = true;
       same_site = Some `Lax;
       max_age = Some 600;
@@ -295,8 +304,16 @@ let login_handler provider ?(scope = []) () =
     Kirin.Response.redirect url
     |> Kirin.Cookie.set ~attrs "oauth_state" state
 
-(** Verify state parameter *)
+(** Verify state parameter.
+
+    Returns [true] only when the [oauth_state] cookie is present and
+    its value byte-equals [state]. OCaml's [=] on strings stops at the
+    first differing byte, which lets a measuring attacker recover the
+    stored state prefix by prefix; [Eqaf.equal] takes the same time for
+    any two strings of equal length. It returns [false] at once on a
+    length mismatch, which reveals only the state length, and that is
+    fixed by [generate_state]. *)
 let verify_state req state =
   match Kirin.Cookie.get "oauth_state" req with
-  | Some stored when stored = state -> true
-  | _ -> false
+  | Some stored -> Eqaf.equal stored state
+  | None -> false
