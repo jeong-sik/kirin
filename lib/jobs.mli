@@ -120,8 +120,21 @@ val create :
 
 (** [submit ?priority ?max_retries t task] submits a job to the queue.
     @return Job ID for tracking
-    @raise Failure if the queue is full *)
+    @raise Failure if the queue is full or has been stopped *)
 val submit : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) -> job_id
+
+(** [try_submit ?priority ?max_retries t task] submits a job without
+    raising. It returns [Error `Queue_full] when the queue is at capacity
+    and [Error `Stopped] after {!stop}, because no worker would ever run
+    the job.
+
+    The running check, the capacity check and the enqueue happen in one
+    mutex critical section, so neither check can go stale before the
+    enqueue. Use this in request paths and producer loops where saturation
+    is a recoverable condition. *)
+val try_submit :
+  ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) ->
+  (job_id, [> `Queue_full | `Stopped ]) result
 
 (** [submit_all ?priority ?max_retries t tasks] submits multiple jobs. *)
 val submit_all : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) list -> job_id list
@@ -132,19 +145,39 @@ val submit_all : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) 
     @raise Failure if job_id is unknown *)
 val status : 'a t -> job_id -> 'a status
 
+(** [try_status t job_id] returns the current status, or [Error `Unknown_job]
+    if the id is not in the results table. Use this when callers should
+    tolerate a typoed or stale id without crashing. *)
+val try_status :
+  'a t -> job_id -> ('a status, [> `Unknown_job ]) result
+
 (** [is_complete t job_id] returns [true] if the job has completed or failed. *)
 val is_complete : 'a t -> job_id -> bool
 
-(** [wait t job_id] waits for a job to complete.
-    Suspends the current fiber without blocking OS threads.
-    @raise Failure if job_id is unknown *)
+(** [wait t job_id] waits for a job to complete or fail.
+    Suspends the current fiber without blocking OS threads; the wait can be
+    cancelled, for example by [Eio.Time.with_timeout].
+    @raise Failure if job_id is unknown, was removed by {!cancel} or
+    {!clear}, or is still Pending after {!stop} *)
 val wait : 'a t -> job_id -> 'a status
+
+(** [try_wait t job_id] waits for a job to complete or fail. The wait can
+    be cancelled, for example by [Eio.Time.with_timeout].
+
+    Returns [Error `Unknown_job] if the id is unknown or the job is removed
+    by {!cancel} or {!clear} while waiting, and [Error `Stopped] if the job
+    is Pending after {!stop}, since no worker will ever take it. A job that
+    is Running when the queue stops is still awaited. *)
+val try_wait :
+  'a t -> job_id -> ('a status, [> `Unknown_job | `Stopped ]) result
 
 (** {1 Queue Control} *)
 
-(** [stop t] stops the queue and wakes all waiting workers/callers. A job
-    waiting for its retry is recorded as [Failed] with the exception of its
-    last attempt; a job that fails after [stop] is not retried. *)
+(** [stop t] stops the queue and wakes all waiting workers/callers. Later
+    submissions are rejected ([submit] raises, [try_submit] returns
+    [Error `Stopped]). A job waiting for its retry is recorded as [Failed]
+    with the exception of its last attempt; a job that fails after [stop]
+    is not retried. *)
 val stop : 'a t -> unit
 
 (** [is_running t] returns [true] if the queue is still running. *)
@@ -163,11 +196,13 @@ val running_count : 'a t -> int
 
 (** {1 Utilities} *)
 
-(** [cancel t job_id] cancels a pending job.
+(** [cancel t job_id] cancels a pending job and wakes its waiters, which
+    then see an unknown job.
     Returns [true] if the job was pending and removed, [false] if already running/done. *)
 val cancel : 'a t -> job_id -> bool
 
-(** [clear t] removes all pending jobs. Returns the number of jobs removed. *)
+(** [clear t] removes all pending jobs and wakes their waiters, which then
+    see unknown jobs. Returns the number of jobs removed. *)
 val clear : 'a t -> int
 
 (** [run_sync task] runs a task synchronously (no queue involved). *)
