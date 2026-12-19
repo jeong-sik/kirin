@@ -6,15 +6,18 @@
     {b Example:}
     {[
       (* Generate token for form *)
-      let token = Csrf.generate ~secret:"app-secret" ~session_id in
+      let token = Csrf.generate ~secret:"app-secret" ~session_id () in
 
       (* In HTML form *)
       <input type="hidden" name="_csrf" value="{{token}}">
 
-      (* Validate on submission *)
+      (* Validate on submission. Log the reason; do not send it to the
+         client, or it learns which check failed. *)
       match Csrf.validate ~secret:"app-secret" ~session_id req with
       | Ok () -> (* process form *)
-      | Error msg -> Kirin.Response.text ~status:`Forbidden msg
+      | Error msg ->
+          Kirin.Logger.warn "CSRF validation failed: %s" msg;
+          Kirin.Response.text ~status:`Forbidden "CSRF validation failed"
     ]}
 *)
 
