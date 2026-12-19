@@ -176,7 +176,7 @@ let parse_request body : graphql_request option =
     | None -> None
   with Yojson.Json_error _ -> None
 
-(** Maximum recursion depth for JSON↔GraphQL conversion. GraphQL variables
+(** Maximum nesting depth of a variables value. GraphQL variables
     don't legitimately nest beyond 10-20; cap at 64 leaves headroom for
     unusual but plausible schemas while preventing a deeply-nested
     attacker-supplied [variables] payload from blowing the call stack. *)
@@ -184,8 +184,8 @@ let max_value_depth = 64
 
 (** Convert Yojson.Safe.t to Graphql_parser.const_value.
     @raise Yojson.Json_error if the value nests deeper than [max_value_depth].
-           The existing [parse_request] / [batched_handler] try/with arms
-           catch this and turn it into a 400 with an "Invalid JSON" message. *)
+           [execute] turns it into [Error], so the HTTP handlers answer
+           with a GraphQL error instead of raising. *)
 let yojson_to_const_value (v : Yojson.Safe.t) : Graphql_parser.const_value =
   let rec walk depth value =
     if depth > max_value_depth then
@@ -221,27 +221,13 @@ let convert_variables (vars : Yojson.Safe.t option) : (string * Graphql_parser.c
     List.map (fun (key, value) -> (key, yojson_to_const_value value)) pairs
   | Some _ -> []
 
-(** Convert Yojson.Basic.t to Yojson.Safe.t for response. Same depth cap
-    as [yojson_to_const_value] — exceptionally deep server output is more
-    likely a schema bug than an attack, but the recursion would still
-    blow the stack. *)
-let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t =
-  let rec walk depth value =
-    if depth > max_value_depth then
-      raise (Yojson.Json_error
-               (Printf.sprintf "response nested deeper than %d levels"
-                  max_value_depth));
-    match value with
-    | `Null -> `Null
-    | `Bool b -> `Bool b
-    | `Int i -> `Int i
-    | `Float f -> `Float f
-    | `String s -> `String s
-    | `List items -> `List (List.map (walk (depth + 1)) items)
-    | `Assoc fields ->
-      `Assoc (List.map (fun (k, v) -> (k, walk (depth + 1) v)) fields)
-  in
-  walk 0 v
+(** Convert Yojson.Basic.t to Yojson.Safe.t for response. Every
+    constructor of [Yojson.Basic.t] is also a constructor of
+    [Yojson.Safe.t], so this is a type coercion: no copy, no recursion,
+    and no depth at which it can fail. A depth cap here would turn a
+    legitimately deep result (a JSON scalar, a recursive object type)
+    into an error the executor had already produced without trouble. *)
+let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t = (v :> Yojson.Safe.t)
 
 (** Execute a GraphQL query
 
@@ -250,13 +236,17 @@ let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t =
     @param query GraphQL query string
     @param variables Optional query variables
     @param operation_name Optional operation name for multi-operation documents
+
+    Returns [Error] when [variables] nest deeper than [max_value_depth].
 *)
 let execute schema ~ctx ~query ?variables ?operation_name () =
   match Graphql_parser.parse query with
   | Error err -> Error (`String ("Parse error: " ^ err))
   | Ok document ->
-    let variables' = convert_variables variables in
-    Schema.execute schema ctx ?operation_name ~variables:variables' document
+    match convert_variables variables with
+    | exception Yojson.Json_error msg -> Error (`String msg)
+    | variables' ->
+      Schema.execute schema ctx ?operation_name ~variables:variables' document
 
 (** GraphQL HTTP handler
 
