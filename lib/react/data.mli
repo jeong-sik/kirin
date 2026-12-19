@@ -31,7 +31,11 @@ module QueryClient :
   end
 val script_tag_with_nonce :
   nonce:string -> ?var_name:string -> Yojson.Safe.t -> string
+
+(** [generate_nonce ()] returns a base64 CSP nonce made of 16 bytes from
+    {!Kirin.Secure_random}. *)
 val generate_nonce : unit -> string
+
 val current_nonce : string option ref
 val set_nonce : string -> unit
 val get_nonce : unit -> string option

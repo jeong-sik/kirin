@@ -112,7 +112,7 @@ end
 (** Generate state parameter for CSRF protection *)
 let generate_state () =
   (* 32 random bytes -> 43-char base64url (no padding) *)
-  Secure_random.random_base64url 32
+  Kirin.Secure_random.random_base64url 32
 
 (** Build authorization URL *)
 let authorization_url ?(scope = []) ?(state = generate_state ())
@@ -213,7 +213,7 @@ let parse_user_info (provider : provider) json =
 (** Generate PKCE code verifier *)
 let generate_code_verifier () =
   (* 48 random bytes -> 64-char base64url verifier (within PKCE limits). *)
-  Secure_random.random_base64url 48
+  Kirin.Secure_random.random_base64url 48
 
 (** Generate PKCE code challenge (S256 method) *)
 let generate_code_challenge verifier =

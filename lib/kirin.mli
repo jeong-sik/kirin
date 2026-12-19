@@ -304,6 +304,7 @@ module Openapi = Openapi
 module Grpc = Grpc
 module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
+module Secure_random = Secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
