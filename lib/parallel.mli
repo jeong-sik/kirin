@@ -94,9 +94,12 @@ module Pool : sig
   (** {2 Result-returning variants}
 
       The [try_*] family returns [Error `Pool_shutdown] instead of raising
-      [Failure] when the pool is no longer active. Use these in any code
-      path that should survive a pool shutdown — request handlers,
-      background loops, supervisor restarts. *)
+      [Failure] when the pool is no longer active. Each call reads the
+      active flag once: a [shutdown] from another domain either comes before
+      that read and yields [Error `Pool_shutdown], or comes after it and the
+      work runs to completion. Exceptions raised by the user function
+      propagate unchanged. [map], [iter] and [reduce] are these functions
+      with [Error `Pool_shutdown] turned into [Failure]. *)
 
   val try_map :
     t -> ('a -> 'b) -> 'a list -> ('b list, [> `Pool_shutdown ]) Stdlib.result
