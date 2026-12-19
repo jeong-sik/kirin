@@ -118,7 +118,8 @@ val validate_all : 'a t -> int
 (** [init pool] initializes the pool with minimum connections. *)
 val init : 'a t -> unit
 
-(** [shutdown pool] closes all connections and shuts down the pool. *)
+(** [shutdown pool] closes all idle connections.  Connections in use are not
+    closed; [release] returns them to the idle list as usual. *)
 val shutdown : 'a t -> unit
 
 (** {1 Error Handling} *)
