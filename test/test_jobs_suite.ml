@@ -95,8 +95,8 @@ let test_jobs_priority () =
 
    - retry_delay is *actually applied* on each retry
    - the job still eventually fails after [max_retries]
-   - other workers in the same queue are not blocked by a retrying
-     job (sleep happens outside the mutex) *)
+   - a job waiting for its retry holds no worker (see
+     [test_retry_delay_does_not_block_the_worker] below) *)
 
 let test_retry_delay_is_applied () =
   with_eio_jobs @@ fun ~sw ~clock ->
@@ -142,35 +142,112 @@ let test_retry_eventually_fails () =
   check int "ran exactly max_retries attempts" 3 !attempts;
   J.stop queue
 
-let test_retry_does_not_block_other_workers () =
+(* A retry delay far longer than any test step, so the fixed queue never
+   reaches a retry while a test runs. [retry_guard_s] is 5x shorter: a
+   healthy job that has to sit out the delay misses the guard, while one
+   that runs right away beats it by orders of magnitude. *)
+let long_retry_delay_s = 5.0
+let retry_guard_s = 1.0
+
+let failure_message = function
+  | J.Failed (Failure msg) -> Some msg
+  | J.Failed _ | J.Pending | J.Running | J.Completed _ -> None
+
+let show_status = function
+  | J.Pending -> "Pending"
+  | J.Running -> "Running"
+  | J.Completed _ -> "Completed"
+  | J.Failed e -> "Failed " ^ Printexc.to_string e
+
+(* The first attempt fails and the job waits for its retry. [stop] must
+   record the last failure: no worker will run the retry. *)
+let test_stop_during_retry_delay_records_failure () =
   with_eio_jobs @@ fun ~sw ~clock ->
-  (* Two workers, slow retry on the failing job, fast success on the
-     other.  If the retry-delay sleep were taken under the mutex the
-     succeeding job would have to wait at least one full delay
-     period; with the fix it should complete in well under that. *)
-  let queue = J.create ~sw ~clock ~workers:2 ~retry_delay:0.5 () in
-  let _failing =
-    J.submit
-      ~priority:J.Low
-      ~max_retries:5
-      queue
-      (fun () -> failwith "always fails")
+  let queue =
+    J.create ~sw ~clock ~workers:1 ~retry_delay:long_retry_delay_s ()
   in
-  (* Give the failing job a head start so it claims one of the two
-     workers and enters its retry sleep. *)
-  Eio.Time.sleep clock 0.02;
-  let succ_start = Eio.Time.now clock in
-  let succ_id = J.submit queue (fun () -> "ok") in
-  let res = J.wait queue succ_id in
-  let succ_elapsed = Eio.Time.now clock -. succ_start in
-  (match res with
-   | J.Completed v -> check string "got ok" "ok" v
-   | _ -> fail "expected Completed");
-  check bool
-    (Printf.sprintf "succeeding job completed in %.3fs (< 0.3s)" succ_elapsed)
-    true
-    (succ_elapsed < 0.3);
-  J.stop queue
+  let attempted, set_attempted = Eio.Promise.create () in
+  let id =
+    J.submit ~max_retries:3 queue (fun () ->
+      Eio.Promise.resolve set_attempted ();
+      failwith "attempt 1")
+  in
+  (* The worker handles the failure before it next suspends, so by the time
+     this fiber resumes the job is waiting for its retry. *)
+  Eio.Promise.await attempted;
+  J.stop queue;
+  let st = J.status queue id in
+  check (option string) ("status after stop: " ^ show_status st)
+    (Some "attempt 1") (failure_message st);
+  check int "total_failed" 1 (J.stats queue).total_failed;
+  check int "nothing pending" 0 (J.pending_count queue)
+
+(* [stop] lands while an attempt runs; the attempt then fails with retries
+   left. No worker will retry it, so it is recorded as failed. *)
+let test_failure_after_stop_records_failure () =
+  with_eio_jobs @@ fun ~sw ~clock ->
+  let queue =
+    J.create ~sw ~clock ~workers:1 ~retry_delay:long_retry_delay_s ()
+  in
+  let started, set_started = Eio.Promise.create () in
+  let gate, open_gate = Eio.Promise.create () in
+  let id =
+    J.submit ~max_retries:3 queue (fun () ->
+      Eio.Promise.resolve set_started ();
+      Eio.Promise.await gate;
+      failwith "failed after stop")
+  in
+  Eio.Promise.await started;
+  J.stop queue;
+  Eio.Promise.resolve open_gate ();
+  (* Let the worker, woken by [open_gate], handle the failure. *)
+  Eio.Fiber.yield ();
+  let st = J.status queue id in
+  check (option string) ("status: " ^ show_status st)
+    (Some "failed after stop") (failure_message st);
+  check int "total_failed" 1 (J.stats queue).total_failed
+
+(* With one worker, a job waiting for its retry must not hold the worker:
+   a healthy job submitted behind it runs right away. *)
+let test_retry_delay_does_not_block_the_worker () =
+  with_eio_jobs @@ fun ~sw ~clock ->
+  let queue =
+    J.create ~sw ~clock ~workers:1 ~retry_delay:long_retry_delay_s ()
+  in
+  let failing =
+    J.submit ~priority:J.High ~max_retries:2 queue (fun () ->
+      failwith "always fails")
+  in
+  let healthy = J.submit ~priority:J.Low queue (fun () -> "ok") in
+  let outcome, set_outcome = Eio.Promise.create () in
+  Eio.Fiber.fork ~sw (fun () ->
+    Eio.Promise.resolve set_outcome
+      (match J.wait queue healthy with
+       | st -> Some st
+       | exception Failure _ -> None));
+  let seen =
+    Eio.Time.with_timeout clock retry_guard_s (fun () ->
+      Ok (Eio.Promise.await outcome))
+  in
+  (* Release the waiter if the healthy job never ran, then shut down. *)
+  ignore (J.cancel queue healthy : bool);
+  J.stop queue;
+  ignore failing;
+  match seen with
+  | Ok (Some (J.Completed v)) -> check string "healthy result" "ok" v
+  | Ok (Some st) -> fail ("healthy job ended as " ^ show_status st)
+  | Ok None -> fail "healthy job disappeared"
+  | Error `Timeout ->
+    fail "healthy job waited behind the failing job's retry delay"
+
+let test_create_rejects_invalid_retry_delay () =
+  with_eio_jobs @@ fun ~sw ~clock ->
+  List.iter (fun retry_delay ->
+    match J.create ~sw ~clock ~workers:0 ~retry_delay () with
+    | (_ : int J.t) ->
+      fail (Printf.sprintf "retry_delay %h accepted" retry_delay)
+    | exception Invalid_argument _ -> ())
+    [ -1.0; Float.nan; Float.infinity ]
 
 let tests = [
   test_case "jobs create" `Quick test_jobs_create;
@@ -184,5 +261,12 @@ let tests = [
   test_case "jobs priority" `Quick test_jobs_priority;
   test_case "retry_delay is applied" `Quick test_retry_delay_is_applied;
   test_case "retry eventually fails after max_retries" `Quick test_retry_eventually_fails;
-  test_case "retry does not block other workers" `Quick test_retry_does_not_block_other_workers;
+  test_case "stop during retry delay records failure" `Quick
+    test_stop_during_retry_delay_records_failure;
+  test_case "failure after stop records failure" `Quick
+    test_failure_after_stop_records_failure;
+  test_case "retry delay does not block the worker" `Quick
+    test_retry_delay_does_not_block_the_worker;
+  test_case "create rejects invalid retry_delay" `Quick
+    test_create_rejects_invalid_retry_delay;
 ]

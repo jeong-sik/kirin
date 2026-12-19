@@ -10,7 +10,8 @@
     - Fiber-based worker pool (no OS threads)
     - Eio.Mutex for fiber-safe state access
     - Priority queues
-    - Retry with exponential backoff *)
+    - Retry after a fixed delay ([retry_delay]); a job waiting for its
+      retry does not hold a worker *)
 
 (** {1 Types} *)
 
@@ -31,6 +32,12 @@ type 'a status =
 (** Job identifier. *)
 type job_id = string
 
+(** A failed attempt waiting for its retry. *)
+type retry = {
+  not_before : float;  (** No worker takes the job before this clock time. *)
+  last_error : exn;    (** The exception the failed attempt raised. *)
+}
+
 (** Job metadata. *)
 type 'a job = {
   id : job_id;
@@ -42,6 +49,9 @@ type 'a job = {
   created_at : float;
   mutable started_at : float option;
   mutable completed_at : float option;
+  mutable pending_retry : retry option;
+      (** [Some] while the job sits in the queue after a failed attempt;
+          [None] for a job that has not failed yet or is running. *)
 }
 
 (** Job configuration. *)
@@ -93,7 +103,9 @@ val default_config : config
     @param workers Number of worker fibers (default: 4)
     @param max_queue_size Maximum pending jobs (default: 10000)
     @param default_max_retries Default retry count (default: 3)
-    @param retry_delay Base delay between retries in seconds (default: 1.0) *)
+    @param retry_delay Fixed delay before each retry, in seconds (default:
+      1.0). A job waiting for its retry stays Pending and holds no worker.
+    @raise Invalid_argument if [retry_delay] is negative or not finite *)
 val create :
   sw:Eio.Switch.t ->
   clock:float Eio.Time.clock_ty Eio.Resource.t ->
@@ -130,7 +142,9 @@ val wait : 'a t -> job_id -> 'a status
 
 (** {1 Queue Control} *)
 
-(** [stop t] stops the queue and wakes all waiting workers/callers. *)
+(** [stop t] stops the queue and wakes all waiting workers/callers. A job
+    waiting for its retry is recorded as [Failed] with the exception of its
+    last attempt; a job that fails after [stop] is not retried. *)
 val stop : 'a t -> unit
 
 (** [is_running t] returns [true] if the queue is still running. *)
