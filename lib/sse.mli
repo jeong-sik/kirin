@@ -12,8 +12,10 @@
 
 (** {1 Types} *)
 
-(** SSE event. *)
-type event = {
+(** SSE event. Private: build one with the constructors below, which
+    refuse a line break in the [event] and [id] fields, so every event can
+    be encoded. *)
+type event = private {
   event : string option;
   data : string;
   id : string option;
@@ -25,13 +27,16 @@ type event = {
 (** [data d] creates a data-only SSE event. *)
 val data : string -> event
 
-(** [event typ d] creates an SSE event with the given type. *)
+(** [event typ d] creates an SSE event with the given type.
+    @raise Invalid_argument if [typ] contains CR or LF. *)
 val event : string -> string -> event
 
-(** [event_typed ~event_type d] creates an SSE event with a named type (labeled argument). *)
+(** [event_typed ~event_type d] creates an SSE event with a named type (labeled argument).
+    @raise Invalid_argument if [event_type] contains CR or LF. *)
 val event_typed : event_type:string -> string -> event
 
-(** [with_id id e] adds an ID field to an event. *)
+(** [with_id id e] adds an ID field to an event.
+    @raise Invalid_argument if [id] contains CR or LF. *)
 val with_id : string -> event -> event
 
 (** [with_retry ms e] adds a retry interval (milliseconds) to an event. *)
@@ -39,7 +44,8 @@ val with_retry : int -> event -> event
 
 (** {1 Encoding} *)
 
-(** [encode e] serializes an event to SSE wire format. *)
+(** [encode e] serializes an event to SSE wire format. [data] becomes one
+    [data:] line per line, splitting on CR, LF and CRLF. *)
 val encode : event -> string
 
 (** {1 Broadcaster} *)

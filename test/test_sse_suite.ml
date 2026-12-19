@@ -55,50 +55,47 @@ let test_sse_ping () =
   let ping = Kirin.sse_ping in
   check string "ping format" ": ping\n\n" ping
 
-(* SSE wire format is line-oriented and the HTML spec treats CR,
-   LF, and CRLF as line breaks.  Before this PR, [encode] passed
-   the [event] and [id] fields through to the wire as-is, so a
-   single string crossing the boundary could inject extra SSE
-   rows — different [event] type, additional [data], a forged
-   [id].  That is SSE protocol injection.  New contract:
+(* SSE wire format is line-oriented and the HTML spec treats CR, LF, and
+   CRLF as line breaks. A CR or LF in the [event] or [id] field would
+   start a new field: a different event type, more data, a forged id.
 
-   - [event] and [id] reject CR/LF at encode time
-   - [data] is the only multi-line field, and splits on CR, LF,
-     and CRLF — so a stray [\r] no longer escapes onto the wire
-     as a receiver-side line break *)
+   - [event], [event_typed] and [with_id] refuse CR/LF where the event is
+     built, and [event] is a private record, so no event that [encode]
+     cannot write exists
+   - [data] is the only multi-line field, and splits on CR, LF, and CRLF *)
 
-let test_encode_rejects_event_type_lf () =
-  check_raises "LF in event type"
-    (Invalid_argument
-       "Sse.encode: event field contains CR/LF; SSE protocol injection rejected")
-    (fun () ->
-       ignore
-         (Kirin.sse_encode (Kirin.sse_event "msg\ndata: takeover" "x")))
+let raises_invalid_arg what f =
+  match f () with
+  | exception Invalid_argument _ -> ()
+  | (_ : Kirin.Sse.event) -> failf "%s: expected Invalid_argument where the event is built" what
 
-let test_encode_rejects_event_type_cr () =
-  check_raises "CR in event type"
-    (Invalid_argument
-       "Sse.encode: event field contains CR/LF; SSE protocol injection rejected")
-    (fun () ->
-       ignore (Kirin.sse_encode (Kirin.sse_event "msg\rxxx" "x")))
+let test_event_type_refuses_line_breaks () =
+  raises_invalid_arg "LF in event type" (fun () -> Kirin.sse_event "msg\ndata: takeover" "x");
+  raises_invalid_arg "CR in event type" (fun () -> Kirin.sse_event "msg\rxxx" "x");
+  raises_invalid_arg "LF in event_typed" (fun () ->
+    Kirin.Sse.event_typed ~event_type:"msg\ndata: takeover" "x")
 
-let test_encode_rejects_id_lf () =
-  check_raises "LF in id"
-    (Invalid_argument
-       "Sse.encode: id field contains CR/LF; SSE protocol injection rejected")
-    (fun () ->
-       ignore
-         (Kirin.sse_encode
-            (Kirin.sse_data "d" |> Kirin.sse_with_id "1\ndata: forged")))
+let test_id_refuses_line_breaks () =
+  raises_invalid_arg "LF in id" (fun () -> Kirin.sse_data "d" |> Kirin.sse_with_id "1\ndata: forged");
+  raises_invalid_arg "CR in id" (fun () -> Kirin.sse_data "d" |> Kirin.sse_with_id "1\revil")
 
-let test_encode_rejects_id_cr () =
-  check_raises "CR in id"
-    (Invalid_argument
-       "Sse.encode: id field contains CR/LF; SSE protocol injection rejected")
-    (fun () ->
-       ignore
-         (Kirin.sse_encode
-            (Kirin.sse_data "d" |> Kirin.sse_with_id "1\revil")))
+(* A bad event used to reach every subscriber's queue and fail there, in
+   each subscriber's encoder, ending every subscriber's response. It is
+   now refused before the broadcast, and the subscribers keep running. *)
+let test_bad_event_never_reaches_subscribers () =
+  Eio_main.run @@ fun _env ->
+  let b = Kirin.Sse.Broadcaster.create () in
+  let subscribers = List.init 2 (fun _ -> snd (Kirin.Sse.Broadcaster.subscribe b)) in
+  (match Kirin.Sse.Broadcaster.broadcast b (Kirin.sse_event "a\nb" "x") with
+   | exception Invalid_argument _ -> ()
+   | () -> fail "the bad event was broadcast");
+  Kirin.Sse.Broadcaster.broadcast b (Kirin.sse_data "after");
+  List.iteri
+    (fun i stream ->
+      check string (Printf.sprintf "subscriber %d gets the next event" i)
+        "data: after\n\n" (Kirin.sse_encode (Eio.Stream.take stream));
+      check int (Printf.sprintf "subscriber %d has nothing else" i) 0 (Eio.Stream.length stream))
+    subscribers
 
 let test_encode_data_splits_on_cr () =
   (* A standalone CR in [data] used to escape onto the wire and
@@ -137,10 +134,9 @@ let tests = [
   test_case "encode full" `Quick test_sse_encode_full;
   test_case "response headers" `Quick test_sse_response;
   test_case "ping" `Quick test_sse_ping;
-  test_case "encode rejects LF in event type" `Quick test_encode_rejects_event_type_lf;
-  test_case "encode rejects CR in event type" `Quick test_encode_rejects_event_type_cr;
-  test_case "encode rejects LF in id" `Quick test_encode_rejects_id_lf;
-  test_case "encode rejects CR in id" `Quick test_encode_rejects_id_cr;
+  test_case "event type refuses CR/LF where it is built" `Quick test_event_type_refuses_line_breaks;
+  test_case "id refuses CR/LF where it is built" `Quick test_id_refuses_line_breaks;
+  test_case "a bad event never reaches subscribers" `Quick test_bad_event_never_reaches_subscribers;
   test_case "encode data splits on CR" `Quick test_encode_data_splits_on_cr;
   test_case "encode data splits on CRLF" `Quick test_encode_data_splits_on_crlf;
   test_case "encode safe alphanumerics unchanged" `Quick test_encode_event_safe_alphanumerics_unchanged;

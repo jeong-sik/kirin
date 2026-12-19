@@ -15,53 +15,43 @@ type event = {
   retry : int option;
 }
 
+(* SSE wire format is line-oriented: each field occupies one line and a
+   blank line ends the event. The HTML living standard treats CR, LF and
+   CRLF as line breaks (whatwg.org/html, server-sent events).
+
+   The [event] and [id] fields must stay on one line: a CR or LF in either
+   would start another field (a different event type, more data, a forged
+   id). The constructors below refuse them, and [event] is private in the
+   interface, so every event [encode] gets can be written. Checking at
+   encode time instead would fail inside each subscriber's producer, after
+   a broadcast had already queued the event for every subscriber.
+
+   [data] is the only multi-line field. [encode] splits it on CR, LF and
+   CRLF, so a stray CR cannot act as a line break the receiver sees but
+   the encoder did not. *)
+
+let single_line ~fn ~field value =
+  if String.exists (fun c -> c = '\r' || c = '\n') value then
+    invalid_arg (Printf.sprintf "Sse.%s: %s contains CR or LF" fn field)
+  else value
+
 (** Create a simple data-only SSE event *)
 let data d = { event = None; data = d; id = None; retry = None }
 
 (** Create an SSE event with type (positional) *)
-let event t d = { event = Some t; data = d; id = None; retry = None }
+let event t d =
+  { event = Some (single_line ~fn:"event" ~field:"event type" t); data = d; id = None; retry = None }
 
 (** Create an SSE event with type (labeled, backward compat) *)
-let event_typed ~event_type d = { event = Some event_type; data = d; id = None; retry = None }
+let event_typed ~event_type d =
+  { event = Some (single_line ~fn:"event_typed" ~field:"event_type" event_type);
+    data = d; id = None; retry = None }
 
 (** Add ID to SSE event *)
-let with_id id e = { e with id = Some id }
+let with_id id e = { e with id = Some (single_line ~fn:"with_id" ~field:"id" id) }
 
 (** Add retry interval to SSE event *)
 let with_retry ms e = { e with retry = Some ms }
-
-(* SSE wire format is line-oriented: each field occupies one line
-   and a blank line terminates the event.  The HTML living
-   standard treats CR, LF, *and* CRLF as line breaks
-   (whatwg.org/html§server-sent-events).
-
-   Two surfaces matter at encode time:
-
-   1. The [event] and [id] fields MUST stay on a single line.  If
-      a caller smuggles a [\n] or [\r] inside either, the encoded
-      output gets extra rows the receiver reads as legitimate
-      additional SSE fields — SSE-protocol injection.  Reject
-      those bytes here rather than silently writing a malformed
-      (attacker-shaped) stream.
-
-   2. The [data] field is intentionally multi-line, but the old
-      splitter only recognised [\n].  A standalone [\r] therefore
-      escaped into the wire and the receiver would interpret it
-      as a line break anyway — same injection by a different
-      route.  Split on CR / LF / CRLF so what we emit matches the
-      spec's parsing rules. *)
-
-let contains_cr_or_lf s =
-  let bad = ref false in
-  String.iter (fun c -> if c = '\r' || c = '\n' then bad := true) s;
-  !bad
-
-let validate_single_line ~field s =
-  if contains_cr_or_lf s then
-    invalid_arg
-      (Printf.sprintf
-         "Sse.encode: %s field contains CR/LF; SSE protocol injection rejected"
-         field)
 
 (* Split a string on any of CR, LF, CRLF.  Empty input yields one
    empty segment, matching [String.split_on_char] semantics so the
@@ -92,13 +82,8 @@ let split_sse_lines s =
   List.rev !acc
 
 (** Encode SSE event to string.
-    Field order: event, data, id, retry (common convention, matches MDN examples).
-
-    Raises [Invalid_argument] when [event] or [id] contain CR/LF —
-    SSE protocol injection guard. *)
+    Field order: event, data, id, retry (common convention, matches MDN examples). *)
 let encode e =
-  Option.iter (validate_single_line ~field:"event") e.event;
-  Option.iter (validate_single_line ~field:"id") e.id;
   let buf = Buffer.create 64 in
   (* 1. event type *)
   (match e.event with
