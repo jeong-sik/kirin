@@ -277,6 +277,60 @@ let array_tests = [
   );
 ]
 
+(* Depth limit: the root is depth 0, each object field value, array item
+   or composition branch adds 1, and validation stops past 64. *)
+let no_array_constraints =
+  { Validation.min_items = None; max_items = None; unique_items = false }
+
+let rec recursive_array = Validation.Array (recursive_array, no_array_constraints)
+
+let rec recursive_pair =
+  Validation.Object {
+    properties = [("a", Validation.Array (recursive_pair, no_array_constraints))];
+    required = [];
+    additional_properties = false;
+  }
+
+(* [nested_lists d] is [d + 1] lists, the innermost empty. *)
+let rec nested_lists d = if d = 0 then `List [] else `List [nested_lists (d - 1)]
+
+(* [nested_pairs n] is [n] {"a": [...]} pairs, the innermost {"a": []}. *)
+let rec nested_pairs n =
+  if n = 1 then `Assoc [("a", `List [])]
+  else `Assoc [("a", `List [nested_pairs (n - 1)])]
+
+let check_depth_result label ~ok result =
+  match ok, result with
+  | true, Ok _ -> ()
+  | true, Error errs ->
+    Alcotest.failf "%s: expected Ok, got %s" label (Validation.errors_to_string errs)
+  | false, Error [e] -> Alcotest.(check string) label "schema_too_deep" e.code
+  | false, Error errs ->
+    Alcotest.failf "%s: expected one schema_too_deep error, got %s" label
+      (Validation.errors_to_string errs)
+  | false, Ok _ -> Alcotest.failf "%s: expected schema_too_deep, got Ok" label
+
+let depth_tests = [
+  "recursive array schema on 2000-deep lists", `Quick, (fun () ->
+    check_depth_result "2000 deep" ~ok:false
+      (Validation.validate recursive_array (nested_lists 2000))
+  );
+
+  "nested arrays: depth 64 passes, 65 fails", `Quick, (fun () ->
+    check_depth_result "depth 64" ~ok:true
+      (Validation.validate recursive_array (nested_lists 64));
+    check_depth_result "depth 65" ~ok:false
+      (Validation.validate recursive_array (nested_lists 65))
+  );
+
+  "object/array pairs use two levels: 32 pass, 33 fail", `Quick, (fun () ->
+    check_depth_result "32 pairs" ~ok:true
+      (Validation.validate recursive_pair (nested_pairs 32));
+    check_depth_result "33 pairs" ~ok:false
+      (Validation.validate recursive_pair (nested_pairs 33))
+  );
+]
+
 let object_tests = [
   "object valid", `Quick, (fun () ->
     let schema = Validation.object_ [
@@ -532,6 +586,7 @@ let () =
     ("Number", number_tests);
     ("Bool/Null", bool_null_tests);
     ("Array", array_tests);
+    ("Depth", depth_tests);
     ("Object", object_tests);
     ("Enum/Const", enum_const_tests);
     ("Composition", composition_tests);
