@@ -45,35 +45,17 @@ let post_announcing ?(extra_headers = "") path ~length sent =
 let expect_continue = "Expect: 100-continue\r\n"
 let connection_close = "Connection: close\r\n"
 
-(* Pending connections the test's listening socket queues. *)
-let listen_backlog = 8
-
 (* Writes [wire] on one connection and returns everything the server sends
    until it closes the connection. *)
 let exchange wire =
-  Eio_main.run @@ fun env ->
-  let net = Eio.Stdenv.net env in
   let config =
     { Kirin.Server.default_config with
       max_body_size; request_timeout = server_request_timeout_s }
   in
-  Eio.Switch.run @@ fun sw ->
-  (* The test listens before the server and the client start, so the client
-     cannot connect before the socket is listening. Kirin.Server.run listens
-     inside its own fiber, and on eio_linux listening suspends that fiber. *)
-  let socket =
-    Eio.Net.listen net ~sw ~backlog:listen_backlog (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
-  in
-  let addr = Eio.Net.listening_addr socket in
-  Eio.Fiber.first
-    (fun () ->
-      Kirin.Server.serve ~config ~sw ~env ~socket routes;
-      "")
-    (fun () ->
-      let flow = Eio.Net.connect ~sw net addr in
-      Eio.Flow.copy_string wire flow;
-      Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) client_timeout_s (fun () ->
-        Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow))
+  Test_socket.with_connection ~config routes @@ fun ~clock flow ->
+  Eio.Flow.copy_string wire flow;
+  Eio.Time.with_timeout_exn clock client_timeout_s (fun () ->
+    Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow)
 
 type response = { status : string; headers : (string * string) list; body : string }
 
