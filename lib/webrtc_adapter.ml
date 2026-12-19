@@ -134,7 +134,7 @@ let signaling_handler () =
     if not (Websocket.is_upgrade_request req) then
       Response.make ~status:`Bad_request (`String "Expected WebSocket upgrade")
     else
-      let peer_id = "peer_" ^ Secure_random.random_hex peer_id_random_bytes in
+      let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
       let room_id = Request.query "room" req |> Option.value ~default:"default" in
       Signaling.join_room server ~room_id ~peer_id;
       match Websocket.upgrade_response req with
