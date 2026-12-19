@@ -98,27 +98,50 @@ let test_health_exception_is_caught () =
   let names_sorted = List.sort compare details_names in
   check (list string) "both checks present" ["good"; "throws"] names_sorted
 
+let has_substring s sub =
+  let n = String.length sub in
+  let m = String.length s in
+  let rec loop i =
+    if i + n > m then false
+    else if String.sub s i n = sub then true
+    else loop (i + 1)
+  in
+  loop 0
+
 let test_health_exception_status_names_the_check () =
-  (* The Unhealthy message names the check that raised — operators
-     need to know which probe died without grepping logs. *)
+  (* The Unhealthy message names the check that raised, so operators know
+     which probe failed. The exception text stays in the server log: the
+     message is served to unauthenticated clients by /health. *)
   let health = H.create () in
   H.register health "db-primary" (fun () -> failwith "kaboom");
   let status, _ = H.check health in
   match status with
   | H.Unhealthy msg ->
-    let has_substring s sub =
-      let n = String.length sub in
-      let m = String.length s in
-      let rec loop i =
-        if i + n > m then false
-        else if String.sub s i n = sub then true
-        else loop (i + 1)
-      in
-      loop 0
-    in
     check bool "names the check" true (has_substring msg "db-primary");
-    check bool "names the failure" true (has_substring msg "kaboom")
-  | _ -> fail "expected Unhealthy"
+    check bool "exception text not in status" false (has_substring msg "kaboom")
+  | H.Healthy | H.Degraded _ -> fail "expected Unhealthy"
+
+let test_health_handler_does_not_leak_exception () =
+  let health = H.create () in
+  H.register health "db-primary" (fun () -> failwith "kaboom-secret");
+  let resp = H.handler health (Test_helpers.make_test_request "/health") in
+  check int "503" 503 (Kirin.Response.status_code resp);
+  let body = Test_helpers.response_body_to_string (Kirin.Response.body resp) in
+  check bool "exception text not in /health body" false
+    (has_substring body "kaboom-secret")
+
+let test_ready_handler_drain () =
+  let health = H.create () in
+  H.register health "ok" (fun () -> H.Healthy);
+  let ready () =
+    Kirin.Response.status_code
+      (H.ready_handler health (Test_helpers.make_test_request "/ready"))
+  in
+  check int "ready while healthy" 200 (ready ());
+  H.set_ready health false;
+  check int "set_ready false gives 503" 503 (ready ());
+  H.set_ready health true;
+  check int "set_ready true gives 200 again" 200 (ready ())
 
 (* ready_status pure-verdict tests pin the regression where
    [set_ready false] was a silent no-op in [ready_handler]
@@ -171,6 +194,8 @@ let tests = [
   test_case "health uptime" `Quick test_health_uptime;
   test_case "raised check is caught" `Quick test_health_exception_is_caught;
   test_case "raised check is named in status" `Quick test_health_exception_status_names_the_check;
+  test_case "/health does not leak exception text" `Quick (Test_helpers.with_eio test_health_handler_does_not_leak_exception);
+  test_case "ready_handler honours set_ready" `Quick (Test_helpers.with_eio test_ready_handler_drain);
   test_case "ready_status healthy" `Quick test_ready_status_healthy;
   test_case "ready_status drain" `Quick test_ready_status_drain;
   test_case "ready_status unhealthy overrides ready flag" `Quick test_ready_status_unhealthy_overrides_ready_flag;

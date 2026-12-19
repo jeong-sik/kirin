@@ -24,7 +24,9 @@ type check = unit -> status
 type t = {
   checks : (string, check) Hashtbl.t;
   start_time : float;
-  mutable manual_ready : bool;
+  manual_ready : bool Atomic.t;
+      (* Atomic: set_ready is called from a shutdown path while probe
+         handlers read it, possibly on other domains. *)
 }
 
 (** {1 Creation} *)
@@ -32,7 +34,7 @@ type t = {
 let create () = {
   checks = Hashtbl.create 16;
   start_time = Unix.gettimeofday ();
-  manual_ready = true;
+  manual_ready = Atomic.make true;
 }
 
 (** Register a named health check *)
@@ -41,29 +43,26 @@ let register t name check =
 
 (** Set ready state manually *)
 let set_ready t ready =
-  t.manual_ready <- ready
+  Atomic.set t.manual_ready ready
 
 (** Check if ready (including manual flag) *)
 let is_ready t =
-  t.manual_ready
+  Atomic.get t.manual_ready
 (** {1 Check Logic} *)
 
-(* A registered check is a user-provided closure.  Before this PR
-   it was called directly inside [Hashtbl.fold], so a single check
-   that raised collapsed the entire aggregation — [/health],
-   [/healthz], [/ready] and friends all returned 500 and kubelet
-   saw the pod as crashed.  One buggy probe should not gate every
-   other probe; map a raised exception to an [Unhealthy] status
-   that names the failure and lets the remaining checks contribute.
-   [Eio.Cancel.Cancelled] is re-raised because that one *does*
-   need to unwind the fiber. *)
+(* A registered check is a user-provided closure. A check that raises
+   becomes [Unhealthy] so the remaining checks still report and the
+   probes answer 503 instead of failing the whole request. The exception
+   text goes to the server log only: [/health] serves the status message
+   to unauthenticated clients. [Eio.Cancel.Cancelled] is re-raised so the
+   fiber unwinds. *)
 let safe_run_check name check =
   try check ()
   with
   | Eio.Cancel.Cancelled _ as e -> raise e
   | exn ->
-    Unhealthy
-      (Printf.sprintf "check %S raised: %s" name (Printexc.to_string exn))
+    Logger.error "health check %S raised: %s" name (Printexc.to_string exn);
+    Unhealthy (Printf.sprintf "check %S raised an exception" name)
 
 (** Run all checks and aggregate status *)
 let check t =
@@ -127,18 +126,13 @@ let live_handler _t =
     Response.make ~status:`OK ~headers:default_headers 
       (`String "{\"status\":\"alive\"}")
 
-(** Pure: readiness verdict.
+(** Readiness verdict used by [ready_handler].
 
-    Honours both the manual [is_ready] flag *and* the aggregated
-    [check] result.  The manual flag exists for graceful K8s
-    rolling updates: an operator calls [set_ready t false] just
-    before SIGTERM so the kubelet starts draining traffic while
-    in-flight requests finish.  Before this PR the flag was a
-    silent no-op in [ready_handler] — [set_ready false] was
-    dropped because the handler only consulted [check].  Extracted
-    here as a pure verdict so callers can drive K8s probes (or
-    a custom transport) without depending on Kirin's Request/Response
-    types, and so the regression is unit-testable. *)
+    Honours both the manual [is_ready] flag and the aggregated [check]
+    result. The manual flag exists for graceful K8s rolling updates: an
+    operator calls [set_ready t false] just before SIGTERM so the kubelet
+    stops routing traffic while in-flight requests finish. Returned as a
+    value so callers can drive probes over another transport. *)
 let ready_status t : [ `Ready | `Not_ready_drain | `Not_ready_unhealthy ] =
   if not (is_ready t) then `Not_ready_drain
   else

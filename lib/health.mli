@@ -52,10 +52,10 @@ val is_ready : t -> bool
     Status is [Unhealthy] if any check is unhealthy, [Degraded] if any is
     degraded, [Healthy] otherwise.
 
-    A check that raises is converted into [Unhealthy "check \"name\"
-    raised: ..."] so one buggy probe cannot collapse the entire
-    aggregation.  [Eio.Cancel.Cancelled] is re-raised; that one
-    must unwind the fiber. *)
+    A check that raises becomes [Unhealthy "check \"<name>\" raised an
+    exception"] and the other checks still run. The exception text is
+    logged with {!Logger.error} and is not part of the status, because
+    [handler] serves it to clients. [Eio.Cancel.Cancelled] is re-raised. *)
 val check : t -> status * Yojson.Safe.t
 
 (** [ready_status t] is the verdict that [ready_handler] uses,
@@ -78,7 +78,8 @@ val handler : t -> Router.handler
 val live_handler : t -> Router.handler
 
 (** [ready_handler t] returns a handler for [/ready] that returns 200
-    when healthy/degraded, 503 when unhealthy.
+    when {!ready_status} is [`Ready] and 503 otherwise (manual drain via
+    [set_ready t false], or an unhealthy check).
     Used as a Kubernetes readiness probe. *)
 val ready_handler : t -> Router.handler
 
