@@ -61,16 +61,24 @@ module Buffer = struct
     not_empty : Eio.Condition.t;
   }
 
-  (** Create a bounded buffer *)
-  let create ?(capacity = 1000) ?(strategy = Block) () = {
-    items = [];
-    size = 0;
-    capacity;
-    strategy;
-    mutex = Eio.Mutex.create ();
-    not_full = Eio.Condition.create ();
-    not_empty = Eio.Condition.create ();
-  }
+  (** Create a bounded buffer. [capacity] must be positive: with
+      [capacity <= 0] the buffer is always full and a [Block] push never
+      returns. *)
+  let create ?(capacity = 1000) ?(strategy = Block) () =
+    if capacity <= 0 then
+      invalid_arg
+        (Printf.sprintf
+           "Backpressure.Buffer.create: capacity must be > 0 (got %d)"
+           capacity);
+    {
+      items = [];
+      size = 0;
+      capacity;
+      strategy;
+      mutex = Eio.Mutex.create ();
+      not_full = Eio.Condition.create ();
+      not_empty = Eio.Condition.create ();
+    }
 
   (** Check if buffer is full *)
   let is_full t = t.size >= t.capacity
@@ -81,65 +89,74 @@ module Buffer = struct
   (** Current buffer size *)
   let length t = t.size
 
-  (** Push item to buffer (may block or drop based on strategy) *)
+  (* Locking: functions that wait on a condition run under
+     [Eio.Mutex.use_ro], following the Eio [Condition] docs. The wait stays
+     cancellable, and an exception (cancellation) unlocks the mutex instead
+     of poisoning it. Every mutation happens after the last point that can
+     raise, so the protected state is consistent whenever the mutex is
+     released. *)
+
+  (* Caller holds [t.mutex]. *)
+  let enqueue_locked t item =
+    t.items <- item :: t.items;
+    t.size <- t.size + 1;
+    Eio.Condition.broadcast t.not_empty
+
+  (* Caller holds [t.mutex]. Removes and returns the oldest item. *)
+  let take_oldest_locked t =
+    match List.rev t.items with
+    | [] -> None
+    | item :: rest ->
+      t.items <- List.rev rest;
+      t.size <- t.size - 1;
+      Eio.Condition.broadcast t.not_full;
+      Some item
+
+  (** Push item to buffer (may block or drop based on strategy). *)
   let push t item =
-    Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-      (* Handle full buffer based on strategy *)
-      while is_full t do
+    let overflowed =
+      Eio.Mutex.use_ro t.mutex (fun () ->
         match t.strategy with
         | Block ->
-          Eio.Condition.await t.not_full t.mutex
+          while is_full t do
+            Eio.Condition.await t.not_full t.mutex
+          done;
+          enqueue_locked t item;
+          false
         | Drop_oldest ->
-          (* Remove oldest (last in reversed list) *)
-          (match List.rev t.items with
-           | [] -> ()
-           | _ :: rest ->
-             t.items <- List.rev rest;
-             t.size <- t.size - 1)
+          (* capacity > 0, so a full buffer has an item to drop. *)
+          if is_full t then ignore (take_oldest_locked t);
+          enqueue_locked t item;
+          false
         | Drop_newest ->
-          (* Just don't add the new item *)
-          ()
+          if not (is_full t) then enqueue_locked t item;
+          false
         | Error ->
-          raise Buffer_overflow
-      done;
-
-      (* Add item if not using Drop_newest when full *)
-      if not (is_full t && t.strategy = Drop_newest) then begin
-        t.items <- item :: t.items;
-        t.size <- t.size + 1;
-        Eio.Condition.broadcast t.not_empty
-      end
-    )
+          if is_full t then true
+          else begin
+            enqueue_locked t item;
+            false
+          end)
+    in
+    (* Raised after the mutex is released: raising inside [use_rw] would
+       poison the mutex and break every later push and pop. *)
+    if overflowed then raise Buffer_overflow
 
   (** Pop item from buffer (blocks if empty) *)
   let pop t =
-    Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-      while is_empty t do
-        Eio.Condition.await t.not_empty t.mutex
-      done;
-
-      match List.rev t.items with
-      | [] -> failwith "Buffer unexpectedly empty"
-      | item :: rest ->
-        t.items <- List.rev rest;
-        t.size <- t.size - 1;
-        Eio.Condition.broadcast t.not_full;
-        item
-    )
+    Eio.Mutex.use_ro t.mutex (fun () ->
+      let rec take () =
+        match take_oldest_locked t with
+        | Some item -> item
+        | None ->
+          Eio.Condition.await t.not_empty t.mutex;
+          take ()
+      in
+      take ())
 
   (** Try to pop without blocking *)
   let try_pop t =
-    Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-      if is_empty t then None
-      else
-        match List.rev t.items with
-        | [] -> None
-        | item :: rest ->
-          t.items <- List.rev rest;
-          t.size <- t.size - 1;
-          Eio.Condition.broadcast t.not_full;
-          Some item
-    )
+    Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> take_oldest_locked t)
 
   (** Clear all items *)
   let clear t =
@@ -153,46 +170,59 @@ end
 (** {1 Async Channel} *)
 
 module Channel = struct
-  (** Async channel for producer-consumer patterns *)
+  (** Async channel for producer-consumer patterns. [closed] is guarded by
+      [buffer.mutex], the mutex [recv] waits on, so [close] cannot slip
+      between a receiver's check of [closed] and its wait. *)
   type 'a t = {
     buffer : 'a Buffer.t;
     mutable closed : bool;
-    mutex : Eio.Mutex.t;
   }
 
   (** Create a channel with bounded capacity *)
   let create ?(capacity = 1000) ?(strategy = Block) () = {
     buffer = Buffer.create ~capacity ~strategy ();
     closed = false;
-    mutex = Eio.Mutex.create ();
   }
-
-  (** Send a value (may block based on strategy) *)
-  let send t value =
-    let is_closed = Eio.Mutex.use_ro t.mutex (fun () -> t.closed) in
-    if is_closed then raise Channel_closed;
-    Buffer.push t.buffer value
-
-  (** Receive a value (blocks if empty) *)
-  let recv t =
-    let is_closed = Eio.Mutex.use_ro t.mutex (fun () -> t.closed) in
-    if is_closed && Buffer.is_empty t.buffer then raise Channel_closed;
-    Buffer.pop t.buffer
-
-  (** Try to receive without blocking *)
-  let try_recv t =
-    let is_closed = Eio.Mutex.use_ro t.mutex (fun () -> t.closed) in
-    if is_closed && Buffer.is_empty t.buffer then None
-    else Buffer.try_pop t.buffer
-
-  (** Close the channel *)
-  let close t =
-    Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-      t.closed <- true)
 
   (** Check if channel is closed *)
   let is_closed t =
-    Eio.Mutex.use_ro t.mutex (fun () -> t.closed)
+    Eio.Mutex.use_ro t.buffer.Buffer.mutex (fun () -> t.closed)
+
+  (** Send a value (may block based on strategy) *)
+  let send t value =
+    if is_closed t then raise Channel_closed;
+    Buffer.push t.buffer value
+
+  (** Receive a value (blocks if empty). Buffered values are still
+      delivered after [close]; once the channel is closed and empty,
+      raises [Channel_closed]. *)
+  let recv t =
+    let b = t.buffer in
+    let received =
+      Eio.Mutex.use_ro b.Buffer.mutex (fun () ->
+        let rec take () =
+          match Buffer.take_oldest_locked b with
+          | Some _ as item -> item
+          | None when t.closed -> None
+          | None ->
+            Eio.Condition.await b.Buffer.not_empty b.Buffer.mutex;
+            take ()
+        in
+        take ())
+    in
+    match received with
+    | Some value -> value
+    | None -> raise Channel_closed
+
+  (** Try to receive without blocking. [None] when empty, open or closed. *)
+  let try_recv t = Buffer.try_pop t.buffer
+
+  (** Close the channel and wake receivers blocked on an empty channel. *)
+  let close t =
+    let b = t.buffer in
+    Eio.Mutex.use_rw ~protect:true b.Buffer.mutex (fun () ->
+      t.closed <- true;
+      Eio.Condition.broadcast b.Buffer.not_empty)
 
   (** Number of items in channel *)
   let length t = Buffer.length t.buffer

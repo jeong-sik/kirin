@@ -5,6 +5,41 @@ open Test_helpers
 
 module BP = Kirin.Backpressure
 
+(* [within_deadline f] runs [f env] in a separate domain with its own Eio
+   scheduler and fails if it has not returned after [deadline_s]. A loop
+   that spins without yielding, or a wait inside [Eio.Cancel.protect],
+   cannot be interrupted by an Eio timeout in the same domain; running it
+   in another domain lets the test report the hang instead of hanging. On
+   timeout that domain is left running and ends with the process. *)
+let deadline_s = 5.0
+let poll_interval_s = 0.001
+
+let within_deadline f =
+  let outcome = Atomic.make None in
+  let domain =
+    Domain.spawn (fun () ->
+      let r = try Ok (Eio_main.run f) with e -> Error e in
+      Atomic.set outcome (Some r))
+  in
+  let stop = Unix.gettimeofday () +. deadline_s in
+  let rec wait () =
+    match Atomic.get outcome with
+    | Some r ->
+      Domain.join domain;
+      (match r with Ok v -> v | Error e -> raise e)
+    | None ->
+      if Unix.gettimeofday () > stop then
+        failf "did not return within %.0f s" deadline_s
+      else begin
+        Unix.sleepf poll_interval_s;
+        wait ()
+      end
+  in
+  wait ()
+
+(* How long a test waits before cancelling an operation that blocks. *)
+let cancel_after_s = 0.05
+
 let test_buffer_create () =
   let buf = BP.Buffer.create ~capacity:10 () in
   check bool "is empty" true (BP.Buffer.is_empty buf);
@@ -172,14 +207,119 @@ let test_window_reserve_at_max_succeeds () =
   BP.Window.reserve win 200;
   check int "in_flight at cap" 200 (BP.Window.in_flight win)
 
+(* Before this PR, [Drop_newest] inside [Buffer.push] was a fatal
+   silent bug: the strategy's loop body was [()] inside
+   [while is_full t], so once the buffer hit capacity the fiber
+   spun the CPU forever — the strategy "drop the incoming item if
+   the buffer is full" was effectively unimplemented. *)
+
+let test_buffer_drop_newest_does_not_spin () =
+  let buf = BP.Buffer.create ~capacity:2 ~strategy:Drop_newest () in
+  BP.Buffer.push buf 1;
+  BP.Buffer.push buf 2;
+  (* Buffer at capacity.  These calls would spin forever before
+     this PR; if the test returns at all, the push loop
+     terminates. *)
+  BP.Buffer.push buf 3;
+  BP.Buffer.push buf 4;
+  check int "size capped at capacity" 2 (BP.Buffer.length buf);
+  (* The retained items are the original two in FIFO order; the
+     newer ones must have been dropped. *)
+  check int "first stays" 1 (BP.Buffer.pop buf);
+  check int "second stays" 2 (BP.Buffer.pop buf);
+  check int "buffer drained" 0 (BP.Buffer.length buf)
+
+let test_buffer_drop_newest_room_after_pop () =
+  (* Once the consumer drains an item the producer can refill the
+     slot — Drop_newest is a per-push decision, not a permanent
+     "buffer closed" state. *)
+  let buf = BP.Buffer.create ~capacity:1 ~strategy:Drop_newest () in
+  BP.Buffer.push buf 1;
+  BP.Buffer.push buf 2;  (* dropped *)
+  check int "first kept" 1 (BP.Buffer.pop buf);
+  BP.Buffer.push buf 3;  (* room is back *)
+  check int "third kept after drain" 3 (BP.Buffer.pop buf)
+
+let test_buffer_capacity_zero_rejected () =
+  check_raises "capacity 0"
+    (Invalid_argument "Backpressure.Buffer.create: capacity must be > 0 (got 0)")
+    (fun () -> ignore (BP.Buffer.create ~capacity:0 ()));
+  check_raises "capacity -1"
+    (Invalid_argument "Backpressure.Buffer.create: capacity must be > 0 (got -1)")
+    (fun () -> ignore (BP.Buffer.create ~capacity:(-1) ()))
+
+let test_buffer_error_strategy_keeps_buffer_usable () =
+  let buf = BP.Buffer.create ~capacity:1 ~strategy:BP.Error () in
+  BP.Buffer.push buf 1;
+  check_raises "overflow" BP.Buffer_overflow (fun () -> BP.Buffer.push buf 2);
+  check int "pop after overflow" 1 (BP.Buffer.pop buf);
+  BP.Buffer.push buf 3;
+  check int "push after overflow" 3 (BP.Buffer.pop buf)
+
+let test_buffer_blocked_push_is_cancellable env =
+  let clock = Eio.Stdenv.clock env in
+  let buf = BP.Buffer.create ~capacity:1 () in
+  BP.Buffer.push buf 1;
+  (match
+     Eio.Time.with_timeout clock cancel_after_s (fun () ->
+       BP.Buffer.push buf 2;
+       Ok ())
+   with
+   | Error `Timeout -> ()
+   | Ok () -> fail "push on a full Block buffer returned");
+  check int "cancelled push left the buffer unchanged" 1 (BP.Buffer.length buf);
+  check int "pop after cancelled push" 1 (BP.Buffer.pop buf)
+
+let test_buffer_blocked_pop_is_cancellable env =
+  let clock = Eio.Stdenv.clock env in
+  let buf = BP.Buffer.create ~capacity:1 () in
+  (match
+     Eio.Time.with_timeout clock cancel_after_s (fun () ->
+       Ok (BP.Buffer.pop buf))
+   with
+   | Error `Timeout -> ()
+   | Ok _ -> fail "pop on an empty buffer returned");
+  BP.Buffer.push buf 7;
+  check int "pop after cancelled pop" 7 (BP.Buffer.pop buf)
+
+let test_channel_close_wakes_blocked_recv () =
+  let ch = BP.Channel.create ~capacity:1 () in
+  let outcome, () =
+    Eio.Fiber.pair
+      (fun () ->
+        match BP.Channel.recv ch with
+        | _ -> `Received
+        | exception BP.Channel_closed -> `Closed)
+      (fun () ->
+        (* The first fiber runs until recv blocks on the empty channel. *)
+        Eio.Fiber.yield ();
+        BP.Channel.close ch)
+  in
+  match outcome with
+  | `Closed -> ()
+  | `Received -> fail "recv on a closed empty channel returned a value"
+
 let tests = [
   test_case "buffer create" `Quick (with_eio test_buffer_create);
   test_case "buffer push pop" `Quick (with_eio test_buffer_push_pop);
   test_case "buffer try_pop" `Quick (with_eio test_buffer_try_pop);
   test_case "buffer drop oldest" `Quick (with_eio test_buffer_drop_oldest);
+  test_case "buffer drop newest terminates" `Quick (fun () ->
+    within_deadline (fun _env -> test_buffer_drop_newest_does_not_spin ()));
+  test_case "buffer drop newest room after pop" `Quick (fun () ->
+    within_deadline (fun _env -> test_buffer_drop_newest_room_after_pop ()));
+  test_case "buffer error strategy keeps buffer usable" `Quick (fun () ->
+    within_deadline (fun _env -> test_buffer_error_strategy_keeps_buffer_usable ()));
+  test_case "buffer blocked push is cancellable" `Quick (fun () ->
+    within_deadline test_buffer_blocked_push_is_cancellable);
+  test_case "buffer blocked pop is cancellable" `Quick (fun () ->
+    within_deadline test_buffer_blocked_pop_is_cancellable);
+  test_case "buffer capacity <= 0 rejected" `Quick (with_eio test_buffer_capacity_zero_rejected);
   test_case "channel create" `Quick (with_eio test_channel_create);
   test_case "channel send recv" `Quick (with_eio test_channel_send_recv);
   test_case "channel close" `Quick (with_eio test_channel_close);
+  test_case "channel close wakes blocked recv" `Quick (fun () ->
+    within_deadline (fun _env -> test_channel_close_wakes_blocked_recv ()));
   test_case "rate limiter create" `Quick (with_eio test_rate_limiter_create);
   test_case "rate limiter acquire" `Quick (with_eio test_rate_limiter_acquire);
   test_case "window create" `Quick (with_eio test_window_create);
