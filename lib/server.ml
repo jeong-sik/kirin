@@ -62,14 +62,25 @@ let make_stream_source (stream : string option Eio.Stream.t) : Eio.Flow.source_t
    Cohttp_eio.Server reads the next request from the same buffer the body
    reader uses, as soon as the response is written. Body bytes a handler did
    not read would be parsed as the start of the next request on that
-   connection. So the rest of every body is read and dropped before the
-   response, and a connection whose body cannot be finished is closed after
-   its response instead of being reused. *)
+   connection. So the server reads and drops the rest of every body: before
+   the response when the handler is done with the body, after it when a
+   streaming response may still read it. A connection whose body cannot be
+   finished is closed after its response instead of being reused. *)
 
-(** How a request body ended after the handler returned. *)
+(** How a request body ended. *)
 type body_end =
   | Read_to_end  (** every byte of the body was read; the connection can be reused *)
   | Left_unread  (** bytes may remain; the connection must close after the response *)
+
+(** When the server settles the request body, decided once the handler has
+    returned. *)
+type body_plan =
+  | Settled of body_end
+      (** Before the response, so its headers can say whether the
+          connection stays open. *)
+  | Drain_after_response
+      (** After the response: a streaming response runs after the handler
+          returns and may still read the body. *)
 
 (** Raised by a response writer after the response is flushed, to end the
     connection: the request body was not read to its end. [on_error] ignores
@@ -93,6 +104,44 @@ let drain_body ~clock ~config body_buf =
   match Eio.Time.with_timeout clock config.request_timeout (fun () -> Ok (drop 0)) with
   | Ok body_end -> body_end
   | Error `Timeout -> Left_unread
+
+(** [true] when the client asked to wait for "100 Continue" before it sends
+    the body. *)
+let expects_continue request =
+  match Http.Header.get (Http.Request.headers request) "expect" with
+  | None -> false
+  | Some value ->
+    String.split_on_char ',' value
+    |> List.exists (fun e -> String.lowercase_ascii (String.trim e) = "100-continue")
+
+(** [true] when the body has been read to its end, found without reading. *)
+let body_seen_to_end body_buf =
+  Eio.Buf_read.eof_seen body_buf && Eio.Buf_read.buffered_bytes body_buf = 0
+
+(** Settles what is left of the body once nothing else will read it.
+
+    The server never sends "100 Continue". A client that asked for it either
+    still waits to send the body or sent it after a timer, so reading could
+    wait for bytes that never come, and the next bytes may be either the body
+    or the next request. As Go's net/http does, such a connection is not
+    drained and closes after the response unless the body was already read
+    to its end. *)
+let settle_body ~clock ~config request body_buf =
+  match Http.Request.has_body request with
+  | `No -> Read_to_end
+  | `Yes | `Unknown ->
+    if expects_continue request && not (body_seen_to_end body_buf) then Left_unread
+    else drain_body ~clock ~config body_buf
+
+(** Decides when to settle the body of [request], whose handler returned
+    [resp]. A request that does not keep the connection alive is never
+    drained: the connection ends after its response anyway. *)
+let plan_body ~clock ~config request body_buf resp =
+  if not (Http.Request.is_keep_alive request) then Settled Left_unread
+  else
+    match Response.body resp with
+    | Response.String _ -> Settled (settle_body ~clock ~config request body_buf)
+    | Response.Stream _ | Response.Producer _ -> Drain_after_response
 
 let on_server_error ~where = function
   | Close_after_response -> ()
@@ -130,9 +179,9 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
             (`String "{\"error\":\"Request timeout\"}")
     in
 
-    let resp, body_end =
+    let resp, body_plan =
       match handle_with_timeout () with
-      | resp -> (resp, drain_body ~clock ~config body_buf)
+      | resp -> (resp, plan_body ~clock ~config request body_buf resp)
       | exception Eio.Buf_read.Buffer_limit_exceeded ->
         Logger.warn "Request body too large (limit %d bytes): %s %s"
           config.max_body_size
@@ -142,15 +191,15 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
             ~status:`Request_entity_too_large
             ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
             (`String (Printf.sprintf "{\"error\":\"Request body too large\",\"max_bytes\":%d}" config.max_body_size)),
-          Left_unread )
+          Settled Left_unread )
     in
 
     (* Convert to cohttp-eio response *)
     let status = Response.status resp in
     let headers =
-      match body_end with
-      | Read_to_end -> Response.headers resp
-      | Left_unread -> Cohttp.Header.replace (Response.headers resp) "connection" "close"
+      match body_plan with
+      | Settled Read_to_end | Drain_after_response -> Response.headers resp
+      | Settled Left_unread -> Cohttp.Header.replace (Response.headers resp) "connection" "close"
     in
     let body = Response.body resp in
 
@@ -188,9 +237,15 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
           let body = make_stream_source stream in
           Cohttp_eio.Server.respond ~status ~headers ~body () writer
     in
-    match body_end with
-    | Read_to_end -> respond
-    | Left_unread -> fun writer -> respond writer; raise Close_after_response
+    match body_plan with
+    | Settled Read_to_end -> respond
+    | Settled Left_unread -> fun writer -> respond writer; raise Close_after_response
+    | Drain_after_response ->
+        fun writer ->
+          respond writer;
+          (match settle_body ~clock ~config request body_buf with
+           | Read_to_end -> ()
+           | Left_unread -> raise Close_after_response)
 
 (** Run the server with given handler *)
 let run ?(config = default_config) ~sw ~env handler =
