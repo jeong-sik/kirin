@@ -5,56 +5,105 @@ type algorithm =
   | Gzip
   | Deflate
 
-(* RFC 7231 §3.1.2.1 + §5.3.4: an Accept-Encoding token is a
-   coding name plus optional parameters, the most common of which
-   is [q=<float>].  Two contracts the old [List.mem]-based parser
-   silently broke:
+(* Accept-Encoding (RFC 9110 §12.5.3) is a list of codings, each with an
+   optional weight. The parser before this one compared whole list
+   elements with "gzip" and "deflate": it ignored a coding written in
+   another case (GZIP) or with a weight (gzip;q=0.5). That is also why it
+   never compressed for gzip;q=0. This one reads names case-insensitively,
+   reads weights, "*" and the "x-gzip" alias, and picks the acceptable
+   coding with the highest weight. *)
 
-   - codings are case-insensitive ([GZIP] is the same as [gzip])
-   - [q=0] is an explicit *reject*, not a no-op — the client is
-     saying "I cannot or will not accept this encoding"
+(** Weights in thousandths: a qvalue has at most three decimals, so an
+    [int] holds every weight exactly. *)
+let max_weight = 1000
 
-   The old code therefore (a) refused to compress for clients
-   that capitalised their header (browsers don't, but proxies and
-   custom HTTP clients sometimes do), and (b) compressed *anyway*
-   for clients that explicitly opted out via [q=0].  The latter
-   is the more concerning surface: a client running in a
-   CRIME/BREACH-aware environment may set
-   [Accept-Encoding: gzip;q=0] precisely to disable compression,
-   and the server has to honour that. *)
-let parse_encoding_token raw =
-  match String.split_on_char ';' raw with
-  | [] -> None
-  | name :: params ->
-    let name = String.trim name |> String.lowercase_ascii in
-    if name = "" then None
-    else
-      let q =
-        List.fold_left (fun acc param ->
-          match String.split_on_char '=' (String.trim param) with
-          | [k; v] when String.lowercase_ascii (String.trim k) = "q" ->
-            (match float_of_string_opt (String.trim v) with
-             | Some f -> f
-             | None -> acc)
-          | _ -> acc
-        ) 1.0 params
-      in
-      Some (name, q)
+(** The weight of [s] if it is RFC 9110 §12.4.2 qvalue syntax:
+    [( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )]. Anything else
+    ([inf], [1_0], [0x1], [nan], [1.5], a sign, a space) is [None]. *)
+let parse_qvalue s =
+  let len = String.length s in
+  let is_digit c = c >= '0' && c <= '9' in
+  if len = 0 || len > String.length "0.000" then None
+  else
+    let decimals =
+      if len = 1 then Some ""
+      else if s.[1] = '.' then Some (String.sub s 2 (len - 2))
+      else None
+    in
+    match s.[0], decimals with
+    | '0', Some d when String.for_all is_digit d ->
+      (* Right-pad to three digits: "0.5" is 500 thousandths. *)
+      Some (int_of_string (d ^ String.make (3 - String.length d) '0'))
+    | '1', Some d when String.for_all (fun c -> c = '0') d -> Some max_weight
+    | _, (Some _ | None) -> None
 
-(** Parse Accept-Encoding header and return the preferred algorithm
-    that the client *accepts* with [q > 0].  Priority gzip > deflate
-    matches the pre-PR ordering. *)
+(** What an Accept-Encoding element names, as far as this module cares. *)
+type coding =
+  | Supported of algorithm
+  | Any  (** "*": every coding the field does not name *)
+  | Unsupported  (** identity, br, zstd, ... *)
+
+let coding_of_name name =
+  match String.lowercase_ascii name with
+  | "gzip" | "x-gzip" -> Supported Gzip  (* RFC 9110 §8.4.1.3: x-gzip is gzip *)
+  | "deflate" -> Supported Deflate
+  | "*" -> Any
+  | _ -> Unsupported
+
+(** One list element: a coding and an optional ["q=" qvalue] weight
+    (default 1). [None] for an empty element, or for one whose parameters
+    are not exactly one valid weight: such an element accepts nothing. *)
+let parse_element raw =
+  match List.map String.trim (String.split_on_char ';' raw) with
+  | [] | "" :: _ -> None
+  | [ name ] -> Some (coding_of_name name, max_weight)
+  | [ name; param ] ->
+    let param_len = String.length param in
+    if param_len >= 2 && (param.[0] = 'q' || param.[0] = 'Q') && param.[1] = '=' then
+      Option.map
+        (fun weight -> (coding_of_name name, weight))
+        (parse_qvalue (String.sub param 2 (param_len - 2)))
+    else None
+  | _ :: _ :: _ :: _ -> None
+
+(** The weight the elements give [algo]: from the first element that
+    names it, else from the first "*", else [None] (not acceptable). *)
+let weight_for elements algo =
+  let named =
+    List.find_map
+      (fun (coding, weight) ->
+        match coding with
+        | Supported a -> if a = algo then Some weight else None
+        | Any | Unsupported -> None)
+      elements
+  in
+  match named with
+  | Some _ -> named
+  | None ->
+    List.find_map
+      (fun (coding, weight) ->
+        match coding with
+        | Any -> Some weight
+        | Supported _ | Unsupported -> None)
+      elements
+
+(** Codings this module can produce, in the order used to break a tie. *)
+let server_preference = [ Gzip; Deflate ]
+
+(** Parse Accept-Encoding header and return the acceptable algorithm with
+    the highest weight; a tie goes to the earlier one in
+    [server_preference]. A weight of 0 means not acceptable. *)
 let parse_accept_encoding header_value =
-  let tokens =
-    String.split_on_char ',' header_value
-    |> List.filter_map parse_encoding_token
+  let elements = List.filter_map parse_element (String.split_on_char ',' header_value) in
+  let better best algo =
+    match weight_for elements algo with
+    | None | Some 0 -> best
+    | Some weight -> (
+        match best with
+        | Some (_, best_weight) when weight <= best_weight -> best
+        | Some _ | None -> Some (algo, weight))
   in
-  let accepts name =
-    List.exists (fun (n, q) -> n = name && q > 0.0) tokens
-  in
-  if accepts "gzip" then Some Gzip
-  else if accepts "deflate" then Some Deflate
-  else None
+  List.fold_left better None server_preference |> Option.map fst
 
 (** Content types that should not be compressed *)
 let skip_compression_for content_type =

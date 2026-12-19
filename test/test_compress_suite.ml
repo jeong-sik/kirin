@@ -66,66 +66,75 @@ let algo_testable =
        | Kirin.Compress.Deflate -> Format.fprintf fmt "Deflate")
     (=)
 
-(* RFC 7231 §3.1.2.1: coding names are case-insensitive.  Browsers
-   send lowercase but proxies and custom HTTP clients occasionally
-   send uppercase; before this PR an uppercase coding silently
-   disabled compression even though the client clearly accepted
-   it. *)
+let parsed = Kirin.Compress.parse_accept_encoding
+
+(* RFC 9110 §8.4.1: coding names are case-insensitive. Browsers send
+   lowercase, but proxies and custom HTTP clients may not; main ignored
+   an uppercase coding and did not compress. *)
 let test_accept_encoding_is_case_insensitive () =
-  check (option algo_testable) "GZIP upper"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "GZIP, br");
-  check (option algo_testable) "Gzip mixed"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "Gzip");
-  check (option algo_testable) "DEFLATE upper"
-    (Some Kirin.Compress.Deflate)
-    (Kirin.Compress.parse_accept_encoding "DEFLATE")
+  check (option algo_testable) "GZIP upper" (Some Kirin.Compress.Gzip) (parsed "GZIP, br");
+  check (option algo_testable) "Gzip mixed" (Some Kirin.Compress.Gzip) (parsed "Gzip");
+  check (option algo_testable) "DEFLATE upper" (Some Kirin.Compress.Deflate) (parsed "DEFLATE")
 
-(* RFC 7231 §5.3.4: [q=0] is an explicit reject.  Before this PR
-   the server cheerfully compressed for clients that had opted
-   out — a real concern for CRIME/BREACH-aware clients that set
-   [Accept-Encoding: gzip;q=0] deliberately. *)
+(* Regression guard: main already refused these, because it ignored any
+   coding that carried a parameter. RFC 9110 §12.4.2: q=0 means "not
+   acceptable". *)
 let test_accept_encoding_q_zero_is_reject () =
-  check (option algo_testable) "gzip rejected, no alternative"
-    None
-    (Kirin.Compress.parse_accept_encoding "gzip;q=0");
+  check (option algo_testable) "gzip rejected, no alternative" None (parsed "gzip;q=0");
   check (option algo_testable) "gzip rejected, deflate accepted"
-    (Some Kirin.Compress.Deflate)
-    (Kirin.Compress.parse_accept_encoding "gzip;q=0, deflate");
-  check (option algo_testable) "both rejected"
-    None
-    (Kirin.Compress.parse_accept_encoding "gzip;q=0, deflate;q=0");
-  check (option algo_testable) "uppercase Q=0 still rejects"
-    None
-    (Kirin.Compress.parse_accept_encoding "gzip;Q=0")
+    (Some Kirin.Compress.Deflate) (parsed "gzip;q=0, deflate");
+  check (option algo_testable) "both rejected" None (parsed "gzip;q=0, deflate;q=0");
+  check (option algo_testable) "uppercase Q=0 still rejects" None (parsed "gzip;Q=0")
 
-(* Sanity: q > 0 accepts; gzip > deflate priority preserved. *)
-let test_accept_encoding_q_positive_accepts () =
-  check (option algo_testable) "gzip q=0.5 accepted"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "gzip;q=0.5");
-  check (option algo_testable) "gzip wins over deflate"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "deflate;q=1.0, gzip;q=0.5")
+(* main ignored a coding with a weight, so gzip;q=0.5 did not compress.
+   The coding with the highest weight wins; on a tie gzip goes first. *)
+let test_accept_encoding_highest_weight_wins () =
+  check (option algo_testable) "gzip q=0.5 accepted" (Some Kirin.Compress.Gzip) (parsed "gzip;q=0.5");
+  check (option algo_testable) "OWS around ;" (Some Kirin.Compress.Gzip) (parsed "gzip ; q=0.5");
+  check (option algo_testable) "deflate has the higher weight"
+    (Some Kirin.Compress.Deflate) (parsed "deflate;q=1.0, gzip;q=0.5");
+  check (option algo_testable) "deflate first, gzip lower"
+    (Some Kirin.Compress.Deflate) (parsed "deflate, gzip;q=0.9");
+  check (option algo_testable) "tie goes to gzip" (Some Kirin.Compress.Gzip) (parsed "deflate, gzip")
 
+(* Regression guard: main passed these too. *)
 let test_accept_encoding_whitespace_tolerance () =
-  (* Real proxies sometimes pad with arbitrary spacing around
-     ';' and '='; the parser must still see the q-value. *)
-  check (option algo_testable) "spaces around ; and ="
-    None
-    (Kirin.Compress.parse_accept_encoding "gzip ; q = 0");
+  check (option algo_testable) "spaces around = make no weight" None (parsed "gzip ; q = 0");
   check (option algo_testable) "spaces around comma"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "  gzip  ,  deflate  ")
+    (Some Kirin.Compress.Gzip) (parsed "  gzip  ,  deflate  ")
 
-let test_accept_encoding_garbage_q_is_ignored () =
-  (* A malformed q-value should be treated as if absent (default
-     1.0), not as a reject.  Pin "garbage means accept" rather
-     than "garbage means reject". *)
-  check (option algo_testable) "garbage q-value defaults to accept"
-    (Some Kirin.Compress.Gzip)
-    (Kirin.Compress.parse_accept_encoding "gzip;q=banana")
+(* RFC 9110 §12.4.2: qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] ).
+   A weight outside that syntax makes the element unusable, so it accepts
+   nothing; float_of_string read q=inf, q=1_0 and q=0x1 as acceptance. *)
+let test_accept_encoding_qvalue_syntax () =
+  List.iter
+    (fun header -> check (option algo_testable) header (Some Kirin.Compress.Gzip) (parsed header))
+    [ "gzip;q=1"; "gzip;q=1."; "gzip;q=1.000"; "gzip;q=0.001"; "gzip;q=0.5" ];
+  List.iter
+    (fun header -> check (option algo_testable) header None (parsed header))
+    [ "gzip;q=0.000"; "gzip;q=inf"; "gzip;q=1_0"; "gzip;q=0x1"; "gzip;q=nan"; "gzip;q=1.5";
+      "gzip;q=1.001"; "gzip;q=0.0001"; "gzip;q=-0"; "gzip;q=+1"; "gzip;q=2"; "gzip;q=";
+      "gzip;q=banana"; "gzip;q=1;q=1"; "gzip;level=9" ];
+  check (option algo_testable) "a bad weight does not hide the next coding"
+    (Some Kirin.Compress.Deflate) (parsed "gzip;q=inf, deflate")
+
+(* RFC 9110 §12.5.3: "*" matches any coding the field does not name. *)
+let test_accept_encoding_wildcard () =
+  check (option algo_testable) "* alone" (Some Kirin.Compress.Gzip) (parsed "*");
+  check (option algo_testable) "*;q=0" None (parsed "*;q=0");
+  check (option algo_testable) "gzip named and refused, * covers deflate"
+    (Some Kirin.Compress.Deflate) (parsed "*, gzip;q=0");
+  check (option algo_testable) "* outweighs a named deflate"
+    (Some Kirin.Compress.Gzip) (parsed "deflate;q=0.5, *");
+  check (option algo_testable) "unsupported codings and a low *"
+    (Some Kirin.Compress.Gzip) (parsed "br, *;q=0.1")
+
+(* RFC 9110 §8.4.1.3: a recipient SHOULD treat x-gzip as gzip. *)
+let test_accept_encoding_x_gzip () =
+  check (option algo_testable) "x-gzip" (Some Kirin.Compress.Gzip) (parsed "x-gzip");
+  check (option algo_testable) "X-GZIP" (Some Kirin.Compress.Gzip) (parsed "X-GZIP");
+  check (option algo_testable) "x-gzip refused" (Some Kirin.Compress.Deflate)
+    (parsed "x-gzip;q=0, deflate")
 
 let tests = [
   test_case "parse accept-encoding" `Quick test_compress_parse_accept_encoding;
@@ -134,8 +143,12 @@ let tests = [
   test_case "deflate compression" `Quick test_compress_deflate;
   test_case "compression middleware" `Quick test_compress_middleware;
   test_case "accept-encoding case insensitive" `Quick test_accept_encoding_is_case_insensitive;
-  test_case "accept-encoding q=0 is reject" `Quick test_accept_encoding_q_zero_is_reject;
-  test_case "accept-encoding q>0 accepts" `Quick test_accept_encoding_q_positive_accepts;
-  test_case "accept-encoding whitespace tolerance" `Quick test_accept_encoding_whitespace_tolerance;
-  test_case "accept-encoding garbage q ignored" `Quick test_accept_encoding_garbage_q_is_ignored;
+  test_case "regression guard: accept-encoding q=0 rejects" `Quick
+    test_accept_encoding_q_zero_is_reject;
+  test_case "accept-encoding highest weight wins" `Quick test_accept_encoding_highest_weight_wins;
+  test_case "regression guard: accept-encoding whitespace" `Quick
+    test_accept_encoding_whitespace_tolerance;
+  test_case "accept-encoding qvalue syntax" `Quick test_accept_encoding_qvalue_syntax;
+  test_case "accept-encoding wildcard" `Quick test_accept_encoding_wildcard;
+  test_case "accept-encoding x-gzip" `Quick test_accept_encoding_x_gzip;
 ]
