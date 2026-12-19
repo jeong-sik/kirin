@@ -187,23 +187,18 @@ let all tasks =
     let first_result = (List.hd tasks) () in
     first_result :: List.map Domain.join spawned
 
-(** Run computations and return first to complete (racing), or
-    [Error `Empty_task_list] if the input is empty.
+(** Run every task through [all] and return the result of the first task in
+    list order, or [Error `Empty_task_list] if the list is empty.
 
-    Single Atomic-like guarantee: the emptiness check happens before
-    [all] spawns any Domains, so callers passing a possibly-empty list
-    pay no scheduling cost on the empty path. *)
+    Despite the name this is not a race: it waits for every task to finish
+    and does not cancel any of them, so it returns after the slowest task.
+    An exception from a task propagates as it does from [all]. *)
 let try_race tasks =
   match tasks with
   | [] -> Stdlib.Error `Empty_task_list
-  | _ ->
-    (* This is a simplified implementation; a full one would need
-       cancellation. *)
-    Stdlib.Ok (List.hd (all tasks))
+  | _ -> Stdlib.Ok (List.hd (all tasks))
 
-(** Run computations and return first to complete (racing).
-    @raise Failure on an empty task list. Use [try_race] to handle that
-    case explicitly. *)
+(** [try_race] with [Error `Empty_task_list] turned into [Failure]. *)
 let race tasks =
   match try_race tasks with
   | Stdlib.Ok v -> v

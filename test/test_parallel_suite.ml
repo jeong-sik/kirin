@@ -81,6 +81,23 @@ let test_parallel_race_still_raises_on_empty () =
   | _ -> fail "race should raise on empty"
   | exception Failure _ -> ()
 
+(* Pins what the docs of [race]/[try_race] say: the result is the first task
+   in list order even when another task finishes first. The first task spins
+   until the second has finished, so no clock is involved. If [race] is ever
+   turned into a real race, this test fails and the docs must change too. *)
+let test_parallel_race_returns_first_in_list_order () =
+  let second_done = Atomic.make false in
+  let first () =
+    while not (Atomic.get second_done) do Domain.cpu_relax () done;
+    "first in list"
+  in
+  let second () = Atomic.set second_done true; "finished first" in
+  check string "race" "first in list" (P.race [first; second]);
+  Atomic.set second_done false;
+  match P.try_race [first; second] with
+  | Ok v -> check string "try_race" "first in list" v
+  | Error `Empty_task_list -> fail "nonempty list should not be Empty_task_list"
+
 let tests = [
   test_case "parallel map" `Quick test_parallel_map;
   test_case "parallel iter" `Quick test_parallel_iter;
@@ -95,4 +112,6 @@ let tests = [
   test_case "try_race empty" `Quick test_parallel_try_race_empty;
   test_case "race still raises on empty" `Quick
     test_parallel_race_still_raises_on_empty;
+  test_case "race returns first task in list order" `Quick
+    test_parallel_race_returns_first_in_list_order;
 ]
