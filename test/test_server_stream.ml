@@ -10,9 +10,6 @@ let client_timeout_s = 5.0
 (* More chunks than the server's producer queue holds. *)
 let chunk_count = 40
 
-(* Pending connections the test's listening socket queues. *)
-let listen_backlog = 8
-
 let contains s needle =
   let n = String.length needle in
   let rec at i = i + n <= String.length s && (String.sub s i n = needle || at (i + 1)) in
@@ -37,39 +34,24 @@ let routes events =
    everything received so far, or the server closes the connection. Fails
    after [client_timeout_s] seconds. *)
 let exchange ~events ~complete request =
-  Eio_main.run @@ fun env ->
-  let net = Eio.Stdenv.net env in
-  Eio.Switch.run @@ fun sw ->
-  (* The test listens before the server and the client start, so the client
-     cannot connect before the socket is listening. Kirin.Server.run listens
-     inside its own fiber, and on eio_linux listening suspends that fiber. *)
-  let socket =
-    Eio.Net.listen net ~sw ~backlog:listen_backlog (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
+  Test_socket.with_connection (routes events) @@ fun ~clock flow ->
+  Eio.Flow.copy_string request flow;
+  let received = Buffer.create 1024 in
+  let chunk = Cstruct.create 4096 in
+  let rec read () =
+    if complete (Buffer.contents received) then ()
+    else
+      match Eio.Flow.single_read flow chunk with
+      | n ->
+          Buffer.add_string received (Cstruct.to_string ~len:n chunk);
+          read ()
+      | exception End_of_file -> ()
   in
-  let addr = Eio.Net.listening_addr socket in
-  Eio.Fiber.first
-    (fun () ->
-      Kirin.Server.serve ~sw ~env ~socket (routes events);
-      "")
-    (fun () ->
-      let flow = Eio.Net.connect ~sw net addr in
-      Eio.Flow.copy_string request flow;
-      let received = Buffer.create 1024 in
-      let chunk = Cstruct.create 4096 in
-      let rec read () =
-        if complete (Buffer.contents received) then ()
-        else
-          match Eio.Flow.single_read flow chunk with
-          | n ->
-              Buffer.add_string received (Cstruct.to_string ~len:n chunk);
-              read ()
-          | exception End_of_file -> ()
-      in
-      match Eio.Time.with_timeout (Eio.Stdenv.clock env) client_timeout_s (fun () -> Ok (read ())) with
-      | Ok () -> Buffer.contents received
-      | Error `Timeout ->
-          Alcotest.failf "no complete answer after %.0fs; received %S" client_timeout_s
-            (Buffer.contents received))
+  match Eio.Time.with_timeout clock client_timeout_s (fun () -> Ok (read ())) with
+  | Ok () -> Buffer.contents received
+  | Error `Timeout ->
+      Alcotest.failf "no complete answer after %.0fs; received %S" client_timeout_s
+        (Buffer.contents received)
 
 (* The body of a chunked response: the chunk payloads in order, up to the
    zero-size chunk. *)
