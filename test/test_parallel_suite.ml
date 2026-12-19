@@ -98,6 +98,79 @@ let test_parallel_race_returns_first_in_list_order () =
   | Ok v -> check string "try_race" "first in list" v
   | Error `Empty_task_list -> fail "nonempty list should not be Empty_task_list"
 
+let test_parallel_pool_try_map_after_shutdown () =
+  let pool = P.Pool.create ~size:2 () in
+  (match P.Pool.try_map pool (fun x -> x + 1) [1; 2; 3] with
+   | Ok rs -> check (list int) "active try_map" [2; 3; 4] rs
+   | Error `Pool_shutdown -> fail "active pool should not return Pool_shutdown");
+  P.Pool.shutdown pool;
+  (match P.Pool.try_map pool (fun x -> x + 1) [1; 2; 3] with
+   | Ok _ -> fail "shutdown pool should not return Ok"
+   | Error `Pool_shutdown -> ())
+
+let test_parallel_pool_try_iter_after_shutdown () =
+  let pool = P.Pool.create ~size:2 () in
+  P.Pool.shutdown pool;
+  (match P.Pool.try_iter pool (fun _ -> ()) [1; 2; 3] with
+   | Ok () -> fail "shutdown pool should not return Ok"
+   | Error `Pool_shutdown -> ())
+
+let test_parallel_pool_try_reduce_after_shutdown () =
+  let pool = P.Pool.create ~size:2 () in
+  P.Pool.shutdown pool;
+  (match P.Pool.try_reduce pool (+) 0 [1; 2; 3] with
+   | Ok _ -> fail "shutdown pool should not return Ok"
+   | Error `Pool_shutdown -> ())
+
+
+(* A [try_*] call must never raise [Failure] because of a concurrent
+   [shutdown]. A helper domain shuts down a fresh pool at the moment the main
+   domain calls the [try_*] function; the main domain spins a different
+   number of iterations before each call so the two sides meet at many
+   offsets. The test needs no wall clock: on a correct implementation it
+   cannot fail, and an implementation that reads [active] twice lets
+   [Failure] escape in some trial. *)
+let race_trials = 20_000
+let race_max_spin = 256
+
+let count_failures_racing_shutdown try_op =
+  let pools = Array.init race_trials (fun _ -> P.Pool.create ~size:2 ()) in
+  let released = Atomic.make 0 in
+  let shut = Atomic.make 0 in
+  let helper = Domain.spawn (fun () ->
+    for i = 1 to race_trials do
+      while Atomic.get released < i do Domain.cpu_relax () done;
+      P.Pool.shutdown pools.(i - 1);
+      Atomic.set shut i
+    done)
+  in
+  let escaped = ref 0 in
+  for i = 1 to race_trials do
+    Atomic.set released i;
+    for _ = 1 to i mod race_max_spin do Domain.cpu_relax () done;
+    (match try_op pools.(i - 1) with
+     | Ok () | Error `Pool_shutdown -> ()
+     | exception Failure _ -> incr escaped);
+    while Atomic.get shut < i do Domain.cpu_relax () done
+  done;
+  Domain.join helper;
+  !escaped
+
+let test_parallel_pool_try_map_races_shutdown () =
+  check int "Failure escaped try_map" 0
+    (count_failures_racing_shutdown (fun pool ->
+       Result.map ignore (P.Pool.try_map pool Fun.id [])))
+
+let test_parallel_pool_try_iter_races_shutdown () =
+  check int "Failure escaped try_iter" 0
+    (count_failures_racing_shutdown (fun pool ->
+       P.Pool.try_iter pool ignore []))
+
+let test_parallel_pool_try_reduce_races_shutdown () =
+  check int "Failure escaped try_reduce" 0
+    (count_failures_racing_shutdown (fun pool ->
+       Result.map ignore (P.Pool.try_reduce pool ( + ) 0 [])))
+
 let tests = [
   test_case "parallel map" `Quick test_parallel_map;
   test_case "parallel iter" `Quick test_parallel_iter;
@@ -114,4 +187,16 @@ let tests = [
     test_parallel_race_still_raises_on_empty;
   test_case "race returns first task in list order" `Quick
     test_parallel_race_returns_first_in_list_order;
+  test_case "pool try_map after shutdown" `Quick
+    test_parallel_pool_try_map_after_shutdown;
+  test_case "pool try_iter after shutdown" `Quick
+    test_parallel_pool_try_iter_after_shutdown;
+  test_case "pool try_reduce after shutdown" `Quick
+    test_parallel_pool_try_reduce_after_shutdown;
+  test_case "pool try_map racing shutdown never raises" `Quick
+    test_parallel_pool_try_map_races_shutdown;
+  test_case "pool try_iter racing shutdown never raises" `Quick
+    test_parallel_pool_try_iter_races_shutdown;
+  test_case "pool try_reduce racing shutdown never raises" `Quick
+    test_parallel_pool_try_reduce_races_shutdown;
 ]
