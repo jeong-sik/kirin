@@ -134,6 +134,9 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
 let run ?(config = default_config) ~sw ~env handler =
   let net = Eio.Stdenv.net env in
   let clock = Eio.Stdenv.clock env in
+  (* Pool and Shutdown wait with a deadline on this global clock and raise
+     Clock_not_set without it; [start] sets it the same way. *)
+  Time_compat.set_clock (clock :> float Eio.Time.clock_ty Eio.Resource.t);
   let addr = `Tcp (Eio.Net.Ipaddr.V4.any, config.port) in
   (* Enable SO_REUSEPORT/ADDR to allow fast restarts and multicore sharing *)
   let socket = Eio.Net.listen net ~sw ~backlog:config.backlog ~reuse_addr:true ~reuse_port:true addr in
