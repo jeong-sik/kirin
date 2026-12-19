@@ -26,7 +26,17 @@ let uuid_pattern = "^[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-
        9-char prefix). *)
 let uri_pattern = "^https?://[^ \t\r\n/$.?#][^ \t\r\n]*$"
 let date_pattern = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$"
-let datetime_pattern = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]"
+(* RFC 3339 section 5.6 date-time: full-date "T" HH:MM:SS, an optional
+   fraction of one or more digits, and a time offset of "Z" or
+   +hh:mm / -hh:mm. RFC 3339 also allows lower-case "t" and "z".
+   RFC 3339 requires the offset; it is optional here because the
+   earlier prefix-only match accepted "2024-12-25T10:30:00", and
+   requiring it would start rejecting values that passed before. *)
+let datetime_pattern =
+  "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][Tt]\
+   [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\
+   \\(\\.[0-9]+\\)?\
+   \\([Zz]\\|[+-][0-9][0-9]:[0-9][0-9]\\)?$"
 
 let validate_format format value =
   let pattern = match format with
