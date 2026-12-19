@@ -357,6 +357,40 @@ let test_channel_close_wakes_blocked_recv () =
   | `Closed -> ()
   | `Received -> fail "recv on a closed empty channel returned a value"
 
+let test_channel_close_wakes_blocked_send () =
+  let ch = BP.Channel.create ~capacity:1 () in
+  BP.Channel.send ch 1;
+  let outcome, () =
+    Eio.Fiber.pair
+      (fun () ->
+        match BP.Channel.send ch 2 with
+        | () -> `Sent
+        | exception BP.Channel_closed -> `Closed)
+      (fun () ->
+        (* The first fiber runs until send blocks on the full channel. *)
+        Eio.Fiber.yield ();
+        BP.Channel.close ch)
+  in
+  (match outcome with
+   | `Closed -> ()
+   | `Sent -> fail "send on a closed full channel returned");
+  check int "the value sent before close is still buffered" 1 (BP.Channel.recv ch)
+
+let test_channel_to_seq_waits_for_producer () =
+  (* Regression guard: this also passes with the old 1 ms polling loop,
+     because the test process has a global clock set. The producer runs in
+     the same domain, so [to_seq] must wait in a way that lets other
+     fibers run. *)
+  let ch = BP.Channel.create ~capacity:1 () in
+  let received, () =
+    Eio.Fiber.pair
+      (fun () -> List.of_seq (BP.Channel.to_seq ch))
+      (fun () ->
+        List.iter (BP.Channel.send ch) [1; 2; 3];
+        BP.Channel.close ch)
+  in
+  check (list int) "every value, then the end" [1; 2; 3] received
+
 let tests = [
   test_case "buffer create" `Quick (with_eio test_buffer_create);
   test_case "buffer push pop" `Quick (with_eio test_buffer_push_pop);
@@ -378,6 +412,10 @@ let tests = [
   test_case "channel close" `Quick (with_eio test_channel_close);
   test_case "channel close wakes blocked recv" `Quick (fun () ->
     within_deadline (fun _env -> test_channel_close_wakes_blocked_recv ()));
+  test_case "channel close wakes blocked send" `Quick (fun () ->
+    within_deadline (fun _env -> test_channel_close_wakes_blocked_send ()));
+  test_case "channel to_seq waits for producer" `Quick (fun () ->
+    within_deadline (fun _env -> test_channel_to_seq_waits_for_producer ()));
   test_case "rate limiter create" `Quick (with_eio test_rate_limiter_create);
   test_case "rate limiter acquire" `Quick (with_eio test_rate_limiter_acquire);
   test_case "window create" `Quick (with_eio test_window_create);

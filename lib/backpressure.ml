@@ -112,35 +112,49 @@ module Buffer = struct
       Eio.Condition.broadcast t.not_full;
       Some item
 
+  (* Caller holds [t.mutex]. Applies [t.strategy] to one push without
+     waiting. [`Full] means a [Block] buffer has no room yet. *)
+  let offer_locked t item =
+    match t.strategy with
+    | Block ->
+      if is_full t then `Full
+      else begin
+        enqueue_locked t item;
+        `Pushed
+      end
+    | Drop_oldest ->
+      (* capacity > 0, so a full buffer has an item to drop. *)
+      if is_full t then ignore (take_oldest_locked t);
+      enqueue_locked t item;
+      `Pushed
+    | Drop_newest ->
+      if not (is_full t) then enqueue_locked t item;
+      `Pushed
+    | Error ->
+      if is_full t then `Overflowed
+      else begin
+        enqueue_locked t item;
+        `Pushed
+      end
+
   (** Push item to buffer (may block or drop based on strategy). *)
   let push t item =
-    let overflowed =
+    let outcome =
       Eio.Mutex.use_ro t.mutex (fun () ->
-        match t.strategy with
-        | Block ->
-          while is_full t do
-            Eio.Condition.await t.not_full t.mutex
-          done;
-          enqueue_locked t item;
-          false
-        | Drop_oldest ->
-          (* capacity > 0, so a full buffer has an item to drop. *)
-          if is_full t then ignore (take_oldest_locked t);
-          enqueue_locked t item;
-          false
-        | Drop_newest ->
-          if not (is_full t) then enqueue_locked t item;
-          false
-        | Error ->
-          if is_full t then true
-          else begin
-            enqueue_locked t item;
-            false
-          end)
+        let rec go () =
+          match offer_locked t item with
+          | `Full ->
+            Eio.Condition.await t.not_full t.mutex;
+            go ()
+          | (`Pushed | `Overflowed) as outcome -> outcome
+        in
+        go ())
     in
     (* Raised after the mutex is released: raising inside [use_rw] would
        poison the mutex and break every later push and pop. *)
-    if overflowed then raise Buffer_overflow
+    match outcome with
+    | `Pushed -> ()
+    | `Overflowed -> raise Buffer_overflow
 
   (** Pop item from buffer (blocks if empty) *)
   let pop t =
@@ -188,10 +202,28 @@ module Channel = struct
   let is_closed t =
     Eio.Mutex.use_ro t.buffer.Buffer.mutex (fun () -> t.closed)
 
-  (** Send a value (may block based on strategy) *)
+  (** Send a value (may block based on strategy). [closed] is read under
+      the buffer mutex before every attempt, so a [close] that runs while
+      [send] waits for room ends the wait. *)
   let send t value =
-    if is_closed t then raise Channel_closed;
-    Buffer.push t.buffer value
+    let b = t.buffer in
+    let outcome =
+      Eio.Mutex.use_ro b.Buffer.mutex (fun () ->
+        let rec go () =
+          if t.closed then `Closed
+          else
+            match Buffer.offer_locked b value with
+            | `Full ->
+              Eio.Condition.await b.Buffer.not_full b.Buffer.mutex;
+              go ()
+            | (`Pushed | `Overflowed) as outcome -> outcome
+        in
+        go ())
+    in
+    match outcome with
+    | `Pushed -> ()
+    | `Overflowed -> raise Buffer_overflow
+    | `Closed -> raise Channel_closed
 
   (** Receive a value (blocks if empty). Buffered values are still
       delivered after [close]; once the channel is closed and empty,
@@ -217,12 +249,14 @@ module Channel = struct
   (** Try to receive without blocking. [None] when empty, open or closed. *)
   let try_recv t = Buffer.try_pop t.buffer
 
-  (** Close the channel and wake receivers blocked on an empty channel. *)
+  (** Close the channel. Wakes receivers waiting on an empty channel and
+      senders waiting on a full one. *)
   let close t =
     let b = t.buffer in
     Eio.Mutex.use_rw ~protect:true b.Buffer.mutex (fun () ->
       t.closed <- true;
-      Eio.Condition.broadcast b.Buffer.not_empty)
+      Eio.Condition.broadcast b.Buffer.not_empty;
+      Eio.Condition.broadcast b.Buffer.not_full)
 
   (** Number of items in channel *)
   let length t = Buffer.length t.buffer
@@ -236,18 +270,13 @@ module Channel = struct
       done
     with Channel_closed -> ()
 
-  (** Convert channel to a Seq *)
+  (** Convert channel to a Seq. Each step waits in [recv], so it ends
+      once the channel is closed and drained. *)
   let to_seq t =
     let rec next () =
-      match try_recv t with
-      | Some v -> Seq.Cons (v, next)
-      | None ->
-        if is_closed t then Seq.Nil
-        else begin
-          (* Small delay before retry *)
-          Time_compat.sleep 0.001;
-          next ()
-        end
+      match recv t with
+      | v -> Seq.Cons (v, next)
+      | exception Channel_closed -> Seq.Nil
     in
     next
 end
