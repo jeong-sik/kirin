@@ -4,7 +4,12 @@ type config = {
   error_handler : exn -> Kirin.Request.t -> Kirin.Response.t;
 }
 val default_not_found : 'a -> Kirin.Response.t
-val default_error_handler : exn -> 'a -> Kirin.Response.t
+
+(** Logs the exception server-side and returns a fixed-body 500
+    ({!Kirin.Middleware.default_error_handler}). The exception text is not
+    sent to the client. *)
+val default_error_handler : exn -> Kirin.Request.t -> Kirin.Response.t
+
 val default_config : Manifest.t -> config
 val build_loader_context :
   params:(string * string) list ->
@@ -55,10 +60,16 @@ val handle_action :
   registry:'a registry ->
   Manifest.match_result ->
   Kirin.Request.t -> Kirin.Response.t
+
+(** [create_handler ~config ~ctx_factory ~registry] serves loader, action
+    and page requests for the routes in [config.manifest]. An exception
+    raised while handling a request is passed to [config.error_handler];
+    {!Eio.Cancel.Cancelled} is re-raised. *)
 val create_handler :
   config:config ->
   ctx_factory:(Kirin.Request.t -> 'a) ->
   registry:'a registry -> Kirin.Request.t -> Kirin.Response.t
+
 val routes :
   config:config ->
   ctx_factory:(Kirin.Request.t -> 'a) ->

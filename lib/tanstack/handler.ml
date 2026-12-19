@@ -17,18 +17,11 @@ type config = {
 let default_not_found _req =
   Response.html ~status:`Not_found "<h1>404 Not Found</h1>"
 
-(** Default error handler. Logs the exception server-side and returns a
-    fixed-body 500. Older versions embedded [Printexc.to_string exn] in the
-    response body, which exposed internal file paths, stack-frame names,
-    and any secret values that happened to be in the exception message —
-    a classic accidental information-disclosure default.
-
-    Applications that want detailed error pages during development should
-    construct a debug handler explicitly via [config.error_handler]. *)
-let default_error_handler exn _req =
-  Kirin.Logger.error "tanstack handler exception: %s" (Printexc.to_string exn);
-  Response.html ~status:`Internal_server_error
-    "<h1>500 Internal Server Error</h1>"
+(** Default error handler: {!Kirin.Middleware.default_error_handler}. It
+    logs the exception server-side and returns a fixed-body 500, so the
+    exception text never reaches the client. Applications that want detailed
+    error pages during development set [config.error_handler]. *)
+let default_error_handler = Middleware.default_error_handler
 
 (** Default config *)
 let default_config manifest = {
@@ -177,9 +170,11 @@ let handle_action ~ctx_factory ~registry route_match req =
 
 (** {1 Main Handler} *)
 
-(** Create main request handler *)
+(** Create main request handler. Exceptions raised while handling a request
+    (loader, action, [ctx_factory], [not_found_handler]) are passed to
+    [config.error_handler]; {!Eio.Cancel.Cancelled} is re-raised. *)
 let create_handler ~config ~ctx_factory ~registry =
-  fun req ->
+  Middleware.catch config.error_handler @@ fun req ->
     let path = Request.path req in
     let method_ = Request.meth req in
 
