@@ -17,7 +17,12 @@ type algorithm =
 (** {1 Encoding Negotiation} *)
 
 (** [parse_accept_encoding header_value] parses an Accept-Encoding header
-    and returns the preferred algorithm (gzip > deflate). *)
+    (RFC 9110 §12.5.3) and returns the acceptable algorithm with the
+    highest weight; gzip wins a tie. Coding names are case-insensitive,
+    [x-gzip] means gzip, and [*] covers a coding the header does not name.
+    A weight of 0 means not acceptable. An element whose weight is not
+    RFC 9110 qvalue syntax accepts nothing. [None] when neither gzip nor
+    deflate is acceptable. *)
 val parse_accept_encoding : string -> algorithm option
 
 (** [skip_compression_for content_type] returns [true] for content types

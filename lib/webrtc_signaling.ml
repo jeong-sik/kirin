@@ -108,35 +108,75 @@ let create_server () = {
   mutex = Eio.Mutex.create ();
 }
 
+(* Lock ordering: [server.mutex] first, then [room.mutex], in every
+   function that takes both. Nobody acquires [server.mutex] while holding
+   [room.mutex], so no deadlock is possible.
+
+   [join_room] and [leave_room] hold [server.mutex] for the whole
+   operation. If [join_room] released it between finding the room and
+   adding the peer, a concurrent last [leave_room] could drop the room
+   from [server.rooms] in that gap, and the joiner would land in a room no
+   lookup can reach any more. *)
+
+(* Caller must hold [server.mutex]. *)
+let find_or_add_room_locked server room_id =
+  match Hashtbl.find_opt server.rooms room_id with
+  | Some r -> r
+  | None ->
+    let r = {
+      id = room_id;
+      peers = Hashtbl.create 8;
+      mutex = Eio.Mutex.create ();
+    } in
+    Hashtbl.replace server.rooms room_id r;
+    r
+
 let get_or_create_room server room_id =
   Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
-    match Hashtbl.find_opt server.rooms room_id with
-    | Some r -> r
-    | None ->
-      let r = {
-        id = room_id;
-        peers = Hashtbl.create 8;
-        mutex = Eio.Mutex.create ();
-      } in
-      Hashtbl.replace server.rooms room_id r;
-      r
-  )
+    find_or_add_room_locked server room_id)
 
 let join_room server ~room_id ~peer_id =
-  let room = get_or_create_room server room_id in
-  Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
-    Hashtbl.replace room.peers peer_id ())
+  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
+    let room = find_or_add_room_locked server room_id in
+    Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
+      Hashtbl.replace room.peers peer_id ()))
 
 let leave_room server ~room_id ~peer_id =
-  match Hashtbl.find_opt server.rooms room_id with
-  | None -> ()
-  | Some room ->
-    Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
-      Hashtbl.remove room.peers peer_id)
+  (* Hold the server lock long enough to (a) find the room safely
+     against concurrent [join_room] mutation, and (b) collect the
+     room from [server.rooms] when the last peer leaves.  Without
+     the cleanup, a stream of unique [room_id]s — easy to drive
+     from untrusted Join messages — accumulates entries forever
+     and never frees them, even after every peer disconnects. *)
+  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
+    match Hashtbl.find_opt server.rooms room_id with
+    | None -> ()
+    | Some room ->
+      Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
+        Hashtbl.remove room.peers peer_id;
+        if Hashtbl.length room.peers = 0 then
+          Hashtbl.remove server.rooms room_id))
 
 let get_peers server room_id =
-  match Hashtbl.find_opt server.rooms room_id with
+  (* Snapshot the room reference under [server.mutex], then read
+     its peer set under [room.mutex].  Reading [server.rooms]
+     directly without the lock could observe a half-built bucket
+     while a concurrent [get_or_create_room] / [leave_room] is
+     mutating the table. *)
+  let room_opt =
+    Eio.Mutex.use_ro server.mutex (fun () ->
+      Hashtbl.find_opt server.rooms room_id)
+  in
+  match room_opt with
   | None -> []
   | Some room ->
     Eio.Mutex.use_ro room.mutex (fun () ->
       Hashtbl.fold (fun id _ acc -> id :: acc) room.peers [])
+
+(** [room_exists server room_id] reports whether [room_id] is
+    currently tracked.  Useful for tests that need to verify the
+    empty-room cleanup contract without inspecting the internal
+    [server.rooms] Hashtbl directly. *)
+let room_exists server room_id =
+  Eio.Mutex.use_ro server.mutex (fun () ->
+    Hashtbl.mem server.rooms room_id)

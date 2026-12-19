@@ -140,8 +140,42 @@ let add_plural locale ~key ~one ~other ?zero ?few ?many t =
   Hashtbl.replace t.locales locale locale_data;
   t
 
-(** Set fallback locale *)
+(** [creates_cycle t ~origin ~fallback] is true when installing
+    [origin -> fallback] would close a cycle: the existing chain that
+    starts at [fallback] reaches [origin].
+
+    Invariant: the fallback links in [t] never form a cycle, because
+    [set_fallback] is the only place that installs a link and it
+    refuses any link this function reports. So the walk below always
+    ends, at [origin], at a locale without a fallback, or at a locale
+    missing from the table, and it needs no step limit. A fixed limit
+    would also reject or accept long chains by length instead of by
+    shape. *)
+let creates_cycle t ~origin ~fallback =
+  let rec walk loc =
+    loc = origin
+    || match Hashtbl.find_opt t.locales loc with
+       | None -> false
+       | Some { fallback = None; _ } -> false
+       | Some { fallback = Some next; _ } -> walk next
+  in
+  walk fallback
+
+(** Set fallback locale.
+
+    Raises [Invalid_argument] when installing this fallback would create
+    a cycle (e.g. setting en's fallback to ko on a config that already
+    has ko's fallback set to en). Catching the cycle at install time
+    means a misconfigured chain surfaces immediately instead of making
+    every lookup quietly fall through to the default locale. *)
 let set_fallback ~locale ~fallback t =
+  if locale = fallback then
+    invalid_arg
+      (Printf.sprintf "I18n.set_fallback: locale %S cannot fall back to itself" locale);
+  if creates_cycle t ~origin:locale ~fallback then
+    invalid_arg
+      (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle"
+         locale fallback);
   match Hashtbl.find_opt t.locales locale with
   | Some ld ->
     Hashtbl.replace t.locales locale { ld with fallback = Some fallback };
@@ -189,7 +223,8 @@ let interpolate template args =
     Str.global_replace re value acc
   ) template args
 
-(** Get translation for a key in a locale *)
+(** Get translation for a key in a locale, following fallback links.
+    The walk ends because [set_fallback] keeps the links acyclic. *)
 let get_translation t locale key =
   let rec find_in_locale loc =
     match Hashtbl.find_opt t.locales loc with
