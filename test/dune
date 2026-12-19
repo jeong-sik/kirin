@@ -143,3 +143,13 @@
 (test
  (name test_cookie)
  (libraries kirin alcotest eio eio_main))
+
+(test
+ (name test_keepalive_body)
+ (modules test_keepalive_body)
+ (libraries kirin alcotest eio eio_main unix))
+
+(test
+ (name test_server_stream)
+ (modules test_server_stream)
+ (libraries kirin alcotest eio eio_main unix))

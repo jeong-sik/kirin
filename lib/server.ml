@@ -57,6 +57,100 @@ let stream_source_handler : (Stream_source.t, Eio.Flow.source_ty) Eio.Resource.h
 let make_stream_source (stream : string option Eio.Stream.t) : Eio.Flow.source_ty Eio.Resource.t =
   Eio.Resource.T ({ Stream_source.stream; buf = ""; pos = 0 }, stream_source_handler)
 
+(* HIGH-RISK-UNREVIEWED: request framing on keep-alive connections.
+
+   Cohttp_eio.Server reads the next request from the same buffer the body
+   reader uses, as soon as the response is written. Body bytes a handler did
+   not read would be parsed as the start of the next request on that
+   connection. So the server reads and drops the rest of every body: before
+   the response when the handler is done with the body, after it when a
+   streaming response may still read it. A connection whose body cannot be
+   finished is closed after its response instead of being reused. *)
+
+(** How a request body ended. *)
+type body_end =
+  | Read_to_end  (** every byte of the body was read; the connection can be reused *)
+  | Left_unread  (** bytes may remain; the connection must close after the response *)
+
+(** When the server settles the request body, decided once the handler has
+    returned. *)
+type body_plan =
+  | Settled of body_end
+      (** Before the response, so its headers can say whether the
+          connection stays open. *)
+  | Drain_after_response
+      (** After the response: a streaming response runs after the handler
+          returns and may still read the body. *)
+
+(** Raised by a response writer after the response is flushed, to end the
+    connection: the request body was not read to its end. [on_error] ignores
+    it. *)
+exception Close_after_response
+
+(** Read what the handler left of the request body and drop it. Gives up,
+    leaving the rest unread, after [config.max_body_size] more bytes or
+    [config.request_timeout] seconds. *)
+let drain_body ~clock ~config body_buf =
+  let rec drop dropped =
+    if Eio.Buf_read.at_end_of_input body_buf then Read_to_end
+    else
+      let n = Eio.Buf_read.buffered_bytes body_buf in
+      if dropped + n > config.max_body_size then Left_unread
+      else begin
+        Eio.Buf_read.consume body_buf n;
+        drop (dropped + n)
+      end
+  in
+  match Eio.Time.with_timeout clock config.request_timeout (fun () -> Ok (drop 0)) with
+  | Ok body_end -> body_end
+  | Error `Timeout -> Left_unread
+
+(** [true] when the client asked to wait for "100 Continue" before it sends
+    the body. *)
+let expects_continue request =
+  match Http.Header.get (Http.Request.headers request) "expect" with
+  | None -> false
+  | Some value ->
+    String.split_on_char ',' value
+    |> List.exists (fun e -> String.lowercase_ascii (String.trim e) = "100-continue")
+
+(** [true] when the body has been read to its end, found without reading. *)
+let body_seen_to_end body_buf =
+  Eio.Buf_read.eof_seen body_buf && Eio.Buf_read.buffered_bytes body_buf = 0
+
+(** Settles what is left of the body once nothing else will read it.
+
+    The server never sends "100 Continue". A client that asked for it either
+    still waits to send the body or sent it after a timer, so reading could
+    wait for bytes that never come, and the next bytes may be either the body
+    or the next request. As Go's net/http does, such a connection is not
+    drained and closes after the response unless the body was already read
+    to its end. *)
+let settle_body ~clock ~config request body_buf =
+  match Http.Request.has_body request with
+  | `No -> Read_to_end
+  | `Yes | `Unknown ->
+    if expects_continue request && not (body_seen_to_end body_buf) then Left_unread
+    else drain_body ~clock ~config body_buf
+
+(** Decides when to settle the body of [request], whose handler returned
+    [resp]. A request that does not keep the connection alive is never
+    drained: the connection ends after its response anyway. *)
+let plan_body ~clock ~config request body_buf resp =
+  if not (Http.Request.is_keep_alive request) then Settled Left_unread
+  else
+    match Response.body resp with
+    | Response.String _ -> Settled (settle_body ~clock ~config request body_buf)
+    | Response.Stream _ | Response.Producer _ -> Drain_after_response
+
+let on_server_error ~where = function
+  | Close_after_response -> ()
+  | exn -> Logger.error "%s: %s" where (Printexc.to_string exn)
+
+(** Chunks a [Response.Producer] may queue ahead of the response writer.
+    A producer that gets this far ahead waits for the client to catch up. *)
+let producer_queue_length = 16
+
 (** Convert Kirin handler to cohttp-eio handler *)
 let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
   fun _socket request body ->
@@ -85,23 +179,24 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
             (`String "{\"error\":\"Request timeout\"}")
     in
 
-    let resp =
-      try handle_with_timeout ()
-      with
-      | Eio.Buf_read.Buffer_limit_exceeded ->
+    let resp, body_plan =
+      match handle_with_timeout () with
+      | resp -> (resp, plan_body ~clock ~config request body_buf resp)
+      | exception Eio.Buf_read.Buffer_limit_exceeded ->
         Logger.warn "Request body too large (limit %d bytes): %s %s"
           config.max_body_size
           (Http.Method.to_string (Cohttp.Request.meth request))
           (Cohttp.Request.resource request);
-        Response.make
-          ~status:`Request_entity_too_large
-          ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-          (`String (Printf.sprintf "{\"error\":\"Request body too large\",\"max_bytes\":%d}" config.max_body_size))
-      | Eio.Cancel.Cancelled _ as exn ->
+        ( Response.make
+            ~status:`Request_entity_too_large
+            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
+            (`String (Printf.sprintf "{\"error\":\"Request body too large\",\"max_bytes\":%d}" config.max_body_size)),
+          Settled Left_unread )
+      | exception (Eio.Cancel.Cancelled _ as exn) ->
         (* Structured-concurrency control flow — never absorb a Cancelled
            into a 500 or the parent switch can't unwind. *)
         raise exn
-      | exn ->
+      | exception exn ->
         (* Any other handler exception becomes a generic 500. Without this
            catch, cohttp-eio's default error path emits whatever the
            underlying transport chooses (potentially Printexc.to_string of
@@ -111,17 +206,23 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
           (Http.Method.to_string (Cohttp.Request.meth request))
           (Cohttp.Request.resource request)
           (Printexc.to_string exn);
-        Response.make
-          ~status:`Internal_server_error
-          ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-          (`String "{\"error\":\"Internal server error\"}")
+        ( Response.make
+            ~status:`Internal_server_error
+            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
+            (`String "{\"error\":\"Internal server error\"}"),
+          Settled Left_unread )
     in
 
     (* Convert to cohttp-eio response *)
     let status = Response.status resp in
-    let headers = Response.headers resp in
+    let headers =
+      match body_plan with
+      | Settled Read_to_end | Drain_after_response -> Response.headers resp
+      | Settled Left_unread -> Cohttp.Header.replace (Response.headers resp) "connection" "close"
+    in
     let body = Response.body resp in
 
+    let respond =
     match body with
     | Response.String s ->
         Cohttp_eio.Server.respond_string ~status ~headers ~body:s ()
@@ -132,22 +233,38 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
         Cohttp_eio.Server.respond ~status ~headers ~body ()
 
     | Response.Producer p ->
-        (* Create a per-request switch so the producer fiber is cancelled
-           when the response finishes (e.g. client disconnect). Without
-           this, the fiber lives on the server switch and outlives the
-           request. *)
-        Eio.Switch.run @@ fun request_sw ->
-        let stream = Eio.Stream.create 16 in
-        Eio.Fiber.fork ~sw:request_sw (fun () ->
-          try p stream with
-          | Eio.Cancel.Cancelled _ as exn -> raise exn
-          | exn ->
-            Logger.error "Stream producer error: %s" (Printexc.to_string exn);
-            (* Signal end of stream on error *)
-            Eio.Stream.add stream None
-        );
-        let body = make_stream_source stream in
-        Cohttp_eio.Server.respond ~status ~headers ~body ()
+        (* The producer fills a bounded queue that the response writer
+           drains, so the two must run at the same time. cohttp-eio calls the
+           writer only after this handler has returned it, so the per-request
+           switch is opened inside the writer: a switch opened here would wait
+           for the producer before a single byte was written, and a producer
+           that outruns the queue (or never stops, as SSE does) would block
+           forever. The producer is a daemon of that switch: it is cancelled
+           once the response is written, or when writing fails (client
+           disconnect). *)
+        fun writer ->
+          Eio.Switch.run @@ fun request_sw ->
+          let stream = Eio.Stream.create producer_queue_length in
+          Eio.Fiber.fork_daemon ~sw:request_sw (fun () ->
+            (try p stream with
+             | Eio.Cancel.Cancelled _ as exn -> raise exn
+             | exn ->
+               Logger.error "Stream producer error: %s" (Printexc.to_string exn);
+               (* Signal end of stream on error *)
+               Eio.Stream.add stream None);
+            `Stop_daemon);
+          let body = make_stream_source stream in
+          Cohttp_eio.Server.respond ~status ~headers ~body () writer
+    in
+    match body_plan with
+    | Settled Read_to_end -> respond
+    | Settled Left_unread -> fun writer -> respond writer; raise Close_after_response
+    | Drain_after_response ->
+        fun writer ->
+          respond writer;
+          (match settle_body ~clock ~config request body_buf with
+           | Read_to_end -> ()
+           | Left_unread -> raise Close_after_response)
 
 (** Run the server with given handler *)
 let run ?(config = default_config) ~sw ~env handler =
@@ -160,9 +277,7 @@ let run ?(config = default_config) ~sw ~env handler =
   Printf.printf "🦒 Kirin running on http://%s:%d\n%!" config.host config.port;
 
   let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
-  Cohttp_eio.Server.run socket server ~on_error:(fun exn ->
-    Logger.error "Server error: %s" (Printexc.to_string exn)
-  )
+  Cohttp_eio.Server.run socket server ~on_error:(on_server_error ~where:"Server error")
 
 (** Main entry point - sets up Eio and runs multicore server
 
@@ -206,9 +321,9 @@ let start ?(port = 8000) ?(request_timeout = 30.0) ?(stream_read_timeout = 5.0) 
 
   let run_worker () =
     try
-      Cohttp_eio.Server.run socket server ~on_error:(fun exn ->
-        Logger.error "Worker error on domain %d: %s" (Domain.self () :> int) (Printexc.to_string exn)
-      )
+      Cohttp_eio.Server.run socket server
+        ~on_error:(on_server_error
+                     ~where:(Printf.sprintf "Worker error on domain %d" (Domain.self () :> int)))
     with
     | Eio.Cancel.Cancelled _ as e -> raise e
     | e ->
