@@ -60,6 +60,15 @@ val parse : string -> node list
 
 (** {1 Rendering} *)
 
+(** Partial includes ([{{> name}}]) are limited per render call:
+    they nest at most 32 deep and expand at most 10_000 times in total.
+    A cyclic [partials] resolver therefore ends instead of exhausting
+    the stack or running for hours. An include past either limit
+    renders as the empty string, the rest of the template still
+    renders, and one [Logger.warn] line is written per limit per call.
+    The limits apply to [render], [render_nodes], [render_node] and
+    [html]. *)
+
 val no_partials : 'a -> 'b option
 
 val render :

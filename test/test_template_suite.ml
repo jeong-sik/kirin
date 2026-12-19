@@ -3,6 +3,29 @@
 open Alcotest
 open Test_helpers
 
+exception Timed_out
+
+(* Wall-clock limit for renders that loop for hours on a regression, so
+   the test fails instead of hanging the suite. A SIGALRM handler is
+   used because the render is CPU-bound and never yields. *)
+let hang_guard_seconds = 5
+
+let with_timeout ~seconds f =
+  let previous =
+    Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Timed_out))
+  in
+  let restore () =
+    ignore (Unix.alarm 0);
+    Sys.set_signal Sys.sigalrm previous
+  in
+  match
+    Fun.protect ~finally:restore (fun () ->
+      ignore (Unix.alarm seconds);
+      f ())
+  with
+  | v -> v
+  | exception Timed_out -> failf "did not finish within %d s" seconds
+
 let test_template_simple_var () =
   let ctx = Kirin.template_context [("name", "World")] in
   let result = Kirin.template_render ctx "Hello, {{name}}!" in
@@ -96,12 +119,13 @@ let test_template_partial_cycle_terminates () =
     | _ -> None
   in
   let ctx = `Assoc [] in
-  let out = Kirin.Template.render ~partials ctx "{{> loop}}" in
-  (* The cap fires before the stack does and the offending partial site
-     emits "". The surrounding "x" characters from successful inner
-     expansions accumulate, but bounded by max_partial_depth. *)
-  check bool "render returned without stack overflow" true (String.length out >= 0);
-  check bool "output length is bounded (< 1MB)" true (String.length out < 1_000_000)
+  let out =
+    with_timeout ~seconds:hang_guard_seconds (fun () ->
+      Kirin.Template.render ~partials ctx "{{> loop}}")
+  in
+  (* Expansions at depths 0..31 each emit one "x"; the include at depth
+     32 (Template.max_partial_depth) renders as "". *)
+  check string "one x per allowed level" (String.make 32 'x') out
 
 let test_template_partial_mutual_cycle_terminates () =
   (* Two-step cycle: a -> b -> a -> ... Same depth-based termination. *)
@@ -111,9 +135,41 @@ let test_template_partial_mutual_cycle_terminates () =
     | _ -> None
   in
   let ctx = `Assoc [] in
-  let out = Kirin.Template.render ~partials ctx "{{> a}}" in
-  check bool "render returned without stack overflow" true (String.length out >= 0);
-  check bool "output length is bounded" true (String.length out < 1_000_000)
+  let out =
+    with_timeout ~seconds:hang_guard_seconds (fun () ->
+      Kirin.Template.render ~partials ctx "{{> a}}")
+  in
+  check string "A and B alternate for 32 levels"
+    (String.concat "" (List.init 16 (fun _ -> "AB"))) out
+
+let test_template_partial_fan_out_cycle_is_bounded () =
+  (* Each expansion includes itself twice. Within depth 32 that is
+     2^32 - 1 expansions, so the depth cap alone never finishes. The
+     per-render budget (Template.max_partial_expansions, 10_000) stops
+     it, and each expansion that ran emits one "x". *)
+  let partials = function
+    | "a" -> Some "x{{> a}}{{> a}}"
+    | _ -> None
+  in
+  let out =
+    with_timeout ~seconds:hang_guard_seconds (fun () ->
+      Kirin.Template.render ~partials (`Assoc []) "{{> a}}")
+  in
+  check string "one x per budgeted expansion" (String.make 10_000 'x') out
+
+let test_template_partial_budget_is_per_render () =
+  (* The budget resets for every render call, so a render after one
+     that ran out still expands its partials. *)
+  let partials = function
+    | "a" -> Some "x{{> a}}{{> a}}"
+    | "greeting" -> Some "hi"
+    | _ -> None
+  in
+  let ctx = `Assoc [] in
+  ignore
+    (with_timeout ~seconds:hang_guard_seconds (fun () ->
+       Kirin.Template.render ~partials ctx "{{> a}}"));
+  check string "fresh budget" "hi" (Kirin.Template.render ~partials ctx "{{> greeting}}")
 
 let tests = [
   test_case "simple variable" `Quick test_template_simple_var;
@@ -131,4 +187,6 @@ let tests = [
   test_case "partial resolves normally" `Quick test_template_partial_resolves_normal;
   test_case "self-cycle terminates" `Quick test_template_partial_cycle_terminates;
   test_case "mutual cycle terminates" `Quick test_template_partial_mutual_cycle_terminates;
+  test_case "fan-out cycle is bounded" `Quick test_template_partial_fan_out_cycle_is_bounded;
+  test_case "partial budget is per render" `Quick test_template_partial_budget_is_per_render;
 ]
