@@ -211,17 +211,18 @@ type sse_event = {
   retry: int option;
 }
 
-(** Render SSE event *)
+(** Render SSE event through [Kirin.Sse.encode]: [data] gets one [data:]
+    line per line (CR, LF or CRLF), and a CR or LF in [event_type] or
+    [event_id] raises [Invalid_argument]. *)
 let render_sse_event ev =
-  let lines = Buffer.create 256 in
-  Option.iter (fun e -> Buffer.add_string lines (Printf.sprintf "event: %s\n" e)) ev.event_type;
-  Option.iter (fun id -> Buffer.add_string lines (Printf.sprintf "id: %s\n" id)) ev.event_id;
-  Option.iter (fun r -> Buffer.add_string lines (Printf.sprintf "retry: %d\n" r)) ev.retry;
-  (* Data can have multiple lines *)
-  String.split_on_char '\n' ev.data
-  |> List.iter (fun line -> Buffer.add_string lines (Printf.sprintf "data: %s\n" line));
-  Buffer.add_char lines '\n';
-  Buffer.contents lines
+  let base =
+    match ev.event_type with
+    | Some t -> Kirin.Sse.event t ev.data
+    | None -> Kirin.Sse.data ev.data
+  in
+  let with_id e = match ev.event_id with Some id -> Kirin.Sse.with_id id e | None -> e in
+  let with_retry e = match ev.retry with Some ms -> Kirin.Sse.with_retry ms e | None -> e in
+  Kirin.Sse.encode (with_retry (with_id base))
 
 (** Create SSE event for chunk *)
 let chunk_to_sse chunk =

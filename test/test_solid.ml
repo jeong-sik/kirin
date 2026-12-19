@@ -686,6 +686,11 @@ let test_streaming () =
     assert_contains event "data:" "should have data field"
   );
 
+  test "SSE event writes one data line per line" (fun () ->
+    let event = Streaming.sse_event ~event_type:"shell" ~data:"<div>\n</div>" in
+    assert_eq "event: shell\ndata: <div>\ndata: </div>\n\n" event "multi-line data"
+  );
+
   test "progressive marker" (fun () ->
     let marker = Streaming.progressive_marker ~component_id:"c1" ~priority:Streaming.Visible in
     assert_contains marker "solid-hydrate" "should have hydrate tag";

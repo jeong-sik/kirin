@@ -129,16 +129,21 @@ type graphql_request = {
     Returns [None] if the body is invalid or missing a query field. *)
 val parse_request : string -> graphql_request option
 
-(** [yojson_to_const_value json] converts Yojson.Safe.t to Graphql_parser.const_value. *)
+(** [yojson_to_const_value json] converts Yojson.Safe.t to Graphql_parser.const_value.
+    @raise Yojson.Json_error if [json] nests deeper than 64 levels. *)
 val yojson_to_const_value : Yojson.Safe.t -> Graphql_parser.const_value
 
-(** [convert_variables vars] converts variables to Graphql format. *)
+(** [convert_variables vars] converts variables to Graphql format.
+    @raise Yojson.Json_error if a variable value nests deeper than 64 levels. *)
 val convert_variables : Yojson.Safe.t option -> (string * Graphql_parser.const_value) list
 
-(** [basic_to_safe json] converts Yojson.Basic.t to Yojson.Safe.t. *)
+(** [basic_to_safe json] converts Yojson.Basic.t to Yojson.Safe.t. It is a
+    type coercion and cannot fail. *)
 val basic_to_safe : Yojson.Basic.t -> Yojson.Safe.t
 
-(** [execute schema ~ctx ~query ?variables ?operation_name ()] executes a GraphQL query. *)
+(** [execute schema ~ctx ~query ?variables ?operation_name ()] executes a GraphQL query.
+    Returns [Error] when [variables] nest deeper than 64 levels; [handler],
+    [middleware] and [batched_handler] report that as a GraphQL error. *)
 val execute :
   'ctx Schema.schema ->
   ctx:'ctx ->

@@ -505,6 +505,11 @@ let streaming_tests = [
        with Not_found -> false)
   );
 
+  "sse event writes one data line per line", `Quick, (fun () ->
+    Alcotest.(check string) "multi-line data" "event: test\ndata: a\ndata: b\n\n"
+      (Streaming.SSE.event ~name:"test" ~data:"a\nb")
+  );
+
   "sse complete", `Quick, (fun () ->
     let event = Streaming.SSE.complete () in
     Alcotest.(check bool) "has complete event" true

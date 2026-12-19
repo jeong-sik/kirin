@@ -58,12 +58,186 @@ let test_jwt_custom_claims () =
        | _ -> fail "role claim missing or wrong")
   | Error msg -> fail ("JWT decode failed: " ^ msg)
 
+(* Robust-decode regression tests.
+
+   These pin three hardening paths in [Jwt.decode]:
+
+   - Malformed-token shapes must surface as [Error _], never as a
+     raised [Yojson.Json_error] or [Type_error]. The decoder receives
+     attacker-controlled bytes on every request; a raise here makes a
+     bad token into a 500.
+
+   - A claim with the wrong JSON type is an [Error], not a missing
+     claim. Reading a non-string [sub] or a string [exp] as [None]
+     silently drops the expiry check, so an expired token would be
+     accepted.
+
+   - The exp boundary is strict: [exp = now] means the token has
+     already crossed its expiration. RFC 7519 §4.1.4 says the current
+     time MUST be *before* exp. *)
+
+let b64url s =
+  Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet s
+
+let hs256_header = {|{"alg":"HS256","typ":"JWT"}|}
+
+(* Sign raw header / payload bytes with [jwt_secret], so the token gets
+   past signature verification and reaches header and payload parsing. *)
+let sign_raw ?(header = hs256_header) payload =
+  let signing_input = b64url header ^ "." ^ b64url payload in
+  let signature =
+    Kirin_auth.Jwt.sign ~algorithm:Kirin_auth.Jwt.HS256 ~secret:jwt_secret
+      signing_input
+  in
+  signing_input ^ "." ^ Kirin_auth.Jwt.base64url_encode signature
+
+let check_decode_error ?now name expected token =
+  match Kirin_auth.Jwt.decode ?now ~secret:jwt_secret token with
+  | Error msg -> check string name expected msg
+  | Ok _ -> fail (name ^ ": token must not decode")
+
+let test_jwt_decode_garbage_header_does_not_raise () =
+  (* Three dots so we hit the [_; _; _] arm, but the header b64 is
+     garbage that decodes to non-JSON. *)
+  check_decode_error "garbage header" "Invalid header JSON"
+    "Z2FyYmFnZQ.Z2FyYmFnZQ.Z2FyYmFnZQ"
+
+let test_jwt_decode_alg_not_string_does_not_raise () =
+  (* Header decodes to JSON but [alg] is an int — to_string would have
+     raised Type_error in the old code. *)
+  let token = b64url {|{"alg":42,"typ":"JWT"}|} ^ ".Zm9v.YmFy" in
+  check_decode_error "non-string alg" "Missing or invalid alg in header" token
+
+let test_jwt_decode_header_not_object_does_not_raise () =
+  let token = b64url {|["HS256"]|} ^ ".Zm9v.YmFy" in
+  check_decode_error "array header" "Missing or invalid alg in header" token
+
+let test_jwt_decode_garbage_payload_does_not_raise () =
+  (* The signature is valid, so decoding reaches payload parsing and
+     must report the non-JSON payload instead of raising. *)
+  check_decode_error "garbage payload" "Invalid payload JSON"
+    (sign_raw "not-json")
+
+let test_jwt_decode_payload_not_object () =
+  check_decode_error "array payload" "Invalid payload: not a JSON object"
+    (sign_raw {|[1,2,3]|})
+
+let test_jwt_decode_non_string_sub_with_expired_exp () =
+  (* [sub] is an int. Before the fix the whole claims record fell back to
+     all-None, so [exp] was never checked and this expired token was
+     accepted. *)
+  let token = Kirin_auth.Jwt.encode ~secret:jwt_secret
+    ~payload:(`Assoc [("sub", `Int 42)])
+    ~exp:(Unix.gettimeofday () -. 60.) ()
+  in
+  check_decode_error "int sub" "Invalid claim: sub" token
+
+let test_jwt_decode_string_exp () =
+  check_decode_error "string exp" "Invalid claim: exp"
+    (sign_raw {|{"sub":"u","exp":"1"}|})
+
+let test_jwt_decode_non_finite_exp () =
+  (* Yojson accepts NaN as an extension. [nan <= now] is false, so a
+     NaN exp would never expire. *)
+  check_decode_error "NaN exp" "Invalid claim: exp"
+    (sign_raw {|{"sub":"u","exp":NaN}|})
+
+let test_jwt_decode_string_nbf () =
+  check_decode_error "string nbf" "Invalid claim: nbf"
+    (sign_raw {|{"sub":"u","nbf":"1"}|})
+
+let test_jwt_decode_array_aud () =
+  (* RFC 7519 allows an array [aud], but [claims.aud] is a single
+     string, so an array is rejected rather than dropped. *)
+  check_decode_error "array aud" "Invalid claim: aud"
+    (sign_raw {|{"sub":"u","aud":["a","b"]}|})
+
+let test_jwt_decode_null_and_large_int_claims () =
+  (* [null] means absent. A JSON integer too large for an OCaml int
+     ([`Intlit]) is still a number. *)
+  match Kirin_auth.Jwt.decode ~now:1000. ~secret:jwt_secret
+          (sign_raw {|{"sub":null,"exp":99999999999999999999}|})
+  with
+  | Ok decoded ->
+      check (option string) "null sub is absent" None decoded.claims.sub;
+      check (option (float 1.)) "large int exp" (Some 1e20) decoded.claims.exp
+  | Error msg -> fail ("null / large int claims must decode: " ^ msg)
+
+let fixed_now = 1_700_000_000.
+
+let test_jwt_decode_exp_boundary_strict () =
+  (* [exp = now] is expired; one second earlier is still valid. *)
+  let token_with_exp exp =
+    Kirin_auth.Jwt.encode ~secret:jwt_secret ~payload:(`Assoc []) ~exp ()
+  in
+  check_decode_error ~now:fixed_now "exp = now" "Token expired"
+    (token_with_exp fixed_now);
+  match Kirin_auth.Jwt.decode ~now:(fixed_now -. 1.) ~secret:jwt_secret
+          (token_with_exp fixed_now)
+  with
+  | Ok _ -> ()
+  | Error msg -> fail ("exp one second ahead must decode: " ^ msg)
+
+let test_jwt_decode_nbf_boundary () =
+  (* RFC 7519 §4.1.5: valid when now >= nbf. *)
+  let token_with_nbf nbf =
+    Kirin_auth.Jwt.encode ~secret:jwt_secret ~payload:(`Assoc []) ~nbf ()
+  in
+  (match Kirin_auth.Jwt.decode ~now:fixed_now ~secret:jwt_secret
+           (token_with_nbf fixed_now)
+   with
+   | Ok _ -> ()
+   | Error msg -> fail ("nbf = now must decode: " ^ msg));
+  check_decode_error ~now:fixed_now "nbf one second ahead"
+    "Token not yet valid" (token_with_nbf (fixed_now +. 1.))
+
+let check_decode_unsafe_error name expected token =
+  match Kirin_auth.Jwt.decode_unsafe token with
+  | Error msg -> check string name expected msg
+  | Ok _ -> fail (name ^ ": token must not decode")
+
+let test_jwt_decode_unsafe_no_raise_on_garbage () =
+  check_decode_unsafe_error "garbage header" "Invalid header JSON"
+    "Z2FyYmFnZQ.Z2FyYmFnZQ.Z2FyYmFnZQ"
+
+let test_jwt_decode_unsafe_distinguishes_payload () =
+  check_decode_unsafe_error "garbage payload" "Invalid payload JSON"
+    (b64url hs256_header ^ "." ^ b64url "not-json" ^ ".sig");
+  check_decode_unsafe_error "bad payload base64" "Invalid payload encoding"
+    (b64url hs256_header ^ ".%%%%.sig");
+  check_decode_unsafe_error "string exp" "Invalid claim: exp"
+    (b64url hs256_header ^ "." ^ b64url {|{"exp":"1"}|} ^ ".sig")
+
 let jwt_tests = [
   test_case "encode" `Quick test_jwt_encode;
   test_case "decode" `Quick test_jwt_decode;
   test_case "expired" `Quick test_jwt_expired;
   test_case "wrong secret" `Quick test_jwt_wrong_secret;
   test_case "custom claims" `Quick test_jwt_custom_claims;
+  test_case "garbage header JSON returns Error not raise" `Quick
+    test_jwt_decode_garbage_header_does_not_raise;
+  test_case "alg not a string returns Error not raise" `Quick
+    test_jwt_decode_alg_not_string_does_not_raise;
+  test_case "header not an object returns Error not raise" `Quick
+    test_jwt_decode_header_not_object_does_not_raise;
+  test_case "garbage payload JSON returns Error not raise" `Quick
+    test_jwt_decode_garbage_payload_does_not_raise;
+  test_case "payload not an object returns Error" `Quick
+    test_jwt_decode_payload_not_object;
+  test_case "int sub with expired exp returns Error" `Quick
+    test_jwt_decode_non_string_sub_with_expired_exp;
+  test_case "string exp returns Error" `Quick test_jwt_decode_string_exp;
+  test_case "NaN exp returns Error" `Quick test_jwt_decode_non_finite_exp;
+  test_case "string nbf returns Error" `Quick test_jwt_decode_string_nbf;
+  test_case "array aud returns Error" `Quick test_jwt_decode_array_aud;
+  test_case "null and large int claims decode" `Quick
+    test_jwt_decode_null_and_large_int_claims;
+  test_case "exp boundary strict (<=)" `Quick test_jwt_decode_exp_boundary_strict;
+  test_case "nbf boundary inclusive" `Quick test_jwt_decode_nbf_boundary;
+  test_case "decode_unsafe no raise on garbage" `Quick
+    test_jwt_decode_unsafe_no_raise_on_garbage;
+  test_case "decode_unsafe reports payload failures" `Quick
+    test_jwt_decode_unsafe_distinguishes_payload;
 ]
 
 (** {1 Password Tests} *)
@@ -238,11 +412,37 @@ let test_csrf_wrong_secret () =
   | Ok () -> fail "Should have rejected token with wrong secret"
   | Error _ -> ()
 
+(** A rejected token gets a uniform body, whatever check failed.
+    The header value below is not base64url; the specific reason
+    ("Invalid token encoding") must not reach the client. *)
+let test_csrf_middleware_uniform_rejection () =
+  let raw =
+    Http.Request.make ~meth:`POST
+      ~headers:(Http.Header.of_list [("x-csrf-token", "garbage!!")]) "/form"
+  in
+  let body_source =
+    Eio.Buf_read.of_flow ~max_size:1024 (Eio.Flow.string_source "")
+  in
+  let req = Kirin.Request.make ~raw ~body_source in
+  let handler _req = fail "handler must not run for a rejected token" in
+  let protected =
+    Kirin_auth.Csrf.middleware ~secret:"csrf-secret" (fun _req -> Some "sess-123")
+      handler
+  in
+  let resp = protected req in
+  check int "403" 403 (Http.Status.to_int (Kirin.Response.status resp));
+  match Kirin.Response.body resp with
+  | Kirin.Response.String body ->
+      check string "uniform body" "CSRF validation failed" body
+  | _ -> fail "expected a string body"
+
 let csrf_tests = [
   test_case "generate" `Quick test_csrf_generate;
   test_case "validate" `Quick test_csrf_validate;
   test_case "wrong session" `Quick test_csrf_wrong_session;
   test_case "wrong secret" `Quick test_csrf_wrong_secret;
+  test_case "middleware uniform rejection" `Quick
+    test_csrf_middleware_uniform_rejection;
 ]
 
 (** {1 OAuth2 Tests} *)
@@ -285,11 +485,117 @@ let test_oauth2_pkce () =
   check bool "state non-empty" true (String.length state > 0);
   check bool "verifier non-empty" true (String.length verifier > 0)
 
+(* OAuth state hardening regression tests.
+
+   Two distinct defenses pinned individually so a future "simplification"
+   trips a specific test instead of silently re-opening one of them:
+
+   - verify_state must agree byte-for-byte with [=] on functional
+     output: matching, different, shorter and longer values. These
+     tests check the result only; the constant-time property comes
+     from [Eqaf.equal].
+
+   - login_handler must default the Secure flag on. Production OAuth
+     callbacks travel over HTTPS; the state cookie is the only CSRF
+     guard, and a non-Secure cookie is readable by any active network
+     attacker on the same path. *)
+
+let oauth_make_request ?(headers=[]) path =
+  let raw =
+    Http.Request.make ~meth:`GET ~headers:(Http.Header.of_list headers) path
+  in
+  let body_source =
+    Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024
+  in
+  Kirin.Request.make ~raw ~body_source
+
+let oauth_make_response_with_state_cookie state =
+  let req = oauth_make_request
+    ~headers:[("cookie", "oauth_state=" ^ state)] "/cb" in
+  req
+
+let test_oauth_verify_state_match () =
+  let req = oauth_make_response_with_state_cookie "abc123" in
+  check bool "matching state passes" true
+    (Kirin_auth.Oauth2.verify_state req "abc123")
+
+let test_oauth_verify_state_mismatch () =
+  let req = oauth_make_response_with_state_cookie "abc123" in
+  check bool "different value rejected" false
+    (Kirin_auth.Oauth2.verify_state req "abcxxx");
+  check bool "shorter value rejected" false
+    (Kirin_auth.Oauth2.verify_state req "abc");
+  check bool "longer value rejected" false
+    (Kirin_auth.Oauth2.verify_state req "abc1234")
+
+let test_oauth_verify_state_no_cookie () =
+  let req = oauth_make_request "/cb" in
+  check bool "missing cookie rejected" false
+    (Kirin_auth.Oauth2.verify_state req "anything")
+
+let test_oauth_login_handler_secure_default () =
+  (* The Secure attribute must be present on the state cookie unless
+     the caller explicitly opts out. Inspect the raw Set-Cookie value. *)
+  let p = Kirin_auth.Oauth2.Provider.google
+    ~client_id:"id" ~client_secret:"sec"
+    ~redirect_uri:"https://app/cb" in
+  let handler = Kirin_auth.Oauth2.login_handler p () in
+  let req = oauth_make_request "/login" in
+  let resp = handler req in
+  match Kirin.Response.header "set-cookie" resp with
+  | None -> Alcotest.fail "expected set-cookie header"
+  | Some v ->
+    let contains needle =
+      let nl = String.length needle in
+      let vl = String.length v in
+      let rec scan i =
+        if i + nl > vl then false
+        else if String.sub v i nl = needle then true
+        else scan (i + 1)
+      in
+      scan 0
+    in
+    check bool "Secure flag present by default" true (contains "; Secure")
+
+let test_oauth_login_handler_secure_opt_out () =
+  (* Local-dev callers can pass ~secure:false. The flag must then be
+     absent so the cookie works on plain HTTP. *)
+  let p = Kirin_auth.Oauth2.Provider.google
+    ~client_id:"id" ~client_secret:"sec"
+    ~redirect_uri:"https://app/cb" in
+  let handler = Kirin_auth.Oauth2.login_handler p ~secure:false () in
+  let req = oauth_make_request "/login" in
+  let resp = handler req in
+  match Kirin.Response.header "set-cookie" resp with
+  | None -> Alcotest.fail "expected set-cookie header"
+  | Some v ->
+    let contains needle =
+      let nl = String.length needle in
+      let vl = String.length v in
+      let rec scan i =
+        if i + nl > vl then false
+        else if String.sub v i nl = needle then true
+        else scan (i + 1)
+      in
+      scan 0
+    in
+    check bool "Secure flag absent when opted out" false
+      (contains "; Secure")
+
 let oauth2_tests = [
   test_case "provider google" `Quick test_oauth2_provider_google;
   test_case "provider github" `Quick test_oauth2_provider_github;
   test_case "authorization url" `Quick test_oauth2_authorization_url;
   test_case "pkce" `Quick test_oauth2_pkce;
+  test_case "verify_state matches" `Quick test_oauth_verify_state_match;
+  test_case "verify_state rejects mismatch / length diff" `Quick
+    test_oauth_verify_state_mismatch;
+  test_case "verify_state rejects when cookie missing" `Quick
+    test_oauth_verify_state_no_cookie;
+  test_case "login_handler sets Secure by default" `Quick
+    test_oauth_login_handler_secure_default;
+  test_case "login_handler honours ~secure:false" `Quick
+    test_oauth_login_handler_secure_opt_out;
 ]
 
 (** {1 Auth Middleware Tests (Hmap context, no global ref)} *)
@@ -407,6 +713,85 @@ let test_middleware_api_key () =
     check string "user_id from api key" "api-user-7" info.user_id;
     check string "token_type" "api_key" info.token_type
 
+(* The async logger is not started in this suite, so Kirin.Logger
+   writes each entry synchronously to the configured output. *)
+let with_captured_log f =
+  let path = Filename.temp_file "kirin-auth-log" ".txt" in
+  let oc = open_out path in
+  Kirin.Logger.configure ~output:oc ();
+  let result =
+    Fun.protect
+      ~finally:(fun () ->
+        Kirin.Logger.configure ~output:stderr ();
+        close_out_noerr oc)
+      f
+  in
+  let log = In_channel.with_open_bin path In_channel.input_all in
+  Sys.remove path;
+  (result, log)
+
+let contains ~sub s =
+  let n = String.length sub and m = String.length s in
+  let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let string_body resp =
+  match Kirin.Response.body resp with
+  | Kirin.Response.String s -> s
+  | _ -> fail "expected a string body"
+
+let jwt_failure_log = "JWT auth failed"
+
+let unauthorized_body = {|{"error":"Unauthorized"}|}
+
+(** A well-formed token signed with another key gets the uniform body;
+    the specific reason goes to the server log only. *)
+let test_middleware_jwt_wrong_key_uniform_body () =
+  let token = Kirin_auth.Jwt.encode ~secret:"another-secret"
+    ~payload:(`Assoc []) ~sub:"user-1" ~exp:(Unix.gettimeofday () +. 3600.) () in
+  let req = make_req ~headers:[("Authorization", "Bearer " ^ token)] "/api" in
+  let handler _req = fail "handler must not run for a rejected token" in
+  let resp, log = with_captured_log (fun () ->
+    Kirin_auth.Middleware.jwt ~secret:jwt_secret handler req)
+  in
+  check int "401" 401 (Http.Status.to_int (Kirin.Response.status resp));
+  check string "uniform body" unauthorized_body (string_body resp);
+  check bool "reason logged server-side" true
+    (contains ~sub:(jwt_failure_log ^ ": Invalid signature") log)
+
+(** No Authorization header is not a rejected token, so nothing is
+    logged. *)
+let test_middleware_jwt_missing_token_not_logged () =
+  let req = make_req "/api" in
+  let handler _req = fail "handler must not run without a token" in
+  let resp, log = with_captured_log (fun () ->
+    Kirin_auth.Middleware.jwt ~secret:jwt_secret handler req)
+  in
+  check string "uniform body" unauthorized_body (string_body resp);
+  check bool "no JWT warning" false (contains ~sub:jwt_failure_log log)
+
+(** [any_of [jwt; api_key]] with a valid API key and no Authorization
+    header must not log a JWT failure on every request. *)
+let test_middleware_any_of_api_key_no_jwt_warning () =
+  let validate = function
+    | "valid-key-123" -> Some "api-user-7"
+    | _ -> None
+  in
+  let req = make_req ~headers:[("X-API-Key", "valid-key-123")] "/" in
+  let handler req =
+    Kirin.Response.text
+      (Option.value ~default:"" (Kirin_auth.Middleware.get_user_id req))
+  in
+  let protected =
+    Kirin_auth.Middleware.any_of
+      [Kirin_auth.Middleware.jwt ~secret:jwt_secret;
+       Kirin_auth.Middleware.api_key ~validate]
+      handler
+  in
+  let resp, log = with_captured_log (fun () -> protected req) in
+  check string "api key user" "api-user-7" (string_body resp);
+  check bool "no JWT warning" false (contains ~sub:jwt_failure_log log)
+
 let middleware_tests = [
   test_case "set/get auth info via Hmap" `Quick test_middleware_set_get_auth_info;
   test_case "jwt success" `Quick test_middleware_jwt_success;
@@ -414,6 +799,12 @@ let middleware_tests = [
   test_case "concurrent fiber isolation" `Quick test_middleware_concurrent_isolation;
   test_case "get_claims" `Quick test_middleware_get_claims;
   test_case "api_key" `Quick test_middleware_api_key;
+  test_case "jwt wrong key: uniform body, reason logged" `Quick
+    test_middleware_jwt_wrong_key_uniform_body;
+  test_case "jwt missing token: not logged" `Quick
+    test_middleware_jwt_missing_token_not_logged;
+  test_case "any_of jwt + api_key: no JWT warning" `Quick
+    test_middleware_any_of_api_key_no_jwt_warning;
 ]
 
 (** {1 Auth Middleware Tests (any_of)} *)
@@ -523,6 +914,103 @@ let any_of_tests = [
   test_case "preserves auth_info" `Quick test_any_of_preserves_auth_info;
 ]
 
+(** {1 OAuth2 Response Parsing Tests} *)
+
+(* try_parse_tokens / try_parse_user_info take provider JSON, which is
+   external input: every shape must come back as Ok or Error, never as a
+   raised Type_error. *)
+
+let github_provider () =
+  Kirin_auth.Oauth2.Provider.github ~client_id:"id" ~client_secret:"secret"
+    ~redirect_uri:"https://app.test/cb"
+
+let google_provider () =
+  Kirin_auth.Oauth2.Provider.google ~client_id:"id" ~client_secret:"secret"
+    ~redirect_uri:"https://app.test/cb"
+
+let check_error name = function
+  | Error _ -> ()
+  | Ok _ -> fail (name ^ ": must be Error")
+
+let test_oauth2_try_parse_tokens_valid () =
+  let json = Yojson.Safe.from_string
+    {|{"access_token":"at-1","token_type":"bearer","expires_in":3600,
+       "refresh_token":"rt-1","scope":"read"}|}
+  in
+  match Kirin_auth.Oauth2.try_parse_tokens json with
+  | Ok t ->
+      check string "access_token" "at-1" t.access_token;
+      check string "token_type" "bearer" t.token_type;
+      check (option int) "expires_in" (Some 3600) t.expires_in;
+      check (option string) "refresh_token" (Some "rt-1") t.refresh_token
+  | Error msg -> fail ("valid token response must parse: " ^ msg)
+
+let test_oauth2_try_parse_tokens_error_response () =
+  (* RFC 6749 §5.2 error response: no access_token, an [error] code and
+     an optional [error_description]. *)
+  let parse s = Kirin_auth.Oauth2.try_parse_tokens (Yojson.Safe.from_string s) in
+  (match parse {|{"error":"invalid_grant","error_description":"Code expired"}|} with
+   | Error msg ->
+       check string "error and description"
+         "OAuth2 error response: invalid_grant: Code expired" msg
+   | Ok _ -> fail "error response must not parse as tokens");
+  match parse {|{"error":"invalid_client"}|} with
+  | Error msg ->
+      check string "error only" "OAuth2 error response: invalid_client" msg
+  | Ok _ -> fail "error response must not parse as tokens"
+
+let test_oauth2_try_parse_tokens_non_object () =
+  check_error "array" (Kirin_auth.Oauth2.try_parse_tokens (`List []));
+  check_error "string" (Kirin_auth.Oauth2.try_parse_tokens (`String "at"))
+
+let test_oauth2_try_parse_tokens_string_expires_in () =
+  (* RFC 6749 §5.1: expires_in is a number of seconds. A string is
+     rejected, and so is a float, because [tokens.expires_in] is an int. *)
+  let parse s = Kirin_auth.Oauth2.try_parse_tokens (Yojson.Safe.from_string s) in
+  check_error "string expires_in" (parse {|{"access_token":"at","expires_in":"3600"}|});
+  check_error "float expires_in" (parse {|{"access_token":"at","expires_in":3600.0}|})
+
+let test_oauth2_try_parse_user_info_github_id () =
+  let parse s =
+    Kirin_auth.Oauth2.try_parse_user_info (github_provider ())
+      (Yojson.Safe.from_string s)
+  in
+  (match parse {|{"id":12345,"login":"octo","avatar_url":"https://a.test/x"}|} with
+   | Ok u ->
+       check string "numeric id" "12345" u.id;
+       check (option string) "avatar" (Some "https://a.test/x") u.picture
+   | Error msg -> fail ("numeric GitHub id must parse: " ^ msg));
+  (* GitHub sends a number; a string id is a different API shape. *)
+  check_error "string GitHub id" (parse {|{"id":"12345"}|})
+
+let test_oauth2_try_parse_user_info_valid_and_non_object () =
+  let provider = google_provider () in
+  (match Kirin_auth.Oauth2.try_parse_user_info provider
+           (Yojson.Safe.from_string
+              {|{"id":"g-1","email":"a@b.test","name":"A"}|})
+   with
+   | Ok u ->
+       check string "id" "g-1" u.id;
+       check (option string) "email" (Some "a@b.test") u.email
+   | Error msg -> fail ("valid user info must parse: " ^ msg));
+  check_error "array" (Kirin_auth.Oauth2.try_parse_user_info provider (`List []));
+  check_error "missing id"
+    (Kirin_auth.Oauth2.try_parse_user_info provider (`Assoc []))
+
+let oauth2_parse_tests = [
+  test_case "try_parse_tokens valid" `Quick test_oauth2_try_parse_tokens_valid;
+  test_case "try_parse_tokens RFC 6749 error response" `Quick
+    test_oauth2_try_parse_tokens_error_response;
+  test_case "try_parse_tokens non-object" `Quick
+    test_oauth2_try_parse_tokens_non_object;
+  test_case "try_parse_tokens string expires_in" `Quick
+    test_oauth2_try_parse_tokens_string_expires_in;
+  test_case "try_parse_user_info GitHub id" `Quick
+    test_oauth2_try_parse_user_info_github_id;
+  test_case "try_parse_user_info valid and non-object" `Quick
+    test_oauth2_try_parse_user_info_valid_and_non_object;
+]
+
 (** {1 Main} *)
 
 let () =
@@ -532,6 +1020,7 @@ let () =
     ("Session", session_tests);
     ("Csrf", csrf_tests);
     ("Oauth2", oauth2_tests);
+    ("Oauth2_parse", oauth2_parse_tests);
     ("Middleware", middleware_tests);
     ("Any_of", any_of_tests);
   ]
