@@ -34,10 +34,10 @@ let hash_length = 32
     and PID, enabling precomputed rainbow-table attacks against the
     password column even though the values *looked* random.
 
-    [Secure_random.random_string] reads directly from [/dev/urandom],
+    [Kirin.Secure_random.random_string] reads directly from [/dev/urandom],
     which is the kernel CSPRNG with full system-entropy backing. *)
 let generate_salt () =
-  Secure_random.random_string salt_length
+  Kirin.Secure_random.random_string salt_length
 
 (** Bytes to hex string *)
 let bytes_to_hex bytes =

@@ -52,7 +52,7 @@ let bytes_to_hex s =
 
 (** Generate secure random session ID from CSPRNG bytes *)
 let generate_id () =
-  bytes_to_hex (Secure_random.random_string 32)
+  bytes_to_hex (Kirin.Secure_random.random_string 32)
 
 (** Default session cookie name *)
 let default_cookie_name = "kirin_session"

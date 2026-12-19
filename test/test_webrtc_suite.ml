@@ -101,6 +101,39 @@ let test_webrtc_ice_candidate () =
   let cand_str = Yojson.Safe.Util.member "candidate" cand_obj |> Yojson.Safe.Util.to_string in
   check bool "candidate preserved" true (String.length cand_str > 0)
 
+let signaling_upgrade_request () =
+  make_test_request
+    ~headers:[
+      ("upgrade", "websocket");
+      ("connection", "Upgrade");
+      ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+    ]
+    "/webrtc/signaling?room=r1"
+
+let is_lower_hex c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+
+(* The peer id is the routing key for signaling messages. It must come from
+   the OS CSPRNG, so resetting Stdlib.Random to the same seed must not
+   reproduce it. *)
+let test_webrtc_peer_id_unguessable () =
+  let handler = WR.signaling_handler () in
+  let peer_id () =
+    match Kirin.Response.header "X-Peer-Id" (handler (signaling_upgrade_request ())) with
+    | Some id -> id
+    | None -> fail "missing X-Peer-Id header"
+  in
+  Random.init 7;
+  let a = peer_id () in
+  Random.init 7;
+  let b = peer_id () in
+  check bool "peer ids differ under the same Random seed" false (String.equal a b);
+  let prefix = "peer_" in
+  let plen = String.length prefix in
+  check string "prefix" prefix (String.sub a 0 plen);
+  let suffix = String.sub a plen (String.length a - plen) in
+  check int "24 hex chars (96 bits)" 24 (String.length suffix);
+  check bool "lowercase hex" true (String.for_all is_lower_hex suffix)
+
 (* Test routes helper *)
 let test_webrtc_routes () =
   let routes = WR.routes () in
@@ -234,6 +267,7 @@ let tests = [
   test_case "signaling decode error" `Quick (with_eio test_webrtc_signaling_decode_error);
   test_case "ice candidate" `Quick (with_eio test_webrtc_ice_candidate);
   test_case "routes helper" `Quick (with_eio test_webrtc_routes);
+  test_case "peer id unguessable" `Quick (with_eio test_webrtc_peer_id_unguessable);
   test_case "signaling: room cleaned up on last leave" `Quick (with_eio test_signaling_room_cleanup_on_last_leave);
   test_case "signaling: room kept with remaining peer" `Quick (with_eio test_signaling_room_stays_with_remaining_peer);
   test_case "signaling: leave unknown room is noop" `Quick (with_eio test_signaling_leave_unknown_room_is_noop);

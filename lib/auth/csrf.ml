@@ -55,7 +55,7 @@ let generate ~secret ~session_id ?(ttl = default_ttl) () =
   let expires = timestamp +. ttl in
 
   (* CSPRNG nonce for anti-replay token component *)
-  let nonce_hex = string_to_hex (Secure_random.random_string 16) in
+  let nonce_hex = string_to_hex (Kirin.Secure_random.random_string 16) in
 
   (* Data to sign: session_id|expires|nonce *)
   let data = Printf.sprintf "%s|%.0f|%s" session_id expires nonce_hex in
