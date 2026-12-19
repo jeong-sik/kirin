@@ -125,16 +125,11 @@ let find_lru_key cache =
   ) cache.access_times;
   !min_key
 
-(** Check if entry is expired.
-
-    Defense-in-depth against NaN [expires_at]: even if a NaN somehow
-    reaches the field (e.g. via a future code path that bypasses
-    [reject_nan_ttl]), treat it as expired so the slot is reclaimed on
-    the next read instead of remaining pinned forever. *)
+(** Check if entry is expired *)
 let is_expired entry =
   match entry.expires_at with
   | None -> false
-  | Some exp -> Float.is_nan exp || now () > exp
+  | Some exp -> now () > exp
 
 (** {1 Cache Creation} *)
 
