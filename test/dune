@@ -154,6 +154,14 @@
  (libraries kirin alcotest eio eio_main))
 
 (test
+ (name test_cache_qcheck)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
+
+(test
+ (name test_pool_qcheck)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
+
+(test
  (name test_keepalive_body)
  (modules test_keepalive_body)
  (libraries kirin alcotest eio test_socket))
