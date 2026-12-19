@@ -53,22 +53,47 @@ val authorization_url :
   ?state:string ->
   ?extra_params:(string * string) list -> provider -> string * string
 val parse_tokens : Yojson__Safe.t -> tokens
-(** @raise Yojson.Safe.Util.Type_error on missing/non-string [access_token]. *)
+(** @raise Yojson.Safe.Util.Type_error when
+    - the JSON is not an object;
+    - [access_token] is missing, [null] or not a string (this includes an
+      RFC 6749 §5.2 error response);
+    - [expires_in] is neither an OCaml [int] nor [null] (a string such as
+      ["3600"], a float such as [3600.0] or an integer too large for
+      [int]);
+    - [token_type], [refresh_token], [scope] or [id_token] is neither a
+      string nor [null]. *)
 
 val try_parse_tokens : Yojson__Safe.t -> (tokens, string) result
 (** Result-returning variant. Use in any path where the provider response
-    is not statically guaranteed to be well-formed. *)
+    is not statically guaranteed to be well-formed.
+
+    An RFC 6749 §5.2 error response (an object with a string [error])
+    returns [Error "OAuth2 error response: <error>"], followed by
+    [": <error_description>"] when the provider sent one. The description
+    is provider-supplied text. Every case where [parse_tokens] raises
+    returns [Error] with the [Type_error] message. *)
 
 val exchange_code_params : provider -> string -> (string * string) list
 val token_request_body : provider -> string -> string
 val refresh_token_params : provider -> string -> (string * string) list
 
 val parse_user_info : provider -> Yojson__Safe.t -> user_info
-(** @raise Yojson.Safe.Util.Type_error on missing/wrong-typed [id]
-    (or non-int [id] for GitHub). *)
+(** Fields read depend on [provider.name]: ["github"] reads [id],
+    [email], [name], [avatar_url]; ["discord"] reads [id], [email],
+    [username], [avatar]; ["microsoft"] reads [id], [mail],
+    [displayName]; ["google"] and any other name read [id], [email],
+    [name], [picture].
+    @raise Yojson.Safe.Util.Type_error when
+    - the JSON is not an object;
+    - [id] is missing, [null] or of the wrong type: for ["github"] it
+      must be an OCaml [int] (a string id raises), for every other
+      provider a string;
+    - any other field read for that provider is neither a string nor
+      [null]. *)
 
 val try_parse_user_info : provider -> Yojson__Safe.t -> (user_info, string) result
-(** Result-returning variant. *)
+(** Result-returning variant. Every case where [parse_user_info] raises
+    returns [Error] with the [Type_error] message. *)
 
 val generate_code_verifier : unit -> string
 val generate_code_challenge : String.t -> string

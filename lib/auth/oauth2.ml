@@ -152,11 +152,35 @@ let parse_tokens json =
     id_token = json |> member "id_token" |> to_string_option;
   }
 
-(** Result-returning variant of [parse_tokens]. Returns [Error msg] for
-    a missing/non-string [access_token] or any other unexpected JSON shape. *)
+let token_error_response_prefix = "OAuth2 error response: "
+
+(* RFC 6749 §5.2: a failed token request answers with an object whose
+   [error] member is the error code, with an optional
+   [error_description]. *)
+let token_error_response = function
+  | `Assoc fields ->
+      (match List.assoc_opt "error" fields with
+       | Some (`String error) ->
+           let description =
+             match List.assoc_opt "error_description" fields with
+             | Some (`String d) -> Some d
+             | _ -> None
+           in
+           Some (error, description)
+       | _ -> None)
+  | _ -> None
+
+(** Result-returning variant of [parse_tokens]. An RFC 6749 §5.2 error
+    response becomes [Error "OAuth2 error response: <error>[: <error_description>]"];
+    any shape [parse_tokens] would raise on becomes [Error msg]. *)
 let try_parse_tokens json =
-  try Ok (parse_tokens json)
-  with Yojson.Safe.Util.Type_error (msg, _) -> Error msg
+  match token_error_response json with
+  | Some (error, None) -> Error (token_error_response_prefix ^ error)
+  | Some (error, Some description) ->
+      Error (token_error_response_prefix ^ error ^ ": " ^ description)
+  | None ->
+      (try Ok (parse_tokens json)
+       with Yojson.Safe.Util.Type_error (msg, _) -> Error msg)
 
 (** Exchange authorization code for tokens (blocking, needs HTTP client) *)
 let exchange_code_params provider code =
@@ -220,9 +244,8 @@ let parse_user_info (provider : provider) json =
   in
   { id; email; name = user_name; picture; raw = json }
 
-(** Result-returning variant of [parse_user_info]. Provider responses with
-    a missing/non-string [id] (or non-int for GitHub) become [Error msg]
-    instead of escaping as [Type_error]. *)
+(** Result-returning variant of [parse_user_info]. Any shape
+    [parse_user_info] would raise on becomes [Error msg]. *)
 let try_parse_user_info provider json =
   try Ok (parse_user_info provider json)
   with Yojson.Safe.Util.Type_error (msg, _) -> Error msg
