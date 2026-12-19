@@ -232,15 +232,64 @@ type partials = string -> string option
 (** No partials *)
 let no_partials _ = None
 
-(** Render AST to string *)
-let rec render_nodes ?(partials = no_partials) ctx nodes =
+(** Maximum partial-include nesting depth.
+
+    Partials are resolved by a caller-supplied [partials] function, so
+    a cyclic resolver — [fun "a" -> Some "{{> b}}" | "b" -> Some
+    "{{> a}}"] — recurses unboundedly through [render -> Partial ->
+    render -> Partial -> ...] and blows the OCaml call stack, taking
+    the process down even though the template author and the resolver
+    author each thought their piece was fine in isolation.
+
+    The cap is on *partial* nesting only; ordinary section nesting
+    (if / unless / each) is bounded by the static template's own size
+    and is not influenced by the resolver, so charging those would
+    slow normal renders without buying any safety. 32 levels is well
+    past anything a hand-authored layout needs (typical stacks: page
+    -> layout -> sidebar -> snippet, ~4 deep) but stops cycles cold.
+    Hitting the cap emits the empty string for the offending
+    expansion site and logs one warning per render — the surrounding
+    template still renders, so the caller sees a visible gap rather
+    than a 500. *)
+let max_partial_depth = 32
+
+(** Maximum number of partial expansions in one render call.
+
+    The depth cap does not bound the work. A partial that includes
+    itself twice, [{{> a}}{{> a}}], stays within depth 32 while
+    expanding 2^32 - 1 times. Counting every expansion against a
+    per-render budget stops that. Every include that renders counts
+    once, including each iteration of an [each]: a 10_000-row loop with
+    10 includes per row uses the whole budget. Even when the budget is
+    spent by a fan-out cycle, the render finishes in milliseconds. *)
+let max_partial_expansions = 100_000
+
+(* Per-render state, created by each public entry point and shared by
+   the whole render, including partials and [each] iterations. The two
+   flags keep a runaway include to one warning per limit per render. *)
+type render_budget = {
+  mutable expansions_left : int;
+  mutable depth_reported : bool;
+  mutable budget_reported : bool;
+}
+
+let new_budget () =
+  { expansions_left = max_partial_expansions;
+    depth_reported = false;
+    budget_reported = false }
+
+(* The render trio is mutually recursive and threads a [depth] counter
+   that increments only when crossing a partial boundary, plus the
+   render's [budget]. The public-facing entries below start at depth 0
+   with a fresh budget. *)
+let rec render_nodes_d ~partials ~budget ~depth ctx nodes =
   let buf = Buffer.create 256 in
   List.iter (fun node ->
-    Buffer.add_string buf (render_node ~partials ctx node)
+    Buffer.add_string buf (render_node_d ~partials ~budget ~depth ctx node)
   ) nodes;
   Buffer.contents buf
 
-and render_node ?(partials = no_partials) ctx = function
+and render_node_d ~partials ~budget ~depth ctx = function
   | Text s -> s
   | Comment -> ""
   | Var (key, escape) ->
@@ -252,15 +301,15 @@ and render_node ?(partials = no_partials) ctx = function
   | If (key, then_nodes, else_nodes) ->
     let value = lookup ctx key in
     if Option.map is_truthy value = Some true then
-      render_nodes ~partials ctx then_nodes
+      render_nodes_d ~partials ~budget ~depth ctx then_nodes
     else
       (match else_nodes with
-       | Some nodes -> render_nodes ~partials ctx nodes
+       | Some nodes -> render_nodes_d ~partials ~budget ~depth ctx nodes
        | None -> "")
   | Unless (key, nodes) ->
     let value = lookup ctx key in
     if Option.map is_truthy value <> Some true then
-      render_nodes ~partials ctx nodes
+      render_nodes_d ~partials ~budget ~depth ctx nodes
     else
       ""
   | Each (key, nodes) ->
@@ -280,19 +329,48 @@ and render_node ?(partials = no_partials) ctx = function
                      ("@first", `Bool (i = 0));
                      ("@last", `Bool (i = List.length items - 1))]
          in
-         render_nodes ~partials item_ctx nodes
+         render_nodes_d ~partials ~budget ~depth item_ctx nodes
        ) items in
        String.concat "" results
      | _ -> "")
   | Partial name ->
-    (match partials name with
-     | Some partial_template -> render ~partials ctx partial_template
-     | None -> "")
+    if depth >= max_partial_depth then begin
+      if not budget.depth_reported then begin
+        budget.depth_reported <- true;
+        Logger.warn
+          "[template] partial %S nested deeper than %d (cyclic include?); \
+           rendering it as empty"
+          name max_partial_depth
+      end;
+      ""
+    end else if budget.expansions_left <= 0 then begin
+      if not budget.budget_reported then begin
+        budget.budget_reported <- true;
+        Logger.warn
+          "[template] more than %d partial expansions in one render \
+           (cyclic include?); rendering %S and later partials as empty"
+          max_partial_expansions name
+      end;
+      ""
+    end else
+      (match partials name with
+       | Some partial_template ->
+         budget.expansions_left <- budget.expansions_left - 1;
+         let inner = parse partial_template in
+         render_nodes_d ~partials ~budget ~depth:(depth + 1) ctx inner
+       | None -> "")
+
+(** Render AST to string *)
+let render_nodes ?(partials = no_partials) ctx nodes =
+  render_nodes_d ~partials ~budget:(new_budget ()) ~depth:0 ctx nodes
+
+let render_node ?(partials = no_partials) ctx node =
+  render_node_d ~partials ~budget:(new_budget ()) ~depth:0 ctx node
 
 (** Main render function *)
-and render ?(partials = no_partials) ctx template =
+let render ?(partials = no_partials) ctx template =
   let nodes = parse template in
-  render_nodes ~partials ctx nodes
+  render_nodes_d ~partials ~budget:(new_budget ()) ~depth:0 ctx nodes
 
 (** Render template to response *)
 let html ?(partials = no_partials) ctx template =

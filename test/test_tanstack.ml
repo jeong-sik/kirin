@@ -798,6 +798,68 @@ let test_handler () =
       () in
     assert_eq "params count" "1" (string_of_int (List.length ctx.params));
     assert_true "has body" (Option.is_some ctx.body)
+  );
+
+  (* A loader that raises must reach config.error_handler instead of
+     escaping create_handler, and the default handler must not echo the
+     exception text. *)
+  let secret = "SECRET-loader-db-password" in
+  let raising_setup () =
+    let entry : Manifest.route_entry = {
+      id = "boom";
+      path = "/boom";
+      parent_id = None;
+      index = false;
+      has_loader = true;
+      has_action = false;
+      has_error_boundary = false;
+      has_loading = false;
+    } in
+    let manifest = Manifest.add_route entry Manifest.empty in
+    let registry = Handler.create_registry () in
+    let loader _ctx = failwith secret in
+    Handler.register_handler ~route_id:"boom" ~loader registry;
+    (manifest, registry)
+  in
+  let get_request path =
+    let raw = Http.Request.make ~meth:`GET path in
+    Kirin.Request.make ~raw ~body_source:(Eio.Buf_read.of_string "")
+  in
+  let body_string resp =
+    match Kirin.Response.body resp with
+    | Kirin.Response.String s -> s
+    | Kirin.Response.Stream _ | Kirin.Response.Producer _ ->
+      failwith "expected a string body"
+  in
+
+  test "raising loader goes to default error handler without leaking" (fun () ->
+    let manifest, registry = raising_setup () in
+    let config = Handler.default_config manifest in
+    let handler =
+      Handler.create_handler ~config ~ctx_factory:(fun _ -> ()) ~registry
+    in
+    let resp = handler (get_request "/boom") in
+    assert_eq "status" "500" (string_of_int (Kirin.Response.status_code resp));
+    assert_false "secret not in body"
+      (String.contains_s (body_string resp) secret)
+  );
+
+  test "raising loader goes to custom config.error_handler" (fun () ->
+    let manifest, registry = raising_setup () in
+    let seen : exn option ref = ref Option.None in
+    let error_handler exn _req =
+      seen := Some exn;
+      Kirin.Response.text ~status:`Service_unavailable "custom"
+    in
+    let config = { (Handler.default_config manifest) with error_handler } in
+    let handler =
+      Handler.create_handler ~config ~ctx_factory:(fun _ -> ()) ~registry
+    in
+    let resp = handler (get_request "/boom") in
+    assert_eq "status" "503" (string_of_int (Kirin.Response.status_code resp));
+    assert_eq "body" "custom" (body_string resp);
+    assert_true "handler saw the loader exception"
+      (match !seen with Some (Failure m) -> m = secret | Some _ | None -> false)
   )
 
 (** {1 Integration Tests} *)

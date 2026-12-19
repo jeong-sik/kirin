@@ -68,7 +68,11 @@ val add_plural :
   t -> t
 
 (** [set_fallback ~locale ~fallback t] sets a fallback locale.
-    Returns [t] for chaining. *)
+    Returns [t] for chaining.
+
+    @raise Invalid_argument if [locale = fallback], or if the existing
+    fallback chain starting at [fallback] reaches [locale], so the new
+    link would close a cycle. On error [t] is left unchanged. *)
 val set_fallback : locale:locale -> fallback:locale -> t -> t
 
 (** {1 Loading from Files} *)

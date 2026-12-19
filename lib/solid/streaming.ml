@@ -95,9 +95,9 @@ let end_chunk = "0\r\n\r\n"
 
 (** {1 SSE Streaming} *)
 
-(** SSE event format *)
-let sse_event ~event_type ~data =
-  Printf.sprintf "event: %s\ndata: %s\n\n" event_type data
+(** SSE event format, through [Kirin.Sse.encode]: multi-line [data] gets
+    one [data:] line per line. *)
+let sse_event ~event_type ~data = Kirin.Sse.encode (Kirin.Sse.event event_type data)
 
 (** Create SSE response for streaming SSR *)
 let sse_stream ~engine ~url ?(props = `Assoc []) () =
