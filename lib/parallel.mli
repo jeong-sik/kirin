@@ -56,8 +56,21 @@ val triple : (unit -> 'a) -> (unit -> 'b) -> (unit -> 'c) -> 'a * 'b * 'c
 (** [all tasks] runs a list of computations in parallel. *)
 val all : (unit -> 'a) list -> 'a list
 
-(** [race tasks] runs computations and returns the first result. *)
+(** [race tasks] runs every task in parallel, as {!all} does, waits for all
+    of them, and returns the result of the first task in list order.
+
+    Despite the name it does not return the first task to finish and does
+    not cancel the others: [race [slow; fast]] returns [slow]'s result after
+    [slow] finishes. An exception from a task propagates as it does from
+    {!all}.
+    @raise Failure on an empty task list. *)
 val race : (unit -> 'a) list -> 'a
+
+(** [try_race tasks] is {!race} returning [Error `Empty_task_list] instead
+    of raising when [tasks] is empty. It waits for every task and returns
+    the first task's result in list order, like {!race}. *)
+val try_race :
+  (unit -> 'a) list -> ('a, [> `Empty_task_list ]) Stdlib.result
 
 (** {1 Domain Pool} *)
 

@@ -187,13 +187,23 @@ let all tasks =
     let first_result = (List.hd tasks) () in
     first_result :: List.map Domain.join spawned
 
-(** Run computations and return first to complete (racing) *)
+(** Run every task through [all] and return the result of the first task in
+    list order, or [Error `Empty_task_list] if the list is empty.
+
+    Despite the name this is not a race: it waits for every task to finish
+    and does not cancel any of them, so it returns after the slowest task.
+    An exception from a task propagates as it does from [all]. *)
+let try_race tasks =
+  match tasks with
+  | [] -> Stdlib.Error `Empty_task_list
+  | _ -> Stdlib.Ok (List.hd (all tasks))
+
+(** [try_race] with [Error `Empty_task_list] turned into [Failure]. *)
 let race tasks =
-  (* Note: This is a simplified implementation.
-     A full implementation would need cancellation support. *)
-  match all tasks with
-  | [] -> failwith "Parallel.race: empty task list"
-  | results -> List.hd results
+  match try_race tasks with
+  | Stdlib.Ok v -> v
+  | Stdlib.Error `Empty_task_list ->
+    failwith "Parallel.race: empty task list"
 
 (** {1 Domain Pool} *)
 
