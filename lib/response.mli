@@ -17,12 +17,21 @@ type t = {
 }
 
 (** [make ?status ?headers body] creates a response.
-    [body] is a polymorphic variant: [`String s], [`Stream s], or [`Producer p]. *)
+    [body] is a polymorphic variant: [`String s], [`Stream s], or [`Producer p].
+    @raise Invalid_argument if a header name or value contains CR, LF or NUL. *)
 val make :
   ?status:Http.Status.t ->
   ?headers:Http.Header.t ->
   [< `String of string | `Stream of string option Eio.Stream.t | `Producer of (string option Eio.Stream.t -> unit) ] ->
   t
+
+(** [unsafe_header_name headers] is the name of the first header whose name
+    or value contains CR, LF or NUL, or [None]. Such a byte ends the header
+    line early, and the rest of the value is read as another header. The
+    constructors above refuse these headers; the server checks every
+    response with this before writing it, since [t] can also be built or
+    updated directly. *)
+val unsafe_header_name : Http.Header.t -> string option
 
 (** [status t] returns the HTTP status. *)
 val status : t -> Http.Status.t
@@ -39,10 +48,12 @@ val header : string -> t -> string option
 (** [status_code t] returns the status as an integer. *)
 val status_code : t -> int
 
-(** [with_header name value t] adds a header to the response. *)
+(** [with_header name value t] adds a header to the response.
+    @raise Invalid_argument if [name] or [value] contains CR, LF or NUL. *)
 val with_header : string -> string -> t -> t
 
-(** [with_headers hs t] adds multiple headers as [(name, value)] pairs. *)
+(** [with_headers hs t] adds multiple headers as [(name, value)] pairs.
+    @raise Invalid_argument if a name or value contains CR, LF or NUL. *)
 val with_headers : (string * string) list -> t -> t
 
 (** [with_status status t] sets the HTTP status. *)
@@ -64,7 +75,8 @@ val json_string : ?status:Http.Status.t -> string -> t
 (** [empty status] creates an empty response with the given status. *)
 val empty : Http.Status.t -> t
 
-(** [redirect ?status location] creates a redirect response (default 302). *)
+(** [redirect ?status location] creates a redirect response (default 302).
+    @raise Invalid_argument if [location] contains CR, LF or NUL. *)
 val redirect : ?status:Http.Status.t -> string -> t
 
 (** [redirect_permanent location] creates a 301 redirect. *)
@@ -79,8 +91,10 @@ val bad_request : ?body:string -> unit -> t
 (** [server_error ?body ()] creates a 500 response. *)
 val server_error : ?body:string -> unit -> t
 
-(** [stream ?status ?headers s] creates a streaming response. *)
+(** [stream ?status ?headers s] creates a streaming response.
+    @raise Invalid_argument if a header name or value contains CR, LF or NUL. *)
 val stream : ?status:Http.Status.t -> ?headers:(string * string) list -> string option Eio.Stream.t -> t
 
-(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)
+(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers.
+    @raise Invalid_argument if [target] or [swap] contains CR, LF or NUL. *)
 val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> t

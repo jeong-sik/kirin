@@ -104,6 +104,11 @@
  (libraries kirin alcotest eio_main))
 
 (test
+ (name test_header_injection)
+ (modules test_header_injection)
+ (libraries kirin alcotest eio eio_main unix))
+
+(test
  (name test_fs_compat)
  (libraries kirin alcotest unix))
 
