@@ -56,7 +56,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 
 ### Dependencies
 
-- OCaml 5.1+
+- OCaml 5.2+
 - eio, eio_main
 - cohttp-eio 6.x
 - yojson, uri
