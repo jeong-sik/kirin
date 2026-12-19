@@ -12,6 +12,10 @@
  (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str unix))
 
 (test
+ (name test_cluster)
+ (libraries kirin alcotest eio unix))
+
+(test
  (name test_auth)
  (libraries kirin kirin.auth alcotest str unix eio eio_main hmap))
 
