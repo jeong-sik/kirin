@@ -66,16 +66,29 @@ let test_multipart_mixed () =
   check int "fields count" 1 (List.length (Kirin.Multipart.fields result))
 
 (* Boundary validation regression tests.  RFC 2046 §5.1.1 requires
-   boundaries to be 1..70 characters from a restricted class; the
-   old [extract_boundary] returned anything after "boundary=", so
-   a sender that passed [boundary=] (empty) made the delimiter
-   just "--", which appears all over real bodies and turned the
-   parser into garbage. *)
+   boundaries to be 1..70 characters from a restricted class, the
+   last of which is not a space.  The old [extract_boundary] returned
+   anything after "boundary=" except an empty value. *)
 
 let test_extract_boundary_rejects_empty () =
-  check (option string) "empty boundary -> None"
+  (* Guard: a bare [boundary=] was already [None] before validation
+     existed, because the parameter had to be longer than 9 bytes. *)
+  check (option string) "bare empty boundary -> None"
     None
-    (Kirin.Multipart.extract_boundary "multipart/form-data; boundary=")
+    (Kirin.Multipart.extract_boundary "multipart/form-data; boundary=");
+  (* A quoted empty value used to come back as the two quote bytes.
+     Unquoting now leaves an empty boundary, which is rejected. *)
+  check (option string) "quoted empty boundary -> None"
+    None
+    (Kirin.Multipart.extract_boundary "multipart/form-data; boundary=\"\"")
+
+let test_extract_boundary_rejects_trailing_space () =
+  check (option string) "last char space -> None"
+    None
+    (Kirin.Multipart.extract_boundary "multipart/form-data; boundary=\"abc \"");
+  check (option string) "inner space allowed"
+    (Some "ab cd")
+    (Kirin.Multipart.extract_boundary "multipart/form-data; boundary=\"ab cd\"")
 
 let test_extract_boundary_rejects_too_long () =
   let long = String.make 71 'a' in
@@ -157,15 +170,42 @@ let test_parse_at_cap_succeeds () =
   check int "exactly 3 parts at cap" 3
     (List.length (Kirin.Multipart.fields r))
 
+let test_from_request_forwards_max_parts () =
+  let boundary = "----testboundary" in
+  let buf = Buffer.create 4096 in
+  for i = 0 to 9 do
+    Buffer.add_string buf "------testboundary\r\n";
+    Buffer.add_string buf
+      (Printf.sprintf "Content-Disposition: form-data; name=\"f%d\"\r\n" i);
+    Buffer.add_string buf "\r\n";
+    Buffer.add_string buf (Printf.sprintf "v%d\r\n" i)
+  done;
+  Buffer.add_string buf "------testboundary--\r\n";
+  let request () =
+    Test_helpers.make_test_request ~meth:`POST
+      ~headers:[("content-type", "multipart/form-data; boundary=" ^ boundary)]
+      ~body:(Buffer.contents buf) "/upload"
+  in
+  let field_count = function
+    | Some m -> List.length (Kirin.Multipart.fields m)
+    | None -> fail "multipart request not recognised"
+  in
+  check int "default cap keeps 10 parts" 10
+    (field_count (Kirin.Multipart.from_request (request ())));
+  check int "max_parts:3 refuses the 10-part body" 0
+    (field_count (Kirin.Multipart.from_request ~max_parts:3 (request ())))
+
 let tests = [
   test_case "extract boundary" `Quick test_multipart_extract_boundary;
   test_case "parse simple form" `Quick test_multipart_parse_simple;
   test_case "parse file upload" `Quick test_multipart_parse_file;
   test_case "parse mixed form" `Quick test_multipart_mixed;
   test_case "extract boundary rejects empty" `Quick test_extract_boundary_rejects_empty;
+  test_case "extract boundary rejects trailing space" `Quick test_extract_boundary_rejects_trailing_space;
   test_case "extract boundary rejects too long" `Quick test_extract_boundary_rejects_too_long;
   test_case "extract boundary rejects disallowed bytes" `Quick test_extract_boundary_rejects_disallowed_bytes;
   test_case "extract boundary accepts quoted" `Quick test_extract_boundary_accepts_quoted;
   test_case "parse caps part count and refuses overflow" `Quick test_parse_caps_part_count;
   test_case "parse at exact cap succeeds" `Quick test_parse_at_cap_succeeds;
+  test_case "from_request forwards max_parts" `Quick test_from_request_forwards_max_parts;
 ]

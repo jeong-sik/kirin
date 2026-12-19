@@ -13,6 +13,9 @@ type t = {
   parts : part list;
 }
 
+(** RFC 2046 §5.1.1: a boundary has at most 70 characters. *)
+let max_boundary_length = 70
+
 (* RFC 2046 §5.1.1 — boundary is 1..70 characters from a restricted
    character class.  Beyond the spec, three concrete misparses fall
    out of accepting anything:
@@ -36,9 +39,13 @@ let is_valid_boundary_char c =
   || c = ',' || c = '-' || c = '.' || c = '/' || c = ':'
   || c = '=' || c = '?' || c = ' '
 
+(* RFC 2046 §5.1.1 grammar:
+     boundary := 0*69<bchars> bcharsnospace
+   so the last character is any bchar except space. *)
 let boundary_is_rfc2046_valid s =
   let n = String.length s in
-  if n < 1 || n > 70 then false
+  if n < 1 || n > max_boundary_length then false
+  else if s.[n - 1] = ' ' then false
   else begin
     let ok = ref true in
     String.iter (fun c -> if not (is_valid_boundary_char c) then ok := false) s;
@@ -56,8 +63,8 @@ let unquote s =
 
 (** Extract boundary from Content-Type header.
     Returns [None] when the boundary parameter is absent, empty,
-    longer than RFC 2046's 70-char limit, or contains bytes outside
-    the spec's allowed class. *)
+    longer than RFC 2046's 70-char limit, ends in a space, or contains
+    bytes outside the spec's allowed class. *)
 let extract_boundary content_type =
   (* Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW *)
   let parts = String.split_on_char ';' content_type in
@@ -168,76 +175,67 @@ let parse ?(max_parts = default_max_parts) ~boundary body =
   let delimiter = "--" ^ boundary in
   let _end_delimiter = delimiter ^ "--" in
 
-  let overflow = ref false in
-  let take_or_overflow acc part_content =
-    if List.length acc >= max_parts then begin
-      overflow := true;
-      acc
-    end else
-      part_content :: acc
-  in
-
-  (* Split by delimiter *)
-  let rec split_parts acc start =
-    if !overflow then acc
-    else
-      match find_substring body delimiter start with
-      | None -> List.rev acc
-      | Some idx ->
-        if idx > start then begin
-          (* Content before this delimiter *)
-          let part_content = String.sub body start (idx - start) in
-          (* Remove trailing \r\n *)
-          let part_content =
-            let len = String.length part_content in
-            if len >= 2 && String.sub part_content (len - 2) 2 = "\r\n"
-            then String.sub part_content 0 (len - 2)
-            else part_content
+  (* Split by delimiter. [count] is the length of [acc], carried so the
+     cap check is O(1) per part. Returns [None] once a part beyond
+     [max_parts] is found. *)
+  let rec split_parts acc count start =
+    match find_substring body delimiter start with
+    | None -> Some (List.rev acc)
+    | Some idx ->
+      if idx > start then begin
+        (* Content before this delimiter *)
+        let part_content = String.sub body start (idx - start) in
+        (* Remove trailing \r\n *)
+        let part_content =
+          let len = String.length part_content in
+          if len >= 2 && String.sub part_content (len - 2) 2 = "\r\n"
+          then String.sub part_content 0 (len - 2)
+          else part_content
+        in
+        let next = idx + String.length delimiter in
+        if String.length part_content = 0 then split_parts acc count next
+        else if count >= max_parts then None
+        else split_parts (part_content :: acc) (count + 1) next
+      end else begin
+        (* Skip to after delimiter *)
+        let after_delim = idx + String.length delimiter in
+        (* Check if this is end delimiter *)
+        if after_delim + 2 <= String.length body &&
+           String.sub body after_delim 2 = "--"
+        then Some (List.rev acc)
+        else begin
+          (* Skip \r\n after delimiter *)
+          let next_start =
+            if after_delim + 2 <= String.length body &&
+               String.sub body after_delim 2 = "\r\n"
+            then after_delim + 2
+            else after_delim
           in
-          if String.length part_content > 0 then
-            split_parts (take_or_overflow acc part_content) (idx + String.length delimiter)
-          else
-            split_parts acc (idx + String.length delimiter)
-        end else begin
-          (* Skip to after delimiter *)
-          let after_delim = idx + String.length delimiter in
-          (* Check if this is end delimiter *)
-          if after_delim + 2 <= String.length body &&
-             String.sub body after_delim 2 = "--"
-          then List.rev acc
-          else begin
-            (* Skip \r\n after delimiter *)
-            let next_start =
-              if after_delim + 2 <= String.length body &&
-                 String.sub body after_delim 2 = "\r\n"
-              then after_delim + 2
-              else after_delim
-            in
-            split_parts acc next_start
-          end
+          split_parts acc count next_start
         end
+      end
   in
 
-  let raw_parts = split_parts [] 0 in
-  if !overflow then
+  match split_parts [] 0 0 with
+  | None ->
     (* Refuse to expose a partial parse — log nothing here (the
        caller's middleware decides on telemetry) and return the
        empty multipart so the request looks like one with no
        parts. *)
     { parts = [] }
-  else
+  | Some raw_parts ->
     let parts = List.filter_map parse_part raw_parts in
     { parts }
 
-(** Parse multipart from request *)
-let from_request req =
+(** Parse multipart from request. [?max_parts] is passed to [parse]. *)
+let from_request ?max_parts req =
   match Request.header "content-type" req with
   | Some ct when String.length ct > 30 &&
                  String.lowercase_ascii (String.sub ct 0 19) = "multipart/form-data" ->
     (match extract_boundary ct with
     | Some boundary ->
       let body = Request.body req in
-      Some (parse ~boundary body)
+      Some (parse ?max_parts ~boundary body)
     | None -> None)
   | _ -> None
 

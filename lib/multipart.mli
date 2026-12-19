@@ -31,8 +31,8 @@ val default_max_parts : int
     from a Content-Type header value.
 
     Returns [None] when the boundary parameter is absent, empty,
-    longer than RFC 2046's 70-char limit, or contains bytes
-    outside the spec's allowed character class.  A double-quoted
+    longer than RFC 2046's 70-char limit, ends in a space, or
+    contains bytes outside the spec's allowed character class.  A double-quoted
     boundary (e.g. [boundary="abc"]) is unquoted before the
     character-class check. *)
 val extract_boundary : string -> string option
@@ -48,10 +48,12 @@ val extract_boundary : string -> string option
     downstream code through a partial-view shape. *)
 val parse : ?max_parts:int -> boundary:string -> string -> t
 
-(** [from_request req] parses multipart form data from a request.
-    Returns [None] if the Content-Type is not multipart/form-data
-    or the boundary cannot be extracted. *)
-val from_request : Request.t -> t option
+(** [from_request ?max_parts req] parses multipart form data from a
+    request. Returns [None] if the Content-Type is not
+    multipart/form-data or the boundary cannot be extracted.
+    [max_parts] (default {!default_max_parts}) is passed to {!parse};
+    a body over the cap gives [Some] multipart with no parts. *)
+val from_request : ?max_parts:int -> Request.t -> t option
 
 (** {1 Accessors} *)
 
