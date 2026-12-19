@@ -500,6 +500,30 @@ let client =
 let client = Kirin_mcp.Client.create transport
 ```
 
+### `Graphql.execute` errors are GraphQL response objects
+
+`Graphql.execute` used to return `` Error (`String msg) `` for a query that
+does not parse and for variables nested deeper than 64 levels (#153). It
+now returns `` Error (`Assoc [("errors", `List [`Assoc [("message", `String msg)]])]) ``,
+the shape the graphql library already used for its own errors. The type
+is unchanged, so code that matches `` `String `` still compiles and falls
+through to its other branch.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Graphql.execute schema ~ctx ~query () with
+| Error (`String msg) -> log msg
+| Error json -> log (Yojson.Basic.to_string json)
+| Ok _ -> ...
+
+(* After: every Error is a response object; send it, or read its errors *)
+match Graphql.execute schema ~ctx ~query () with
+| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
+| Ok _ -> ...
+```
+
 ## v1.x to v2.0.0
 
 All breaking changes in Kirin v2.0.0, with migration steps.
