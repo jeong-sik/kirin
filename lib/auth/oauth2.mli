@@ -74,6 +74,8 @@ val login_handler :
     Local-dev callers on plain HTTP can opt out with [~secure:false]. *)
 
 val verify_state : Kirin.Request.t -> string -> bool
-(** Constant-time comparison of the [oauth_state] cookie against the
-    [state] value returned by the OAuth provider. Avoids the prefix-leak
-    timing oracle that OCaml's [=] would expose on every callback. *)
+(** Compares the [oauth_state] cookie with the [state] value returned by
+    the OAuth provider using [Eqaf.equal], whose running time does not
+    depend on where two equal-length values differ. This removes the
+    prefix-leak timing oracle that OCaml's [=] would expose on every
+    callback. Returns [false] when the cookie is missing. *)

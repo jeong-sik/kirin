@@ -214,10 +214,9 @@ let test_oauth2_pkce () =
    trips a specific test instead of silently re-opening one of them:
 
    - verify_state must agree byte-for-byte with [=] on functional
-     output (constant-time helper must remain a drop-in). Without a
-     test that references the helper indirectly, a refactor could
-     replace [constant_time_string_eq] with [=] and nothing here
-     would notice until a timing-harness audit.
+     output: matching, different, shorter and longer values. These
+     tests check the result only; the constant-time property comes
+     from [Eqaf.equal].
 
    - login_handler must default the Secure flag on. Production OAuth
      callbacks travel over HTTPS; the state cookie is the only CSRF
