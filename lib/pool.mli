@@ -86,14 +86,23 @@ val stats : 'a t -> stats
 val size : 'a t -> int * int * int
 
 (** [acquire pool] gets a connection from the pool.
-    Blocks if the pool is exhausted. Raises [Pool_error Timeout] on timeout. *)
+    Blocks if the pool is exhausted. Raises [Pool_error Timeout] on timeout.
+    An exception from [create], or from [validate] other than [Eio.Io] and
+    [Failure], propagates after the slot is given back (and the connection
+    being checked is destroyed). *)
 val acquire : 'a t -> 'a pooled
 
-(** [release pool pooled] returns a connection to the pool. *)
+(** [release pool pooled] returns a connection to the pool, or destroys it
+    when [validate] rejects it.  An exception from [validate] other than
+    [Eio.Io] and [Failure] propagates after the connection is destroyed.
+    A failing [destroy] is counted in [total_errors] and logged, not
+    raised. *)
 val release : 'a t -> 'a pooled -> unit
 
 (** [use pool f] acquires a connection, applies [f], and releases it.
-    The connection is released even if [f] raises an exception. *)
+    The connection is released even if [f] raises an exception.  It can
+    raise what {!release} raises even when [f] returned; when both raise,
+    the exceptions are combined with [Eio.Exn.combine]. *)
 val use : 'a t -> ('a -> 'b) -> 'b
 
 (** [use_pooled pool f] like [use] but passes the pooled wrapper with metadata. *)
