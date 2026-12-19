@@ -260,7 +260,9 @@ and validate_schema depth schema path json =
 
 (** Validate JSON against schema. Returns [Error] with a
     [schema_too_deep] code if recursion exceeds [max_validation_depth]
-    rather than letting [Schema_too_deep] escape the module. *)
+    rather than letting [Schema_too_deep] escape the module. Each object
+    field value, array item and composition branch is one level, so
+    alternating objects and arrays use two levels per pair. *)
 let validate schema json =
   try validate_schema 0 schema [] json
   with Schema_too_deep ->
