@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "rescript build -with-deps && vite build",
+    "build": "rescript-relay-compiler && rescript build -with-deps && vite build",
     "res:build": "rescript build -with-deps",
     "res:watch": "rescript build -with-deps -w",
     "relay": "rescript-relay-compiler",
@@ -18,7 +18,7 @@
     "react-relay": "^17.0.0",
     "relay-runtime": "^17.0.0",
     "rescript": "^11.1.0",
-    "rescript-relay": "^1.0.0-beta.44"
+    "rescript-relay": "~3.0.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

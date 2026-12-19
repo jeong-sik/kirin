@@ -1,0 +1,31 @@
+schema {
+  query: query
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+  endCursor: String
+}
+
+type query {
+  users(before: String, last: Int, after: String, first: Int): UserConnection!
+}
+
+type User {
+  id: ID!
+  name: String!
+}
+
+type UserConnection {
+  edges: [UserEdge!]
+  pageInfo: PageInfo!
+  totalCount: Int
+}
+
+type UserEdge {
+  node: User!
+  cursor: String!
+}
+
