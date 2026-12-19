@@ -15,31 +15,82 @@ type event = {
   retry : int option;
 }
 
+(* SSE wire format is line-oriented: each field occupies one line and a
+   blank line ends the event. The HTML living standard treats CR, LF and
+   CRLF as line breaks (whatwg.org/html, server-sent events).
+
+   The [event] and [id] fields must stay on one line: a CR or LF in either
+   would start another field (a different event type, more data, a forged
+   id). The constructors below refuse them, and [event] is private in the
+   interface, so every event [encode] gets can be written. Checking at
+   encode time instead would fail inside each subscriber's producer, after
+   a broadcast had already queued the event for every subscriber.
+
+   [data] is the only multi-line field. [encode] splits it on CR, LF and
+   CRLF, so a stray CR cannot act as a line break the receiver sees but
+   the encoder did not. *)
+
+let single_line ~fn ~field value =
+  if String.exists (fun c -> c = '\r' || c = '\n') value then
+    invalid_arg (Printf.sprintf "Sse.%s: %s contains CR or LF" fn field)
+  else value
+
 (** Create a simple data-only SSE event *)
 let data d = { event = None; data = d; id = None; retry = None }
 
 (** Create an SSE event with type (positional) *)
-let event t d = { event = Some t; data = d; id = None; retry = None }
+let event t d =
+  { event = Some (single_line ~fn:"event" ~field:"event type" t); data = d; id = None; retry = None }
 
 (** Create an SSE event with type (labeled, backward compat) *)
-let event_typed ~event_type d = { event = Some event_type; data = d; id = None; retry = None }
+let event_typed ~event_type d =
+  { event = Some (single_line ~fn:"event_typed" ~field:"event_type" event_type);
+    data = d; id = None; retry = None }
 
 (** Add ID to SSE event *)
-let with_id id e = { e with id = Some id }
+let with_id id e = { e with id = Some (single_line ~fn:"with_id" ~field:"id" id) }
 
 (** Add retry interval to SSE event *)
 let with_retry ms e = { e with retry = Some ms }
 
+(* Split a string on any of CR, LF, CRLF.  Empty input yields one
+   empty segment, matching [String.split_on_char] semantics so the
+   prior "empty data still emits a single [data: ] line" behaviour
+   is preserved. *)
+let split_sse_lines s =
+  let buf = Buffer.create (String.length s) in
+  let acc = ref [] in
+  let flush () = acc := Buffer.contents buf :: !acc; Buffer.clear buf in
+  let n = String.length s in
+  let i = ref 0 in
+  while !i < n do
+    let c = s.[!i] in
+    if c = '\r' then begin
+      flush ();
+      (* CRLF is one break, not two. *)
+      if !i + 1 < n && s.[!i + 1] = '\n' then incr i;
+      incr i
+    end else if c = '\n' then begin
+      flush ();
+      incr i
+    end else begin
+      Buffer.add_char buf c;
+      incr i
+    end
+  done;
+  flush ();
+  List.rev !acc
+
 (** Encode SSE event to string.
-    Field order: event, data, id, retry (common convention, matches MDN examples) *)
+    Field order: event, data, id, retry (common convention, matches MDN examples). *)
 let encode e =
   let buf = Buffer.create 64 in
   (* 1. event type *)
   (match e.event with
    | Some t -> Buffer.add_string buf ("event: " ^ t ^ "\n")
    | None -> ());
-  (* 2. data (handles multi-line) *)
-  String.split_on_char '\n' e.data
+  (* 2. data (CR/LF/CRLF all break lines) *)
+  split_sse_lines e.data
   |> List.iter (fun line ->
        Buffer.add_string buf ("data: " ^ line ^ "\n"));
   (* 3. id *)

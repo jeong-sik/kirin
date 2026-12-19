@@ -576,12 +576,24 @@ let ssr_tests = [
   "shutdown", `Quick, test_ssr_shutdown;
 ]
 
+(* SSE events go through Kirin.Sse.encode: data splits on CR, LF and CRLF,
+   and a line break in the event type or id is refused. *)
+let test_streaming_sse_event () =
+  let open Kirin_vue.Streaming in
+  let ev = { event_type = Some "island"; data = "<b>\r\n</b>\rx"; event_id = Some "7"; retry = None } in
+  check string "one data line per line" "event: island\ndata: <b>\ndata: </b>\ndata: x\nid: 7\n\n"
+    (render_sse_event ev);
+  match render_sse_event { ev with event_id = Some "7\ndata: forged" } with
+  | exception Invalid_argument _ -> ()
+  | (_ : string) -> fail "a line break in the id was written"
+
 let streaming_tests = [
   "config", `Quick, test_streaming_config;
   "context", `Quick, test_streaming_context;
   "shell chunk", `Quick, test_streaming_shell;
   "suspense chunk", `Quick, test_streaming_suspense;
   "finish", `Quick, with_eio test_streaming_finish;
+  "sse event", `Quick, test_streaming_sse_event;
 ]
 
 let handler_tests = [
