@@ -82,6 +82,9 @@ type 'a t = {
   mutex : Eio.Mutex.t;
   job_available : Eio.Condition.t;
   job_completed : Eio.Condition.t;
+      (** Broadcast whenever a waiter's answer may have changed: a job
+          completes, fails, goes back to Pending or is removed, or the queue
+          stops. Waiters re-check the job's status after every wake-up. *)
 }
 
 (** {1 Configuration} *)
@@ -159,7 +162,10 @@ let process_job t job =
           currently_running = t.stats.currently_running - 1;
           queue_size = t.stats.queue_size + 1;
         };
-        Eio.Condition.broadcast t.job_available
+        Eio.Condition.broadcast t.job_available;
+        (* If the queue stopped while this job ran, no worker will take it
+           again; its waiter has to wake up and see Pending after stop. *)
+        Eio.Condition.broadcast t.job_completed
       end else begin
         job.status <- Failed exn;
         job.completed_at <- Some (Eio.Time.now t.clock);
@@ -173,24 +179,30 @@ let process_job t job =
       end
   )
 
-(** Worker fiber loop: take jobs and process them until stopped. *)
+(** Worker fiber loop: take jobs and process them until stopped.
+
+    The wait for work only reads, so it runs under [use_ro]: when the
+    owning switch is cancelled, [Eio.Condition.await] raises [Cancelled],
+    the mutex is unlocked without being poisoned, and the worker ends.
+    Taking a job mutates state and runs under [use_rw ~protect:true], which
+    neither blocks nor raises. Another worker may take the job between the
+    two sections; [take_job] then returns [None] and the loop waits again. *)
 let worker_loop t =
-  while t.running do
-    let job_opt =
+  let rec loop () =
+    Eio.Mutex.use_ro t.mutex (fun () ->
+      while t.running && List.is_empty t.jobs do
+        Eio.Condition.await t.job_available t.mutex
+      done);
+    let next =
       Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-        match take_job t with
-        | Some _ as r -> r
-        | None ->
-          if t.running then
-            Eio.Condition.await t.job_available t.mutex;
-          if t.running then take_job t
-          else None
-      )
+        if t.running then `Took (take_job t) else `Stopped)
     in
-    match job_opt with
-    | Some job -> process_job t job
-    | None -> ()
-  done
+    match next with
+    | `Took (Some job) -> process_job t job; loop ()
+    | `Took None -> loop ()
+    | `Stopped -> ()
+  in
+  loop ()
 
 (** {1 Queue Creation} *)
 
@@ -301,31 +313,35 @@ let is_complete t job_id =
   | Completed _ | Failed _ -> true
   | Pending | Running -> false
 
-(** Wait for a job to complete. Suspends the current fiber without blocking
-    OS threads. Returns [Error `Unknown_job] without entering the wait loop
-    if the id is not known — callers cannot deadlock on a typo. *)
+(** Wait for a job to finish. Suspends the current fiber without blocking
+    OS threads.
+
+    The wait only reads, so it runs under [use_ro]: a cancellation (for
+    example from [Eio.Time.with_timeout]) raised by [Eio.Condition.await]
+    unlocks the mutex and propagates.
+
+    Returns [Error `Unknown_job] if the id is not known or was removed by
+    {!cancel} or {!clear} while waiting, and [Error `Stopped] if the job is
+    Pending after {!stop}, since no worker will ever take it. A job that is
+    Running when the queue stops is still awaited: its worker finishes it. *)
 let try_wait t job_id =
-  let rec loop () =
-    let st =
-      Eio.Mutex.use_ro t.mutex (fun () ->
-        Hashtbl.find_opt t.results job_id
-      )
+  Eio.Mutex.use_ro t.mutex (fun () ->
+    let rec loop () =
+      match Hashtbl.find_opt t.results job_id with
+      | Some (Completed _ | Failed _ as s) -> Ok s
+      | Some Pending when not t.running -> Error `Stopped
+      | Some (Pending | Running) ->
+        Eio.Condition.await t.job_completed t.mutex;
+        loop ()
+      | None -> Error `Unknown_job
     in
-    match st with
-    | Some (Completed _ as s) | Some (Failed _ as s) -> Ok s
-    | Some Pending | Some Running ->
-      Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-        Eio.Condition.await t.job_completed t.mutex
-      );
-      loop ()
-    | None -> Error `Unknown_job
-  in
-  loop ()
+    loop ())
 
 let wait t job_id =
   match try_wait t job_id with
   | Ok s -> s
   | Error `Unknown_job -> failwith ("Unknown job: " ^ job_id)
+  | Error `Stopped -> failwith ("Job queue stopped before job ran: " ^ job_id)
 
 (** {1 Queue Control} *)
 
@@ -365,6 +381,7 @@ let cancel t job_id =
       t.jobs <- List.filter (fun j -> j.id <> job_id) t.jobs;
       Hashtbl.remove t.results job_id;
       t.stats <- { t.stats with queue_size = t.stats.queue_size - 1 };
+      Eio.Condition.broadcast t.job_completed;
       true
     end else
       false
@@ -376,6 +393,7 @@ let clear t =
     List.iter (fun j -> Hashtbl.remove t.results j.id) t.jobs;
     t.jobs <- [];
     t.stats <- { t.stats with queue_size = 0 };
+    Eio.Condition.broadcast t.job_completed;
     count
   )
 
