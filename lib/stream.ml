@@ -69,13 +69,25 @@ let max_chunk_size = 1024 * 1024
 
 (** {1 Constructors} *)
 
+(** [run_then_end stream f] runs [f], then adds [None] to [stream] so its
+    reader stops, also when [f] raises. A cancelled fiber adds nothing and
+    re-raises [Eio.Cancel.Cancelled]: the server cancels a producer only when
+    its reader is gone, and adding to a full stream would block again. *)
+let run_then_end stream f =
+  match f () with
+  | () -> Eio.Stream.add stream None
+  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
+  | exception exn ->
+    let bt = Printexc.get_raw_backtrace () in
+    Eio.Stream.add stream None;
+    Printexc.raise_with_backtrace exn bt
+
 (** Create a streaming response from a producer function. *)
 let response ?(status = `OK) ?(headers = Http.Header.init ()) producer = 
   let headers = Http.Header.add headers "transfer-encoding" "chunked" in 
   let stream_producer stream =
     let yield chunk = Eio.Stream.add stream (Some chunk) in
-    Fun.protect ~finally:(fun () -> Eio.Stream.add stream None)
-      (fun () -> producer yield)
+    run_then_end stream (fun () -> producer yield)
   in
   Response.make ~status ~headers (`Producer stream_producer)
 
@@ -133,10 +145,9 @@ let file_response ?filename ?content_type ?(chunk_size = default_chunk_size) pat
   in 
   
   let stream_producer stream =
-    Fun.protect ~finally:(fun () -> Eio.Stream.add stream None)
-      (fun () ->
-        let chunk_size = min chunk_size max_chunk_size in
-        read_file_to_stream ~path ~chunk_size stream)
+    run_then_end stream (fun () ->
+      let chunk_size = min chunk_size max_chunk_size in
+      read_file_to_stream ~path ~chunk_size stream)
   in
 
   Response.make ~status:`OK ~headers (`Producer stream_producer)
@@ -153,10 +164,9 @@ let file_inline ?content_type ?(chunk_size = default_chunk_size) path =
   in
 
   let stream_producer stream =
-    Fun.protect ~finally:(fun () -> Eio.Stream.add stream None)
-      (fun () ->
-        let chunk_size = min chunk_size max_chunk_size in
-        read_file_to_stream ~path ~chunk_size stream)
+    run_then_end stream (fun () ->
+      let chunk_size = min chunk_size max_chunk_size in
+      read_file_to_stream ~path ~chunk_size stream)
   in
 
   Response.make ~status:`OK ~headers (`Producer stream_producer)

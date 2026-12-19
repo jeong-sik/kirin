@@ -172,9 +172,58 @@ let test_producer_normal_completion () =
   check string "all data received" "ab" (Buffer.contents buf);
   check bool "producer completed normally" true !completed
 
+(* What a producer fiber ended with. *)
+type outcome = Not_finished | Returned | Cancelled | Raised of string
+
+let outcome_to_string = function
+  | Not_finished -> "not finished"
+  | Returned -> "returned"
+  | Cancelled -> "Eio.Cancel.Cancelled"
+  | Raised s -> "raised " ^ s
+
+(* Runs [p] on a one-slot queue that nobody reads, so its second chunk blocks,
+   then cancels it the way the server does when the client goes away. *)
+let outcome_when_cancelled_while_blocked p =
+  Eio_main.run @@ fun _env ->
+  let outcome = ref Not_finished in
+  (try
+     Eio.Switch.run @@ fun sw ->
+     let stream = Eio.Stream.create 1 in
+     Eio.Fiber.fork ~sw (fun () ->
+       match p stream with
+       | () -> outcome := Returned
+       | exception (Eio.Cancel.Cancelled _ as e) -> outcome := Cancelled; raise e
+       | exception e -> outcome := Raised (Printexc.to_string e); raise e);
+     Eio.Switch.fail sw (Failure "client disconnected")
+   with Failure _ | Eio.Exn.Multiple _ -> ());
+  outcome_to_string !outcome
+
+let producer_of resp =
+  match Kirin.Response.body resp with
+  | Kirin.Response.Producer p -> p
+  | Kirin.Response.String _ | Kirin.Response.Stream _ -> fail "Expected Producer body"
+
+let test_cancelled_response_producer_raises_cancelled () =
+  let p = producer_of (Kirin.Stream.response (fun yield -> yield "a"; yield "b")) in
+  check string "cancellation is not wrapped in Fun.Finally_raised"
+    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
+
+let test_cancelled_file_producer_raises_cancelled () =
+  let path = Filename.temp_file "kirin_stream" ".txt" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
+  Out_channel.with_open_bin path (fun oc -> output_string oc "ab");
+  (* One byte per chunk: "a" fills the queue, "b" blocks. *)
+  let p = producer_of (Kirin.Stream.file_response ~chunk_size:1 path) in
+  check string "cancellation is not wrapped in Fun.Finally_raised"
+    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
+
 let cancellation_tests = [
   test_case "producer cancelled on switch exit" `Quick test_producer_cancelled_on_switch_exit;
   test_case "producer normal completion" `Quick test_producer_normal_completion;
+  test_case "cancelled Stream.response producer raises Cancelled" `Quick
+    test_cancelled_response_producer_raises_cancelled;
+  test_case "cancelled Stream.file_response producer raises Cancelled" `Quick
+    test_cancelled_file_producer_raises_cancelled;
 ]
 
 let () =
