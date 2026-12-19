@@ -140,6 +140,131 @@ let test_window_update_size () =
   BP.Window.update_size win 1000;
   check int "capped at max" 500 (BP.Window.current_size win)
 
+(* Window validation:
+
+   - [create ~max_size:0], a negative [initial_size] or
+     [initial > max] is rejected; [initial_size = 0] is allowed and
+     [reserve] waits for [update_size]
+   - [reserve ~amount:0] or negative is rejected: a negative amount
+     lowers [in_flight], breaking the invariant
+   - [reserve ~amount:N] with [N > max_size] is rejected: the wait
+     could never end, even after a full [release] / [update_size]
+   - negative [update_size] and [release] are rejected *)
+
+let test_window_create_rejects_zero_max () =
+  check_raises "max_size 0"
+    (Invalid_argument
+       "Backpressure.Window.create: max_size must be > 0 (got 0)")
+    (fun () -> ignore (BP.Window.create ~max_size:0 ()))
+
+let test_window_create_rejects_negative_max () =
+  check_raises "max_size -1"
+    (Invalid_argument
+       "Backpressure.Window.create: max_size must be > 0 (got -1)")
+    (fun () -> ignore (BP.Window.create ~max_size:(-1) ()))
+
+(* A zero window is a normal HTTP/2 state: the peer has granted no
+   credit yet. reserve waits until update_size opens the window. *)
+let test_window_zero_initial_waits_for_update () =
+  let win = BP.Window.create ~initial_size:0 ~max_size:100 () in
+  check int "starts closed" 0 (BP.Window.current_size win);
+  Eio.Fiber.both
+    (fun () -> BP.Window.reserve win 10)
+    (fun () ->
+      (* The first fiber runs until reserve blocks on the zero window. *)
+      check int "reserve waits on a zero window" 0 (BP.Window.in_flight win);
+      BP.Window.update_size win 50);
+  check int "reserved after the update" 10 (BP.Window.in_flight win)
+
+let test_window_create_rejects_negative_initial () =
+  check_raises "initial -1"
+    (Invalid_argument
+       "Backpressure.Window.create: initial_size must be >= 0 (got -1)")
+    (fun () -> ignore (BP.Window.create ~initial_size:(-1) ()))
+
+let test_window_update_size_zero_and_negative () =
+  let win = BP.Window.create ~initial_size:100 ~max_size:500 () in
+  BP.Window.update_size win 0;
+  check int "zero accepted" 0 (BP.Window.current_size win);
+  check_raises "negative rejected"
+    (Invalid_argument
+       "Backpressure.Window.update_size: new_size must be >= 0 (got -5)")
+    (fun () -> BP.Window.update_size win (-5));
+  check int "size unchanged after rejection" 0 (BP.Window.current_size win)
+
+let test_window_release_rejects_negative () =
+  let win = BP.Window.create ~initial_size:100 () in
+  BP.Window.reserve win 30;
+  check_raises "negative release"
+    (Invalid_argument
+       "Backpressure.Window.release: amount must be >= 0 (got -5)")
+    (fun () -> BP.Window.release win (-5));
+  check int "in_flight unchanged" 30 (BP.Window.in_flight win)
+
+let test_window_blocked_reserve_is_cancellable env =
+  let clock = Eio.Stdenv.clock env in
+  let win = BP.Window.create ~initial_size:10 ~max_size:100 () in
+  BP.Window.reserve win 10;
+  (match
+     Eio.Time.with_timeout clock cancel_after_s (fun () ->
+       BP.Window.reserve win 5;
+       Ok ())
+   with
+   | Error `Timeout -> ()
+   | Ok () -> fail "reserve on a full window returned");
+  check int "cancelled reserve left in_flight unchanged" 10
+    (BP.Window.in_flight win);
+  BP.Window.release win 10;
+  BP.Window.reserve win 5;
+  check int "window usable after cancelled reserve" 5 (BP.Window.in_flight win)
+
+exception Consumer_failed
+
+let test_with_window_releases_on_exception () =
+  let window = BP.Window.create ~initial_size:10 ~max_size:100 () in
+  let producer yield = yield "item" in
+  let windowed = BP.with_window ~window ~item_size:4 producer in
+  check_raises "consumer exception propagates" Consumer_failed (fun () ->
+    windowed (fun _ -> raise Consumer_failed));
+  check int "reservation returned" 0 (BP.Window.in_flight window)
+
+let test_window_create_rejects_initial_above_max () =
+  check_raises "initial > max"
+    (Invalid_argument
+       "Backpressure.Window.create: initial_size (500) > max_size (100)")
+    (fun () -> ignore (BP.Window.create ~initial_size:500 ~max_size:100 ()))
+
+let test_window_reserve_rejects_nonpositive_amount () =
+  let win = BP.Window.create ~initial_size:100 ~max_size:1000 () in
+  check_raises "amount 0"
+    (Invalid_argument
+       "Backpressure.Window.reserve: amount must be > 0 (got 0)")
+    (fun () -> BP.Window.reserve win 0);
+  check_raises "amount -5"
+    (Invalid_argument
+       "Backpressure.Window.reserve: amount must be > 0 (got -5)")
+    (fun () -> BP.Window.reserve win (-5));
+  (* Invariant: in_flight stays at 0 — the rejected calls did not
+     corrupt the counter. *)
+  check int "in_flight unchanged" 0 (BP.Window.in_flight win)
+
+let test_window_reserve_rejects_amount_above_max () =
+  let win = BP.Window.create ~initial_size:100 ~max_size:200 () in
+  check_raises "amount > max_size"
+    (Invalid_argument
+       "Backpressure.Window.reserve: amount 300 exceeds max_size 200 (would block forever)")
+    (fun () -> BP.Window.reserve win 300);
+  check int "in_flight unchanged" 0 (BP.Window.in_flight win)
+
+let test_window_reserve_at_max_succeeds () =
+  (* Boundary: exactly [max_size] amount is allowed (it will
+     block until the window grows, but it is not an a-priori
+     deadlock).  Pin so a future "off-by-one tightening" cannot
+     regress the contract. *)
+  let win = BP.Window.create ~initial_size:200 ~max_size:200 () in
+  BP.Window.reserve win 200;
+  check int "in_flight at cap" 200 (BP.Window.in_flight win)
+
 (* Before this PR, [Drop_newest] inside [Buffer.push] was a fatal
    silent bug: the strategy's loop body was [()] inside
    [while is_full t], so once the buffer hit capacity the fiber
@@ -296,4 +421,18 @@ let tests = [
   test_case "window create" `Quick (with_eio test_window_create);
   test_case "window reserve release" `Quick (with_eio test_window_reserve_release);
   test_case "window update size" `Quick (with_eio test_window_update_size);
+  test_case "window create rejects zero max" `Quick (with_eio test_window_create_rejects_zero_max);
+  test_case "window create rejects negative max" `Quick (with_eio test_window_create_rejects_negative_max);
+  test_case "window zero initial waits for update" `Quick (fun () ->
+    within_deadline (fun _env -> test_window_zero_initial_waits_for_update ()));
+  test_case "window create rejects negative initial" `Quick (with_eio test_window_create_rejects_negative_initial);
+  test_case "window update_size zero and negative" `Quick (with_eio test_window_update_size_zero_and_negative);
+  test_case "window release rejects negative" `Quick (with_eio test_window_release_rejects_negative);
+  test_case "window blocked reserve is cancellable" `Quick (fun () ->
+    within_deadline test_window_blocked_reserve_is_cancellable);
+  test_case "with_window releases on exception" `Quick (with_eio test_with_window_releases_on_exception);
+  test_case "window create rejects initial above max" `Quick (with_eio test_window_create_rejects_initial_above_max);
+  test_case "window reserve rejects nonpositive amount" `Quick (with_eio test_window_reserve_rejects_nonpositive_amount);
+  test_case "window reserve rejects amount above max" `Quick (with_eio test_window_reserve_rejects_amount_above_max);
+  test_case "window reserve at exact max succeeds" `Quick (with_eio test_window_reserve_at_max_succeeds);
 ]
