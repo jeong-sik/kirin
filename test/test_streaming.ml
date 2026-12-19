@@ -182,9 +182,9 @@ let cancellation_tests = [
    [Kirin.Stream.file_response]/[file_inline] interpolate caller-supplied
    [filename] and [content_type] strings into HTTP response header
    values via [Printf.sprintf]. CR/LF/NUL in either is CWE-113 response
-   splitting; a double-quote in [filename] terminates the
-   ["attachment; filename=\"...\""] quoted-string and lets the caller
-   inject extra Content-Disposition directives in the same header.
+   splitting and is rejected. A double-quote or backslash in [filename]
+   would end or break the ["attachment; filename=\"...\""] quoted-string,
+   so both are escaped as RFC 6266 quoted-pairs.
 
    These tests pin each disallowed byte individually so a future
    "simplification" that drops one case fails this suite instead of
@@ -203,12 +203,23 @@ let test_file_response_rejects_filename_crlf () =
   expect_invalid_arg "NUL in filename"
     (fun () -> Kirin.Stream.file_response ~filename:"a\x00b" "/tmp/test")
 
-let test_file_response_rejects_filename_quote () =
-  (* A bare quote closes the Content-Disposition quoted-string and lets
-     the caller append directives. *)
-  Eio_main.run @@ fun _env ->
-  expect_invalid_arg "double-quote in filename"
-    (fun () -> Kirin.Stream.file_response ~filename:"a\";x=y" "/tmp/test")
+let content_disposition_for filename =
+  Kirin.Stream.file_response ~filename "/tmp/test"
+  |> Kirin.Response.header "content-disposition"
+
+let test_file_response_escapes_filename_quote () =
+  (* A bare quote would close the quoted-string and let the caller append
+     directives; escaped, it stays part of the name. *)
+  check (option string) "quote escaped" (Some {|attachment; filename="a\"b.txt"|})
+    (content_disposition_for {|a"b.txt|});
+  check (option string) "quote and directive stay inside the name"
+    (Some {|attachment; filename="a\";x=y"|})
+    (content_disposition_for {|a";x=y|})
+
+let test_file_response_escapes_filename_backslash () =
+  (* A trailing backslash would escape the closing quote. *)
+  check (option string) "backslash escaped" (Some {|attachment; filename="x\\"|})
+    (content_disposition_for {|x\|})
 
 let test_file_response_rejects_content_type_crlf () =
   Eio_main.run @@ fun _env ->
@@ -228,8 +239,8 @@ let test_file_inline_rejects_content_type_crlf () =
          "/tmp/test")
 
 let test_file_response_accepts_safe_filename () =
-  (* The validator must not be over-eager: ordinary names with spaces,
-     dots, hyphens, parens and non-ASCII bytes must still pass. *)
+  (* The validator must not be over-eager: an ordinary name with spaces,
+     dots and parens must still pass. *)
   Eio_main.run @@ fun _env ->
   Eio.Switch.run @@ fun _sw ->
   let resp =
@@ -246,8 +257,10 @@ let test_file_response_accepts_safe_filename () =
 let header_injection_tests = [
   test_case "file_response rejects CRLF/NUL in filename" `Quick
     test_file_response_rejects_filename_crlf;
-  test_case "file_response rejects double-quote in filename" `Quick
-    test_file_response_rejects_filename_quote;
+  test_case "file_response escapes double-quote in filename" `Quick
+    test_file_response_escapes_filename_quote;
+  test_case "file_response escapes backslash in filename" `Quick
+    test_file_response_escapes_filename_backslash;
   test_case "file_response rejects CRLF in content_type" `Quick
     test_file_response_rejects_content_type_crlf;
   test_case "file_inline rejects CRLF in content_type" `Quick
