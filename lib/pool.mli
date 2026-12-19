@@ -45,6 +45,11 @@ type error =
   | Pool_exhausted
   | Connection_failed of string
   | Validation_failed
+  | Clock_not_set
+      (** [acquire] had to wait for a connection, but no Eio clock is set to
+          measure [max_wait_time].  Call
+          [Time_compat.set_clock (Eio.Stdenv.clock env)] first, or run under
+          [Kirin.start], which sets it. *)
 
 (** Exception raised on pool errors. *)
 exception Pool_error of error
@@ -86,7 +91,11 @@ val stats : 'a t -> stats
 val size : 'a t -> int * int * int
 
 (** [acquire pool] gets a connection from the pool.
-    Blocks if the pool is exhausted. Raises [Pool_error Timeout] on timeout. *)
+    Blocks while the pool is exhausted, for at most [max_wait_time] seconds
+    on the {!Time_compat} clock, and wakes as soon as a connection is
+    released.  Raises [Pool_error Timeout] when the time runs out, and
+    [Pool_error Clock_not_set] at once if it has to wait but no clock is
+    set.  A call that does not have to wait needs no clock. *)
 val acquire : 'a t -> 'a pooled
 
 (** [release pool pooled] returns a connection to the pool. *)

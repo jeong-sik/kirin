@@ -90,6 +90,7 @@ type error =
   | Pool_exhausted
   | Connection_failed of string
   | Validation_failed
+  | Clock_not_set
 
 exception Pool_error of error
 
@@ -214,6 +215,12 @@ type 'a reservation =
   | Reuse of 'a pooled  (** an idle connection, not yet checked *)
   | Create              (** room for a new connection *)
 
+(** Whether {!try_reserve} would succeed.  Call with the mutex held. *)
+let can_reserve pool =
+  match pool.connections with
+  | _ :: _ -> true
+  | [] -> pool.in_use < pool.config.max_size
+
 let try_reserve pool =
   with_lock pool.mutex (fun () ->
     match pool.connections with
@@ -225,6 +232,24 @@ let try_reserve pool =
       pool.in_use <- pool.in_use + 1;
       Some Create
     | [] -> None)
+
+(** Suspend until {!can_reserve} holds, with the check and the [await] under
+    one lock so that no [broadcast] is missed in between.  Nothing is
+    reserved here, so a caller that is cancelled while waiting has nothing to
+    give back.  [use_ro] unlocks rather than poisons the mutex when [await]
+    raises [Cancelled]; [waiting] is restored on every exit, so the state is
+    consistent then. *)
+let await_reservable pool =
+  Eio.Mutex.use_ro pool.mutex (fun () ->
+    if not (can_reserve pool) then begin
+      pool.waiting <- pool.waiting + 1;
+      Fun.protect
+        ~finally:(fun () -> pool.waiting <- pool.waiting - 1)
+        (fun () ->
+          while not (can_reserve pool) do
+            Eio.Condition.await pool.condition pool.mutex
+          done)
+    end)
 
 (** Take the idle connections matching [pred] off the idle list, reserving a
     slot for each. *)
@@ -302,78 +327,57 @@ let size pool =
     (pool.in_use, List.length pool.connections, pool.config.max_size)
   )
 
-(* Poll-based acquire that *actually* honours
-   [config.max_wait_time].
+(** [Time_compat.sleep] without a clock does not suspend the fiber: it
+    either blocks the whole domain in [Unix.sleepf] (mcp_protocol 1.2.0) or
+    raises [Failure] (later versions).  So the clock is checked before
+    waiting, at the moment a wait is needed: [create] is often called at
+    module initialisation, before any clock exists. *)
+let require_clock () =
+  if not (Time_compat.has_clock ()) then raise (Pool_error Clock_not_set)
 
-   The previous implementation called [Eio.Condition.await] inside
-   an [elapsed > max_wait_time] guard.  Two failure shapes fell
-   out of that:
+(** Wait for a slot until [deadline] and reserve it.
 
-   - [await] has no deadline parameter.  If every in-use
-     connection hangs (slow downstream / deadlocked handler /
-     dropped socket), [release] is never called, the condition
-     never broadcasts, and the wait blocks forever.  The
-     elapsed-time guard is only re-checked on the next broadcast,
-     so the configured [max_wait_time] is silently dead — same
-     shape as the shutdown drain bug, but with a wider blast
-     radius because the pool is the chokepoint for every
-     database / HTTP call.
+    The wait is [Eio.Time.with_timeout] spelled out with [Time_compat.sleep],
+    because the global clock is only reachable through [Time_compat].
+    [require_clock] runs right before [Fiber.first], which starts the sleep
+    at once without letting another fiber of this domain run, so the sleep
+    sees the clock that was checked.
 
-   - Lost-wakeup race: [try_acquire] returns [None], a concurrent
-     fiber [release]s and broadcasts before this fiber re-enters
-     [await], and the broadcast is lost.  The pooled connection
-     sits idle while this fiber waits for the *next* broadcast.
-
-   Switch to a short [Time_compat.sleep] poll loop.  The deadline
-   is now observed independent of any broadcast and lost-wakeups
-   cannot hold a fiber past the timeout.  Polling at 50ms is
-   wasteful in steady state, but [acquire] only polls when the
-   pool is genuinely at capacity, and the typical loop body runs
-   in a few iterations. *)
-let acquire_poll_interval = 0.05
-
-(** Wait for a slot and reserve it. *)
-let reserve pool ~start_time =
-  let bump_waiting d =
-    with_lock pool.mutex (fun () -> pool.waiting <- pool.waiting + d)
+    The race only waits; the slot is reserved afterwards by [try_reserve]
+    in this fiber.  That matters because [Fiber.first] drops a branch's
+    result when both branches finish or when the caller is cancelled, and
+    a slot reserved inside it would leak. *)
+let reserve pool ~deadline =
+  let rec loop () =
+    match try_reserve pool with
+    | Some reservation -> reservation
+    | None ->
+      let remaining = deadline -. now () in
+      if remaining <= 0.0 then begin
+        with_lock pool.mutex (fun () ->
+          update_stats pool (fun s -> { s with total_timeouts = s.total_timeouts + 1 }));
+        raise (Pool_error Timeout)
+      end;
+      require_clock ();
+      Eio.Fiber.first
+        (fun () -> Time_compat.sleep remaining)
+        (fun () -> await_reservable pool);
+      loop ()
   in
-  let timed_out () =
-    with_lock pool.mutex (fun () ->
-      update_stats pool (fun s -> { s with total_timeouts = s.total_timeouts + 1 }));
-    raise (Pool_error Timeout)
-  in
-
-  bump_waiting 1;
-  Fun.protect
-    ~finally:(fun () -> bump_waiting (-1))
-    (fun () ->
-      let rec loop () =
-        match try_reserve pool with
-        | Some reservation -> reservation
-        | None ->
-          let elapsed = now () -. start_time in
-          if elapsed >= pool.config.max_wait_time then timed_out ()
-          else begin
-            let remaining = pool.config.max_wait_time -. elapsed in
-            let s = min acquire_poll_interval (max 0.0 remaining) in
-            if s > 0.0 then Time_compat.sleep s
-            else timed_out ();
-            loop ()
-          end
-      in
-      loop ())
+  loop ()
 
 (** Acquire a connection from the pool.
 
-    Blocks if no connections are available and pool is at max
-    capacity.  Raises [Pool_error Timeout] when [max_wait_time]
-    elapses without a connection becoming free.
-    [create] and [validate] run outside the pool lock, on a slot reserved
-    for this caller; if they raise, the slot is given back first. *)
+    Blocks while the pool is at max capacity, for at most [max_wait_time]
+    seconds on the [Time_compat] clock, and wakes as soon as a [release]
+    frees a slot.  Raises [Pool_error Timeout] when the time runs out, and
+    [Pool_error Clock_not_set] at once if it has to wait but no clock is
+    set.  [create] and [validate] run outside the pool lock, on a slot
+    reserved for this caller; if they raise, the slot is given back first. *)
 let acquire pool =
-  let start_time = now () in
+  let deadline = now () +. pool.config.max_wait_time in
   let rec loop () =
-    match reserve pool ~start_time with
+    match reserve pool ~deadline with
     | Reuse pooled ->
       begin match
         (not (is_expired pool ~now:(now ()) pooled)) && is_valid pool pooled
@@ -557,6 +561,9 @@ let error_to_string = function
   | Pool_exhausted -> "Connection pool exhausted"
   | Connection_failed msg -> Printf.sprintf "Connection failed: %s" msg
   | Validation_failed -> "Connection validation failed"
+  | Clock_not_set ->
+    "Connection pool must wait but no Eio clock is set: call \
+     Time_compat.set_clock (Eio.Stdenv.clock env) or run under Kirin.start"
 
 (** {1 Utilities} *)
 
