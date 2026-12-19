@@ -338,23 +338,20 @@ module Window = struct
     space_available : Eio.Condition.t;
   }
 
-  (** Create a window.
-
-      All sizes must be strictly positive, and [initial_size <=
-      max_size].  A zero or negative size makes [reserve]
-      permanently block (the wait loop's condition can never
-      become false through [release]), turning a misconfiguration
-      into a silent fiber leak. *)
+  (** Create a window. [max_size] must be positive and
+      [0 <= initial_size <= max_size]. A zero window is a normal HTTP/2
+      state (no credit granted yet): [reserve] waits until [update_size]
+      opens it. *)
   let create ?(initial_size = 65536) ?(max_size = 1048576) () =
     if max_size <= 0 then
       invalid_arg
         (Printf.sprintf
            "Backpressure.Window.create: max_size must be > 0 (got %d)"
            max_size);
-    if initial_size <= 0 then
+    if initial_size < 0 then
       invalid_arg
         (Printf.sprintf
-           "Backpressure.Window.create: initial_size must be > 0 (got %d)"
+           "Backpressure.Window.create: initial_size must be >= 0 (got %d)"
            initial_size);
     if initial_size > max_size then
       invalid_arg
@@ -369,22 +366,13 @@ module Window = struct
       space_available = Eio.Condition.create ();
     }
 
-  (** Reserve space in the window (blocks if full).
+  (** Reserve space in the window, waiting until it fits.
 
-      Rejects two attacker-shaped (or buggy-caller) inputs that
-      would otherwise corrupt the window invariant:
-
-      - [amount <= 0]: the wait condition [in_flight + amount >
-        size] is trivially false for non-positive amounts, so the
-        loop falls through and [in_flight] gets decreased — the
-        next caller sees a negative [in_flight] and reserves
-        succeed against capacity that does not actually exist.
-      - [amount > max_size]: the wait condition can never become
-        false even with a full [release] + [update_size] (a
-        fresh window is at [max_size] and that is still less
-        than [amount]).  The fiber would block forever — a
-        silent deadlock distinct from a normal "wait for
-        capacity" wait because no caller action can unblock it. *)
+      [amount <= 0] is rejected: a negative amount would lower
+      [in_flight] and grant capacity that does not exist. [amount >
+      max_size] is rejected: the window can never grow large enough, so
+      the wait would never end. The wait runs under [Eio.Mutex.use_ro] so
+      it can be cancelled without poisoning the mutex. *)
   let reserve t amount =
     if amount <= 0 then
       invalid_arg
@@ -396,22 +384,35 @@ module Window = struct
         (Printf.sprintf
            "Backpressure.Window.reserve: amount %d exceeds max_size %d (would block forever)"
            amount t.max_size);
-    Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
+    Eio.Mutex.use_ro t.mutex (fun () ->
       while t.in_flight + amount > t.size do
         Eio.Condition.await t.space_available t.mutex
       done;
-      t.in_flight <- t.in_flight + amount
-    )
+      t.in_flight <- t.in_flight + amount)
 
-  (** Release space in the window *)
+  (** Release space in the window. A negative amount would raise
+      [in_flight] and is rejected. Releasing more than is in flight
+      clamps [in_flight] to 0. *)
   let release t amount =
+    if amount < 0 then
+      invalid_arg
+        (Printf.sprintf
+           "Backpressure.Window.release: amount must be >= 0 (got %d)"
+           amount);
     Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
       t.in_flight <- max 0 (t.in_flight - amount);
       Eio.Condition.broadcast t.space_available
     )
 
-  (** Update window size (e.g., from WINDOW_UPDATE frame) *)
+  (** Update window size (e.g., from WINDOW_UPDATE frame). [new_size] is
+      capped at [max_size]; 0 closes the window, a negative size is
+      rejected. *)
   let update_size t new_size =
+    if new_size < 0 then
+      invalid_arg
+        (Printf.sprintf
+           "Backpressure.Window.update_size: new_size must be >= 0 (got %d)"
+           new_size);
     Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
       t.size <- min new_size t.max_size;
       Eio.Condition.broadcast t.space_available
@@ -448,13 +449,19 @@ let with_rate_limit ~limiter producer =
       yield item
     )
 
-(** Windowed producer *)
+(** Windowed producer. The reservation is released after [yield] returns
+    or raises, including on cancellation ([Window.release] runs under
+    [use_rw ~protect:true]). *)
 let with_window ~window ~item_size producer =
   fun yield ->
     producer (fun item ->
       Window.reserve window item_size;
-      yield item;
-      Window.release window item_size
+      match yield item with
+      | () -> Window.release window item_size
+      | exception e ->
+        let bt = Printexc.get_raw_backtrace () in
+        Window.release window item_size;
+        Printexc.raise_with_backtrace e bt
     )
 
 (** {1 Statistics} *)

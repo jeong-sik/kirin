@@ -142,17 +142,27 @@ module Window : sig
   type t
 
   (** [create ?initial_size ?max_size ()] creates a flow control window.
+      A zero [initial_size] is allowed: [reserve] waits until
+      [update_size] opens the window.
       @param initial_size Initial window size in bytes (default: 65536)
-      @param max_size Maximum window size (default: 1048576) *)
+      @param max_size Maximum window size (default: 1048576)
+      @raise Invalid_argument if [max_size <= 0], [initial_size < 0] or
+      [initial_size > max_size]. *)
   val create : ?initial_size:int -> ?max_size:int -> unit -> t
 
-  (** [reserve t amount] reserves space, blocking if the window is full. *)
+  (** [reserve t amount] reserves space, waiting until [amount] fits in the
+      window. The wait can be cancelled.
+      @raise Invalid_argument if [amount <= 0] or [amount > max_size]. *)
   val reserve : t -> int -> unit
 
-  (** [release t amount] releases space back to the window. *)
+  (** [release t amount] releases space back to the window. Releasing more
+      than is in flight sets the in-flight count to 0.
+      @raise Invalid_argument if [amount < 0]. *)
   val release : t -> int -> unit
 
-  (** [update_size t new_size] adjusts the window size (capped at max). *)
+  (** [update_size t new_size] sets the window size to
+      [min new_size max_size]. 0 closes the window.
+      @raise Invalid_argument if [new_size < 0]. *)
   val update_size : t -> int -> unit
 
   (** [available t] returns the available space. *)
@@ -176,7 +186,8 @@ val with_backpressure : buffer:'a Buffer.t -> (('a -> 'b) -> 'c) -> ('a -> 'b) -
 val with_rate_limit : limiter:RateLimiter.t -> (('a -> 'b) -> 'c) -> ('a -> 'b) -> 'c
 
 (** [with_window ~window ~item_size producer] wraps a producer with windowed flow control.
-    Returns a new producer that reserves/releases window space around each yield. *)
+    Returns a new producer that reserves window space before each yield and
+    releases it after the yield returns or raises. *)
 val with_window : window:Window.t -> item_size:int -> (('a -> unit) -> 'b) -> ('a -> unit) -> 'b
 
 (** {1 Statistics} *)
