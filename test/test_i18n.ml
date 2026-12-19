@@ -2,6 +2,28 @@
 
 open Kirin
 
+exception Timed_out
+
+(* Wall-clock limit for tests that loop forever on a regression, so the
+   test fails instead of hanging the suite. *)
+let hang_guard_seconds = 2
+
+let with_timeout ~seconds f =
+  let previous =
+    Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Timed_out))
+  in
+  let restore () =
+    ignore (Unix.alarm 0);
+    Sys.set_signal Sys.sigalrm previous
+  in
+  match
+    Fun.protect ~finally:restore (fun () ->
+      ignore (Unix.alarm seconds);
+      f ())
+  with
+  | v -> v
+  | exception Timed_out -> Alcotest.failf "did not finish within %d s" seconds
+
 let basic_tests = [
   "create", `Quick, (fun () ->
     let i18n = I18n.create () in
@@ -272,6 +294,31 @@ let locale_management_tests = [
       |> I18n.set_fallback ~locale:"en-US" ~fallback:"en" in
     let msg = I18n.translate i18n ~locale:"en-US" "greeting" in
     Alcotest.(check string) "fallback used" "Hello" msg
+  );
+
+  "fallback cycle ends and falls through to default locale", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_translations "en" [("greeting", "Hello")]
+      |> I18n.set_fallback ~locale:"ko" ~fallback:"ja"
+      |> I18n.set_fallback ~locale:"ja" ~fallback:"ko" in
+    let msg =
+      with_timeout ~seconds:hang_guard_seconds (fun () ->
+        I18n.translate i18n ~locale:"ko" "greeting")
+    in
+    Alcotest.(check string) "default locale used" "Hello" msg
+  );
+
+  "18-step fallback chain translates", `Quick, (fun () ->
+    let steps = 18 in
+    let locale i = Printf.sprintf "l%02d" i in
+    let i18n =
+      List.fold_left
+        (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
+        (I18n.create () |> I18n.add_translations (locale steps) [("greeting", "end")])
+        (List.init steps Fun.id)
+    in
+    Alcotest.(check string) "last locale reached" "end"
+      (I18n.translate i18n ~locale:(locale 0) "greeting")
   );
 ]
 

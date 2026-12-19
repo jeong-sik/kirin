@@ -25,7 +25,7 @@
 
 (test
  (name test_i18n)
- (libraries kirin alcotest str))
+ (libraries kirin alcotest str unix))
 
 (test
  (name test_validation)

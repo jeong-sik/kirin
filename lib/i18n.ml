@@ -189,16 +189,22 @@ let interpolate template args =
     Str.global_replace re value acc
   ) template args
 
-(** Maximum depth of the fallback chain. Two [set_fallback] calls can
-    construct a cycle (en→ko, ko→en) — without a bound this recursion
-    overflows the stack and crashes the calling fiber. A real i18n
-    config never chains beyond 2-3 fallbacks; cap conservatively. *)
-let max_fallback_depth = 16
+(** [fallback_walk_exceeded t steps] is true once a walk along fallback
+    links has taken more steps than [t] has locales. A chain without a
+    cycle reaches a different locale of [t.locales] on every step (a
+    step to a locale outside the table ends the walk), so a longer walk
+    has revisited a locale and is going round a cycle.
+
+    Two [set_fallback] calls can build a cycle (en -> ko, ko -> en).
+    The walk below is a tail call, so without this bound a lookup on a
+    cycle never returns. A fixed cap would also cut legitimate chains
+    longer than the cap; the locale count bounds every acyclic chain. *)
+let fallback_walk_exceeded t steps = steps > Hashtbl.length t.locales
 
 (** Get translation for a key in a locale *)
 let get_translation t locale key =
-  let rec find_in_locale depth loc =
-    if depth > max_fallback_depth then None
+  let rec find_in_locale steps loc =
+    if fallback_walk_exceeded t steps then None
     else
       match Hashtbl.find_opt t.locales loc with
       | None -> None
@@ -208,7 +214,7 @@ let get_translation t locale key =
         | None ->
           match ld.fallback with
           | None -> None
-          | Some fb -> find_in_locale (depth + 1) fb
+          | Some fb -> find_in_locale (steps + 1) fb
   in
   match find_in_locale 0 locale with
   | Some tr -> Some tr
