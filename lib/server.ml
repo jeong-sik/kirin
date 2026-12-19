@@ -268,6 +268,9 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
 (** Serve [handler] on [socket], which the caller is already listening on. *)
 let serve ?(config = default_config) ~sw ~env ~socket handler =
   let clock = Eio.Stdenv.clock env in
+  (* Pool and Shutdown wait with a deadline on this global clock and raise
+     Clock_not_set without it; [start] sets it the same way. *)
+  Time_compat.set_clock (clock :> float Eio.Time.clock_ty Eio.Resource.t);
   let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
   Cohttp_eio.Server.run socket server ~on_error:(on_server_error ~where:"Server error")
 
