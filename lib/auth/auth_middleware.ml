@@ -71,31 +71,48 @@ let extract_bearer_token req =
       else
         None
 
-(** Default on_error for JWT auth. Logs the specific reason (token
-    expired / invalid signature / unsupported algorithm / ...)
-    server-side, returns a uniform [{"error":"Unauthorized"}]. Echoing
-    the specific reason to the client lets an attacker probe *which*
-    check tripped — "Token expired" reveals the token was once valid
-    (replayable if a copy can be obtained), "Invalid signature" tells
-    them to focus on signing-key recovery, etc. Standard hardening
-    keeps the response uniform.
+(** Why the JWT middleware is refusing a request. *)
+type jwt_failure =
+  | No_token  (** No [Authorization: Bearer] header. *)
+  | Rejected_token  (** A Bearer token was present and did not pass. *)
+
+(** Default JWT rejection: a uniform [{"error":"Unauthorized"}].
+
+    Echoing the specific reason to the client lets an attacker probe
+    *which* check tripped — "Token expired" reveals the token was once
+    valid (replayable if a copy can be obtained), "Invalid signature"
+    tells them to focus on signing-key recovery, etc.
+
+    The reason is logged server-side only for [Rejected_token]. A
+    missing header is normal on routes that accept other credentials
+    too (e.g. [any_of [jwt; api_key]]), and logging it would put a
+    warning on every such request.
 
     Applications that explicitly want detail in the response (internal
     debug builds, server-to-server APIs with trusted callers) can pass
-    a custom [~on_error] that surfaces [msg]. *)
-let default_jwt_on_error _req msg =
-  Kirin.Logger.warn "JWT auth failed: %s" msg;
+    a custom [~on_error] that surfaces [msg]; it then receives every
+    failure and nothing is logged here. *)
+let default_jwt_on_error failure msg =
+  (match failure with
+   | Rejected_token -> Kirin.Logger.warn "JWT auth failed: %s" msg
+   | No_token -> ());
   Kirin.Response.json ~status:`Unauthorized
     (`Assoc [("error", `String "Unauthorized")])
 
+let jwt_reject ?on_error failure req msg =
+  match on_error with
+  | Some on_error -> on_error req msg
+  | None -> default_jwt_on_error failure msg
+
 (** JWT authentication middleware *)
-let jwt ~secret ?(on_error = default_jwt_on_error) handler =
+let jwt ~secret ?on_error handler =
+  let reject = jwt_reject ?on_error in
   fun req ->
     match extract_bearer_token req with
-    | None -> on_error req "Missing or invalid Authorization header"
+    | None -> reject No_token req "Missing or invalid Authorization header"
     | Some token ->
         match Jwt.decode ~secret token with
-        | Error msg -> on_error req msg
+        | Error msg -> reject Rejected_token req msg
         | Ok decoded ->
             let user_id = Option.value ~default:"" decoded.Jwt.claims.sub in
             let info = { user_id; claims = Some decoded.Jwt.payload; token_type = "jwt" } in
@@ -104,16 +121,16 @@ let jwt ~secret ?(on_error = default_jwt_on_error) handler =
 
 (** JWT middleware with custom claim extraction *)
 let jwt_with_claims ~secret ~extract_user_id ?on_error handler =
-  let on_error = Option.value on_error ~default:default_jwt_on_error in
+  let reject = jwt_reject ?on_error in
   fun req ->
     match extract_bearer_token req with
-    | None -> on_error req "Missing Authorization header"
+    | None -> reject No_token req "Missing Authorization header"
     | Some token ->
         match Jwt.decode ~secret token with
-        | Error msg -> on_error req msg
+        | Error msg -> reject Rejected_token req msg
         | Ok decoded ->
             match extract_user_id decoded.Jwt.payload with
-            | None -> on_error req "Cannot extract user ID from token"
+            | None -> reject Rejected_token req "Cannot extract user ID from token"
             | Some user_id ->
                 let info = { user_id; claims = Some decoded.Jwt.payload; token_type = "jwt" } in
                 let req = set_auth_info req info in

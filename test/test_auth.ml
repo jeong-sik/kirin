@@ -330,6 +330,85 @@ let test_middleware_api_key () =
     check string "user_id from api key" "api-user-7" info.user_id;
     check string "token_type" "api_key" info.token_type
 
+(* The async logger is not started in this suite, so Kirin.Logger
+   writes each entry synchronously to the configured output. *)
+let with_captured_log f =
+  let path = Filename.temp_file "kirin-auth-log" ".txt" in
+  let oc = open_out path in
+  Kirin.Logger.configure ~output:oc ();
+  let result =
+    Fun.protect
+      ~finally:(fun () ->
+        Kirin.Logger.configure ~output:stderr ();
+        close_out_noerr oc)
+      f
+  in
+  let log = In_channel.with_open_bin path In_channel.input_all in
+  Sys.remove path;
+  (result, log)
+
+let contains ~sub s =
+  let n = String.length sub and m = String.length s in
+  let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let string_body resp =
+  match Kirin.Response.body resp with
+  | Kirin.Response.String s -> s
+  | _ -> fail "expected a string body"
+
+let jwt_failure_log = "JWT auth failed"
+
+let unauthorized_body = {|{"error":"Unauthorized"}|}
+
+(** A well-formed token signed with another key gets the uniform body;
+    the specific reason goes to the server log only. *)
+let test_middleware_jwt_wrong_key_uniform_body () =
+  let token = Kirin_auth.Jwt.encode ~secret:"another-secret"
+    ~payload:(`Assoc []) ~sub:"user-1" ~exp:(Unix.gettimeofday () +. 3600.) () in
+  let req = make_req ~headers:[("Authorization", "Bearer " ^ token)] "/api" in
+  let handler _req = fail "handler must not run for a rejected token" in
+  let resp, log = with_captured_log (fun () ->
+    Kirin_auth.Middleware.jwt ~secret:jwt_secret handler req)
+  in
+  check int "401" 401 (Http.Status.to_int (Kirin.Response.status resp));
+  check string "uniform body" unauthorized_body (string_body resp);
+  check bool "reason logged server-side" true
+    (contains ~sub:(jwt_failure_log ^ ": Invalid signature") log)
+
+(** No Authorization header is not a rejected token, so nothing is
+    logged. *)
+let test_middleware_jwt_missing_token_not_logged () =
+  let req = make_req "/api" in
+  let handler _req = fail "handler must not run without a token" in
+  let resp, log = with_captured_log (fun () ->
+    Kirin_auth.Middleware.jwt ~secret:jwt_secret handler req)
+  in
+  check string "uniform body" unauthorized_body (string_body resp);
+  check bool "no JWT warning" false (contains ~sub:jwt_failure_log log)
+
+(** [any_of [jwt; api_key]] with a valid API key and no Authorization
+    header must not log a JWT failure on every request. *)
+let test_middleware_any_of_api_key_no_jwt_warning () =
+  let validate = function
+    | "valid-key-123" -> Some "api-user-7"
+    | _ -> None
+  in
+  let req = make_req ~headers:[("X-API-Key", "valid-key-123")] "/" in
+  let handler req =
+    Kirin.Response.text
+      (Option.value ~default:"" (Kirin_auth.Middleware.get_user_id req))
+  in
+  let protected =
+    Kirin_auth.Middleware.any_of
+      [Kirin_auth.Middleware.jwt ~secret:jwt_secret;
+       Kirin_auth.Middleware.api_key ~validate]
+      handler
+  in
+  let resp, log = with_captured_log (fun () -> protected req) in
+  check string "api key user" "api-user-7" (string_body resp);
+  check bool "no JWT warning" false (contains ~sub:jwt_failure_log log)
+
 let middleware_tests = [
   test_case "set/get auth info via Hmap" `Quick test_middleware_set_get_auth_info;
   test_case "jwt success" `Quick test_middleware_jwt_success;
@@ -337,6 +416,12 @@ let middleware_tests = [
   test_case "concurrent fiber isolation" `Quick test_middleware_concurrent_isolation;
   test_case "get_claims" `Quick test_middleware_get_claims;
   test_case "api_key" `Quick test_middleware_api_key;
+  test_case "jwt wrong key: uniform body, reason logged" `Quick
+    test_middleware_jwt_wrong_key_uniform_body;
+  test_case "jwt missing token: not logged" `Quick
+    test_middleware_jwt_missing_token_not_logged;
+  test_case "any_of jwt + api_key: no JWT warning" `Quick
+    test_middleware_any_of_api_key_no_jwt_warning;
 ]
 
 (** {1 Auth Middleware Tests (any_of)} *)
