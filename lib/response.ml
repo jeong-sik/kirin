@@ -12,8 +12,32 @@ type t = {
   body : body;
 }
 
+(** [true] for a byte that ends a header line early. After CR or LF the
+    rest of the value is read as another header (response splitting); NUL
+    ends the line for some parsers. *)
+let breaks_header_line = function
+  | '\r' | '\n' | '\000' -> true
+  | _ -> false
+
+let header_field_is_safe s = not (String.exists breaks_header_line s)
+
+let unsafe_header_name headers =
+  List.find_map
+    (fun (name, value) ->
+      if header_field_is_safe name && header_field_is_safe value then None else Some name)
+    (Http.Header.to_list headers)
+
+let refuse_unsafe ~fn name =
+  invalid_arg (Printf.sprintf "Response.%s: header %S contains CR, LF or NUL" fn name)
+
+let check_header ~fn name value =
+  if not (header_field_is_safe name && header_field_is_safe value) then refuse_unsafe ~fn name
+
 (** Create a basic response *)
 let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
+  (match unsafe_header_name headers with
+   | None -> ()
+   | Some name -> refuse_unsafe ~fn:"make" name);
   let body = match body with
     | `String s -> String s
     | `Stream s -> Stream s
@@ -38,11 +62,13 @@ let status_code t = Http.Status.to_int t.status
 
 (** Add a header to response *)
 let with_header name value t =
+  check_header ~fn:"with_header" name value;
   let headers = Http.Header.add t.headers name value in
   { t with headers }
 
 (** Add multiple headers *)
 let with_headers hs t =
+  List.iter (fun (n, v) -> check_header ~fn:"with_headers" n v) hs;
   let headers = List.fold_left (fun h (n, v) -> Http.Header.add h n v) t.headers hs in
   { t with headers }
 

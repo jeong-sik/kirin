@@ -24,7 +24,9 @@ type check = unit -> status
 type t = {
   checks : (string, check) Hashtbl.t;
   start_time : float;
-  mutable manual_ready : bool;
+  manual_ready : bool Atomic.t;
+      (* Atomic: set_ready is called from a shutdown path while probe
+         handlers read it, possibly on other domains. *)
 }
 
 (** {1 Creation} *)
@@ -32,7 +34,7 @@ type t = {
 let create () = {
   checks = Hashtbl.create 16;
   start_time = Unix.gettimeofday ();
-  manual_ready = true;
+  manual_ready = Atomic.make true;
 }
 
 (** Register a named health check *)
@@ -41,18 +43,32 @@ let register t name check =
 
 (** Set ready state manually *)
 let set_ready t ready =
-  t.manual_ready <- ready
+  Atomic.set t.manual_ready ready
 
 (** Check if ready (including manual flag) *)
 let is_ready t =
-  t.manual_ready
+  Atomic.get t.manual_ready
 (** {1 Check Logic} *)
 
+(* A registered check is a user-provided closure. A check that raises
+   becomes [Unhealthy] so the remaining checks still report and the
+   probes answer 503 instead of failing the whole request. The exception
+   text goes to the server log only: [/health] serves the status message
+   to unauthenticated clients. [Eio.Cancel.Cancelled] is re-raised so the
+   fiber unwinds. *)
+let safe_run_check name check =
+  try check ()
+  with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | exn ->
+    Logger.error "health check %S raised: %s" name (Printexc.to_string exn);
+    Unhealthy (Printf.sprintf "check %S raised an exception" name)
+
 (** Run all checks and aggregate status *)
-let check t = 
-  let results = Hashtbl.fold (fun name check acc -> 
-    (name, check ()) :: acc 
-  ) t.checks [] in 
+let check t =
+  let results = Hashtbl.fold (fun name check acc ->
+    (name, safe_run_check name check) :: acc
+  ) t.checks [] in
   
   let overall = List.fold_left (fun acc (_, status) -> 
     match acc, status with 
@@ -110,17 +126,34 @@ let live_handler _t =
     Response.make ~status:`OK ~headers:default_headers 
       (`String "{\"status\":\"alive\"}")
 
-(** Readiness probe handler (for /ready) *)
-let ready_handler t = 
-  fun _req -> 
-    let status, _ = check t in 
-    match status with 
-    | Healthy | Degraded _ -> 
-      Response.make ~status:`OK ~headers:default_headers 
-        (`String "{\"status\":\"ready\"}") 
-    | Unhealthy _ -> 
-      Response.make ~status:`Service_unavailable ~headers:default_headers 
-        (`String "{\"status\":\"not_ready\"}") 
+(** Readiness verdict used by [ready_handler].
+
+    Honours both the manual [is_ready] flag and the aggregated [check]
+    result. The manual flag exists for graceful K8s rolling updates: an
+    operator calls [set_ready t false] just before SIGTERM so the kubelet
+    stops routing traffic while in-flight requests finish. Returned as a
+    value so callers can drive probes over another transport. *)
+let ready_status t : [ `Ready | `Not_ready_drain | `Not_ready_unhealthy ] =
+  if not (is_ready t) then `Not_ready_drain
+  else
+    let status, _ = check t in
+    match status with
+    | Healthy | Degraded _ -> `Ready
+    | Unhealthy _ -> `Not_ready_unhealthy
+
+(** Readiness probe handler (for /ready). *)
+let ready_handler t =
+  fun _req ->
+    match ready_status t with
+    | `Ready ->
+      Response.make ~status:`OK ~headers:default_headers
+        (`String "{\"status\":\"ready\"}")
+    | `Not_ready_drain ->
+      Response.make ~status:`Service_unavailable ~headers:default_headers
+        (`String "{\"status\":\"not_ready\",\"reason\":\"drain\"}")
+    | `Not_ready_unhealthy ->
+      Response.make ~status:`Service_unavailable ~headers:default_headers
+        (`String "{\"status\":\"not_ready\"}")
 
 (** {1 Routes} *)
 

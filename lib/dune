@@ -29,10 +29,11 @@
   caqti-eio
   caqti-eio.unix
   unix
+  kirin_secure_random
   threads
   str
   dune-build-info
-  mcp_protocol_eio)
+  mcp_protocol.eio)
  (preprocess
   (pps ppx_deriving.show ppx_deriving_yojson))
  (instrumentation (backend bisect_ppx)))

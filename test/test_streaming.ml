@@ -172,13 +172,155 @@ let test_producer_normal_completion () =
   check string "all data received" "ab" (Buffer.contents buf);
   check bool "producer completed normally" true !completed
 
+(* What a producer fiber ended with. *)
+type outcome = Not_finished | Returned | Cancelled | Raised of string
+
+let outcome_to_string = function
+  | Not_finished -> "not finished"
+  | Returned -> "returned"
+  | Cancelled -> "Eio.Cancel.Cancelled"
+  | Raised s -> "raised " ^ s
+
+(* Runs [p] on a one-slot queue that nobody reads, so its second chunk blocks,
+   then cancels it the way the server does when the client goes away. *)
+let outcome_when_cancelled_while_blocked p =
+  Eio_main.run @@ fun _env ->
+  let outcome = ref Not_finished in
+  (try
+     Eio.Switch.run @@ fun sw ->
+     let stream = Eio.Stream.create 1 in
+     Eio.Fiber.fork ~sw (fun () ->
+       match p stream with
+       | () -> outcome := Returned
+       | exception (Eio.Cancel.Cancelled _ as e) -> outcome := Cancelled; raise e
+       | exception e -> outcome := Raised (Printexc.to_string e); raise e);
+     Eio.Switch.fail sw (Failure "client disconnected")
+   with Failure _ | Eio.Exn.Multiple _ -> ());
+  outcome_to_string !outcome
+
+let producer_of resp =
+  match Kirin.Response.body resp with
+  | Kirin.Response.Producer p -> p
+  | Kirin.Response.String _ | Kirin.Response.Stream _ -> fail "Expected Producer body"
+
+let test_cancelled_response_producer_raises_cancelled () =
+  let p = producer_of (Kirin.Stream.response (fun yield -> yield "a"; yield "b")) in
+  check string "cancellation is not wrapped in Fun.Finally_raised"
+    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
+
+let test_cancelled_file_producer_raises_cancelled () =
+  let path = Filename.temp_file "kirin_stream" ".txt" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
+  Out_channel.with_open_bin path (fun oc -> output_string oc "ab");
+  (* One byte per chunk: "a" fills the queue, "b" blocks. *)
+  let p = producer_of (Kirin.Stream.file_response ~chunk_size:1 path) in
+  check string "cancellation is not wrapped in Fun.Finally_raised"
+    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
+
 let cancellation_tests = [
   test_case "producer cancelled on switch exit" `Quick test_producer_cancelled_on_switch_exit;
   test_case "producer normal completion" `Quick test_producer_normal_completion;
+  test_case "cancelled Stream.response producer raises Cancelled" `Quick
+    test_cancelled_response_producer_raises_cancelled;
+  test_case "cancelled Stream.file_response producer raises Cancelled" `Quick
+    test_cancelled_file_producer_raises_cancelled;
+]
+
+(* Header-injection regression tests.
+
+   [Kirin.Stream.file_response]/[file_inline] interpolate caller-supplied
+   [filename] and [content_type] strings into HTTP response header
+   values via [Printf.sprintf]. CR/LF/NUL in either is CWE-113 response
+   splitting and is rejected. A double-quote or backslash in [filename]
+   would end or break the ["attachment; filename=\"...\""] quoted-string,
+   so both are escaped as RFC 6266 quoted-pairs.
+
+   These tests pin each disallowed byte individually so a future
+   "simplification" that drops one case fails this suite instead of
+   the regression sitting silent until exploited. *)
+let expect_invalid_arg name f =
+  match f () with
+  | exception Invalid_argument _ -> ()
+  | _ -> failf "%s: expected Invalid_argument, got success" name
+
+let test_file_response_rejects_filename_crlf () =
+  Eio_main.run @@ fun _env ->
+  expect_invalid_arg "CR in filename"
+    (fun () -> Kirin.Stream.file_response ~filename:"a\rb" "/tmp/test");
+  expect_invalid_arg "LF in filename"
+    (fun () -> Kirin.Stream.file_response ~filename:"a\nb" "/tmp/test");
+  expect_invalid_arg "NUL in filename"
+    (fun () -> Kirin.Stream.file_response ~filename:"a\x00b" "/tmp/test")
+
+let content_disposition_for filename =
+  Kirin.Stream.file_response ~filename "/tmp/test"
+  |> Kirin.Response.header "content-disposition"
+
+let test_file_response_escapes_filename_quote () =
+  (* A bare quote would close the quoted-string and let the caller append
+     directives; escaped, it stays part of the name. *)
+  check (option string) "quote escaped" (Some {|attachment; filename="a\"b.txt"|})
+    (content_disposition_for {|a"b.txt|});
+  check (option string) "quote and directive stay inside the name"
+    (Some {|attachment; filename="a\";x=y"|})
+    (content_disposition_for {|a";x=y|})
+
+let test_file_response_escapes_filename_backslash () =
+  (* A trailing backslash would escape the closing quote. *)
+  check (option string) "backslash escaped" (Some {|attachment; filename="x\\"|})
+    (content_disposition_for {|x\|})
+
+let test_file_response_rejects_content_type_crlf () =
+  Eio_main.run @@ fun _env ->
+  expect_invalid_arg "CRLF in content_type"
+    (fun () ->
+       Kirin.Stream.file_response
+         ~filename:"safe.txt"
+         ~content_type:"text/plain\r\nSet-Cookie: x=y"
+         "/tmp/test")
+
+let test_file_inline_rejects_content_type_crlf () =
+  Eio_main.run @@ fun _env ->
+  expect_invalid_arg "CRLF in inline content_type"
+    (fun () ->
+       Kirin.Stream.file_inline
+         ~content_type:"text/plain\r\nSet-Cookie: x=y"
+         "/tmp/test")
+
+let test_file_response_accepts_safe_filename () =
+  (* The validator must not be over-eager: an ordinary name with spaces,
+     dots and parens must still pass. *)
+  Eio_main.run @@ fun _env ->
+  Eio.Switch.run @@ fun _sw ->
+  let resp =
+    Kirin.Stream.file_response
+      ~filename:"report (2026).pdf"
+      ~content_type:"application/pdf"
+      "/tmp/test"
+  in
+  (* Just observing that construction did not raise is the assertion;
+     the producer body is not executed because we never read it. *)
+  ignore resp;
+  check bool "constructed" true true
+
+let header_injection_tests = [
+  test_case "file_response rejects CRLF/NUL in filename" `Quick
+    test_file_response_rejects_filename_crlf;
+  test_case "file_response escapes double-quote in filename" `Quick
+    test_file_response_escapes_filename_quote;
+  test_case "file_response escapes backslash in filename" `Quick
+    test_file_response_escapes_filename_backslash;
+  test_case "file_response rejects CRLF in content_type" `Quick
+    test_file_response_rejects_content_type_crlf;
+  test_case "file_inline rejects CRLF in content_type" `Quick
+    test_file_inline_rejects_content_type_crlf;
+  test_case "file_response accepts safe filename" `Quick
+    test_file_response_accepts_safe_filename;
 ]
 
 let () =
   run "Streaming" [
     "Eio Stream", streaming_tests;
     "Cancellation", cancellation_tests;
+    "Header Injection", header_injection_tests;
   ]

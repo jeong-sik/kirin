@@ -6,15 +6,18 @@
     {b Example:}
     {[
       (* Generate token for form *)
-      let token = Csrf.generate ~secret:"app-secret" ~session_id in
+      let token = Csrf.generate ~secret:"app-secret" ~session_id () in
 
       (* In HTML form *)
       <input type="hidden" name="_csrf" value="{{token}}">
 
-      (* Validate on submission *)
+      (* Validate on submission. Log the reason; do not send it to the
+         client, or it learns which check failed. *)
       match Csrf.validate ~secret:"app-secret" ~session_id req with
       | Ok () -> (* process form *)
-      | Error msg -> Kirin.Response.text ~status:`Forbidden msg
+      | Error msg ->
+          Kirin.Logger.warn "CSRF validation failed: %s" msg;
+          Kirin.Response.text ~status:`Forbidden "CSRF validation failed"
     ]}
 *)
 
@@ -52,7 +55,7 @@ let generate ~secret ~session_id ?(ttl = default_ttl) () =
   let expires = timestamp +. ttl in
 
   (* CSPRNG nonce for anti-replay token component *)
-  let nonce_hex = string_to_hex (Secure_random.random_string 16) in
+  let nonce_hex = string_to_hex (Kirin.Secure_random.random_string 16) in
 
   (* Data to sign: session_id|expires|nonce *)
   let data = Printf.sprintf "%s|%.0f|%s" session_id expires nonce_hex in
@@ -160,7 +163,16 @@ let middleware ~secret ?(field_name = default_field_name)
           match validate ~secret ~session_id ~field_name ~header_name req with
           | Ok () -> handler req
           | Error msg ->
-              Kirin.Response.text ~status:`Forbidden ("CSRF validation failed: " ^ msg)
+              (* Log the specific reason server-side; never echo it to the
+                 client. The pre-fix code returned messages like
+                 "Invalid signature" vs "Session mismatch" vs "Token
+                 expired", which let an attacker probe *which* check
+                 failed and tune their attack — focus on signing-key
+                 guessing if the signature was the rejection, focus on
+                 session hijack if the signature passed, etc. Uniform
+                 rejection denies that oracle. *)
+              Kirin.Logger.warn "CSRF validation failed: %s" msg;
+              Kirin.Response.text ~status:`Forbidden "CSRF validation failed"
 
 (** {1 Template Helpers} *)
 

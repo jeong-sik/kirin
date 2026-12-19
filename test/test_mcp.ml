@@ -783,12 +783,69 @@ let test_adapter_is_init_malformed () =
   check bool "empty batch" false
     (A.is_initialize_request (`List []))
 
+let contains_substring ~needle haystack =
+  let n = String.length needle and h = String.length haystack in
+  let rec go i =
+    i + n <= h && (String.sub haystack i n = needle || go (i + 1))
+  in
+  go 0
+
+(* A tool that raises must not leak the exception text to the client. The
+   POST handler catches the exception; the response carries a generic
+   Internal_error message and the text goes to the server log only. *)
+let test_adapter_tool_exception_not_leaked () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio.Stdenv.clock env in
+  let ctx = Kirin_mcp.Server.{ sw; clock } in
+  let server = Kirin_mcp.Server.create () in
+  let secret = "SECRET-db-password-hunter2" in
+  Kirin_mcp.Server.add_tool_sync server
+    ~name:"boom"
+    ~description:"Always raises"
+    ~schema:(S.object_ ~required:[] [])
+    ~handler:(fun _ -> failwith secret)
+    ();
+  let routes = A.routes ~ctx server in
+  let body =
+    Yojson.Safe.to_string
+      (`Assoc [
+        ("jsonrpc", `String "2.0");
+        ("id", `Int 1);
+        ("method", `String P.Method.tools_call);
+        ("params", `Assoc [("name", `String "boom"); ("arguments", `Assoc [])]);
+      ])
+  in
+  let raw =
+    Http.Request.make ~meth:`POST
+      ~headers:(Http.Header.of_list [("content-type", "application/json")])
+      "/mcp"
+  in
+  let body_source = Eio.Buf_read.of_string body in
+  let req = Kirin.Request.make ~raw ~body_source in
+  let resp = Kirin.Router.dispatch routes req in
+  let resp_body =
+    match Kirin.Response.body resp with
+    | Kirin.Response.String s -> s
+    | Kirin.Response.Stream _ | Kirin.Response.Producer _ ->
+      fail "expected a string body"
+  in
+  check bool "exception text not in response" false
+    (contains_substring ~needle:secret resp_body);
+  let error =
+    Yojson.Safe.Util.member "error" (Yojson.Safe.from_string resp_body)
+  in
+  check int "JSON-RPC internal error code" (-32603)
+    Yojson.Safe.Util.(error |> member "code" |> to_int)
+
 let adapter_tests = [
   test_case "session header constant" `Quick test_adapter_session_header;
   test_case "is_initialize single" `Quick test_adapter_is_init_single;
   test_case "is_initialize batch" `Quick test_adapter_is_init_batch;
   test_case "is_initialize non-init" `Quick test_adapter_is_init_non_init;
   test_case "is_initialize malformed" `Quick test_adapter_is_init_malformed;
+  test_case "tool exception not leaked" `Quick
+    test_adapter_tool_exception_not_leaked;
 ]
 
 (** {1 Transport Tests} *)
@@ -852,6 +909,27 @@ let test_transport_queue_on_stdio_fails () =
   | exception Tr.Transport_error _ -> ()
   | _ -> fail "expected Transport_error"
 
+let test_transport_send_http_request_timeout () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env in
+  let t = match Tr.of_streamable_http () with
+    | Tr.Streamable_http x -> x
+    | Tr.Stdio _ -> fail "expected Streamable_http"
+  in
+  let req = J.make_request ~id:(J.Int 1) ~method_:"test/nop" () in
+  let before = List.length t.pending_requests in
+  match Tr.send_http_request ~clock ~timeout:0.05 t req with
+  | exception Tr.Transport_error msg ->
+    check bool "error mentions timeout"
+      true
+      (String.length msg > 0
+       && (try let _ = Str.search_forward (Str.regexp_string "timed out") msg 0 in true
+           with Not_found -> false));
+    check int "pending entry deregistered after timeout"
+      before
+      (List.length t.pending_requests)
+  | _ -> fail "expected Transport_error after timeout"
+
 let transport_tests = [
   test_case "stdio create" `Quick test_transport_stdio_create;
   test_case "streamable http create" `Quick test_transport_streamable_http_create;
@@ -859,6 +937,8 @@ let transport_tests = [
   test_case "session id streamable" `Quick test_transport_session_id_streamable;
   test_case "queue message streamable" `Quick test_transport_queue_message_streamable;
   test_case "queue on stdio fails" `Quick test_transport_queue_on_stdio_fails;
+  test_case "send_http_request timeout deregisters pending"
+    `Quick test_transport_send_http_request_timeout;
 ]
 
 (** {1 Client Tests} *)
@@ -896,10 +976,54 @@ let test_client_next_id_monotonic () =
   in
   check bool "100 IDs strictly increasing" true (is_sorted ints)
 
+let test_client_create_with_deadline_set () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env in
+  let transport = Tr.of_streamable_http () in
+  let client = C.create ~deadline:(clock, 2.5) transport in
+  check (option (float 0.0001)) "deadline seconds stored" (Some 2.5)
+    (Option.map snd client.C.default_deadline)
+
+let test_client_create_no_deadline_defaults_to_none () =
+  Eio_main.run @@ fun _env ->
+  let transport = Tr.of_streamable_http () in
+  let client = C.create transport in
+  check bool "default_deadline None" true
+    (Option.is_none client.C.default_deadline)
+
+(* The client deadline is short and the outer guard is 20x longer, so the
+   test does not depend on a tight wall-clock margin. If send_request stops
+   forwarding the deadline, the request waits forever and the outer guard
+   turns that hang into a failure. *)
+let client_deadline_s = 0.05
+let outer_guard_s = 1.0
+
+let test_client_send_request_applies_deadline () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env in
+  (* Nothing ever resolves this transport's pending requests. *)
+  let transport = Tr.of_streamable_http () in
+  let client = C.create ~deadline:(clock, client_deadline_s) transport in
+  match
+    Eio.Time.with_timeout clock outer_guard_s (fun () ->
+      match C.send_request client ~method_:"test/nop" () with
+      | _ -> Ok `Answered
+      | exception Tr.Transport_error _ -> Ok `Transport_timeout)
+  with
+  | Ok `Transport_timeout -> ()
+  | Ok `Answered -> fail "transport that never answers returned a response"
+  | Error `Timeout -> fail "client deadline was not forwarded: outer guard fired"
+
 let client_tests = [
   test_case "create" `Quick test_client_create;
   test_case "next_id" `Quick test_client_next_id;
   test_case "next_id monotonic" `Quick test_client_next_id_monotonic;
+  test_case "create with deadline set" `Quick
+    test_client_create_with_deadline_set;
+  test_case "create without deadline defaults to None" `Quick
+    test_client_create_no_deadline_defaults_to_none;
+  test_case "send_request applies the client deadline" `Quick
+    test_client_send_request_applies_deadline;
 ]
 
 (** {1 Governance Tests} *)

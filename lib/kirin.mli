@@ -170,7 +170,7 @@ val ws_close :
   ?code:Websocket.close_code ->
   ?reason:string -> unit -> Websocket.frame
 val ws_encode : Websocket.frame -> string
-val ws_decode : string -> (Websocket.frame * int, string) result
+val ws_decode : ?max_payload_size:int -> string -> (Websocket.frame * int, string) result
 val ws_echo_handler : Websocket.handler
 
 type ws_opcode = Websocket.opcode =
@@ -304,6 +304,7 @@ module Openapi = Openapi
 module Grpc = Grpc
 module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
+module Secure_random = Kirin_secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed

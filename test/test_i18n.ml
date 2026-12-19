@@ -273,6 +273,54 @@ let locale_management_tests = [
     let msg = I18n.translate i18n ~locale:"en-US" "greeting" in
     Alcotest.(check string) "fallback used" "Hello" msg
   );
+
+  "set fallback rejects self-loop", `Quick, (fun () ->
+    let i18n = I18n.create () |> I18n.add_translations "en" [] in
+    Alcotest.check_raises "self loop"
+      (Invalid_argument "I18n.set_fallback: locale \"en\" cannot fall back to itself")
+      (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"en" i18n))
+  );
+
+  "set fallback rejects multi-step cycle", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_translations "en" []
+      |> I18n.add_translations "ko" []
+      |> I18n.set_fallback ~locale:"ko" ~fallback:"en" in
+    Alcotest.check_raises "ko -> en already; en -> ko would cycle"
+      (Invalid_argument
+         "I18n.set_fallback: \"en\" -> \"ko\" would create a fallback cycle")
+      (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"ko" i18n))
+  );
+
+  "set fallback rejects a 20-locale cycle", `Quick, (fun () ->
+    let size = 20 in
+    let locale i = Printf.sprintf "c%02d" i in
+    let i18n =
+      List.fold_left
+        (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
+        (I18n.create ())
+        (List.init (size - 1) Fun.id)
+    in
+    let last = locale (size - 1) and first = locale 0 in
+    Alcotest.check_raises "closing link rejected"
+      (Invalid_argument
+         (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle"
+            last first))
+      (fun () -> ignore (I18n.set_fallback ~locale:last ~fallback:first i18n))
+  );
+
+  "18-step fallback chain translates", `Quick, (fun () ->
+    let steps = 18 in
+    let locale i = Printf.sprintf "l%02d" i in
+    let i18n =
+      List.fold_left
+        (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
+        (I18n.create () |> I18n.add_translations (locale steps) [("greeting", "end")])
+        (List.init steps Fun.id)
+    in
+    Alcotest.(check string) "last locale reached" "end"
+      (I18n.translate i18n ~locale:(locale 0) "greeting")
+  );
 ]
 
 let formatting_tests = [

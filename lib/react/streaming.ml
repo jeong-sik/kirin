@@ -140,9 +140,9 @@ end
 
 (** SSE (Server-Sent Events) streaming *)
 module SSE = struct
-  (** Format SSE event *)
-  let event ~name ~data =
-    Printf.sprintf "event: %s\ndata: %s\n\n" name data
+  (** Format SSE event, through [Kirin.Sse.encode]: multi-line [data] gets
+      one [data:] line per line. *)
+  let event ~name ~data = Kirin.Sse.encode (Kirin.Sse.event name data)
 
   (** Shell ready event *)
   let shell_ready html =
