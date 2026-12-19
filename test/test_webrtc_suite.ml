@@ -155,6 +155,73 @@ let test_signaling_rejoin_after_cleanup () =
   check (list string) "alice is back in peers" ["alice"]
     (WR.Signaling.get_peers server "r3")
 
+(* A join racing the last leave of the same room must not land in a room
+   that leave_room has already dropped from [server.rooms]. Every room
+   starts with alice as its only peer. Two domains walk the rooms in
+   lockstep: in round i one joins bob to room i while the other removes
+   alice from it, both released by a spin barrier. Afterwards bob must be
+   listed in every room both workers finished.
+
+   The run stops after [race_max_rounds] rounds or [race_budget_s] seconds,
+   whichever comes first, so an overloaded machine runs fewer rounds rather
+   than failing. A deadlock fails through [race_timeout_s]. Without the
+   join/leave fix, about 0.25-0.5% of rounds lost the join in local runs. *)
+let race_max_rounds = 20_000
+let race_budget_s = 10.0
+let race_timeout_s = 60.0
+
+let test_signaling_join_races_last_leave () =
+  Eio_main.run @@ fun env ->
+  let domain_mgr = Eio.Stdenv.domain_mgr env in
+  let clock = Eio.Stdenv.clock env in
+  let server = WR.Signaling.create_server () in
+  let room i = "race-" ^ string_of_int i in
+  for i = 0 to race_max_rounds - 1 do
+    WR.Signaling.join_room server ~room_id:(room i) ~peer_id:"alice"
+  done;
+  let deadline = Unix.gettimeofday () +. race_budget_s in
+  let stop = Atomic.make false in
+  let arrived = Atomic.make 0 in
+  (* Spin until both workers reached round [i], or the budget runs out. *)
+  let barrier i =
+    Atomic.incr arrived;
+    let target = 2 * (i + 1) in
+    while Atomic.get arrived < target && not (Atomic.get stop) do
+      if Unix.gettimeofday () > deadline then Atomic.set stop true;
+      Domain.cpu_relax ()
+    done;
+    not (Atomic.get stop)
+  in
+  (* Returns the number of rounds this worker completed. *)
+  let worker op () =
+    let rec go i =
+      if i < race_max_rounds && barrier i then begin
+        op (room i);
+        go (i + 1)
+      end
+      else i
+    in
+    go 0
+  in
+  let joins, leaves =
+    Eio.Time.with_timeout_exn clock race_timeout_s (fun () ->
+      Eio.Fiber.pair
+        (fun () ->
+          Eio.Domain_manager.run domain_mgr
+            (worker (fun room_id ->
+              WR.Signaling.join_room server ~room_id ~peer_id:"bob")))
+        (fun () ->
+          Eio.Domain_manager.run domain_mgr
+            (worker (fun room_id ->
+              WR.Signaling.leave_room server ~room_id ~peer_id:"alice"))))
+  in
+  let finished = min joins leaves in
+  let lost = ref 0 in
+  for i = 0 to finished - 1 do
+    if WR.Signaling.get_peers server (room i) <> ["bob"] then incr lost
+  done;
+  check int (Printf.sprintf "joins lost in %d rounds" finished) 0 !lost
+
 let tests = [
   test_case "ice states" `Quick (with_eio test_webrtc_ice_states);
   test_case "peer create" `Quick (with_eio test_webrtc_peer_create);
@@ -171,4 +238,5 @@ let tests = [
   test_case "signaling: room kept with remaining peer" `Quick (with_eio test_signaling_room_stays_with_remaining_peer);
   test_case "signaling: leave unknown room is noop" `Quick (with_eio test_signaling_leave_unknown_room_is_noop);
   test_case "signaling: rejoin after cleanup" `Quick (with_eio test_signaling_rejoin_after_cleanup);
+  test_case "signaling: join racing last leave" `Slow test_signaling_join_races_last_leave;
 ]

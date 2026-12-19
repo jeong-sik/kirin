@@ -108,31 +108,38 @@ let create_server () = {
   mutex = Eio.Mutex.create ();
 }
 
+(* Lock ordering: [server.mutex] first, then [room.mutex], in every
+   function that takes both. Nobody acquires [server.mutex] while holding
+   [room.mutex], so no deadlock is possible.
+
+   [join_room] and [leave_room] hold [server.mutex] for the whole
+   operation. If [join_room] released it between finding the room and
+   adding the peer, a concurrent last [leave_room] could drop the room
+   from [server.rooms] in that gap, and the joiner would land in a room no
+   lookup can reach any more. *)
+
+(* Caller must hold [server.mutex]. *)
+let find_or_add_room_locked server room_id =
+  match Hashtbl.find_opt server.rooms room_id with
+  | Some r -> r
+  | None ->
+    let r = {
+      id = room_id;
+      peers = Hashtbl.create 8;
+      mutex = Eio.Mutex.create ();
+    } in
+    Hashtbl.replace server.rooms room_id r;
+    r
+
 let get_or_create_room server room_id =
   Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
-    match Hashtbl.find_opt server.rooms room_id with
-    | Some r -> r
-    | None ->
-      let r = {
-        id = room_id;
-        peers = Hashtbl.create 8;
-        mutex = Eio.Mutex.create ();
-      } in
-      Hashtbl.replace server.rooms room_id r;
-      r
-  )
+    find_or_add_room_locked server room_id)
 
 let join_room server ~room_id ~peer_id =
-  let room = get_or_create_room server room_id in
-  Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
-    Hashtbl.replace room.peers peer_id ())
-
-(* Lock ordering: [server.mutex] first, then [room.mutex].
-   [get_or_create_room] / [leave_room] hold the server lock only
-   while looking up or mutating [server.rooms]; nobody holds
-   [room.mutex] while *acquiring* [server.mutex], so the
-   server-then-room ordering is the only direction taken and
-   no deadlock is possible. *)
+  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
+    let room = find_or_add_room_locked server room_id in
+    Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
+      Hashtbl.replace room.peers peer_id ()))
 
 let leave_room server ~room_id ~peer_id =
   (* Hold the server lock long enough to (a) find the room safely

@@ -44,10 +44,20 @@ type server = {
 val create_server : unit -> server
 
 (** [get_or_create_room server room_id] returns the room for [room_id],
-    creating it if it does not exist. *)
+    creating it if it does not exist.
+
+    The returned handle is a snapshot. When the last peer leaves,
+    [leave_room] drops the room from [server.rooms], and a peer added to a
+    dropped handle is not seen by [get_peers] or [room_exists]. A room
+    created here and never joined stays tracked although it is empty. Use
+    [join_room] to add peers: it finds the room and adds the peer while
+    holding [server.mutex]. *)
 val get_or_create_room : server -> string -> room
 
-(** [join_room server ~room_id ~peer_id] adds a peer to a room. *)
+(** [join_room server ~room_id ~peer_id] adds a peer to a room, creating
+    the room if needed. Safe to call concurrently with [leave_room] on the
+    same room from other domains: the peer always ends up in the room that
+    [server.rooms] tracks. *)
 val join_room : server -> room_id:string -> peer_id:string -> unit
 
 (** [leave_room server ~room_id ~peer_id] removes a peer from a room.
