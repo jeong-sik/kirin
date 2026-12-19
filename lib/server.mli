@@ -16,6 +16,20 @@ type config = {
 (** Default server configuration (port 8000, 30s request timeout). *)
 val default_config : config
 
+(** [serve ?config ~sw ~env ~socket handler] serves [handler] on [socket],
+    a socket the caller is already listening on. [config.port] and
+    [config.backlog] are not used. A client may connect as soon as the
+    caller's [Eio.Net.listen] has returned; with [run], which listens itself,
+    the caller cannot tell when that has happened (on eio_linux, listening
+    suspends the fiber). *)
+val serve :
+  ?config:config ->
+  sw:Eio.Switch.t ->
+  env:< clock : _ Eio.Time.clock ; .. > ->
+  socket:_ Eio.Net.listening_socket ->
+  Router.handler ->
+  unit
+
 (** [run ?config ~sw ~env handler] runs the server within an existing Eio switch.
     Use this when you need control over the Eio environment. *)
 val run :
