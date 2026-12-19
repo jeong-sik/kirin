@@ -53,69 +53,77 @@ let test_shutdown_status_json () =
     check bool "has connections" true (List.mem_assoc "active_connections" fields)
   | _ -> fail "expected JSON object"
 
-(* Before this PR, [wait_for_drain] called [Eio.Condition.await]
-   inside a [now () < deadline] while-loop.  [await] has no
-   timeout parameter, so a connection that never calls
-   [connection_end] (slow client, deadlocked handler, dropped
-   socket without RST) left the wait hanging forever — the
-   configured [timeout] was silently dead and K8s had to SIGKILL
-   the process after [terminationGracePeriodSeconds].
+(* A real-clock bound for tests that stall when the fix is missing, so they
+   fail instead of hanging.  It only matters when a test fails, so it is
+   generous. *)
+let stall_guard_seconds = 5.0
 
-   These tests pin the new contract: [initiate] returns within
-   approximately [timeout] seconds even when no connection ever
-   ends, and still drains promptly in the normal case. *)
+let with_stall_guard env f =
+  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) stall_guard_seconds f
 
+(* [timeout] is measured on the [Time_compat] clock.  The drain tests
+   install a mock clock, so time passes only when a test says so and no
+   assertion depends on how fast the machine is.  The env clock is put back
+   afterwards because other tests in this executable expect one. *)
+let mock_clock env f =
+  let clock = Eio_mock.Clock.make () in
+  Kirin.Time_compat.set_clock (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+  Fun.protect
+    ~finally:(fun () -> Kirin.Time_compat.set_clock (Eio.Stdenv.clock env))
+    (fun () -> f clock)
+
+(* The drain used to wait for [connection_end] with no deadline: a
+   connection that never ended kept [initiate] waiting forever, whatever
+   [timeout] said. *)
 let test_initiate_honours_timeout_when_drain_hangs () =
   Eio_main.run @@ fun env ->
-  let clock = Eio.Stdenv.clock env in
-  Kirin.Time_compat.set_clock clock;
-  Fun.protect
-    ~finally:(fun () -> Kirin.Time_compat.clear_clock ())
+  mock_clock env @@ fun clock ->
+  with_stall_guard env @@ fun () ->
+  let shutdown = S.create ~timeout:5.0 () in
+  let hook_ran = ref false in
+  S.on_shutdown shutdown (fun () -> hook_ran := true);
+  check bool "stuck connection registered" true (S.connection_start shutdown);
+  Eio.Fiber.both
+    (fun () -> S.initiate shutdown)
     (fun () ->
-      let shutdown = S.create ~timeout:0.15 () in
-      let started = S.connection_start shutdown in
-      check bool "stuck connection registered" true started;
-      let t0 = Unix.gettimeofday () in
-      S.initiate shutdown;
-      let elapsed = Unix.gettimeofday () -. t0 in
-      (* The drain must give up between [timeout] and a small
-         margin (poll interval + scheduler jitter).  Before this
-         PR it would hang indefinitely. *)
-      check bool
-        (Printf.sprintf "initiate returned in %.3fs (~timeout 0.15s)" elapsed)
-        true
-        (elapsed >= 0.15 && elapsed < 1.0);
-      (* State must be Stopped even after a force-timeout drain. *)
-      check bool "stopped after forced drain" true (S.is_stopped shutdown))
+      check bool "draining" true (S.is_shutting_down shutdown);
+      Eio_mock.Clock.set_time clock 5.0);
+  check bool "hooks ran after the forced drain" true !hook_ran;
+  check bool "stopped" true (S.is_stopped shutdown)
 
-let test_initiate_drains_promptly_in_normal_case () =
+(* [connection_end] must wake the drain at once.  Polling woke it only on
+   the next tick of the clock; with this mock clock that tick never comes. *)
+let test_connection_end_wakes_drain_without_clock_tick () =
   Eio_main.run @@ fun env ->
-  let clock = Eio.Stdenv.clock env in
-  Kirin.Time_compat.set_clock clock;
-  Fun.protect
-    ~finally:(fun () -> Kirin.Time_compat.clear_clock ())
-    (fun () ->
-      Eio.Switch.run @@ fun sw ->
-      let shutdown = S.create ~timeout:5.0 () in
-      let _ = S.connection_start shutdown in
-      (* End the connection 50ms after initiate begins. *)
-      Eio.Fiber.fork ~sw (fun () ->
-        Eio.Time.sleep clock 0.05;
-        S.connection_end shutdown);
-      let t0 = Unix.gettimeofday () in
-      S.initiate shutdown;
-      let elapsed = Unix.gettimeofday () -. t0 in
-      (* Drain returned well before the 5s timeout. *)
-      check bool
-        (Printf.sprintf "drained in %.3fs (< 1s)" elapsed)
-        true
-        (elapsed < 1.0);
-      check bool "stopped" true (S.is_stopped shutdown))
+  mock_clock env @@ fun _clock ->
+  with_stall_guard env @@ fun () ->
+  let shutdown = S.create ~timeout:5.0 () in
+  check bool "connection registered" true (S.connection_start shutdown);
+  Eio.Fiber.both
+    (fun () -> S.initiate shutdown)
+    (fun () -> S.connection_end shutdown);
+  check bool "stopped" true (S.is_stopped shutdown)
 
-(* A real-clock bound for the signal tests, so that code which never stops
-   the server fails instead of hanging.  It only matters when a test fails,
-   so it is generous. *)
-let stall_guard_seconds = 5.0
+(* Without a clock [Time_compat.sleep] falls back to [Unix.sleepf], which
+   stops every fiber in the domain, the ones that would end their
+   connections included.  [initiate] must refuse to start a drain it cannot
+   time, and leave the state as it was.  [timeout] is short so that code
+   which does block gives up quickly and the test fails, not hangs. *)
+let test_initiate_without_clock () =
+  Eio_main.run @@ fun env ->
+  Kirin.Time_compat.clear_clock ();
+  Fun.protect
+    ~finally:(fun () -> Kirin.Time_compat.set_clock (Eio.Stdenv.clock env))
+    (fun () ->
+      let shutdown = S.create ~timeout:0.2 () in
+      check bool "connection registered" true (S.connection_start shutdown);
+      check_raises "draining needs a clock" S.Clock_not_set
+        (fun () -> S.initiate shutdown);
+      check bool "still running" true (S.is_running shutdown);
+      (* Nothing to drain: no wait, so no clock needed. *)
+      S.connection_end shutdown;
+      S.initiate shutdown;
+      check bool "stopped" true (S.is_stopped shutdown))
 
 (* [run] installs handlers for SIGTERM and SIGINT; put the defaults back so
    that later tests and the test runner itself react to them as usual. *)
@@ -163,7 +171,8 @@ let tests = [
   test_case "shutdown reject during" `Quick test_shutdown_reject_during_shutdown;
   test_case "shutdown status json" `Quick (with_eio test_shutdown_status_json);
   test_case "initiate honours timeout when drain hangs" `Quick test_initiate_honours_timeout_when_drain_hangs;
-  test_case "initiate drains promptly in normal case" `Quick test_initiate_drains_promptly_in_normal_case;
+  test_case "connection_end wakes the drain without a clock tick" `Quick test_connection_end_wakes_drain_without_clock_tick;
+  test_case "initiate without a clock" `Quick test_initiate_without_clock;
   test_case "SIGTERM from inside run" `Quick test_sigterm_from_inside_run;
   test_case "SIGTERM while idle" `Quick test_sigterm_while_idle;
 ]

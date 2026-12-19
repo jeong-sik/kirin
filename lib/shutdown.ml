@@ -46,6 +46,10 @@ type config = {
 (** Shutdown hook *)
 type hook = unit -> unit
 
+(** Raised by {!initiate} when connections are still active and no Eio
+    clock is set to measure the drain [timeout]. *)
+exception Clock_not_set
+
 (** Shutdown manager *)
 type t = {
   config : config;
@@ -63,8 +67,6 @@ type t = {
 }
 
 (** {1 Helpers} *)
-
-let now () = Time_compat.now ()
 
 let with_lock t f =
   Eio.Mutex.use_rw ~protect:true t.mutex f
@@ -163,54 +165,59 @@ let run_hooks t =
 
 (** {1 Shutdown Process} *)
 
-(* Poll-based drain that *actually* honours [config.timeout].
+(** [Time_compat.sleep] without a clock does not suspend the fiber: it
+    either blocks the whole domain in [Unix.sleepf] (mcp_protocol 1.2.0),
+    so no fiber can reach [connection_end], or raises [Failure] (later
+    versions).  The drain checks for a clock before it waits. *)
+let require_clock () =
+  if not (Time_compat.has_clock ()) then raise Clock_not_set
 
-   The previous implementation called [Eio.Condition.await] inside
-   a [now () < deadline] while-loop.  [await] has no timeout
-   parameter — it only returns when [connection_end] broadcasts.
-   If every active connection is stuck (slow client, deadlocked
-   handler, dropped socket without RST), [connection_end] is never
-   called, no broadcast arrives, and [await] waits forever.  The
-   [now () < deadline] guard is never re-evaluated, so the
-   configured timeout is silently dead: K8s has to send SIGKILL
-   after [terminationGracePeriodSeconds] to actually stop the
-   process and the graceful-drain contract is broken.
+(** Wait for active connections to drain, for at most [config.timeout]
+    seconds on the [Time_compat] clock.  Returns whether they drained.
 
-   Switch to a short [Time_compat.sleep] poll loop so the deadline
-   is observed independent of any broadcast.  Polling is wasteful
-   in steady state, but [wait_for_drain] only runs once per
-   process lifetime, and 50ms is fine-grained enough that the
-   typical drain finishes in one or two cycles. *)
-let wait_for_drain_poll_interval = 0.05
-
+    The wait is [Eio.Time.with_timeout] spelled out with [Time_compat.sleep],
+    because the global clock is only reachable through [Time_compat].  The
+    drained check and [await] share one lock, so a [connection_end] in
+    between is not missed; [use_ro] unlocks rather than poisons the mutex
+    when the wait is cancelled. *)
 let wait_for_drain t =
-  let deadline = now () +. t.config.timeout in
-  let drained = ref false in
-  let timed_out = ref false in
-  while not !drained && not !timed_out do
-    let count = with_lock t (fun () -> t.active_connections) in
-    if count = 0 then drained := true
-    else if now () >= deadline then timed_out := true
-    else begin
-      let remaining = deadline -. now () in
-      let s = min wait_for_drain_poll_interval (max 0.0 remaining) in
-      if s > 0.0 then Time_compat.sleep s
-      else timed_out := true
-    end
-  done;
-  !drained
+  let drained () = t.active_connections = 0 in
+  let await_drained () =
+    Eio.Mutex.use_ro t.mutex (fun () ->
+      while not (drained ()) do
+        Eio.Condition.await t.condition t.mutex
+      done)
+  in
+  if not (Eio.Mutex.use_ro t.mutex drained) then begin
+    require_clock ();
+    Eio.Fiber.first
+      (fun () -> Time_compat.sleep t.config.timeout)
+      await_drained
+  end;
+  Eio.Mutex.use_ro t.mutex drained
 
-(** Initiate graceful shutdown *)
+(** Initiate graceful shutdown
+
+    Raises [Clock_not_set], and leaves the state [Running], when
+    connections are active but no clock is set to time their drain.  The
+    check runs under the same lock as the state change: once the state is
+    [ShuttingDown], [connection_start] refuses new connections, so a drain
+    that needed no clock at that moment never needs one. *)
 let initiate t =
-  let should_shutdown = with_lock t (fun () ->
-    if t.state = Running then begin
+  let start = with_lock t (fun () ->
+    match t.state with
+    | Running when t.active_connections > 0 && not (Time_compat.has_clock ()) ->
+      `Needs_clock
+    | Running ->
       t.state <- ShuttingDown;
-      true
-    end else
-      false
+      `Started
+    | ShuttingDown | Stopped -> `Already_started
   ) in
 
-  if should_shutdown then begin
+  match start with
+  | `Needs_clock -> raise Clock_not_set
+  | `Already_started -> ()
+  | `Started -> begin
     Printf.printf "\n🛑 Initiating graceful shutdown...\n%!";
 
     (* Wait for active connections to drain *)
