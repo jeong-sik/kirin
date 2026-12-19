@@ -24,34 +24,15 @@ let routes =
           Kirin.Response.headers =
             Http.Header.add (Kirin.Response.headers resp) "x-note" (value_of req) }) ]
 
-let free_port () =
-  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-  Fun.protect ~finally:(fun () -> Unix.close s) (fun () ->
-    Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
-    match Unix.getsockname s with
-    | Unix.ADDR_INET (_, port) -> port
-    | Unix.ADDR_UNIX _ -> Alcotest.fail "a TCP socket has no port")
-
 (* Sends GET [target] on its own connection and returns everything the
    server sends until it closes the connection. *)
 let get target =
-  Eio_main.run @@ fun env ->
-  let port = free_port () in
-  let config = { Kirin.Server.default_config with port } in
-  Eio.Switch.run @@ fun sw ->
-  Eio.Fiber.first
-    (fun () ->
-      Kirin.Server.run ~config ~sw ~env routes;
-      "")
-    (fun () ->
-      let flow =
-        Eio.Net.connect ~sw (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
-      in
-      Eio.Flow.copy_string
-        (Printf.sprintf "GET %s HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n" target)
-        flow;
-      Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) client_timeout_s (fun () ->
-        Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow))
+  Test_socket.with_connection routes @@ fun ~clock flow ->
+  Eio.Flow.copy_string
+    (Printf.sprintf "GET %s HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n" target)
+    flow;
+  Eio.Time.with_timeout_exn clock client_timeout_s (fun () ->
+    Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow)
 
 let contains s needle =
   let n = String.length needle in

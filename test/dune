@@ -106,7 +106,7 @@
 (test
  (name test_header_injection)
  (modules test_header_injection)
- (libraries kirin alcotest eio eio_main unix))
+ (libraries kirin alcotest eio test_socket))
 
 (test
  (name test_fs_compat)
