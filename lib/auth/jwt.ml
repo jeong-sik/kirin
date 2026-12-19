@@ -130,7 +130,12 @@ let encode ?(algorithm = HS256) ~secret ~payload ?iss ?sub ?aud ?exp ?nbf ?jti (
 
 (** {1 Decoding} *)
 
-(** Extract claims from JSON *)
+(** Extract claims from JSON without validating them.
+
+    A non-number [exp] / [nbf] / [iat] reads as [None]. A non-string
+    [iss] / [sub] / [aud] / [jti], or a non-object [json], raises
+    [Yojson.Safe.Util.Type_error]. [decode] and [decode_unsafe] do not
+    use this: they return an [Error] for any wrong-typed claim. *)
 let claims_of_json json =
   let open Yojson.Safe.Util in
   let get_string key = json |> member key |> to_string_option in
@@ -151,104 +156,137 @@ let claims_of_json json =
   }
 
 (* JWT input is attacker-controlled: [token] can be any byte stream
-   that survives the dot-split. [Yojson.Safe.from_string] raises
-   [Yojson.Json_error] on malformed JSON, [Yojson.Safe.Util.to_string]
-   raises [Type_error] when [alg] is not a string, and
-   [claims_of_json] can raise the same Type_error if the payload is
-   not an object. The old code let those escape — every request with
-   a malformed JWT crashed the handler. Catching them and returning a
-   normal [Error] is the right shape: [decode] is documented as
-   returning [Result.t], and callers already dispatch on it. *)
-let jwt_parse_failure_msg = "Malformed JWT payload"
+   that survives the dot-split. Every step below returns a [Result]
+   instead of raising, so a malformed token is a normal [Error] and
+   never a 500.
 
-let safe_yojson_parse s =
-  try Ok (Yojson.Safe.from_string s) with _ -> Error jwt_parse_failure_msg
+   Claims are parsed, not read leniently. A claim that is present with
+   the wrong JSON type is an [Error], because reading it as [None]
+   would skip the [exp] / [nbf] checks and accept an expired token. *)
 
-let safe_alg_string header_json =
-  try
-    match Yojson.Safe.Util.member "alg" header_json with
-    | `String s -> Some s
-    | _ -> None
-  with _ -> None
+let invalid_claim name = Error ("Invalid claim: " ^ name)
 
-let safe_claims_of_json payload =
-  try claims_of_json payload
-  with _ ->
-    { iss = None; sub = None; aud = None;
-      exp = None; nbf = None; iat = None; jti = None }
+let payload_not_object_msg = "Invalid payload: not a JSON object"
 
-(** Decode and verify JWT *)
-let decode ~secret token =
+(* [null] and an absent key both mean "claim not set". Any other JSON
+   shape is invalid; the wildcard also covers [`Tuple] / [`Variant],
+   which exist in Yojson 2.x but not in 3.x. *)
+let string_claim fields name =
+  match List.assoc_opt name fields with
+  | None | Some `Null -> Ok None
+  | Some (`String s) -> Ok (Some s)
+  | Some _ -> invalid_claim name
+
+(* A NumericDate is a JSON number (RFC 7519 §2). Yojson also accepts
+   NaN and Infinity; those are rejected, because [nan <= now] is false
+   and a NaN [exp] would never expire. *)
+let numeric_claim fields name =
+  let finite f = if Float.is_finite f then Ok (Some f) else invalid_claim name in
+  match List.assoc_opt name fields with
+  | None | Some `Null -> Ok None
+  | Some (`Int i) -> Ok (Some (float_of_int i))
+  | Some (`Float f) -> finite f
+  | Some (`Intlit s) ->
+      (match float_of_string_opt s with
+       | Some f -> finite f
+       | None -> invalid_claim name)
+  | Some _ -> invalid_claim name
+
+let ( let* ) = Result.bind
+
+(** Parse the standard claims of a payload. [aud] must be a single
+    string: an array [aud] (allowed by RFC 7519 §4.1.3) is an [Error],
+    because [claims.aud] holds one string. *)
+let parse_claims = function
+  | `Assoc fields ->
+      let* iss = string_claim fields "iss" in
+      let* sub = string_claim fields "sub" in
+      let* aud = string_claim fields "aud" in
+      let* exp = numeric_claim fields "exp" in
+      let* nbf = numeric_claim fields "nbf" in
+      let* iat = numeric_claim fields "iat" in
+      let* jti = string_claim fields "jti" in
+      Ok { iss; sub; aud; exp; nbf; iat; jti }
+  | _ -> Error payload_not_object_msg
+
+let parse_json ~error s =
+  match Yojson.Safe.from_string s with
+  | json -> Ok json
+  | exception Yojson.Json_error _ -> Error error
+
+let parse_header header_b64 =
+  match base64url_decode header_b64 with
+  | Error _ -> Error "Invalid header encoding"
+  | Ok header_str ->
+      let* header_json = parse_json ~error:"Invalid header JSON" header_str in
+      let alg =
+        match header_json with
+        | `Assoc fields ->
+            (match List.assoc_opt "alg" fields with
+             | Some (`String s) -> Some s
+             | _ -> None)
+        | _ -> None
+      in
+      (match alg with
+       | None -> Error "Missing or invalid alg in header"
+       | Some alg_str ->
+           (match algorithm_of_string alg_str with
+            | None -> Error ("Unsupported algorithm: " ^ alg_str)
+            | Some algorithm -> Ok algorithm))
+
+let parse_payload payload_b64 =
+  match base64url_decode payload_b64 with
+  | Error _ -> Error "Invalid payload encoding"
+  | Ok payload_str ->
+      let* payload = parse_json ~error:"Invalid payload JSON" payload_str in
+      let* claims = parse_claims payload in
+      Ok (payload, claims)
+
+(* RFC 7519 §4.1.4: the current time MUST be before [exp], so a token
+   whose [exp] equals [now] has expired. [decode] and [is_expired]
+   share this rule. *)
+let expired_at ~now exp = exp <= now
+
+(** Decode and verify JWT.
+
+    [now] defaults to [Unix.gettimeofday ()]. *)
+let decode ?now ~secret token =
   match String.split_on_char '.' token with
   | [header_b64; payload_b64; signature_b64] ->
-      (* Decode header *)
-      (match base64url_decode header_b64 with
-       | Error _ -> Error "Invalid header encoding"
-       | Ok header_str ->
-         (match safe_yojson_parse header_str with
-          | Error _ -> Error "Invalid header JSON"
-          | Ok header_json ->
-            (match safe_alg_string header_json with
-             | None -> Error "Missing or invalid alg in header"
-             | Some alg_str ->
-               (match algorithm_of_string alg_str with
-                | None -> Error ("Unsupported algorithm: " ^ alg_str)
-                | Some algorithm ->
-                    (* Verify signature *)
-                    let signing_input = header_b64 ^ "." ^ payload_b64 in
-                    let expected_sig = sign ~algorithm ~secret signing_input in
-                    let expected_sig_b64 = base64url_encode expected_sig in
-                    if not (Eqaf.equal signature_b64 expected_sig_b64) then
-                      Error "Invalid signature"
-                    else
-                      (* Decode payload *)
-                      (match base64url_decode payload_b64 with
-                       | Error _ -> Error "Invalid payload encoding"
-                       | Ok payload_str ->
-                         (match safe_yojson_parse payload_str with
-                          | Error _ -> Error "Invalid payload JSON"
-                          | Ok payload ->
-                            let claims = safe_claims_of_json payload in
-                            (* Validate expiration.
-
-                               RFC 7519 §4.1.4: current time MUST be
-                               *before* exp. [exp <= now] (strict)
-                               closes the boundary case the previous
-                               [exp < now] left as "still valid". *)
-                            let now = Unix.gettimeofday () in
-                            (match claims.exp with
-                             | Some exp when exp <= now -> Error "Token expired"
-                             | _ ->
-                                 (* Validate not-before *)
-                                 (match claims.nbf with
-                                  | Some nbf when nbf > now -> Error "Token not yet valid"
-                                  | _ ->
-                                      let header = { alg = algorithm; typ = "JWT" } in
-                                      Ok { header; claims; payload }))))))))
+      let* algorithm = parse_header header_b64 in
+      let signing_input = header_b64 ^ "." ^ payload_b64 in
+      let expected_sig_b64 =
+        base64url_encode (sign ~algorithm ~secret signing_input)
+      in
+      if not (Eqaf.equal signature_b64 expected_sig_b64) then
+        Error "Invalid signature"
+      else
+        let* payload, claims = parse_payload payload_b64 in
+        let now =
+          match now with
+          | Some now -> now
+          | None -> Unix.gettimeofday ()
+        in
+        (match claims.exp, claims.nbf with
+         | Some exp, _ when expired_at ~now exp -> Error "Token expired"
+         (* RFC 7519 §4.1.5: valid once now >= nbf. *)
+         | _, Some nbf when nbf > now -> Error "Token not yet valid"
+         | _ ->
+             let header = { alg = algorithm; typ = "JWT" } in
+             Ok { header; claims; payload })
   | _ -> Error "Invalid token format"
 
 (** Decode without verification (for debugging).
 
-    Same exception-safety as [decode]: malformed base64 / JSON / [alg]
-    yields an [Error], never a raise. *)
+    Parses like [decode] and returns the same header / payload / claim
+    errors, but skips the signature, [exp] and [nbf] checks. *)
 let decode_unsafe token =
   match String.split_on_char '.' token with
   | [header_b64; payload_b64; _] ->
-      (match base64url_decode header_b64, base64url_decode payload_b64 with
-       | Ok header_str, Ok payload_str ->
-         (match safe_yojson_parse header_str, safe_yojson_parse payload_str with
-          | Ok header_json, Ok payload ->
-            (match safe_alg_string header_json with
-             | None -> Error "Missing or invalid alg in header"
-             | Some alg_str ->
-               (match algorithm_of_string alg_str with
-                | None -> Error ("Unsupported algorithm: " ^ alg_str)
-                | Some algorithm ->
-                    let header = { alg = algorithm; typ = "JWT" } in
-                    let claims = safe_claims_of_json payload in
-                    Ok { header; claims; payload }))
-          | _ -> Error jwt_parse_failure_msg)
-       | _ -> Error "Invalid encoding")
+      let* algorithm = parse_header header_b64 in
+      let* payload, claims = parse_payload payload_b64 in
+      let header = { alg = algorithm; typ = "JWT" } in
+      Ok { header; claims; payload }
   | _ -> Error "Invalid token format"
 
 (** {1 Utilities} *)
@@ -257,11 +295,12 @@ let decode_unsafe token =
 let get_claim token key =
   Yojson.Safe.Util.(token.payload |> member key)
 
-(** Check if token is expired *)
+(** Check if token is expired. Uses the same [exp <= now] rule as
+    [decode]. *)
 let is_expired token =
   match token.claims.exp with
   | None -> false
-  | Some exp -> exp < Unix.gettimeofday ()
+  | Some exp -> expired_at ~now:(Unix.gettimeofday ()) exp
 
 (** Get subject from token *)
 let subject token = token.claims.sub
