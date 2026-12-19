@@ -10,10 +10,11 @@ type config = { timeout : float; force_after : float; }
 type hook = unit -> unit
 
 (** Raised by {!initiate} (and so by {!run}) when connections are still
-    active and no Eio clock is set to measure the drain [timeout].  The
-    state stays [Running].  Call
-    [Time_compat.set_clock (Eio.Stdenv.clock env)] first, or run under
-    [Kirin.start], which sets it. *)
+    active and no Eio clock is set to measure the drain [timeout].  It is
+    raised before the state changes, so the state stays [Running]; only a
+    clock cleared from another domain while the drain runs raises it later,
+    from [ShuttingDown].  Call [Time_compat.set_clock (Eio.Stdenv.clock env)]
+    inside [Eio_main.run] before {!run}: [Kirin.run] does not set it. *)
 exception Clock_not_set
 
 type t
