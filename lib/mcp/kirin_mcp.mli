@@ -17,5 +17,5 @@ val create_server :
   ?version:string ->
   ?log_level:Logging.log_level ->
   ?log_handler:(Logging.log_message -> unit) -> unit -> Server.t
-val create_client : Transport.t -> Client.t
+val create_client : ?deadline:Client.deadline -> Transport.t -> Client.t
 val version : string

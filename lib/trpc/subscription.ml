@@ -122,9 +122,9 @@ end
 
 (** {1 SSE Helpers} *)
 
-(** Format SSE event *)
-let sse_event ~event ~data =
-  Printf.sprintf "event: %s\ndata: %s\n\n" event data
+(** Format SSE event, through [Kirin.Sse.encode]: multi-line [data] gets
+    one [data:] line per line. *)
+let sse_event ~event ~data = Kirin.Sse.encode (Kirin.Sse.event event data)
 
 (** Format SSE message *)
 let sse_message msg =

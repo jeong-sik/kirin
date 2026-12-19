@@ -19,6 +19,24 @@ let default_config = {
   max_body_size = 10_485_760;  (** 10 MB *)
 }
 
+(** [resp], or a generic 500 when one of its headers contains CR, LF or NUL.
+    Written as is, such a header would end its line early and the rest of
+    the value would reach the client as another header. The Response
+    constructors refuse these headers already; this catches a response
+    whose record or headers were built without them. *)
+let refuse_unsafe_headers request resp =
+  match Response.unsafe_header_name (Response.headers resp) with
+  | None -> resp
+  | Some name ->
+    Logger.error "Response header %S contains CR, LF or NUL, sent 500 instead: %s %s"
+      name
+      (Http.Method.to_string (Cohttp.Request.meth request))
+      (Cohttp.Request.resource request);
+    Response.make
+      ~status:`Internal_server_error
+      ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
+      (`String "{\"error\":\"Internal server error\"}")
+
 (** Adapter: Eio.Stream.t string -> Eio.Flow.source for true chunked streaming.
     Reads from the stream on demand, buffering partial chunks. *)
 module Stream_source = struct
@@ -165,7 +183,7 @@ let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
     let handle_with_timeout () : Response.t =
       (* with_timeout expects fn to return result type *)
       match Eio.Time.with_timeout clock config.request_timeout (fun () ->
-        Ok (handler req)
+        Ok (refuse_unsafe_headers request (handler req))
       ) with
       | Ok resp -> resp
       | Error `Timeout ->

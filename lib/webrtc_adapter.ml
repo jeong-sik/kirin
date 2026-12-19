@@ -121,6 +121,11 @@ let create_answer peer ~remote_sdp =
 
 (** {1 HTTP/WebSocket Handlers} *)
 
+(** Random bytes in a peer id. The peer id is the routing key for signaling
+    messages, so it comes from the OS CSPRNG: 12 bytes are 96 bits, and a
+    client cannot predict another peer's id from its own. *)
+let peer_id_random_bytes = 12
+
 (** Create signaling server WebSocket handler.
     Use with Kirin.websocket for signaling. *)
 let signaling_handler () =
@@ -129,7 +134,7 @@ let signaling_handler () =
     if not (Websocket.is_upgrade_request req) then
       Response.make ~status:`Bad_request (`String "Expected WebSocket upgrade")
     else
-      let peer_id = Printf.sprintf "peer_%d" (Random.int 100000) in
+      let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
       let room_id = Request.query "room" req |> Option.value ~default:"default" in
       Signaling.join_room server ~room_id ~peer_id;
       match Websocket.upgrade_response req with

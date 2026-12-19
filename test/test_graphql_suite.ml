@@ -149,6 +149,130 @@ let test_graphql_batch_within_limit () =
   let resp = Kirin.Graphql.batched_handler schema req in
   check int "valid batch returns 200" 200 (Kirin.Response.status_code resp)
 
+(* JSON nested one level past the 64-level conversion cap in
+   Graphql_adapter: the outer [`Assoc] of variables or the response adds
+   the rest. Every entry point must answer, not raise. *)
+let over_cap_depth = 66
+
+let rec nested_list depth =
+  if depth = 0 then `List [] else `List [nested_list (depth - 1)]
+
+let hello_schema () =
+  Kirin.Graphql.schema [
+    Kirin.Graphql.field "hello"
+      ~typ:(Kirin.Graphql.non_null Kirin.Graphql.string)
+      ~args:Kirin.Graphql.Arg.[]
+      ~resolve:(fun _info () -> "world")
+  ]
+
+let deep_variables_request : Yojson.Safe.t =
+  `Assoc [("query", `String "{ hello }");
+          ("variables", `Assoc [("a", nested_list over_cap_depth)])]
+
+let hello_request : Yojson.Safe.t = `Assoc [("query", `String "{ hello }")]
+
+let hello_data : Yojson.Safe.t = `Assoc [("data", `Assoc [("hello", `String "world")])]
+
+let first_error_message (json : Yojson.Safe.t) =
+  match json with
+  | `Assoc fields ->
+    (match List.assoc_opt "errors" fields with
+     | Some (`List (`Assoc err :: _)) ->
+       (match List.assoc_opt "message" err with
+        | Some (`String m) -> Some m
+        | _ -> None)
+     | _ -> None)
+  | _ -> None
+
+let post_json json =
+  make_test_request ~meth:`POST ~body:(Yojson.Safe.to_string json) "/graphql"
+
+let response_json resp =
+  Yojson.Safe.from_string (response_body_to_string (Kirin.Response.body resp))
+
+let check_depth_error what resp =
+  check int (what ^ " status") 400 (Kirin.Response.status_code resp);
+  match first_error_message (response_json resp) with
+  | Some m ->
+    check bool (what ^ " names the depth limit") true (string_contains m "nested deeper")
+  | None -> fail (what ^ ": no GraphQL error message")
+
+let test_graphql_handler_deep_variables () =
+  match Kirin.Graphql.handler (hello_schema ()) (post_json deep_variables_request) with
+  | resp -> check_depth_error "handler" resp
+  | exception e -> failf "exception escaped handler: %s" (Printexc.to_string e)
+
+let test_graphql_middleware_deep_variables () =
+  let mw = Kirin.Graphql.middleware (hello_schema ()) in
+  let fallback _req = Kirin.Response.text "fallback" in
+  match mw fallback (post_json deep_variables_request) with
+  | resp -> check_depth_error "middleware POST" resp
+  | exception e -> failf "exception escaped middleware: %s" (Printexc.to_string e)
+
+let test_graphql_execute_deep_variables () =
+  match
+    Kirin.Graphql.execute (hello_schema ()) ~ctx:() ~query:"{ hello }"
+      ~variables:(`Assoc [("a", nested_list over_cap_depth)]) ()
+  with
+  | Error (`String m) ->
+    check bool "error names the depth limit" true (string_contains m "nested deeper")
+  | Error other -> failf "unexpected error shape: %s" (Yojson.Basic.to_string other)
+  | Ok _ -> fail "over-deep variables were accepted"
+  | exception e -> failf "exception escaped execute: %s" (Printexc.to_string e)
+
+let test_graphql_batched_deep_variables () =
+  let batch = `List [deep_variables_request; hello_request] in
+  match Kirin.Graphql.batched_handler (hello_schema ()) (post_json batch) with
+  | exception e -> failf "exception escaped batched_handler: %s" (Printexc.to_string e)
+  | resp ->
+    check int "batch status" 200 (Kirin.Response.status_code resp);
+    (match response_json resp with
+     | `List [deep; ok] ->
+       (match first_error_message deep with
+        | Some m ->
+          check bool "deep item names the depth limit" true (string_contains m "nested deeper")
+        | None -> fail "deep item has no error");
+       check string "other item still runs"
+         (Yojson.Safe.to_string hello_data) (Yojson.Safe.to_string ok)
+     | other -> failf "unexpected batch body: %s" (Yojson.Safe.to_string other))
+
+(* A JSON scalar can return a value nested deeper than the variables cap;
+   the response must still be served whole. *)
+let deep_result_schema () =
+  let deep =
+    Kirin.Graphql.scalar "Deep" ~coerce:(fun () -> nested_list over_cap_depth)
+  in
+  Kirin.Graphql.schema [
+    Kirin.Graphql.field "deep"
+      ~typ:(Kirin.Graphql.non_null deep)
+      ~args:Kirin.Graphql.Arg.[]
+      ~resolve:(fun _info () -> ())
+  ]
+
+let deep_result_data : Yojson.Safe.t =
+  `Assoc [("data", `Assoc [("deep", nested_list over_cap_depth)])]
+
+let deep_result_request : Yojson.Safe.t = `Assoc [("query", `String "{ deep }")]
+
+let test_graphql_handler_deep_result () =
+  match Kirin.Graphql.handler (deep_result_schema ()) (post_json deep_result_request) with
+  | exception e -> failf "exception escaped handler: %s" (Printexc.to_string e)
+  | resp ->
+    check int "status" 200 (Kirin.Response.status_code resp);
+    check string "whole result"
+      (Yojson.Safe.to_string deep_result_data)
+      (response_body_to_string (Kirin.Response.body resp))
+
+let test_graphql_batched_deep_result () =
+  let batch = `List [deep_result_request] in
+  match Kirin.Graphql.batched_handler (deep_result_schema ()) (post_json batch) with
+  | exception e -> failf "exception escaped batched_handler: %s" (Printexc.to_string e)
+  | resp ->
+    check int "status" 200 (Kirin.Response.status_code resp);
+    check string "whole result"
+      (Yojson.Safe.to_string (`List [deep_result_data]))
+      (response_body_to_string (Kirin.Response.body resp))
+
 let graphql_tests = [
   test_case "schema create" `Quick test_graphql_schema_create;
   test_case "execute query" `Quick test_graphql_execute;
@@ -162,6 +286,12 @@ let graphql_tests = [
   test_case "intlit small" `Quick test_graphql_intlit_small;
   test_case "batch size cap" `Quick test_graphql_batch_size_cap;
   test_case "batch within limit" `Quick test_graphql_batch_within_limit;
+  test_case "handler deep variables" `Quick test_graphql_handler_deep_variables;
+  test_case "middleware deep variables" `Quick test_graphql_middleware_deep_variables;
+  test_case "execute deep variables" `Quick test_graphql_execute_deep_variables;
+  test_case "batched deep variables" `Quick test_graphql_batched_deep_variables;
+  test_case "handler deep result" `Quick test_graphql_handler_deep_result;
+  test_case "batched deep result" `Quick test_graphql_batched_deep_result;
 ]
 
 (* Introspection Control Tests (#47) *)

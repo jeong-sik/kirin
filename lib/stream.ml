@@ -127,22 +127,40 @@ let read_file_to_stream ~path ~chunk_size stream =
       in
       loop ())
 
+(** [quoted_string s] is [s] as an RFC 6266 / RFC 9110 quoted-string: a
+    double quote or backslash gets a backslash in front (a quoted-pair), so
+    neither can end the string early and let the rest act as another
+    directive. CR, LF and NUL are not escaped: [Response.make] refuses them
+    in any header. *)
+let quoted_string s =
+  let buf = Buffer.create (String.length s + 2) in
+  Buffer.add_char buf '"';
+  String.iter
+    (fun c ->
+      (match c with
+       | '"' | '\\' -> Buffer.add_char buf '\\'
+       | _ -> ());
+      Buffer.add_char buf c)
+    s;
+  Buffer.add_char buf '"';
+  Buffer.contents buf
+
 (** Create a file download response with streaming. *)
-let file_response ?filename ?content_type ?(chunk_size = default_chunk_size) path = 
-  let filename = match filename with 
-    | Some f -> f 
-    | None -> Filename.basename path 
-  in 
-  let content_type = match content_type with 
-    | Some ct -> ct 
-    | None -> mime_of_filename path 
-  in 
-  let headers = Http.Header.init () 
-    |> fun h -> Http.Header.add h "content-type" content_type 
-    |> fun h -> Http.Header.add h "content-disposition" 
-        (Printf.sprintf "attachment; filename=\"%s\"" filename) 
-    |> fun h -> Http.Header.add h "transfer-encoding" "chunked" 
-  in 
+let file_response ?filename ?content_type ?(chunk_size = default_chunk_size) path =
+  let filename = match filename with
+    | Some f -> f
+    | None -> Filename.basename path
+  in
+  let content_type = match content_type with
+    | Some ct -> ct
+    | None -> mime_of_filename path
+  in
+  let headers = Http.Header.init ()
+    |> fun h -> Http.Header.add h "content-type" content_type
+    |> fun h -> Http.Header.add h "content-disposition"
+        ("attachment; filename=" ^ quoted_string filename)
+    |> fun h -> Http.Header.add h "transfer-encoding" "chunked"
+  in
   
   let stream_producer stream =
     run_then_end stream (fun () ->
