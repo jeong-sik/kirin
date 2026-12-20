@@ -19,5 +19,8 @@
   ],
   "ppx-flags": [
     "rescript-relay/ppx"
-  ]
+  ],
+  "jsx": {
+    "version": 4
+  }
 }

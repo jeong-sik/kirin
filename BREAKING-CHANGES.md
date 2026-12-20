@@ -540,6 +540,68 @@ let app =
 Set `proxy_hops` only when clients cannot reach the server directly. A
 proxy that sets only `X-Real-IP` needs a custom `~get_key`.
 
+### `Graphql_relay.connection_from_list` returns a `result`
+
+`connection_from_list` returns
+`('node connection, connection_error) result` (#114). It used to read
+any cursor it could not parse as index 0. A bad `after` then returned
+the first page, and a bad `before` returned an empty page. It now
+returns `Error` for:
+
+- a cursor this module did not issue (`Malformed_cursor`)
+- a cursor outside the list (`Cursor_out_of_range`), for example one
+  issued for a longer version of the list
+- a negative `first` or `last` (`Negative_first`, `Negative_last`)
+
+`first` and `last` above `?max_page_size` (default
+`default_max_page_size`, 1000) are clamped, so a page has at most that
+many edges.
+
+#### Migration
+
+Resolve the connection field with `io_field`, so that the error reaches
+the client in the `errors` array:
+
+```ocaml
+(* Before *)
+field "users" ~typ:(non_null user_connection)
+  ~args:(Graphql_relay.args ())
+  ~resolve:(fun _ () first after last before ->
+    Graphql_relay.(connection_from_list users (get_args first after last before)))
+
+(* After *)
+io_field "users" ~typ:(non_null user_connection)
+  ~args:(Graphql_relay.args ())
+  ~resolve:(fun _ () first after last before ->
+    Graphql_relay.(
+      connection_from_list users (get_args first after last before)
+      |> Result.map_error connection_error_message))
+```
+
+### `Graphql.execute` errors are GraphQL response objects
+
+`Graphql.execute` used to return `` Error (`String msg) `` for a query that
+does not parse and for variables nested deeper than 64 levels (#153). It
+now returns `` Error (`Assoc [("errors", `List [`Assoc [("message", `String msg)]])]) ``,
+the shape the graphql library already used for its own errors. The type
+is unchanged, so code that matches `` `String `` still compiles and falls
+through to its other branch.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Graphql.execute schema ~ctx ~query () with
+| Error (`String msg) -> log msg
+| Error json -> log (Yojson.Basic.to_string json)
+| Ok _ -> ...
+
+(* After: every Error is a response object; send it, or read its errors *)
+match Graphql.execute schema ~ctx ~query () with
+| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
+| Ok _ -> ...
+```
+
 ## v1.x to v2.0.0
 
 All breaking changes in Kirin v2.0.0, with migration steps.

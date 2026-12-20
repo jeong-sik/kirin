@@ -76,14 +76,54 @@ val get_args :
   int option -> string option -> int option -> string option ->
   connection_args
 
-(** [connection_from_list ?total_count list args] creates a connection
-    from an in-memory list with cursor-based pagination.
-    For large datasets, use database-level pagination instead. *)
+(** Default cap on [first] / [last] used by [connection_from_list]
+    (1000). Exposed so callers building their own paginators can
+    reuse the same baseline. *)
+val default_max_page_size : int
+
+(** Why {!connection_from_list} refused the client's arguments. *)
+type connection_error =
+  | Malformed_cursor of string
+      (** [after] or [before] is not a cursor this module issued; carries
+          the cursor as sent. *)
+  | Cursor_out_of_range of int
+      (** The cursor decodes to an index that is not an edge of [list]
+          ([0 <= i < List.length list]), for example a cursor from a
+          longer version of the list. *)
+  | Negative_first of int
+  | Negative_last of int
+
+(** Message for the GraphQL [errors] array.  It does not repeat the
+    client's cursor. *)
+val connection_error_message : connection_error -> string
+
+(** [connection_from_list ?max_page_size ?total_count list args]
+    creates a connection from an in-memory list with cursor-based
+    pagination. For large datasets, use database-level pagination
+    instead.
+
+    Returns [Error] when [args] cannot be applied to [list] (see
+    {!connection_error}); use it from [io_field] so that the error
+    reaches the client in the [errors] array:
+    {[
+      io_field "users" ~typ:(non_null user_connection)
+        ~args:(Graphql_relay.args ())
+        ~resolve:(fun _ () first after last before ->
+          Graphql_relay.(
+            connection_from_list users (get_args first after last before)
+            |> Result.map_error connection_error_message))
+    ]}
+
+    @param max_page_size caps [args.first] and [args.last]
+           independently; a larger request returns a page of
+           [max_page_size] edges. Defaults to [default_max_page_size].
+    @raise Invalid_argument if [max_page_size] is less than 1. *)
 val connection_from_list :
+  ?max_page_size:int ->
   ?total_count:int ->
   'node list ->
   connection_args ->
-  'node connection
+  ('node connection, connection_error) result
 
 (** {1 Node Interface} *)
 
