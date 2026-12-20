@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [ main ]
 
+# One run per PR, and one per branch for pushes to main.
+# On a PR a new push cancels the run for the old head, which no longer
+# matters. On main the running run finishes and only the newest waiting
+# run is kept: when several PRs merge in a row, the commits in between
+# are not built, and the last one always is.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Mitigate transient opam download failures (e.g. occasional 5xx from upstream).
   OPAMRETRIES: 5

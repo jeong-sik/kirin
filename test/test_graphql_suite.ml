@@ -214,9 +214,10 @@ let test_graphql_execute_deep_variables () =
     Kirin.Graphql.execute (hello_schema ()) ~ctx:() ~query:"{ hello }"
       ~variables:(`Assoc [("a", nested_list over_cap_depth)]) ()
   with
-  | Error (`String m) ->
-    check bool "error names the depth limit" true (string_contains m "nested deeper")
-  | Error other -> failf "unexpected error shape: %s" (Yojson.Basic.to_string other)
+  | Error response ->
+    (match first_error_message (Kirin.Graphql.basic_to_safe response) with
+     | Some m -> check bool "error names the depth limit" true (string_contains m "nested deeper")
+     | None -> failf "unexpected error shape: %s" (Yojson.Basic.to_string response))
   | Ok _ -> fail "over-deep variables were accepted"
   | exception e -> failf "exception escaped execute: %s" (Printexc.to_string e)
 
@@ -273,6 +274,56 @@ let test_graphql_batched_deep_result () =
       (Yojson.Safe.to_string (`List [deep_result_data]))
       (response_body_to_string (Kirin.Response.body resp))
 
+(* A resolver error on a non-null root field nulls [data], and the graphql
+   library returns the response object as [Error]. Every handler must send
+   that object as the body, so [errors[0].message] is the resolver's
+   message and [path] survives. *)
+let boom_schema () =
+  Kirin.Graphql.schema [
+    Kirin.Graphql.io_field "boom"
+      ~typ:(Kirin.Graphql.non_null Kirin.Graphql.string)
+      ~args:Kirin.Graphql.Arg.[]
+      ~resolve:(fun _info () -> Error "bad input")
+  ]
+
+let boom_response : Yojson.Safe.t =
+  `Assoc [("errors", `List [`Assoc [("message", `String "bad input");
+                                     ("path", `List [`String "boom"])]]);
+          ("data", `Null)]
+
+let boom_request : Yojson.Safe.t = `Assoc [("query", `String "{ boom }")]
+
+let test_graphql_handler_field_error () =
+  let resp = Kirin.Graphql.handler (boom_schema ()) (post_json boom_request) in
+  check int "status" 400 (Kirin.Response.status_code resp);
+  check string "body is the GraphQL response"
+    (Yojson.Safe.to_string boom_response)
+    (Yojson.Safe.to_string (response_json resp))
+
+let test_graphql_introspection_handler_field_error () =
+  let req = make_test_request "/graphql?query=%7B%20boom%20%7D" in
+  let resp = Kirin.Graphql.introspection_handler (boom_schema ()) req in
+  check int "status" 400 (Kirin.Response.status_code resp);
+  check string "body is the GraphQL response"
+    (Yojson.Safe.to_string boom_response)
+    (Yojson.Safe.to_string (response_json resp))
+
+let test_graphql_batched_field_error () =
+  let batch = `List [boom_request] in
+  let resp = Kirin.Graphql.batched_handler (boom_schema ()) (post_json batch) in
+  check int "status" 200 (Kirin.Response.status_code resp);
+  check string "item is the GraphQL response"
+    (Yojson.Safe.to_string (`List [boom_response]))
+    (Yojson.Safe.to_string (response_json resp))
+
+let test_graphql_handler_parse_error () =
+  let req = `Assoc [("query", `String "{ hello")] in
+  let resp = Kirin.Graphql.handler (hello_schema ()) (post_json req) in
+  check int "status" 400 (Kirin.Response.status_code resp);
+  match first_error_message (response_json resp) with
+  | Some m -> check bool "names the parse error" true (string_contains m "Parse error")
+  | None -> fail "no GraphQL error message"
+
 let graphql_tests = [
   test_case "schema create" `Quick test_graphql_schema_create;
   test_case "execute query" `Quick test_graphql_execute;
@@ -292,6 +343,10 @@ let graphql_tests = [
   test_case "batched deep variables" `Quick test_graphql_batched_deep_variables;
   test_case "handler deep result" `Quick test_graphql_handler_deep_result;
   test_case "batched deep result" `Quick test_graphql_batched_deep_result;
+  test_case "handler field error" `Quick test_graphql_handler_field_error;
+  test_case "introspection handler field error" `Quick test_graphql_introspection_handler_field_error;
+  test_case "batched field error" `Quick test_graphql_batched_field_error;
+  test_case "handler parse error" `Quick test_graphql_handler_parse_error;
 ]
 
 (* Introspection Control Tests (#47) *)

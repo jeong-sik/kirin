@@ -34,6 +34,7 @@ Source-incompatible changes and their migrations are listed in
 - **Multipart**: `extract_boundary` returns `None` for a boundary that is empty, longer than 70 characters, ends in a space or has characters outside RFC 2046, and unquotes a quoted boundary. `parse` and `from_request` take `?max_parts` (default `default_max_parts`, 1000) and return no parts when a body has more. (#127)
 
 ### Fixed
+- **GraphQL**: `handler`, `middleware`, `introspection_handler` and `batched_handler` send a GraphQL error response as the body. Before, a resolver error on a non-null field, and any validation error, reached the client as the whole response turned into a string inside `errors[0].message`. `execute` returns every error as a GraphQL response object, including a parse error and over-deep variables, which used to be `` `String``. (#153)
 - **Install**: `kirin` depends on the `mcp_protocol` opam package (>= 1.0.0) and its `mcp_protocol.eio` library. The `mcp_protocol_eio` package no longer exists in opam, so `opam install kirin` failed. (#81)
 - **Tests**: the `with_eio` test helper sets the `Time_compat` clock, so the cache TTL, cache cleanup and metrics histogram tests pass. (#82)
 - **Svelte, Solid**: data loaders receive the matched route parameters from `Request.params` instead of `[]`. The Solid `data_handler` and `data_routes` loaders take `params:Kirin.Request.params`. (#85)
