@@ -912,7 +912,7 @@ val rate_limit : ?config:rate_limit_config -> ?get_key:(Request.t -> string) -> 
 
 **Parameters:**
 - `?config` - Rate limit configuration
-- `?get_key` - Function to extract client identifier (default: X-Forwarded-For or X-Real-IP)
+- `?get_key` - Function to extract client identifier (default: `Ratelimit.get_client_id`, the connection's peer IP address). Behind `n` proxies that append to `X-Forwarded-For`, pass `~get_key:(Kirin.Ratelimit.get_client_id ~proxy_hops:n)`
 
 **Example:**
 ```ocaml

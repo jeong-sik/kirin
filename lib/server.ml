@@ -171,13 +171,14 @@ let producer_queue_length = 16
 
 (** Convert Kirin handler to cohttp-eio handler *)
 let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
-  fun _socket request body ->
+  (* Cohttp_eio.Server.conn = ((switch, peer address), connection id) *)
+  fun ((_, peer), _) request body ->
     (* Create Kirin request with raw body source (Zero-Copy) *)
     (* Cohttp_eio passes body as Flow source, convert to Buf_read.
        max_size enforces the body limit; Buf_read.Buffer_limit_exceeded
        is raised lazily when the handler reads beyond the limit. *)
     let body_buf = Eio.Buf_read.of_flow body ~initial_size:4096 ~max_size:config.max_body_size in
-    let req = Request.make ~raw:request ~body_source:body_buf in
+    let req = Request.make ~peer ~raw:request ~body_source:body_buf in
 
     (* Call handler with request timeout to prevent hanging requests *)
     let handle_with_timeout () : Response.t =

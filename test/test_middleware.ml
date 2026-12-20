@@ -2,6 +2,9 @@
 
 open Alcotest
 
+(* Requests built in tests come from a loopback client. *)
+let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
 let body_to_string = function
   | Kirin.Response.String s -> s
   | Kirin.Response.Stream _ -> "<stream>"
@@ -10,7 +13,7 @@ let body_to_string = function
 let make_req ?(meth = `GET) ?(headers = []) path =
   let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in
   let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  Kirin.Request.make ~raw ~body_source
+  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
 
 let base_handler _req = Kirin.Response.text "base"
 

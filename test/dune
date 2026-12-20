@@ -113,6 +113,11 @@
  (libraries kirin alcotest eio test_socket))
 
 (test
+ (name test_request_peer)
+ (modules test_request_peer)
+ (libraries kirin alcotest eio str test_socket))
+
+(test
  (name test_fs_compat)
  (libraries kirin alcotest unix))
 

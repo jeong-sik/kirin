@@ -136,6 +136,9 @@ end
     Test Fixtures
     ============================================================ *)
 
+(* Benchmark requests come from a loopback client. *)
+let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
 (** Create a mock request for benchmarking *)
 let make_request ?(meth = `GET) ?(path = "/") ?(headers = []) ?(body = "") () =
   let raw_headers =
@@ -144,7 +147,7 @@ let make_request ?(meth = `GET) ?(path = "/") ?(headers = []) ?(body = "") () =
   let resource = path in
   let raw = Http.Request.make ~meth ~headers:raw_headers resource in
   let body_source = Eio.Flow.string_source body |> Eio.Buf_read.of_flow ~max_size:max_int in
-  Kirin.Request.make ~raw ~body_source
+  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
 
 (** Sample JSON data for serialization benchmarks *)
 let small_json = `Assoc [

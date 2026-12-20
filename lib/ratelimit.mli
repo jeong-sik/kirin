@@ -56,22 +56,30 @@ end
 
 (** {1 Client Identification} *)
 
-(** [get_client_id ?trust_forwarded req] extracts a client
-    identifier from the request.
+(** [get_client_id ?proxy_hops req] is the client address used as the
+    rate-limit key.
 
-    When [trust_forwarded] is [false] (the default) the
-    [X-Forwarded-For] / [X-Real-IP] headers are *ignored* and
-    ["unknown"] is returned.  Those headers are caller-controlled,
-    so trusting them unconditionally lets any client bypass the
-    limit (send a random IP per request) or burn a victim's
-    bucket (send the victim's IP) — both observed bypass surfaces
-    on rate-limited APIs.
+    With [proxy_hops = 0] (the default) it is the address of the
+    connection, {!Request.peer}, and [X-Forwarded-For] is ignored.  Any
+    client can write that header, so trusting it would let a client pick
+    a new key per request, or spend another client's bucket.
 
-    Set [trust_forwarded:true] only behind a reverse proxy (nginx,
-    ALB, Cloudflare) that rewrites those headers from the actual
-    socket peer.  In that mode the first comma-separated address in
-    [X-Forwarded-For] is used, falling back to [X-Real-IP]. *)
-val get_client_id : ?trust_forwarded:bool -> Request.t -> string
+    Behind [n] reverse proxies that each append to [X-Forwarded-For]
+    (nginx [proxy_add_x_forwarded_for], AWS ALB, Cloudflare), pass
+    [~proxy_hops:n].  The key is then the entry [n] places left of the
+    peer, the address the outermost trusted proxy received the request
+    from.  Entries further left are ignored.  If the header has fewer
+    than [n] entries, the leftmost one is used.
+
+    Set [proxy_hops] only when clients cannot reach the server without
+    passing through all [n] proxies.  A client that connects directly
+    chooses the entries the server then trusts.
+
+    A TCP peer gives its IP address without the port; a Unix-domain peer
+    gives ["unix:" ^ path].
+
+    @raise Invalid_argument if [proxy_hops] is negative. *)
+val get_client_id : ?proxy_hops:int -> Request.t -> string
 
 (** {1 Rate Checking} *)
 

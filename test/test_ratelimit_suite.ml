@@ -54,115 +54,91 @@ let test_ratelimit_middleware_limits () =
 
 let with_eio_rl f () = Eio_main.run @@ fun _env -> f ()
 
-(* X-Forwarded-For trust regression tests.
+(* Client keys.  The key is the connection's peer address unless the
+   caller says how many proxies append to X-Forwarded-For; any client can
+   write that header, so the default must not read it.  The bucket store
+   is global, so each test that goes through the middleware uses its own
+   peer address. *)
 
-   Before this PR, [get_client_id req] returned the first
-   comma-segment of X-Forwarded-For, which let any HTTP client
-   pick its own rate-limit bucket key by editing a request header.
-   Two concrete bypasses fell out of that:
+let v4 a b c d port : Eio.Net.Sockaddr.stream =
+  `Tcp (Eio.Net.Ipaddr.of_raw (String.init 4 (fun i -> Char.chr [| a; b; c; d |].(i))), port)
 
-   - rotate the XFF value per request → infinite unique buckets,
-     no limit ever fires
-   - send a victim's IP as XFF → drain the victim's bucket
-     (targeted lockout)
+let key ?proxy_hops ?(headers = []) peer =
+  Kirin.Ratelimit.get_client_id ?proxy_hops (make_test_request ~peer ~headers "/")
 
-   New contract: XFF is ignored unless the caller explicitly opts
-   in with [~trust_forwarded:true], which they should only do
-   behind a reverse proxy that rewrites the header.  Tests pin
-   both halves. *)
+let xff value = [("x-forwarded-for", value)]
 
-let test_get_client_id_ignores_xff_by_default () =
-  let req =
-    make_test_request
-      ~headers:[("x-forwarded-for", "1.2.3.4")]
-      "/"
-  in
-  check string "XFF ignored by default" "unknown"
-    (Kirin.Ratelimit.get_client_id req)
+let test_key_is_peer_by_default () =
+  check string "XFF ignored" "192.0.2.10"
+    (key ~headers:(xff "1.2.3.4") (v4 192 0 2 10 0));
+  check string "port not part of the key" "192.0.2.10" (key (v4 192 0 2 10 54321))
 
-let test_get_client_id_ignores_real_ip_by_default () =
-  let req =
-    make_test_request
-      ~headers:[("x-real-ip", "1.2.3.4")]
-      "/"
-  in
-  check string "X-Real-IP ignored by default" "unknown"
-    (Kirin.Ratelimit.get_client_id req)
+let test_key_ipv6_and_unix_peers () =
+  check string "IPv6 loopback" "::1"
+    (key (`Tcp (Eio.Net.Ipaddr.V6.loopback, 0)));
+  check string "Unix-domain peer" "unix:/run/app.sock" (key (`Unix "/run/app.sock"))
 
-let test_get_client_id_uses_xff_when_trusted () =
-  let req =
-    make_test_request
-      ~headers:[("x-forwarded-for", "203.0.113.7, 10.0.0.1")]
-      "/"
-  in
-  check string "first XFF segment used when trusted"
-    "203.0.113.7"
-    (Kirin.Ratelimit.get_client_id ~trust_forwarded:true req)
+let test_key_one_proxy_hop () =
+  let proxy = v4 10 0 0 1 0 in
+  check string "entry the proxy appended" "203.0.113.7"
+    (key ~proxy_hops:1 ~headers:(xff "203.0.113.7") proxy);
+  check string "client-written entries to the left ignored" "203.0.113.7"
+    (key ~proxy_hops:1 ~headers:(xff "6.6.6.6, 7.7.7.7, 203.0.113.7") proxy)
 
-let test_get_client_id_falls_back_to_real_ip_when_trusted () =
-  let req =
-    make_test_request
-      ~headers:[("x-real-ip", "198.51.100.42")]
-      "/"
-  in
-  check string "X-Real-IP used when XFF absent and trust enabled"
-    "198.51.100.42"
-    (Kirin.Ratelimit.get_client_id ~trust_forwarded:true req)
+let test_key_two_proxy_hops () =
+  check string "second entry from the peer" "203.0.113.7"
+    (key ~proxy_hops:2 ~headers:(xff "6.6.6.6, 203.0.113.7, 10.0.0.2") (v4 10 0 0 1 0))
 
-let test_get_client_id_empty_xff_falls_back_to_unknown () =
-  (* Some proxies emit an empty XFF on internal calls; that must
-     not bind every such request to the "" bucket. *)
-  let req =
-    make_test_request
-      ~headers:[("x-forwarded-for", "")]
-      "/"
-  in
-  check string "empty XFF -> unknown"
-    "unknown"
-    (Kirin.Ratelimit.get_client_id ~trust_forwarded:true req);
-  let req2 =
-    make_test_request
-      ~headers:[("x-forwarded-for", ",")]
-      "/"
-  in
-  check string "comma-only XFF -> unknown"
-    "unknown"
-    (Kirin.Ratelimit.get_client_id ~trust_forwarded:true req2)
+let test_key_repeated_xff_lines () =
+  (* Two header lines read as one list, in order. *)
+  check string "last line is nearest the peer" "203.0.113.7"
+    (key ~proxy_hops:1
+       ~headers:[("x-forwarded-for", "6.6.6.6"); ("x-forwarded-for", "203.0.113.7")]
+       (v4 10 0 0 1 0))
+
+let test_key_short_header () =
+  check string "fewer entries than hops: leftmost" "203.0.113.7"
+    (key ~proxy_hops:3 ~headers:(xff "203.0.113.7") (v4 10 0 0 1 0));
+  check string "no header: peer" "10.0.0.1" (key ~proxy_hops:1 (v4 10 0 0 1 0));
+  check string "empty entries skipped" "10.0.0.1"
+    (key ~proxy_hops:1 ~headers:(xff " , ,") (v4 10 0 0 1 0))
+
+let test_key_negative_hops () =
+  check_raises "negative proxy_hops"
+    (Invalid_argument "Ratelimit.get_client_id: proxy_hops must not be negative")
+    (fun () -> ignore (key ~proxy_hops:(-1) (v4 192 0 2 11 0)))
+
+let low_rate burst : Kirin.rate_limit_config =
+  { requests_per_second = 0.001; (* no refill during the test *) burst_size = burst }
 
 let test_xff_rotation_does_not_bypass_default () =
-  (* The bypass scenario: a malicious client sends a fresh XFF on
-     every request hoping to be assigned a fresh bucket.  In the
-     secure default mode every such request maps to "unknown" and
-     therefore shares one bucket — the limit fires on the third
-     hit. *)
-  let config : Kirin.rate_limit_config = {
-    requests_per_second = 0.001;  (* effectively no refill during test *)
-    burst_size = 2;
-  } in
-  let handler _req = Kirin.text "OK" in
-  let with_limit = Kirin.rate_limit ~config handler in
-  let make_req xff =
-    make_test_request
-      ~headers:[("x-forwarded-for", xff)]
-      ~meth:`GET
-      "/"
+  let with_limit = Kirin.rate_limit ~config:(low_rate 2) (fun _ -> Kirin.text "OK") in
+  let status v =
+    Kirin.Response.status_code
+      (with_limit (make_test_request ~peer:(v4 192 0 2 20 0) ~headers:(xff v) "/"))
   in
-  let r1 = with_limit (make_req "10.0.0.1") in
-  let r2 = with_limit (make_req "10.0.0.2") in
-  let r3 = with_limit (make_req "10.0.0.3") in
-  check int "first burst slot" 200 (Kirin.Response.status_code r1);
-  check int "second burst slot" 200 (Kirin.Response.status_code r2);
-  check int "third request limited despite XFF rotation"
-    429 (Kirin.Response.status_code r3)
+  check int "first" 200 (status "10.0.0.1");
+  check int "second" 200 (status "10.0.0.2");
+  check int "third limited despite a new XFF value" 429 (status "10.0.0.3")
+
+let test_peers_get_separate_buckets () =
+  let with_limit = Kirin.rate_limit ~config:(low_rate 1) (fun _ -> Kirin.text "OK") in
+  let status peer = Kirin.Response.status_code (with_limit (make_test_request ~peer "/")) in
+  check int "first client" 200 (status (v4 192 0 2 30 0));
+  check int "second client is not limited by the first" 200 (status (v4 192 0 2 31 0));
+  check int "first client again" 429 (status (v4 192 0 2 30 0))
 
 let tests = [
   test_case "default config" `Quick test_ratelimit_default_config;
   test_case "middleware allows" `Quick (with_eio_rl test_ratelimit_middleware_allows);
   test_case "middleware limits" `Quick (with_eio_rl test_ratelimit_middleware_limits);
-  test_case "XFF ignored by default" `Quick test_get_client_id_ignores_xff_by_default;
-  test_case "X-Real-IP ignored by default" `Quick test_get_client_id_ignores_real_ip_by_default;
-  test_case "XFF used when trusted" `Quick test_get_client_id_uses_xff_when_trusted;
-  test_case "X-Real-IP fallback when trusted" `Quick test_get_client_id_falls_back_to_real_ip_when_trusted;
-  test_case "empty XFF falls back" `Quick test_get_client_id_empty_xff_falls_back_to_unknown;
+  test_case "key is the peer by default" `Quick test_key_is_peer_by_default;
+  test_case "IPv6 and Unix peers" `Quick test_key_ipv6_and_unix_peers;
+  test_case "one proxy hop" `Quick test_key_one_proxy_hop;
+  test_case "two proxy hops" `Quick test_key_two_proxy_hops;
+  test_case "repeated XFF lines" `Quick test_key_repeated_xff_lines;
+  test_case "XFF shorter than hops" `Quick test_key_short_header;
+  test_case "negative hops" `Quick test_key_negative_hops;
   test_case "XFF rotation cannot bypass default" `Quick (with_eio_rl test_xff_rotation_does_not_bypass_default);
+  test_case "peers get separate buckets" `Quick (with_eio_rl test_peers_get_separate_buckets);
 ]

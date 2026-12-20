@@ -9,11 +9,14 @@ let response_body_to_string body =
   | Kirin.Response.Stream _ -> "<stream>"
   | Kirin.Response.Producer _ -> "<producer>"
 
-(** Construct a test request with optional method, headers, and body *)
-let make_test_request ?(meth=`GET) ?(headers=[]) ?(body="") path =
+(* Requests built in tests come from a loopback client. *)
+let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
+(** Construct a test request with optional peer, method, headers, and body *)
+let make_test_request ?(peer=loopback_peer) ?(meth=`GET) ?(headers=[]) ?(body="") path =
   let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in
   let body_source = Eio.Flow.string_source body |> Eio.Buf_read.of_flow ~max_size:(max 1024 (String.length body + 1)) in
-  Kirin.Request.make ~raw ~body_source
+  Kirin.Request.make ~peer ~raw ~body_source
 
 (** Check if [needle] is a substring of [haystack] *)
 let string_contains haystack needle =
