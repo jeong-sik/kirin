@@ -1,0 +1,7 @@
+node_modules/
+lib/
+dist/
+.bsb.lock
+*.res.js
+src/__generated__/*
+!src/__generated__/.gitkeep

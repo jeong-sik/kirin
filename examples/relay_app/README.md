@@ -21,50 +21,40 @@ dune exec ./main.exe
 
 ## 2. Frontend (ReScript + Relay)
 
-To complete the full stack, set up a ReScript project:
-
-### Setup
+`frontend/` uses ReScript 11, rescript-relay 3.0 and Vite.
 
 ```bash
-npm create rescript-app@latest frontend
 cd frontend
-npm install rescript-relay relay-runtime react-relay graphql
+npm install
+npm run build   # relay compiler, then ReScript, then vite build
+npm run dev     # Vite dev server; /graphql is proxied to localhost:9000
 ```
 
-### `relay.config.js`
+`rescript-relay` is pinned to `~3.0.1`. 3.1 and later need `react-relay`
+18.2 or newer, and 4.x needs ReScript 12.
 
-```javascript
-module.exports = {
-  src: "./src",
-  schema: "./schema.graphql",
-  artifactDirectory: "./src/__generated__",
-};
-```
+### Schema
 
-### Download Schema
-
-With the server running:
+`schema.graphql` is the server schema in SDL. The relay compiler reads it
+through `relay.config.json`. When `kirin/main.ml` changes the schema,
+regenerate the file from the running server:
 
 ```bash
 npx get-graphql-schema http://localhost:9000/graphql > schema.graphql
 ```
 
-### ReScript Component
+### Query component
 
 ```rescript
 /* src/App.res */
 module Query = %relay(`
-  query AppQuery($first: Int!, $after: String) {
-    users(first: $first, after: $after) {
+  query AppQuery($first: Int!) {
+    users(first: $first) {
       edges {
         node {
           id
           name
         }
-      }
-      pageInfo {
-        hasNextPage
-        endCursor
       }
     }
   }
@@ -72,13 +62,14 @@ module Query = %relay(`
 
 @react.component
 let make = () => {
-  let query = Query.use(~variables={first: 2, after: None}, ())
-  
-  <div>
+  let query = Query.use(~variables={first: 10})
+
+  <ul>
     {query.users.edges
-      ->Belt.Array.map(edge => <div key=edge.node.id> {React.string(edge.node.name)} </div>)
-      ->React.array}
-  </div>
+    ->Belt.Option.getWithDefault([])
+    ->Belt.Array.map(edge => <li key=edge.node.id> {React.string(edge.node.name)} </li>)
+    ->React.array}
+  </ul>
 }
 ```
 

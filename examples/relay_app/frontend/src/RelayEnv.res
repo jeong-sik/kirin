@@ -1,24 +1,37 @@
-open RescriptRelay
+// Bindings for the one browser fetch call this example makes.
+type response
+type init = {method: string, body: string, headers: Js.Dict.t<string>}
+@val external fetch: (string, init) => promise<response> = "fetch"
+@send external json: response => promise<Js.Json.t> = "json"
+@get external ok: response => bool = "ok"
+@get external statusText: response => string = "statusText"
 
-let fetchQuery: Network.fetchFunctionPromise = (operation, variables, _cacheConfig, _uploadables) => {
-  open Fetch
-  fetch(
+let fetchQuery: RescriptRelay.Network.fetchFunctionPromise = async (
+  operation,
+  variables,
+  _cacheConfig,
+  _uploadables,
+) => {
+  let body = Js.Dict.fromArray([
+    ("query", Js.Json.string(operation.text)),
+    ("variables", variables),
+  ])
+  let resp = await fetch(
     "/graphql",
     {
-      method: #POST,
-      body: {
-        "query": operation.text,
-        "variables": variables,
-      }
-      ->Js.Json.serializeExn
-      ->Body.string,
-      headers: Headers.fromPairs([("content-type", "application/json")]),
+      method: "POST",
+      body: body->Js.Json.object_->Js.Json.stringify,
+      headers: Js.Dict.fromArray([("content-type", "application/json")]),
     },
-  )->Js.Promise.then_(resp => resp->Response.json, _)
+  )
+  if resp->ok {
+    await resp->json
+  } else {
+    Js.Exn.raiseError("GraphQL request failed: " ++ resp->statusText)
+  }
 }
 
-let network = Network.makePromise(~fetchFunction=fetchQuery, ())
-let source = RecordSource.make()
-let store = Store.make(~source, ())
-
-let environment = Environment.make(~network, ~store, ())
+let environment = RescriptRelay.Environment.make(
+  ~network=RescriptRelay.Network.makePromiseBased(~fetchFunction=fetchQuery),
+  ~store=RescriptRelay.Store.make(~source=RescriptRelay.RecordSource.make()),
+)
