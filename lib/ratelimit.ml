@@ -57,19 +57,30 @@ module Store = struct
       List.iter (Hashtbl.remove buckets) !to_remove)
 end
 
-(** Get client identifier from request (IP address) *)
-let get_client_id req =
-  (* Try X-Forwarded-For first, then X-Real-IP, then connection IP *)
-  match Request.header "x-forwarded-for" req with
-  | Some xff ->
-    (* Take first IP from X-Forwarded-For *)
-    (match String.split_on_char ',' xff with
-    | ip :: _ -> String.trim ip
-    | [] -> "unknown")
-  | None ->
-    match Request.header "x-real-ip" req with
-    | Some ip -> ip
-    | None -> "unknown"
+let peer_address : Eio.Net.Sockaddr.stream -> string = function
+  | `Tcp (ip, _port) -> Format.asprintf "%a" Eio.Net.Ipaddr.pp ip
+  | `Unix path -> "unix:" ^ path
+
+(* X-Forwarded-For entries in header order, across repeated header lines. *)
+let forwarded_for req =
+  Http.Header.get_multi (Request.headers req) "x-forwarded-for"
+  |> List.concat_map (String.split_on_char ',')
+  |> List.map String.trim
+  |> List.filter (fun entry -> entry <> "")
+
+(* Every proxy appends the address it received the request from to
+   X-Forwarded-For.  So, starting at the peer, each trusted proxy vouches
+   for one more entry to its left, and everything further left was written
+   by the client.  The walk stops at the leftmost entry when the header is
+   shorter than [proxy_hops]. *)
+let get_client_id ?(proxy_hops = 0) req =
+  if proxy_hops < 0 then
+    invalid_arg "Ratelimit.get_client_id: proxy_hops must not be negative";
+  let rec walk current hops = function
+    | next :: further_left when hops > 0 -> walk next (hops - 1) further_left
+    | _ -> current
+  in
+  walk (peer_address (Request.peer req)) proxy_hops (List.rev (forwarded_for req))
 
 (** Check if request is allowed and consume a token.
     The entire read-modify-write is performed under Store.mu so that
@@ -124,8 +135,12 @@ let limit_exceeded_response ~retry_after ~limit =
   |> Response.with_header "x-ratelimit-limit" (string_of_int limit)
   |> Response.with_header "x-ratelimit-remaining" "0"
 
+(* [get_client_id] with its optional argument applied, so [?get_key] keeps
+   the type [Request.t -> string]. *)
+let default_get_key req = get_client_id req
+
 (** Rate limiting middleware *)
-let middleware ?(config = default_config) ?(get_key = get_client_id) : (Request.t -> Response.t) -> (Request.t -> Response.t) =
+let middleware ?(config = default_config) ?(get_key = default_get_key) : (Request.t -> Response.t) -> (Request.t -> Response.t) =
   fun handler req ->
     let client_id = get_key req in
     match check_rate_limit config client_id with
@@ -142,7 +157,7 @@ module type Storage = sig
 end
 
 (** Advanced: Create middleware with custom storage *)
-let middleware_with_storage (module S : Storage) ?(config = default_config) ?(get_key = get_client_id) =
+let middleware_with_storage (module S : Storage) ?(config = default_config) ?(get_key = default_get_key) =
   fun handler req ->
     let client_id = get_key req in
     let now = Unix.gettimeofday () in

@@ -16,17 +16,22 @@ type t = {
   ctx : Hmap.t;
   (* Internal: raw http request for advanced use *)
   raw : Http.Request.t;
+  (* Address of the connection the request arrived on *)
+  peer : Eio.Net.Sockaddr.stream;
 }
 
 (** Create a new request from http components *)
-let make ~raw ~body_source =
+let make ~peer ~raw ~body_source =
   let uri = Http.Request.resource raw |> Uri.of_string in
   let headers = Http.Request.headers raw in
   let meth = Http.Request.meth raw in
-  { meth; uri; headers; body_source; cached_body = None; params = []; ctx = Hmap.empty; raw }
+  { meth; uri; headers; body_source; cached_body = None; params = []; ctx = Hmap.empty; raw; peer }
 
 (** Get HTTP method *)
 let meth t = t.meth
+
+(** Get the connection's peer address *)
+let peer t = t.peer
 
 (** Get full URI *)
 let uri t = t.uri

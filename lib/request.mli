@@ -16,10 +16,19 @@ type t = {
   params : params;
   ctx : Hmap.t;
   raw : Http.Request.t;
+  peer : Eio.Net.Sockaddr.stream;
 }
 
-(** [make ~raw ~body_source] creates a new request from HTTP components. *)
-val make : raw:Http.Request.t -> body_source:Eio.Buf_read.t -> t
+(** [make ~peer ~raw ~body_source] creates a new request from HTTP
+    components.  [peer] is the address of the connection the request
+    arrived on; the server passes the address cohttp-eio accepted. *)
+val make :
+  peer:Eio.Net.Sockaddr.stream -> raw:Http.Request.t -> body_source:Eio.Buf_read.t -> t
+
+(** [peer req] is the address of the connection [req] arrived on.  Behind
+    a reverse proxy this is the proxy, not the client; see
+    {!Ratelimit.get_client_id}. *)
+val peer : t -> Eio.Net.Sockaddr.stream
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t

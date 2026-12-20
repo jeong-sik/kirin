@@ -500,6 +500,46 @@ let client =
 let client = Kirin_mcp.Client.create transport
 ```
 
+### Rate limit keys on the peer address; `Request.make` takes `~peer`
+
+`Request.t` has a new field, `peer : Eio.Net.Sockaddr.stream`, the address
+of the connection the request arrived on (#125). `Request.make` takes it as
+`~peer`; the server passes the address it accepted. Code that builds
+requests itself, usually in tests, passes an address:
+
+```ocaml
+(* Before *)
+let req = Kirin.Request.make ~raw ~body_source
+
+(* After *)
+let loopback : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+let req = Kirin.Request.make ~peer:loopback ~raw ~body_source
+```
+
+`Ratelimit.get_client_id`, the default key of `rate_limit`, now returns the
+peer's IP address. It used to return the first `X-Forwarded-For` entry,
+then `X-Real-IP`, then `"unknown"`.
+
+#### Migration
+
+Behind a reverse proxy, every request now comes from the proxy's address,
+so all clients share one bucket. Pass the number of proxies that append to
+`X-Forwarded-For`:
+
+```ocaml
+(* Before *)
+let app = Kirin.rate_limit ~config handler
+
+(* After: behind one proxy (nginx with proxy_add_x_forwarded_for, an ALB) *)
+let app =
+  Kirin.rate_limit ~config
+    ~get_key:(Kirin.Ratelimit.get_client_id ~proxy_hops:1)
+    handler
+```
+
+Set `proxy_hops` only when clients cannot reach the server directly. A
+proxy that sets only `X-Real-IP` needs a custom `~get_key`.
+
 ### `Graphql_relay.connection_from_list` returns a `result`
 
 `connection_from_list` returns

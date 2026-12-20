@@ -53,7 +53,8 @@ let base_for_test ?(headers = []) ?(path = "/") () : base =
       Eio.Buf_read.of_string ""
     in
     let dummy_http_req = Http.Request.make "/" in
-    Request.make ~raw:dummy_http_req ~body_source:dummy_buf_read
+    let loopback : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
+    Request.make ~peer:loopback ~raw:dummy_http_req ~body_source:dummy_buf_read
   in
   { request = dummy_request; headers; path }
 

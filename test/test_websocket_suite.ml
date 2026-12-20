@@ -18,7 +18,7 @@ let test_ws_is_upgrade_request () =
     ])
     ~meth:`GET "/" in
   let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req_valid = Kirin.Request.make ~raw:raw_valid ~body_source in
+  let req_valid = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw:raw_valid ~body_source in
   check bool "is upgrade" true (Kirin.is_websocket_upgrade req_valid);
 
   (* Non-upgrade request *)
@@ -26,7 +26,7 @@ let test_ws_is_upgrade_request () =
     ~headers:(Http.Header.of_list [("content-type", "text/html")])
     ~meth:`GET "/" in
   let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req_invalid = Kirin.Request.make ~raw:raw_invalid ~body_source in
+  let req_invalid = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw:raw_invalid ~body_source in
   check bool "not upgrade" false (Kirin.is_websocket_upgrade req_invalid)
 
 let test_ws_upgrade_response () =
@@ -38,7 +38,7 @@ let test_ws_upgrade_response () =
     ])
     ~meth:`GET "/" in
   let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req = Kirin.Request.make ~raw ~body_source in
+  let req = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw ~body_source in
 
   match Kirin.websocket_upgrade req with
   | Ok resp ->

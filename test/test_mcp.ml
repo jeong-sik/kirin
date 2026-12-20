@@ -2,6 +2,9 @@
 
 open Alcotest
 
+(* Requests built in tests come from a loopback client. *)
+let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
 module J = Kirin_mcp.Jsonrpc
 module S = Kirin_mcp.Schema
 module P = Kirin_mcp.Protocol
@@ -822,7 +825,7 @@ let test_adapter_tool_exception_not_leaked () =
       "/mcp"
   in
   let body_source = Eio.Buf_read.of_string body in
-  let req = Kirin.Request.make ~raw ~body_source in
+  let req = Kirin.Request.make ~peer:loopback_peer ~raw ~body_source in
   let resp = Kirin.Router.dispatch routes req in
   let resp_body =
     match Kirin.Response.body resp with
