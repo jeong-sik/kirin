@@ -187,13 +187,23 @@ let all tasks =
     let first_result = (List.hd tasks) () in
     first_result :: List.map Domain.join spawned
 
-(** Run computations and return first to complete (racing) *)
+(** Run every task through [all] and return the result of the first task in
+    list order, or [Error `Empty_task_list] if the list is empty.
+
+    Despite the name this is not a race: it waits for every task to finish
+    and does not cancel any of them, so it returns after the slowest task.
+    An exception from a task propagates as it does from [all]. *)
+let try_race tasks =
+  match tasks with
+  | [] -> Stdlib.Error `Empty_task_list
+  | _ -> Stdlib.Ok (List.hd (all tasks))
+
+(** [try_race] with [Error `Empty_task_list] turned into [Failure]. *)
 let race tasks =
-  (* Note: This is a simplified implementation.
-     A full implementation would need cancellation support. *)
-  match all tasks with
-  | [] -> failwith "Parallel.race: empty task list"
-  | results -> List.hd results
+  match try_race tasks with
+  | Stdlib.Ok v -> v
+  | Stdlib.Error `Empty_task_list ->
+    failwith "Parallel.race: empty task list"
 
 (** {1 Domain Pool} *)
 
@@ -212,26 +222,46 @@ module Pool = struct
     active = Atomic.make true;
   }
 
+  (** Result-returning variants. Each reads [active] exactly once and then
+      runs the top-level [map]/[iter]/[reduce] directly, so a [shutdown] from
+      another domain either happens before that read ([Error `Pool_shutdown])
+      or after it (the work runs to completion). No second read exists that
+      could turn an accepted call into [Failure]. *)
+
+  let try_map pool f items =
+    if Atomic.get pool.active then Stdlib.Ok (map ~domains:pool.size f items)
+    else Stdlib.Error `Pool_shutdown
+
+  let try_iter pool f items =
+    if Atomic.get pool.active then begin
+      iter ~domains:pool.size f items;
+      Stdlib.Ok ()
+    end
+    else Stdlib.Error `Pool_shutdown
+
+  let try_reduce pool combine init items =
+    if Atomic.get pool.active then
+      Stdlib.Ok (reduce ~domains:pool.size combine init items)
+    else Stdlib.Error `Pool_shutdown
+
+  (** Raising variants, defined on top of the [try_*] functions so they share
+      the single read of [active]. *)
+
+  let shutdown_message = "Domain pool is shut down"
+
+  let get_or_fail = function
+    | Stdlib.Ok v -> v
+    | Stdlib.Error `Pool_shutdown -> failwith shutdown_message
+
   (** Map using domain pool *)
-  let map pool f items =
-    if not (Atomic.get pool.active) then
-      failwith "Domain pool is shut down"
-    else
-      map ~domains:pool.size f items
+  let map pool f items = get_or_fail (try_map pool f items)
 
   (** Iter using domain pool *)
-  let iter pool f items =
-    if not (Atomic.get pool.active) then
-      failwith "Domain pool is shut down"
-    else
-      iter ~domains:pool.size f items
+  let iter pool f items = get_or_fail (try_iter pool f items)
 
   (** Reduce using domain pool *)
   let reduce pool combine init items =
-    if not (Atomic.get pool.active) then
-      failwith "Domain pool is shut down"
-    else
-      reduce ~domains:pool.size combine init items
+    get_or_fail (try_reduce pool combine init items)
 
   (** Get pool size *)
   let size pool = pool.size

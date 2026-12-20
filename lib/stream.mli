@@ -56,7 +56,10 @@ val flow_response :
   Response.t
 
 (** [file_response ?filename ?content_type ?chunk_size path] creates a
-    file download response with streaming and Content-Disposition header. *)
+    file download response with streaming and Content-Disposition header.
+    A quote or backslash in [filename] is escaped as a quoted-pair.
+    @raise Invalid_argument if [filename] or [content_type] contains CR, LF
+    or NUL. *)
 val file_response :
   ?filename:string ->
   ?content_type:string ->
@@ -65,7 +68,8 @@ val file_response :
   Response.t
 
 (** [file_inline ?content_type ?chunk_size path] creates an inline file
-    response (displayed in browser, not downloaded). *)
+    response (displayed in browser, not downloaded).
+    @raise Invalid_argument if [content_type] contains CR, LF or NUL. *)
 val file_inline :
   ?content_type:string ->
   ?chunk_size:int ->

@@ -27,25 +27,12 @@ type t = {
 
 (** {1 Constructor} *)
 
-(** Generate a session ID from /dev/urandom (128-bit CSPRNG).
-    Reads 16 bytes and hex-encodes to 32 chars.
-    Same pattern as lib/auth/secure_random.ml. *)
+(* 16 random bytes, 32 hex characters. *)
+let session_id_random_bytes = 16
+
+(** Generate a session ID from the OS CSPRNG. *)
 let generate_session_id () =
-  let len = 16 in
-  let buf = Bytes.create len in
-  let fd = Unix.openfile "/dev/urandom" [Unix.O_RDONLY] 0 in
-  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-    let rec loop off =
-      if off < len then begin
-        let n = Unix.read fd buf off (len - off) in
-        if n <= 0 then failwith "generate_session_id: /dev/urandom short read";
-        loop (off + n)
-      end
-    in
-    loop 0);
-  Bytes.to_seq buf
-  |> Seq.map (fun c -> Printf.sprintf "%02x" (Char.code c))
-  |> List.of_seq |> String.concat ""
+  Kirin_secure_random.random_hex session_id_random_bytes
 
 (** Create a new session *)
 let create ~server_name ~server_version () =

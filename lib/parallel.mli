@@ -56,8 +56,21 @@ val triple : (unit -> 'a) -> (unit -> 'b) -> (unit -> 'c) -> 'a * 'b * 'c
 (** [all tasks] runs a list of computations in parallel. *)
 val all : (unit -> 'a) list -> 'a list
 
-(** [race tasks] runs computations and returns the first result. *)
+(** [race tasks] runs every task in parallel, as {!all} does, waits for all
+    of them, and returns the result of the first task in list order.
+
+    Despite the name it does not return the first task to finish and does
+    not cancel the others: [race [slow; fast]] returns [slow]'s result after
+    [slow] finishes. An exception from a task propagates as it does from
+    {!all}.
+    @raise Failure on an empty task list. *)
 val race : (unit -> 'a) list -> 'a
+
+(** [try_race tasks] is {!race} returning [Error `Empty_task_list] instead
+    of raising when [tasks] is empty. It waits for every task and returns
+    the first task's result in list order, like {!race}. *)
+val try_race :
+  (unit -> 'a) list -> ('a, [> `Empty_task_list ]) Stdlib.result
 
 (** {1 Domain Pool} *)
 
@@ -90,6 +103,26 @@ module Pool : sig
 
   (** [shutdown pool] shuts down the pool. *)
   val shutdown : t -> unit
+
+  (** {2 Result-returning variants}
+
+      The [try_*] family returns [Error `Pool_shutdown] instead of raising
+      [Failure] when the pool is no longer active. Each call reads the
+      active flag once: a [shutdown] from another domain either comes before
+      that read and yields [Error `Pool_shutdown], or comes after it and the
+      work runs to completion. Exceptions raised by the user function
+      propagate unchanged. [map], [iter] and [reduce] are these functions
+      with [Error `Pool_shutdown] turned into [Failure]. *)
+
+  val try_map :
+    t -> ('a -> 'b) -> 'a list -> ('b list, [> `Pool_shutdown ]) Stdlib.result
+
+  val try_iter :
+    t -> ('a -> unit) -> 'a list -> (unit, [> `Pool_shutdown ]) Stdlib.result
+
+  val try_reduce :
+    t -> ('a -> 'a -> 'a) -> 'a -> 'a list ->
+    ('a, [> `Pool_shutdown ]) Stdlib.result
 end
 
 (** {1 Utilities} *)

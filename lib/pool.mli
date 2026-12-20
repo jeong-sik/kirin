@@ -45,6 +45,11 @@ type error =
   | Pool_exhausted
   | Connection_failed of string
   | Validation_failed
+  | Clock_not_set
+      (** [acquire] had to wait for a connection, but no Eio clock is set to
+          measure [max_wait_time].  Call
+          [Time_compat.set_clock (Eio.Stdenv.clock env)] first, or run under
+          [Kirin.run] or [Kirin.start], which set it. *)
 
 (** Exception raised on pool errors. *)
 exception Pool_error of error
@@ -86,14 +91,27 @@ val stats : 'a t -> stats
 val size : 'a t -> int * int * int
 
 (** [acquire pool] gets a connection from the pool.
-    Blocks if the pool is exhausted. Raises [Pool_error Timeout] on timeout. *)
+    Blocks while the pool is exhausted, for at most [max_wait_time] seconds
+    on the {!Time_compat} clock, and wakes as soon as a connection is
+    released.  Raises [Pool_error Timeout] when the time runs out, and
+    [Pool_error Clock_not_set] at once if it has to wait but no clock is
+    set.  A call that does not have to wait needs no clock.
+    An exception from [create], or from [validate] other than [Eio.Io] and
+    [Failure], propagates after the slot is given back (and the connection
+    being checked is destroyed). *)
 val acquire : 'a t -> 'a pooled
 
-(** [release pool pooled] returns a connection to the pool. *)
+(** [release pool pooled] returns a connection to the pool, or destroys it
+    when [validate] rejects it.  An exception from [validate] other than
+    [Eio.Io] and [Failure] propagates after the connection is destroyed.
+    A failing [destroy] is counted in [total_errors] and logged, not
+    raised. *)
 val release : 'a t -> 'a pooled -> unit
 
 (** [use pool f] acquires a connection, applies [f], and releases it.
-    The connection is released even if [f] raises an exception. *)
+    The connection is released even if [f] raises an exception.  It can
+    raise what {!release} raises even when [f] returned; when both raise,
+    the exceptions are combined with [Eio.Exn.combine]. *)
 val use : 'a t -> ('a -> 'b) -> 'b
 
 (** [use_pooled pool f] like [use] but passes the pooled wrapper with metadata. *)
@@ -118,7 +136,8 @@ val validate_all : 'a t -> int
 (** [init pool] initializes the pool with minimum connections. *)
 val init : 'a t -> unit
 
-(** [shutdown pool] closes all connections and shuts down the pool. *)
+(** [shutdown pool] closes all idle connections.  Connections in use are not
+    closed; [release] returns them to the idle list as usual. *)
 val shutdown : 'a t -> unit
 
 (** {1 Error Handling} *)
