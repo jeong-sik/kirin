@@ -142,8 +142,11 @@ val convert_variables : Yojson.Safe.t option -> (string * Graphql_parser.const_v
 val basic_to_safe : Yojson.Basic.t -> Yojson.Safe.t
 
 (** [execute schema ~ctx ~query ?variables ?operation_name ()] executes a GraphQL query.
-    Returns [Error] when [variables] nest deeper than 64 levels; [handler],
-    [middleware] and [batched_handler] report that as a GraphQL error. *)
+    Every [Error] is a GraphQL response object with an [errors] array:
+    the graphql library's own errors (validation, and a resolver error
+    that nulls [data]), a query that does not parse, and [variables]
+    that nest deeper than 64 levels.  [handler], [middleware],
+    [introspection_handler] and [batched_handler] send it as the body. *)
 val execute :
   'ctx Schema.schema ->
   ctx:'ctx ->

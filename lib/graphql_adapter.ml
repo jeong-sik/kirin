@@ -237,14 +237,20 @@ let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t = (v :> Yojson.Safe.t)
     @param variables Optional query variables
     @param operation_name Optional operation name for multi-operation documents
 
-    Returns [Error] when [variables] nest deeper than [max_value_depth].
+    Every [Error] is a GraphQL response object with an [errors] array, the
+    shape the graphql library uses for its own errors.  A handler sends it
+    as the response body.  Returns [Error] for a query that does not parse
+    and when [variables] nest deeper than [max_value_depth].
 *)
 let execute schema ~ctx ~query ?variables ?operation_name () =
+  let request_error message : Yojson.Basic.t =
+    `Assoc [("errors", `List [`Assoc [("message", `String message)]])]
+  in
   match Graphql_parser.parse query with
-  | Error err -> Error (`String ("Parse error: " ^ err))
+  | Error err -> Error (request_error ("Parse error: " ^ err))
   | Ok document ->
     match convert_variables variables with
-    | exception Yojson.Json_error msg -> Error (`String msg)
+    | exception Yojson.Json_error msg -> Error (request_error msg)
     | variables' ->
       Schema.execute schema ctx ?operation_name ~variables:variables' document
 
@@ -285,15 +291,7 @@ let handler ?(make_ctx = fun _req -> ()) schema req =
         (`Assoc [("errors", `List [
           `Assoc [("message", `String "Subscriptions require WebSocket connection")]
         ])])
-    | Error err ->
-      let error_msg = match err with
-        | `String s -> s
-        | json -> Yojson.Basic.to_string json
-      in
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [
-          `Assoc [("message", `String error_msg)]
-        ])])
+    | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)
 
 (** GraphQL Playground HTML handler
 
@@ -355,15 +353,7 @@ let introspection_handler schema req =
         (`Assoc [("errors", `List [
           `Assoc [("message", `String "Streams not supported via GET")]
         ])])
-    | Error err ->
-      let error_msg = match err with
-        | `String s -> s
-        | json -> Yojson.Basic.to_string json
-      in
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [
-          `Assoc [("message", `String error_msg)]
-        ])])
+    | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)
 
 (** {1 Middleware} *)
 
@@ -528,12 +518,7 @@ let batched_handler ?(max_batch = max_batch_size) ?(make_ctx = fun _req -> ()) s
           (match result with
            | Ok (`Response data) -> basic_to_safe data
            | Ok (`Stream _) -> `Assoc [("errors", `List [`Assoc [("message", `String "Subscriptions not supported in batch")]])]
-           | Error err ->
-             let error_msg = match err with
-               | `String s -> s
-               | json -> Yojson.Basic.to_string json
-             in
-             `Assoc [("errors", `List [`Assoc [("message", `String error_msg)]])])
+           | Error response -> basic_to_safe response)
         | _ ->
           `Assoc [("errors", `List [`Assoc [("message", `String "Missing query field")]])]
       ) requests in
