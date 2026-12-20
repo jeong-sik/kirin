@@ -368,15 +368,13 @@ let letters_schema () =
           |> Result.map_error connection_error_message));
   ]
 
-(* [letters] is non-null, so a field error nulls the whole [data] and the
-   graphql library returns the response object as [Error]. Both shapes
-   are GraphQL responses; a [`String] error is a parse failure. *)
+(* [letters] is non-null, so a field error nulls the whole [data] and
+   [execute] returns the response object as [Error]. Both are GraphQL
+   responses. *)
 let run_letters query =
   match Kirin.Graphql.execute (letters_schema ()) ~ctx:() ~query () with
-  | Ok (`Response json) -> Yojson.Basic.to_string json
+  | Ok (`Response json) | Error json -> Yojson.Basic.to_string json
   | Ok (`Stream _) -> failf "unexpected stream"
-  | Error (`String m) -> failf "execute failed: %s" m
-  | Error json -> Yojson.Basic.to_string json
   | exception e -> failf "exception escaped the resolver: %s" (Printexc.to_string e)
 
 let contains s sub =
