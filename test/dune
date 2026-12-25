@@ -21,7 +21,7 @@
 
 (test
  (name test_password)
- (libraries kirin.auth base64 alcotest))
+ (libraries kirin.auth base64 alcotest eio eio_main))
 
 (test
  (name test_mcp)

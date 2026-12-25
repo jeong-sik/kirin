@@ -114,18 +114,22 @@ let parse text : (stored, error) result =
     else Ok { scheme; iterations; salt; hash }
   | _ -> Error `Malformed_hash
 
-let hash ?(iterations = default_iterations) password =
+(* The work never waits for anything, so it takes a whole worker. *)
+let run_on pool work = Eio.Executor_pool.submit_exn pool ~weight:1.0 work
+
+let hash ~pool ?(iterations = default_iterations) password =
   if iterations < 1 || iterations > max_iterations then
     invalid_arg
       (Printf.sprintf "Password.hash: iterations must be between 1 and %d" max_iterations);
-  let salt = Kirin.Secure_random.random_string salt_length in
-  let hash = derive Rfc_8018 ~password ~salt ~iterations in
-  Printf.sprintf "$%s$i=%d,l=%d$%s$%s" id iterations hash_length (to_b64 salt) (to_b64 hash)
+  run_on pool (fun () ->
+    let salt = Kirin.Secure_random.random_string salt_length in
+    let hash = derive Rfc_8018 ~password ~salt ~iterations in
+    Printf.sprintf "$%s$i=%d,l=%d$%s$%s" id iterations hash_length (to_b64 salt) (to_b64 hash))
 
-let verify password stored =
+let verify ~pool password stored =
   Result.map
     (fun { scheme; iterations; salt; hash } ->
-      Eqaf.equal hash (derive scheme ~password ~salt ~iterations))
+      run_on pool (fun () -> Eqaf.equal hash (derive scheme ~password ~salt ~iterations)))
     (parse stored)
 
 let needs_rehash ?(iterations = default_iterations) stored =

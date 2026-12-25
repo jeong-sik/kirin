@@ -1,7 +1,14 @@
 (** Password module tests *)
 
 open Alcotest
+open Eio.Std
 module Password = Kirin_auth.Password
+
+(* One worker, so that a test can keep the whole pool busy with one job. *)
+let with_pool test () =
+  Eio_main.run @@ fun env ->
+  Switch.run @@ fun sw ->
+  test (Eio.Executor_pool.create ~sw ~domain_count:1 (Eio.Stdenv.domain_mgr env))
 
 let to_hex s =
   String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s)))
@@ -131,13 +138,13 @@ let pbkdf2_tests =
 
 (* Few iterations keep the tests short; the count changes nothing else. *)
 let iterations = 10
-let hash = Password.hash ~iterations
+let hash ~pool password = Password.hash ~pool ~iterations password
 
 let b64 = Base64.encode_string ~pad:false
 let of_b64 text = Base64.decode_exn ~pad:false text
 
-let test_format () =
-  match String.split_on_char '$' (hash "secret") with
+let test_format pool =
+  match String.split_on_char '$' (hash ~pool "secret") with
   | [ ""; "pbkdf2-sha256"; "i=10,l=32"; salt; stored ] ->
     check int "salt length" 32 (String.length (of_b64 salt));
     check string "hash"
@@ -145,36 +152,36 @@ let test_format () =
       stored
   | _ -> fail "not the PHC string"
 
-let test_default_iterations () =
-  let stored = Password.hash "secret" in
+let test_default_iterations pool =
+  let stored = Password.hash ~pool "secret" in
   check bool "prefix" true (String.starts_with ~prefix:"$pbkdf2-sha256$i=600000,l=32$" stored);
   check bool "needs_rehash" false (Password.needs_rehash stored)
 
-let test_hash_arguments () =
-  refused "0 iterations" (fun () -> Password.hash ~iterations:0 "secret");
+let test_hash_arguments pool =
+  refused "0 iterations" (fun () -> Password.hash ~pool ~iterations:0 "secret");
   refused "too many iterations" (fun () ->
-    Password.hash ~iterations:(Password.max_iterations + 1) "secret")
+    Password.hash ~pool ~iterations:(Password.max_iterations + 1) "secret")
 
-let test_verify () =
-  let stored = hash "secret" in
-  check answer "right" (Ok true) (Password.verify "secret" stored);
+let test_verify pool =
+  let stored = hash ~pool "secret" in
+  check answer "right" (Ok true) (Password.verify ~pool "secret" stored);
   List.iter
-    (fun wrong -> check answer (Printf.sprintf "%S" wrong) (Ok false) (Password.verify wrong stored))
+    (fun wrong -> check answer (Printf.sprintf "%S" wrong) (Ok false) (Password.verify ~pool wrong stored))
     [ ""; "Secret"; "secret " ]
 
-let test_new_salt () =
-  check bool "two hashes of one password" false (hash "secret" = hash "secret")
+let test_new_salt pool =
+  check bool "two hashes of one password" false (hash ~pool "secret" = hash ~pool "secret")
 
 (* Written by another implementation (hashlib), with a salt of 16 bytes. *)
-let test_foreign_hash () =
+let test_foreign_hash pool =
   let stored =
     "$pbkdf2-sha256$i=1000,l=32$8PHy8/T19vf4+fr7/P3+/w$ZJgTHguUOXBpMqExTd2atAnk1fpgMRi9JRLSTqQM8SE"
   in
   check answer "right" (Ok true)
-    (Password.verify "\xeb\xb9\x84\xeb\xb0\x80\xeb\xb2\x88\xed\x98\xb8" stored);
-  check answer "wrong" (Ok false) (Password.verify "password" stored)
+    (Password.verify ~pool "\xeb\xb9\x84\xeb\xb0\x80\xeb\xb2\x88\xed\x98\xb8" stored);
+  check answer "wrong" (Ok false) (Password.verify ~pool "password" stored)
 
-(* Stored by Kirin 2.1.4. *)
+(* Written by the code that was released up to Kirin 2.1.4. *)
 let older_hashes =
   [
     ( "correct horse",
@@ -185,25 +192,25 @@ let older_hashes =
        $d2516537add3ad0b83b987edd6d777840de22e8c17a316db8051b3f3ecc7a238" );
   ]
 
-let test_older_hashes () =
+let test_older_hashes pool =
   List.iter
     (fun (password, stored) ->
-      check answer "right" (Ok true) (Password.verify password stored);
-      check answer "wrong" (Ok false) (Password.verify (password ^ "x") stored);
+      check answer "right" (Ok true) (Password.verify ~pool password stored);
+      check answer "wrong" (Ok false) (Password.verify ~pool (password ^ "x") stored);
       check bool "needs_rehash" true (Password.needs_rehash ~iterations:1 stored))
     older_hashes
 
-let test_malformed () =
+let test_malformed pool =
   let salt = String.make 43 'A' and hash = String.make 43 'A' in
   let old = snd (List.hd older_hashes) in
   let cut s n = String.sub s 0 (String.length s - n) in
   let phc params salt hash = Printf.sprintf "$pbkdf2-sha256$%s$%s$%s" params salt hash in
   check answer "the text that the others are made from" (Ok false)
-    (Password.verify "secret" (phc "i=1,l=32" salt hash));
+    (Password.verify ~pool "secret" (phc "i=1,l=32" salt hash));
   List.iter
     (fun stored ->
       check answer (Printf.sprintf "%S" stored) (Error `Malformed_hash)
-        (Password.verify "secret" stored);
+        (Password.verify ~pool "secret" stored);
       check bool "needs_rehash" true (Password.needs_rehash ~iterations:1 stored))
     [ "";
       "secret";
@@ -231,34 +238,101 @@ let test_malformed () =
       old ^ "00";
       phc "1000" (String.make 64 'g') (String.make 64 '0') ]
 
-let test_too_many_iterations () =
+let test_too_many_iterations pool =
   let n = Password.max_iterations + 1 in
   let hex = String.make 64 '0' and b64 = String.make 43 'A' in
   List.iter
     (fun stored ->
-      check answer stored (Error (`Too_many_iterations n)) (Password.verify "secret" stored);
+      check answer stored (Error (`Too_many_iterations n)) (Password.verify ~pool "secret" stored);
       check bool "needs_rehash" true (Password.needs_rehash ~iterations:1 stored))
     [ Printf.sprintf "$pbkdf2-sha256$i=%d,l=32$%s$%s" n b64 b64;
       Printf.sprintf "$pbkdf2-sha256$%d$%s$%s" n hex hex ]
 
-let test_needs_rehash () =
-  let stored = hash "secret" in
+let test_needs_rehash pool =
+  let stored = hash ~pool "secret" in
   check bool "the same count" false (Password.needs_rehash ~iterations stored);
   check bool "more wanted" true (Password.needs_rehash ~iterations:(iterations + 1) stored);
   check bool "fewer wanted" false (Password.needs_rehash ~iterations:(iterations - 1) stored)
 
 let stored_tests =
   [
-    test_case "format" `Quick test_format;
-    test_case "default iterations" `Quick test_default_iterations;
-    test_case "arguments" `Quick test_hash_arguments;
-    test_case "verify" `Quick test_verify;
-    test_case "every hash has its own salt" `Quick test_new_salt;
-    test_case "a hash of another implementation" `Quick test_foreign_hash;
-    test_case "hashes stored before 3.0" `Quick test_older_hashes;
-    test_case "malformed" `Quick test_malformed;
-    test_case "too many iterations" `Quick test_too_many_iterations;
-    test_case "needs_rehash" `Quick test_needs_rehash;
+    test_case "format" `Quick (with_pool test_format);
+    test_case "default iterations" `Quick (with_pool test_default_iterations);
+    test_case "arguments" `Quick (with_pool test_hash_arguments);
+    test_case "verify" `Quick (with_pool test_verify);
+    test_case "every hash has its own salt" `Quick (with_pool test_new_salt);
+    test_case "a hash of another implementation" `Quick (with_pool test_foreign_hash);
+    test_case "hashes stored before 3.0" `Quick (with_pool test_older_hashes);
+    test_case "malformed" `Quick (with_pool test_malformed);
+    test_case "too many iterations" `Quick (with_pool test_too_many_iterations);
+    test_case "needs_rehash" `Quick (with_pool test_needs_rehash);
+  ]
+
+(* -- the pool ------------------------------------------------------- *)
+
+let yields n =
+  for _ = 1 to n do
+    Fiber.yield ()
+  done
+
+(* Runs [f] while the only worker is busy, and lets the worker go after it. *)
+let while_busy pool f =
+  let free, let_go = Promise.create () in
+  Fiber.both
+    (fun () -> Eio.Executor_pool.submit_exn pool ~weight:1.0 (fun () -> Promise.await free))
+    (fun () ->
+      f ();
+      Promise.resolve let_go ())
+
+let test_waits_for_a_worker pool =
+  let finished = ref 0 in
+  let start sw f =
+    Fiber.fork ~sw (fun () ->
+      f ();
+      incr finished)
+  in
+  let stored = hash ~pool "secret" in
+  Switch.run @@ fun sw ->
+  while_busy pool (fun () ->
+    start sw (fun () -> ignore (hash ~pool "secret" : string));
+    start sw (fun () ->
+      check answer "verify" (Ok true) (Password.verify ~pool "secret" stored));
+    yields 100;
+    check int "finished without a worker" 0 !finished)
+
+let test_other_fibers_run pool =
+  let running = ref true and ticks = ref 0 in
+  Fiber.both
+    (fun () ->
+      let stored = Password.hash ~pool ~iterations:100_000 "secret" in
+      check answer "verify" (Ok true) (Password.verify ~pool "secret" stored);
+      running := false)
+    (fun () ->
+      while !running do
+        incr ticks;
+        Fiber.yield ()
+      done);
+  check bool "ticks" true (!ticks > 0)
+
+(* If the job stayed in the queue, the one after it would wait until 10 million
+   iterations are done, which is seconds of CPU time. *)
+let test_cancelled_while_waiting pool =
+  while_busy pool (fun () ->
+    Fiber.first
+      (fun () ->
+        ignore (Password.hash ~pool ~iterations:Password.max_iterations "secret" : string))
+      (fun () -> yields 100));
+  let start = Sys.time () in
+  Eio.Executor_pool.submit_exn pool ~weight:1.0 ignore;
+  let waited = Sys.time () -. start in
+  if waited > 1. then failf "the next job waited for %.1f s of computing" waited
+
+let pool_tests =
+  [
+    test_case "the pool does the work" `Quick (with_pool test_waits_for_a_worker);
+    test_case "other fibers run meanwhile" `Quick (with_pool test_other_fibers_run);
+    test_case "a cancelled caller leaves no job behind" `Quick
+      (with_pool test_cancelled_while_waiting);
   ]
 
 (* -- strength ------------------------------------------------------- *)
@@ -274,5 +348,6 @@ let () =
     [
       "pbkdf2", pbkdf2_tests;
       "stored", stored_tests;
+      "pool", pool_tests;
       "strength", [ test_case "strength" `Quick test_strength ];
     ]
