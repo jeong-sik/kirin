@@ -542,8 +542,10 @@ let test_signed_cookie_moves () =
     Cookie_jar.receive (Cookie_jar.empty ~https:true) (Signed.set ~clock:(at 1000.) release_1 "alice" ok)
   in
   check answer "alice stays logged in" (Ok "alice") (read 1010. alice);
-  let bob = Cookie_jar.receive alice (Signed.set ~clock:(at 1010.) release_2 "bob" ok) in
-  check answer "bob logs in" (Ok "bob") (read 1010. bob);
+  let bob time = Cookie_jar.receive alice (Signed.set ~clock:(at time) release_2 "bob" ok) in
+  check answer "bob logs in within the same second" (Ok "bob") (read 1000. (bob 1000.));
+  let bob = bob 1010. in
+  check answer "bob logs in later" (Ok "bob") (read 1010. bob);
   let logged_out = ok |> Signed.delete release_1 |> Signed.delete release_2 in
   check answer "a logout that deletes both" (Error `Missing)
     (read 1020. (Cookie_jar.receive bob logged_out))

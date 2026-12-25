@@ -238,9 +238,12 @@ module Signed = struct
           if String.equal name t.cookie.name then Some (read t ~now text) else None)
         (get_all req)
     in
-    let newest_first (a, _) (b, _) = Int.compare b a in
-    match List.sort newest_first (List.filter_map Result.to_option answers) with
-    | (_, value) :: _ -> Ok value
+    (* When both were set in the same second, the later one in the request is
+       taken: of two cookies with equally long paths, browsers send the older
+       one first. *)
+    let later a b = if fst a > fst b then a else b in
+    match List.filter_map Result.to_option answers with
+    | first :: others -> Ok (snd (List.fold_left later first others))
     | [] ->
       Error
         (if answers = [] then `Missing
