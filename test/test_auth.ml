@@ -404,6 +404,25 @@ let test_session_cannot_be_planted () =
   in
   check (option string) "id" None (Kirin_auth.Session.get_id (session_request victim))
 
+(* For a test of what does not work yet: it is compiled and listed, not run. *)
+let not_yet (_ : unit -> unit) () = skip ()
+
+(* The middleware starts a session for a request that has none. It then sets its
+   cookie over the one that the handler has set, and the login is lost. *)
+let test_session_of_the_handler_is_kept () =
+  let module Session = Kirin_auth.Session in
+  let store = Session.create_memory_store () in
+  let log_in _req =
+    let id = Session.create store () in
+    check bool "stored" true (Session.set store id "user_id" "alice");
+    Kirin.redirect "/" |> Session.set_session_cookie id
+  in
+  let jar = Cookie_jar.empty ~https:true in
+  let jar = Cookie_jar.receive jar (Session.middleware store log_in (session_request jar)) in
+  check (option string) "user" (Some "alice")
+    (Option.bind (Session.get_id (session_request jar)) (fun id ->
+       Session.get store id "user_id"))
+
 let session_tests = [
   test_case "create" `Quick (with_eio test_session_create);
   test_case "set/get" `Quick (with_eio test_session_set_get);
@@ -418,6 +437,8 @@ let session_tests = [
   test_case "middleware round trip" `Quick (with_eio test_session_middleware_round_trip);
   test_case "the default cookie" `Quick test_session_default_cookie;
   test_case "a session cannot be planted" `Quick test_session_cannot_be_planted;
+  test_case "a session of the handler is kept" `Quick
+    (not_yet (with_eio test_session_of_the_handler_is_kept));
 ]
 
 (** {1 CSRF Tests} *)
