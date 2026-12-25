@@ -97,6 +97,9 @@ What is different besides the arguments:
   as a blank, `@` or a Korean letter. An app that puts text of its users into a
   name encodes it, as in
   ``Cookie.make ("pref-" ^ Uri.pct_encode ~component:`Generic user)``.
+- `~domain` is a host name of letters, digits and hyphens. Write `example.com`
+  where the app had `.example.com`: browsers take both for the same domain, and
+  `make` raises for the second.
 - When a request carries a name twice, `get` returns the first one. Which of
   two cookies a browser sends first is not defined.
 - When a release changes the domain or the path of a declaration, browsers keep
