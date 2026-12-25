@@ -48,7 +48,7 @@ let test_file_response () =
   match Kirin.Response.body resp with
   | Kirin.Response.Stream { length; write = _ } ->
     check (option int) "its size is declared" (Some 7) length
-  | Kirin.Response.String _ -> fail "a file is read while it is sent"
+  | Kirin.Response.(String _ | Upgrade _) -> fail "a file is read while it is sent"
 
 let test_file_grown_since () =
   with_file "abc" @@ fun path ->

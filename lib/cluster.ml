@@ -98,7 +98,7 @@ let next_recent_crashes ~last_spawn ~now ~min_restart_interval ~recent_crashes =
 let create_socket _port =
   let sock = socket PF_INET SOCK_STREAM 0 in
   setsockopt sock SO_REUSEADDR true;  (* OCaml Unix doesn't expose SO_REUSEPORT directly in older versions, 
-     but modern Linux/macOS support it. We assume Eio/Cohttp handles the actual binding
+     but modern Linux/macOS support it. We assume Eio handles the actual binding
      if we let the workers bind independently. 
      
      Actually, the best way in OCaml is to bind in master and inherit the FD, 

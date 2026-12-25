@@ -232,7 +232,7 @@ let middleware next req =
       id 
   in
   
-  let method_ = Request.meth req |> Cohttp.Code.string_of_method in
+  let method_ = Request.meth req |> Http.Method.to_string in
   let path = Request.path req in
   
   info ~ctx:[("method", `String method_); ("path", `String path)] ~trace_id "Request started";

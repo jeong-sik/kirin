@@ -200,7 +200,7 @@ let middleware ?(exporter : (module EXPORTER) option) () : Middleware.t =
         raise exn
     in
     (* Finish and export *)
-    let status_code = Cohttp.Code.code_of_status (Response.status resp) in
+    let status_code = Response.status_code resp in
     set_attr span ~key:"http.status_code" ~value:(string_of_int status_code);
     if status_code >= 500 then
       set_error span (Printf.sprintf "HTTP %d" status_code);

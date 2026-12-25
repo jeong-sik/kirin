@@ -1,42 +1,27 @@
 (** Response module - HTTP response construction *)
 
-type body =
+type body = Kirin_http.Response.body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
 
 (** Response type *)
-type t = {
+type t = Kirin_http.Response.t = {
   status : Http.Status.t;
   headers : Http.Header.t;
   body : body;
 }
 
-(** [true] for a byte that ends a header line early. After CR or LF the
-    rest of the value is read as another header (response splitting); NUL
-    ends the line for some parsers. *)
-let breaks_header_line = function
-  | '\r' | '\n' | '\000' -> true
-  | _ -> false
-
-let header_field_is_safe s = not (String.exists breaks_header_line s)
-
-let unsafe_header_name headers =
-  List.find_map
-    (fun (name, value) ->
-      if header_field_is_safe name && header_field_is_safe value then None else Some name)
-    (Http.Header.to_list headers)
-
-let refuse_unsafe ~fn name =
-  invalid_arg (Printf.sprintf "Response.%s: header %S contains CR, LF or NUL" fn name)
-
+(* The server answers 500 instead of sending such a header. Raising here names
+   the code that made it. *)
 let check_header ~fn name value =
-  if not (header_field_is_safe name && header_field_is_safe value) then refuse_unsafe ~fn name
+  if not (Kirin_http.Field.is_valid (name, value)) then
+    invalid_arg
+      (Printf.sprintf "Response.%s: the header %S has a character that no header may have" fn name)
 
 (** Create a basic response *)
 let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
-  (match unsafe_header_name headers with
-   | None -> ()
-   | Some name -> refuse_unsafe ~fn:"make" name);
+  List.iter (fun (name, value) -> check_header ~fn:"make" name value) (Http.Header.to_list headers);
   let body = match body with
     | `String s -> String s
     | `Stream write -> Stream { length = None; write }
@@ -56,6 +41,7 @@ let body t = t.body
 let body_to_string t =
   match t.body with
   | String s -> s
+  | Upgrade _ -> ""
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
     write (Buffer.add_string buf);
@@ -139,6 +125,11 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
    | Some _ | None -> ());
   { (make ~status (`Stream write)) with body = Stream { length; write } }
   |> with_headers headers
+
+(** The answer to a request for another protocol *)
+let upgrade ~protocol ?(headers = []) run =
+  { (make ~status:`Switching_protocols (`String "")) with body = Upgrade run }
+  |> with_headers (("upgrade", protocol) :: ("connection", "upgrade") :: headers)
 
 (** HTMX-specific response with swap headers *)
 let htmx ?(status = `OK) ?target ?swap body =

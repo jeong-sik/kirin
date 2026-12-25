@@ -11,6 +11,10 @@ val is_token : string -> bool
 (** Every byte but the control characters; a tab is allowed. *)
 val is_value_char : char -> bool
 
+(** [is_valid (name, value)] is [true] when both can be sent: a line break in
+    the value, for one, would let the rest of it go on as another field. *)
+val is_valid : string * string -> bool
+
 (** [parse s ~start ~stop] reads the field line that [s] holds from [start] up
     to, not including, [stop]: a name, a colon directly after it, and a value,
     which is returned without the spaces and tabs around it. [None] for

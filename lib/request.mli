@@ -6,24 +6,34 @@
 (** Path parameters extracted from route matching. *)
 type params = (string * string) list
 
-(** The request type with all HTTP request data. *)
-type t = {
+(** A request. Copies made by the [with_] functions share its body, whose bytes
+    can be taken off the connection only once. *)
+type t = private {
   meth : Http.Method.t;
-  uri : Uri.t;
+  target : Kirin_http.Target.t;
   headers : Http.Header.t;
-  body_source : Eio.Buf_read.t;
-  mutable cached_body : string option;
+  body : Kirin_http.Body.t;
+  peer : Eio.Net.Sockaddr.stream;
+  set_time_limit : float -> unit;
   params : params;
   ctx : Hmap.t;
-  raw : Http.Request.t;
-  peer : Eio.Net.Sockaddr.stream;
 }
 
-(** [make ~peer ~raw ~body_source] creates a new request from HTTP
-    components.  [peer] is the address of the connection the request
-    arrived on; the server passes the address cohttp-eio accepted. *)
+(** [make meth target] is a request that did not come over a connection, to call
+    a handler in a test:
+    {[ handler (Request.make `POST "/users?page=2" ~body:{|{"name":"a"}|}) ]}
+    [peer] is on the loopback address unless given.
+    @raise Invalid_argument if the server would refuse [target]. *)
 val make :
-  peer:Eio.Net.Sockaddr.stream -> raw:Http.Request.t -> body_source:Eio.Buf_read.t -> t
+  ?peer:Eio.Net.Sockaddr.stream ->
+  ?headers:(string * string) list ->
+  ?body:string ->
+  Http.Method.t ->
+  string ->
+  t
+
+(** The request that a connection has read, for the server. *)
+val of_connection : Kirin_http.Connection.request -> t
 
 (** [peer req] is the address of the connection [req] arrived on.  Behind
     a reverse proxy this is the proxy, not the client; see
@@ -33,11 +43,16 @@ val peer : t -> Eio.Net.Sockaddr.stream
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
 
-(** [uri req] returns the full URI. *)
-val uri : t -> Uri.t
+(** [target req] is what the client asked for: the path, also in decoded
+    segments, and the query string. *)
+val target : t -> Kirin_http.Target.t
 
-(** [path req] returns the request path. *)
+(** [path req] is the path as the client sent it, percent-encoded. *)
 val path : t -> string
+
+(** [uri req] is the path and the query as an [Uri.t]. It is made anew by each
+    call. *)
+val uri : t -> Uri.t
 
 (** [headers req] returns all headers. *)
 val headers : t -> Http.Header.t
@@ -45,11 +60,30 @@ val headers : t -> Http.Header.t
 (** [header name req] returns the value of header [name], if present. *)
 val header : string -> t -> string option
 
-(** [body req] reads the entire body as a string and caches it. *)
+(** {1 Body}
+
+    When a body cannot be read, the functions below raise
+    {!Kirin_http.Body.Failed}. A handler does not have to catch it: the server
+    then answers 413 for a body that is too long, 408 for one that does not
+    arrive, and 400 for one that is malformed or cut short. *)
+
+(** [body req] reads the entire body as a string and keeps it for later calls.
+    @raise Invalid_argument if a part was read through {!body_source}. *)
 val body : t -> string
 
-(** [body_source req] returns the raw body source for streaming reads. *)
-val body_source : t -> Eio.Buf_read.t
+(** [body_source req] reads the body as it arrives, without keeping it. *)
+val body_source : t -> Eio.Flow.source_ty Eio.Resource.t
+
+(** [set_body_limit n req] allows a body of [n] bytes for this request, instead
+    of what {!Kirin_http.Limits.t.body_size} says. It has to come before the
+    body is read. *)
+val set_body_limit : int -> t -> unit
+
+(** [set_time_limit seconds req] gives the handler [seconds] from now for its
+    response, instead of what {!Kirin_http.Limits.t.handler} has left. *)
+val set_time_limit : float -> t -> unit
+
+(** {1 Parameters} *)
 
 (** [param name req] returns the path parameter [name], if present. *)
 val param : string -> t -> string option
@@ -64,6 +98,12 @@ val query : string -> t -> string option
 (** [query_all name req] returns all values for query parameter [name]. *)
 val query_all : string -> t -> string list option
 
+(** {1 Copies} *)
+
+(** [with_meth meth req] is [req] with another method, to answer a HEAD with
+    the handler of GET for example. *)
+val with_meth : Http.Method.t -> t -> t
+
 (** [with_params params req] returns a copy of [req] with new path parameters. *)
 val with_params : params -> t -> t
 
@@ -72,6 +112,8 @@ val ctx : t -> Hmap.t
 
 (** [with_ctx ctx req] returns a copy of [req] with a new context map. *)
 val with_ctx : Hmap.t -> t -> t
+
+(** {1 Parsing} *)
 
 (** [json_body req] parses the request body as JSON. *)
 val json_body : t -> (Yojson.Safe.t, [> `Json_parse_error of string ]) result

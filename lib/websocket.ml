@@ -88,28 +88,19 @@ let is_upgrade_request req =
   | _ -> false
 
 (** Create WebSocket upgrade response *)
-let upgrade_response req =
+let upgrade_response req run =
   match Request.header "sec-websocket-key" req with
   | None -> Error "Missing Sec-WebSocket-Key header"
   | Some client_key ->
-    let accept_key = compute_accept_key client_key in
-    let resp = Response.make ~status:`Switching_protocols (`String "")
-      |> Response.with_header "upgrade" "websocket"
-      |> Response.with_header "connection" "Upgrade"
-      |> Response.with_header "sec-websocket-accept" accept_key
-    in
-    (* Check for subprotocol *)
-    let resp = match Request.header "sec-websocket-protocol" req with
+    let protocol =
+      match Request.header "sec-websocket-protocol" req with
+      | None -> []
       | Some protocols ->
         (* Take first requested protocol as accepted *)
-        let first_proto = String.split_on_char ',' protocols
-          |> List.hd
-          |> String.trim
-        in
-        Response.with_header "sec-websocket-protocol" first_proto resp
-      | None -> resp
+        [ "sec-websocket-protocol", String.trim (List.hd (String.split_on_char ',' protocols)) ]
     in
-    Ok resp
+    let headers = ("sec-websocket-accept", compute_accept_key client_key) :: protocol in
+    Ok (Response.upgrade ~protocol:"websocket" ~headers run)
 
 (** Apply XOR mask to payload *)
 let apply_mask mask_key payload =
@@ -283,41 +274,3 @@ let parse_close_payload payload =
     let code = close_code_of_int code_int in
     let reason = if String.length payload > 2 then String.sub payload 2 (String.length payload - 2) else "" in
     (code, reason)
-
-(** WebSocket connection handler type *)
-type handler = {
-  on_open : unit -> unit;
-  on_message : frame -> frame option;  (* Return frame to send, or None *)
-  on_close : close_code option -> string -> unit;
-  on_error : string -> unit;
-}
-
-(** Default handler that echoes text messages *)
-let echo_handler = {
-  on_open = (fun () -> ());
-  on_message = (fun frame ->
-    match frame.opcode with
-    | Text | Binary -> Some frame  (* Echo back *)
-    | Ping -> Some (pong_frame ~payload:frame.payload)
-    | _ -> None
-  );
-  on_close = (fun _ _ -> ());
-  on_error = (fun _ -> ());
-}
-
-(** WebSocket middleware for handling upgrade requests *)
-let middleware ~path ~handler : (Request.t -> Response.t) -> (Request.t -> Response.t) =
-  fun next_handler req ->
-    let req_path = Request.path req in
-    if req_path = path && is_upgrade_request req then
-      match upgrade_response req with
-      | Ok resp ->
-        (* Note: Actual WebSocket communication would happen after
-           the upgrade response is sent, using the underlying connection.
-           This middleware only handles the HTTP upgrade handshake. *)
-        handler.on_open ();
-        resp
-      | Error msg ->
-        Response.bad_request ~body:msg ()
-    else
-      next_handler req
