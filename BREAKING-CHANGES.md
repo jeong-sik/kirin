@@ -547,27 +547,51 @@ let decode buf = Kirin.Websocket.decode_frame buf
 let decode buf = Kirin.Websocket.decode_frame ~max_payload_size:(64 * 1024 * 1024) buf
 ```
 
-### `Multipart` drops bodies with more than 1000 parts and rejects invalid boundaries
+### `Multipart` returns typed errors and has two readers
 
-`Multipart.parse` and `Multipart.from_request` stop at `max_parts`
-parts (#127). The default is `Multipart.default_max_parts`, 1000. A
-body with more parts parses to a multipart with no parts, not a
-truncated one. The result looks the same as an empty form.
-
-`Multipart.extract_boundary` returns `None` for a boundary that is
-empty, longer than 70 characters, ends in a space or uses characters
-outside RFC 2046. `from_request` then returns `None`. Before, any
-boundary was accepted.
+`Multipart.read` keeps a form in memory, and `Multipart.iter` gives each part
+to a function while it arrives. They replace `from_request`, `parse` and
+`extract_boundary` (#PR). What is wrong with a form is an `Error` that says what
+it is; before, some of it was `None`, some was an empty form, and a form that
+was cut off was a form without its last part.
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let form = Kirin.Multipart.from_request req
+match Kirin.Multipart.from_request req with
+| Some form ->
+  let title = Kirin.Multipart.field "title" form in
+  let document = Kirin.Multipart.file "document" form in
+  ...
+| None -> Kirin.bad_request ()
 
-(* After: accept forms with up to 5000 parts *)
-let form = Kirin.Multipart.from_request ~max_parts:5000 req
+(* After *)
+match Kirin.Multipart.read req with
+| Ok { fields; files } ->
+  let title = List.assoc_opt "title" fields in
+  let document = List.assoc_opt "document" files in
+  ...
+| Error error ->
+  Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
+
+| Before | After |
+|---|---|
+| `from_request ~max_parts:5000 req` | `read ~limits:{ default_limits with max_parts = 5000 } req` |
+| `fields form`, `field "a" form` | `form.fields`, `List.assoc_opt "a" form.fields` |
+| `files form`, `file "a" form` | `form.files`, `List.assoc_opt "a" form.files` |
+| `part.name` of a file | the first of the pair in `form.files` |
+| `part.filename : string option` of a file | `file.filename : string`, empty when the client gave none |
+
+Some forms are judged differently:
+
+- A form of more than 10 MiB, a field of more than 1 MiB and the header of a part
+  of more than 16 KiB are errors, unless `~limits` says otherwise. More than 1000
+  parts are an error too, not an empty form.
+- A part without a `name`, or with a header that is malformed, is an error.
+- A file name has no directories: `C:\Users\me\photo.jpg` is `photo.jpg`.
+- A file input that was left empty is not in `files`.
 
 ### `Backpressure.Window` rejects sizes it used to accept
 

@@ -407,22 +407,34 @@ events.addEventListener('update', (e) => console.log('Update:', e.data));
 ## File Uploads
 
 ```ocaml
+(* A form in memory, at most 10 MiB unless ~limits says otherwise *)
 let upload_handler req =
-  match Kirin.multipart req with
-  | Some form ->
-    let title = Kirin.multipart_field "title" form in
-    let file = Kirin.multipart_file "document" form in
-    (match file with
-    | Some f ->
-      Printf.printf "Received: %s (%d bytes)\n"
-        (Option.get f.filename)
-        (String.length f.content);
-      Kirin.json (`Assoc [("status", `String "uploaded")])
-    | None ->
-      Kirin.bad_request ~body:"No file uploaded" ())
-  | None ->
-    Kirin.bad_request ~body:"Invalid multipart data" ()
+  match Kirin.Multipart.read req with
+  | Error error ->
+    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
+  | Ok { fields; files } ->
+    (match List.assoc_opt "title" fields, List.assoc_opt "document" files with
+    | Some title, Some document ->
+      save title document.content;
+      Kirin.json (`Assoc [("bytes", `Int (String.length document.content))])
+    | _ -> Kirin.bad_request ~body:"title and document are required" ())
+
+(* A file that need not fit into memory *)
+let stream_handler dir req =
+  let save (part : Kirin.Multipart.part) =
+    if Option.is_some part.filename then
+      Eio.Path.with_open_out ~create:(`Exclusive 0o600)
+        Eio.Path.(dir / Kirin.Secure_random.random_hex 16)
+        (Eio.Flow.copy part.body)
+  in
+  match Kirin.Multipart.iter req save with
+  | Ok () -> Kirin.empty `No_content
+  | Error error ->
+    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
+
+The file name comes from the client. It has no directories, but store the file
+under a name of your own.
 
 ## Cookie Security
 

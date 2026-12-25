@@ -1,73 +1,124 @@
-(** Multipart form-data parsing for file uploads.
+(** Forms that can have files: the body of a request whose Content-Type is
+    [multipart/form-data].
 
-    Parses multipart/form-data request bodies into structured parts,
-    supporting both form fields and file uploads.
+    {!read} keeps a form in memory:
+
+    {[
+      let upload req =
+        match Multipart.read req with
+        | Error error -> Response.text ~status:(Multipart.status error) (Multipart.error_message error)
+        | Ok { fields; files } ->
+          let title = List.assoc_opt "title" fields in
+          let document = List.assoc_opt "document" files in
+          ...
+    ]}
+
+    {!iter} hands over each part while it arrives, so that a file need not fit
+    into memory:
+
+    {[
+      let upload dir req =
+        let save (part : Multipart.part) =
+          match part.filename with
+          | None -> ()
+          | Some _ ->
+            Eio.Path.with_open_out ~create:(`Exclusive 0o600)
+              Eio.Path.(dir / Secure_random.random_hex 16)
+              (Eio.Flow.copy part.body)
+        in
+        match Multipart.iter req save with
+        | Ok () -> Response.empty `No_content
+        | Error error -> Response.text ~status:(Multipart.status error) (Multipart.error_message error)
+    ]}
+
+    Names, file names and content types are what the client says about itself.
+    They have no control characters, and bytes that are not UTF-8 are U+FFFD. A
+    file name is never a path: what stands before its last [/] or [\] is taken
+    off, and [.] and [..] become the empty text. Still store a file under a name
+    of your own, because two clients can send the same one. Browsers write a
+    quotation mark in a name as [%22]; it stays that way, since the same three
+    characters can be in the name itself.
 
     @since 1.0.0
     @status stable *)
 
-(** {1 Types} *)
+(** {1 Limits} *)
 
-(** A single part of multipart data. *)
-type part = {
-  name : string;                    (** Form field name. *)
-  filename : string option;         (** Original filename (for file uploads). *)
-  content_type : string option;     (** MIME type (for file uploads). *)
-  content : string;                 (** Raw content. *)
+type limits = {
+  max_parts : int;
+  max_header_bytes : int;  (** The header lines of one part. *)
+  max_field_bytes : int;  (** The content of one part that is not a file. *)
+  max_bytes : int;  (** The whole body. What follows the closing delimiter is not read. *)
 }
 
-(** Parsed multipart form data. *)
-type t
+(** 1000 parts, 16 KiB for a header, 1 MiB for a field, 10 MiB for all. *)
+val default_limits : limits
 
-(** {1 Parsing} *)
+(** {1 Errors} *)
 
-(** Default cap on the number of parts [parse] will accumulate
-    before refusing the whole body (1000).  Real forms never come
-    close; the cap exists to bound DoS shapes that drive the
-    splitter into many [String.sub] allocations. *)
-val default_max_parts : int
+type error =
+  | Not_multipart  (** The Content-Type is not [multipart/form-data]. *)
+  | Bad_boundary  (** The Content-Type has no boundary, or not one of 1 to 70 allowed characters. *)
+  | Too_many_parts of { max_parts : int }
+  | Header_too_large of { max_header_bytes : int }
+  | Field_too_large of { name : string; max_field_bytes : int }
+  | Too_large of { max_bytes : int }
+  | Cut_off  (** The body ends before its closing delimiter. *)
+  | Malformed_part
+      (** The header of a part is not a [Content-Disposition: form-data] with
+          one [name], or not a header at all. *)
 
-(** [extract_boundary content_type] extracts the boundary string
-    from a Content-Type header value.
+(** One line for people. It contains nothing that the client sent. *)
+val error_message : error -> string
 
-    Returns [None] when the boundary parameter is absent, empty,
-    longer than RFC 2046's 70-char limit, ends in a space, or
-    contains bytes outside the spec's allowed character class.  A double-quoted
-    boundary (e.g. [boundary="abc"]) is unquoted before the
-    character-class check. *)
-val extract_boundary : string -> string option
+(** 415 for {!Not_multipart}, 413 for what goes over a limit, 400 for the rest. *)
+val status : error -> Http.Status.t
 
-(** [parse ?max_parts ~boundary body] parses a multipart body
-    using the given boundary delimiter.
+(** {1 Part by part} *)
 
-    [max_parts] (default {!default_max_parts}) caps the number of
-    fragments the splitter accumulates.  Once the cap is hit the
-    entire result is discarded and an empty multipart is returned
-    — *not* a truncated partial parse — because an attacker who
-    drove the parser past the cap could otherwise steer
-    downstream code through a partial-view shape. *)
-val parse : ?max_parts:int -> boundary:string -> string -> t
+type part = {
+  name : string;  (** The field of the form. Several files of one field come as several parts. *)
+  filename : string option;
+      (** [None] for a field that is not a file. The empty text when the client
+          did not name the file. *)
+  content_type : string option;  (** As the client wrote it. *)
+  body : Eio.Flow.source_ty Eio.Resource.t;
+      (** The content. It can be read while the function that got the part
+          runs; afterwards reading raises [Invalid_argument]. *)
+}
 
-(** [from_request ?max_parts req] parses multipart form data from a
-    request. Returns [None] if the Content-Type is not
-    multipart/form-data or the boundary cannot be extracted.
-    [max_parts] (default {!default_max_parts}) is passed to {!parse};
-    a body over the cap gives [Some] multipart with no parts. *)
-val from_request : ?max_parts:int -> Request.t -> t option
+(** Reading a {!part.body} raises this when the upload breaks off or goes over a
+    limit. {!iter} returns it as an [Error]: the function that got the part can
+    clean up and let it pass. When the function catches it and returns, [iter]
+    returns the [Error] all the same. A function that raises it refuses the form. *)
+exception Failed of error
 
-(** {1 Accessors} *)
+(** [iter req f] calls [f] with each part in the order of the form. What [f]
+    does not read of a part is skipped. A file input that the user left empty
+    is not a part.
 
-(** [parts t] returns all parsed parts. *)
-val parts : t -> part list
+    An error can come after [f] has had some of the parts, and after it has read
+    a piece of the last one: undo there what [f] did. Exceptions of [f], and of
+    the connection, pass through.
 
-(** [field name t] returns the value of a non-file field by name. *)
-val field : string -> t -> string option
+    The parts are not kept: {!Request.body} does not have them afterwards, and
+    a second [iter] finds nothing. When {!Request.body} was read before, the
+    parts come from that text. *)
+val iter : ?limits:limits -> Request.t -> (part -> unit) -> (unit, error) result
 
-(** [file name t] returns the file part with the given field name. *)
-val file : string -> t -> part option
+(** {1 In memory} *)
 
-(** [files t] returns all parts that have a filename (file uploads). *)
-val files : t -> part list
+type file = {
+  filename : string;  (** The empty text when the client did not name the file. *)
+  content_type : string option;  (** As the client wrote it. *)
+  content : string;
+}
 
-(** [fields t] returns all non-file fields as [(name, value)] pairs. *)
-val fields : t -> (string * string) list
+(** Both in the order of the form, with the name of the field first. A name
+    that the form repeats is there once for each. *)
+type t = { fields : (string * string) list; files : (string * file) list }
+
+(** [read req] is the whole form, read with {!iter}. The fields are text: bytes
+    that are not UTF-8 become U+FFFD. {!Schema.decode_pairs} makes typed values
+    of them. *)
+val read : ?limits:limits -> Request.t -> (t, error) result

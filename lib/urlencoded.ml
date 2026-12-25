@@ -8,46 +8,18 @@ let error_message (Too_many_fields { max_fields }) =
 
 let default_max_fields = 1000
 
-let hex_value = function
-  | '0' .. '9' as c -> Some (Char.code c - Char.code '0')
-  | 'a' .. 'f' as c -> Some (Char.code c - Char.code 'a' + 10)
-  | 'A' .. 'F' as c -> Some (Char.code c - Char.code 'A' + 10)
-  | _ -> None
-
-(* [bytes] with U+FFFD in place of what is not UTF-8. *)
-let decode_utf_8 bytes =
-  if String.is_valid_utf_8 bytes then bytes
-  else begin
-    let text = Buffer.create (String.length bytes) in
-    let rec from i =
-      if i < String.length bytes then begin
-        let decoded = String.get_utf_8_uchar bytes i in
-        Buffer.add_utf_8_uchar text (Uchar.utf_decode_uchar decoded);
-        from (i + Uchar.utf_decode_length decoded)
-      end
-    in
-    from 0;
-    Buffer.contents text
-  end
-
 let decode encoded =
   let length = String.length encoded in
   let bytes = Buffer.create length in
   let rec from i =
     if i < length then
-      match encoded.[i] with
-      | '+' -> Buffer.add_char bytes ' '; from (i + 1)
-      | '%' as percent ->
-        let digit offset = if i + offset < length then hex_value encoded.[i + offset] else None in
-        (match digit 1, digit 2 with
-         | Some high, Some low ->
-           Buffer.add_char bytes (Char.chr ((high * 16) + low));
-           from (i + 3)
-         | (None | Some _), _ -> Buffer.add_char bytes percent; from (i + 1))
-      | c -> Buffer.add_char bytes c; from (i + 1)
+      match encoded.[i], Octets.escaped_byte encoded i with
+      | _, Some byte -> Buffer.add_char bytes byte; from (i + 3)
+      | '+', None -> Buffer.add_char bytes ' '; from (i + 1)
+      | c, None -> Buffer.add_char bytes c; from (i + 1)
   in
   from 0;
-  decode_utf_8 (Buffer.contents bytes)
+  Octets.to_utf_8 (Buffer.contents bytes)
 
 let pair field =
   match String.index_opt field '=' with

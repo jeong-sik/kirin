@@ -909,57 +909,31 @@ events.onerror = () => console.log('Connection lost, reconnecting...');
 
 ## Multipart Forms
 
-### Types
+Forms that can have files: requests whose Content-Type is `multipart/form-data`.
+
+### In Memory
 
 ```ocaml
-type part = {
-  name : string;
-  filename : string option;
-  content_type : string option;
-  content : string;
-}
+type file = { filename : string; content_type : string option; content : string }
+type t = { fields : (string * string) list; files : (string * file) list }
 
-type t = { parts : part list }
-```
-
-### Parsing
-
-```ocaml
-(** Parse multipart from request *)
-val multipart : Request.t -> t option
-
-(** Get field value *)
-val multipart_field : string -> t -> string option
-
-(** Get uploaded file *)
-val multipart_file : string -> t -> part option
-
-(** Get all files *)
-val multipart_files : t -> part list
-
-(** Get all fields (non-file parts) *)
-val multipart_fields : t -> (string * string) list
+val Kirin.Multipart.read :
+  ?limits:limits -> Request.t -> (t, Kirin.Multipart.error) result
 ```
 
 **Example:**
 ```ocaml
 let upload_handler req =
-  match Kirin.multipart req with
-  | Some form ->
-    let title = Kirin.multipart_field "title" form in
-    let files = Kirin.multipart_files form in
-    List.iter (fun file ->
-      Printf.printf "File: %s (%d bytes)\n"
-        (Option.value ~default:"unnamed" file.filename)
-        (String.length file.content);
-      (* Save file... *)
-    ) files;
+  match Kirin.Multipart.read req with
+  | Error error ->
+    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
+  | Ok { fields; files } ->
+    let title = Option.value (List.assoc_opt "title" fields) ~default:"" in
     Kirin.json (`Assoc [
-      ("title", `String (Option.value ~default:"" title));
-      ("files", `Int (List.length files));
+      ("title", `String title);
+      ("files", `List (List.map (fun (_, (file : Kirin.Multipart.file)) ->
+        `Assoc [("name", `String file.filename); ("bytes", `Int (String.length file.content))]) files));
     ])
-  | None ->
-    Kirin.bad_request ~body:"Expected multipart form data" ()
 ```
 
 **HTML Form:**
@@ -970,6 +944,65 @@ let upload_handler req =
   <button type="submit">Upload</button>
 </form>
 ```
+
+A file input that the user left empty is not in `files`. A name that the form
+repeats is in the list once for each.
+
+### Part by Part
+
+```ocaml
+type part = {
+  name : string;
+  filename : string option;  (* None for a field that is not a file *)
+  content_type : string option;
+  body : Eio.Flow.source_ty Eio.Resource.t;
+}
+
+val Kirin.Multipart.iter :
+  ?limits:limits -> Request.t -> (part -> unit) -> (unit, Kirin.Multipart.error) result
+```
+
+The function gets each part while it arrives, so a file need not fit into
+memory:
+
+```ocaml
+let save dir (part : Kirin.Multipart.part) =
+  if Option.is_some part.filename then
+    Eio.Path.with_open_out ~create:(`Exclusive 0o600)
+      Eio.Path.(dir / Kirin.Secure_random.random_hex 16)
+      (Eio.Flow.copy part.body)
+```
+
+An upload can break off after the function has read a part of it. Then
+`Eio.Flow.copy` raises `Kirin.Multipart.Failed`, and `iter` returns the error.
+Remove there what the function has stored.
+
+### Limits and Errors
+
+```ocaml
+type limits = {
+  max_parts : int;         (* 1000 *)
+  max_header_bytes : int;  (* 16 KiB for the header lines of one part *)
+  max_field_bytes : int;   (* 1 MiB for one field that is not a file *)
+  max_bytes : int;         (* 10 MiB for the whole form *)
+}
+
+Kirin.Multipart.(iter ~limits:{ default_limits with max_bytes = 1_000_000_000 } req save)
+```
+
+| Error | Status |
+|---|---|
+| `Not_multipart` | 415 |
+| `Too_many_parts _`, `Header_too_large _`, `Field_too_large _`, `Too_large _` | 413 |
+| `Bad_boundary`, `Malformed_part` | 400 |
+| `Cut_off`: the form ends before its closing delimiter | 400 |
+
+### Names
+
+Field names, file names and content types are what the client says. A file name
+has no control characters and no directories: `../../etc/passwd` is `passwd`.
+Still store a file under a name of your own, because two clients can send the
+same one.
 
 ---
 
