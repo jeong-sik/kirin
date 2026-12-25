@@ -214,7 +214,7 @@ lib/
 ### Phase 2: Core Features ✅ Complete
 **Goal**: Production-ready 기본 기능
 
-- [x] Cookie handling (signed, encrypted)
+- [x] Cookie handling (signed)
 - [x] Static file serving
 - [x] Multipart form parsing (RFC 7578)
 - [x] ETag / conditional requests
