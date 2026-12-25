@@ -63,6 +63,7 @@ depends: [
   "graphql_parser" {>= "0.14.0"}
   "hmap" {>= "0.8"}
   "mcp_protocol" {>= "1.0.0"}
+  "ws-direct-core" {>= "0.2.0"}
   "bisect_ppx" {>= "2.8" & with-dev-setup}
   "alcotest" {with-test}
   "qcheck-core" {>= "0.21" & with-test}

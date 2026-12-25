@@ -66,10 +66,24 @@ answered with a 500, because nobody would serve the connection after it.
 `Response.unsafe_header_name` is gone. The constructors refuse every header name
 and value that HTTP does not allow, not only those with a line break.
 
-**WebSocket.** `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and
-`ws_echo_handler` are gone. They sent the 101 and called `on_open`, but nothing
-read the connection, so no message ever reached `on_message`.
-`Websocket.upgrade_response` takes a function that gets the connection.
+**WebSocket.** `Websocket.upgrade` replaces everything that `Kirin.Websocket` had:
+
+```ocaml
+let echo req =
+  Kirin.Websocket.upgrade req (fun ws ->
+    Kirin.Websocket.iter (Kirin.Websocket.send ws) ws)
+```
+
+`Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and
+`ws_echo_handler` sent the 101 and called `on_open`, but nothing read the
+connection, so no message ever reached `on_message`. They are gone, and so are
+the functions for single frames and handshakes: `Websocket.encode_frame`,
+`decode_frame`, `text_frame` and the like, `Websocket.upgrade_response`,
+`Kirin.ws_*`, `Kirin.is_websocket_upgrade` and `Kirin.websocket_upgrade`. The
+library `ws-direct-core`, which Kirin uses, has functions for frames.
+
+A page from another host than the one it connects to gets a 403 now. Pass
+`~origins` to let it in.
 
 **What clients see:**
 
@@ -491,26 +505,6 @@ let app = Kirin.Static.static "/static" ~dir:"public" routes
 let app =
   Kirin.Static.static "/static/uploads" ~dir:"/var/lib/app/uploads"
     (Kirin.Static.static "/static" ~dir:"public" routes)
-```
-
-### `Websocket.decode_frame` rejects frames over 16 MiB
-
-`Websocket.decode_frame` and `Kirin.ws_decode` now return `Error` for a
-frame whose announced payload is larger than `max_payload_size` (#108).
-The default is `Websocket.default_max_payload_size`, 16 MiB. Before, any
-length was accepted, and the caller buffered as many bytes as the
-client announced.
-
-An application that receives frames over 16 MiB must pass a larger cap.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let decode buf = Kirin.Websocket.decode_frame buf
-
-(* After: allow frames up to 64 MiB *)
-let decode buf = Kirin.Websocket.decode_frame ~max_payload_size:(64 * 1024 * 1024) buf
 ```
 
 ### `Multipart` drops bodies with more than 1000 parts and rejects invalid boundaries

@@ -308,24 +308,33 @@ let handler _req =
 
 ## WebSocket
 
-### WebSocket Frames
+```ocaml
+let echo req =
+  Kirin.Websocket.upgrade req (fun ws ->
+    Kirin.Websocket.iter (Kirin.Websocket.send ws) ws)
+
+let () = Kirin.start @@ Kirin.router [ Kirin.get "/echo" echo ]
+```
+
+`upgrade` answers the handshake, so the handler can still refuse the request
+before it. The function gets the messages one after another; pings, the closing
+handshake and clients that disappear are dealt with for it. A connection that
+also sends on its own account does both in fibers:
 
 ```ocaml
-(* Create frames *)
-let text_frame = Kirin.ws_text "Hello"
-let binary_frame = Kirin.ws_binary "\x00\x01\x02"
-let ping = Kirin.ws_ping ()
-let pong = Kirin.ws_pong ~payload:"ping-data"
-let close = Kirin.ws_close ~code:Kirin.Normal ~reason:"Goodbye" ()
-
-(* Encode for sending *)
-let bytes = Kirin.ws_encode text_frame
-
-(* Decode received data *)
-match Kirin.ws_decode received_bytes with
-| Ok (frame, consumed) -> (* ... *)
-| Error msg -> (* ... *)
+let prices req =
+  Kirin.Websocket.upgrade req (fun ws ->
+    Eio.Fiber.first
+      (fun () -> Kirin.Websocket.iter change_filter ws)
+      (fun () ->
+        while true do
+          Kirin.Websocket.send ws (Text (next_price ()))
+        done))
 ```
+
+Only pages from the same host may connect, unless `~origins` says otherwise.
+Browsers send cookies along with a handshake from any page. Compression
+(`permessage-deflate`) is not supported.
 
 ## Server-Sent Events (SSE)
 

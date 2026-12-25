@@ -1,7 +1,16 @@
+type upgraded = {
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+  stopping : unit Eio.Promise.t;
+  input : Input.t;
+  output : Output.t;
+  timers : Timers.t;
+  limits : Limits.t;
+}
+
 type body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
-  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+  | Upgrade of (upgraded -> unit)
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 

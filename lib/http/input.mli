@@ -13,7 +13,8 @@ type t
 
 (** [create ~max_size source] reads from [source] and holds at most [max_size]
     bytes. The buffer starts with [initial_size] bytes (default: 4 KiB) and
-    grows while reads fill it.
+    grows while reads fill it. It goes back to that size when everything was
+    consumed and less than that arrives at a time.
 
     With [~reads_in:sw] each read runs in a fiber of [sw] and goes on when the
     fiber that asked for it is cancelled. Without it, only the reads of
@@ -29,6 +30,10 @@ val peek : t -> Cstruct.t
 val length : t -> int
 
 val max_size : t -> int
+
+(** [allow t size] raises {!max_size} to [size], unless it is that large
+    already. *)
+val allow : t -> int -> unit
 
 (** The number of bytes that have arrived since the beginning, with the ones
     that were consumed. *)

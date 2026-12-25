@@ -165,7 +165,7 @@ let the_global_clock () =
     (T.responses (T.exchange handler (get ~headers:close "/")))
 
 let an_upgrade () =
-  let shout flow =
+  let shout { Kirin.Response.flow; _ } =
     let r = Eio.Buf_read.of_flow ~max_size:1000 flow in
     let line = Eio.Buf_read.line r in
     Eio.Flow.copy_string (String.uppercase_ascii line) flow
@@ -177,6 +177,40 @@ let an_upgrade () =
   in
   Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true (String.starts_with ~prefix:expected out);
   Alcotest.(check bool) "the protocol" true (String.ends_with ~suffix:"\r\n\r\nHELLO" out)
+
+(* Through the router and the middlewares, which must leave the response as it
+   is. The frames of the client are the example of RFC 6455 §5.7 and an empty
+   Close frame. *)
+let a_websocket () =
+  let echo req =
+    Kirin.Websocket.upgrade ~protocols:[ Kirin.param "protocol" req ] req (fun ws ->
+      Kirin.Websocket.iter (Kirin.Websocket.send ws) ws)
+  in
+  let handler =
+    Kirin.pipeline
+      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      (Kirin.router [ Kirin.get "/echo/:protocol" echo ])
+  in
+  let headers =
+    "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://t\r\nAccept-Encoding: gzip\r\n\
+     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+     Sec-WebSocket-Protocol: chat\r\n"
+  in
+  let hello = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58" and bye = "\x88\x80\x00\x00\x00\x00" in
+  let out = ref "" in
+  let log = log_of (fun () -> out := T.exchange handler (get ~headers "/echo/chat" ^ hello ^ bye)) in
+  let head_end = Option.get (T.find_from !out "\r\n\r\n" 0) + 4 in
+  (match T.responses ~meths:[ "HEAD" ] (String.sub !out 0 head_end) with
+   | [ answer ] ->
+     Alcotest.(check int) "status" 101 answer.T.status;
+     Alcotest.(check (option string)) "protocol" (Some "chat")
+       (T.header "sec-websocket-protocol" answer);
+     Alcotest.(check (option string)) "nothing is compressed" None
+       (T.header "content-encoding" answer)
+   | answers -> Alcotest.failf "%d answers" (List.length answers));
+  Alcotest.(check string) "the frames" "\x81\x05Hello\x88\x00"
+    (String.sub !out head_end (String.length !out - head_end));
+  Alcotest.(check bool) ("no failure is logged: " ^ log) false (T.contains log "ERROR")
 
 let listen ~sw net = Eio.Net.listen net ~sw ~backlog:8 (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
 
@@ -259,6 +293,7 @@ let () =
           case "what a handler sees" what_a_handler_sees;
           case "the global clock" the_global_clock;
           case "an upgrade" an_upgrade;
+          case "a WebSocket" a_websocket;
           case "connections at the limit" connections_at_the_limit;
           case "stopping" stopping;
           case "requests without a connection" requests_without_a_connection ] ) ]
