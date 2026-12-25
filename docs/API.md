@@ -501,7 +501,8 @@ let dark_handler _req =
 
 ```ocaml
 (** The value, if the request carries the cookie. When it carries the name more
-    than once, this is the first one; browsers define no order *)
+    than once, this is the first one. Which one a browser sends first is not
+    defined *)
 val cookie : Cookie.t -> Request.t -> string option
 
 (** Name and value of every cookie in the request *)
