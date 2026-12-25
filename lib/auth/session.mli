@@ -18,8 +18,8 @@ val default_cookie : Kirin.Cookie.t
 (** The cookie that holds the session id unless [?cookie] names another:
     [kirin_session], with [SameSite=Strict] and the other defaults of
     {!Kirin.Cookie.make}. It is [Secure], so development over plain HTTP needs
-    a cookie declared with [~secure:false]. An app that passes [?cookie]
-    passes the same one to every function below. *)
+    a cookie declared with [~secure:false]. An app that passes [?cookie] to one
+    of the functions below passes the same cookie to all that take one. *)
 
 val create_memory_store : ?max_age:float -> unit -> store
 val create : store -> ?expires_in:float -> unit -> string

@@ -227,7 +227,7 @@ let test_other_headers_are_kept () =
     (List.length (set_cookie_lines resp));
   check (option string) "x-a" (Some "1") (Response.header "x-a" resp)
 
-let declarations =
+let declarations () =
   [
     "plain", Cookie.make "sid";
     "domain", Cookie.make ~domain:"example.com" "sid";
@@ -246,7 +246,7 @@ let test_deleted_is_gone () =
     check bool (what ^ ": stored") true (sent jar);
     check bool (what ^ ": gone") false (sent (Cookie_jar.receive jar (Cookie.delete cookie ok)))
   in
-  List.iter (set_then_delete ~https:true) declarations;
+  List.iter (set_then_delete ~https:true) (declarations ());
   set_then_delete ~https:false ("plain HTTP", Cookie.make ~secure:false "sid")
 
 let test_delete_repeats_the_attributes () =
@@ -263,7 +263,7 @@ let test_delete_repeats_the_attributes () =
       check (list string) (what ^ ": the rest")
         (List.filter (fun a -> not (lifetime a)) set)
         (List.filter (fun a -> not (lifetime a)) deleted))
-    declarations
+    (declarations ())
 
 let write_tests =
   [
