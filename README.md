@@ -407,17 +407,18 @@ events.addEventListener('update', (e) => console.log('Update:', e.data));
 ## File Uploads
 
 ```ocaml
-(* A form in memory, at most 10 MiB unless ~limits says otherwise *)
-let upload_handler req =
-  match Kirin.Multipart.read req with
-  | Error error ->
-    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
-  | Ok { fields; files } ->
-    (match List.assoc_opt "title" fields, List.assoc_opt "document" files with
-    | Some title, Some document ->
-      save title document.content;
-      Kirin.json (`Assoc [("bytes", `Int (String.length document.content))])
-    | _ -> Kirin.bad_request ~body:"title and document are required" ())
+type document = { title : string; file : Kirin.Multipart.file }
+
+let document =
+  Kirin.Schema.(
+    let+ title = field "title" (string ~min_length:1 ())
+    and+ file = field "document" file in
+    { title; file })
+
+(* The whole form is in memory, at most 10 MiB *)
+let upload_handler = Kirin.validated_form document (fun { title; file } _req ->
+  save title file.content;
+  Kirin.json (`Assoc [("bytes", `Int (String.length file.content))]))
 
 (* A file that need not fit into memory *)
 let stream_handler dir req =

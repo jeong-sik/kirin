@@ -91,6 +91,10 @@ val const : constant -> unit t
 (** Any JSON value, as it is. *)
 val json : Yojson.Safe.t t
 
+(** A file of a form, as {!Multipart.read} returns it. Its name and its type are
+    what the client says. JSON has no files, so {!decode} never accepts one. *)
+val file : Multipart.file t
+
 (** {1 Values with parts} *)
 
 (** A list. Items are the same for [unique_items] when they are the same JSON
@@ -177,6 +181,7 @@ type code =
   | Repeated_field  (** ["repeated_field"]: the name is there more than once. *)
   | Unknown_field  (** ["unknown_field"], only with [obj ~additional:false]. *)
   | Wrong_type of json_type  (** ["type_error"] *)
+  | Not_a_file  (** ["not_a_file"] *)
   | Not_utf_8  (** ["invalid_utf8"] *)
   | Too_short of { min_length : int }  (** ["string_too_short"] *)
   | Too_long of { max_length : int }  (** ["string_too_long"] *)
@@ -228,8 +233,9 @@ val default_max_errors : int
 val decode : ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, error list) result
 
 (** [decode_pairs fields pairs] is the same for the pairs of a form or a query
-    string, as {!Urlencoded.parse} returns them. Names that [fields] does not
-    declare are ignored. The schema of a field says how its text is read:
+    string, as {!Urlencoded.parse} returns them. [files] (default none) are the
+    files of a form, as {!Multipart.read} returns them. Names that [fields] does
+    not declare are ignored. The schema of a field says how its text is read:
 
     - {!string}, {!enum}: the text itself;
     - {!int}: decimal digits, after a [-] or not; {!float}: also with a fraction
@@ -239,12 +245,19 @@ val decode : ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, error list) result
     - {!list}: an item for each time that the name is there. With any other
       schema a repeated name is an error;
     - {!nullable}: the empty text is [None];
-    - anything else, and a list inside a list: JSON text.
+    - {!file}: not at all, it has to be in [files];
+    - anything else, and a list inside a list: JSON text. A script that sends it
+      as a [Blob] sends it as a file, so it may be in [files] too.
 
     A browser sends an empty text for an input that nobody filled in. So the
     empty text counts as missing for an {!optional_field} and for a {!field}
     with a default. *)
-val decode_pairs : ?max_errors:int -> 'a fields -> (string * string) list -> ('a, error list) result
+val decode_pairs :
+  ?max_errors:int ->
+  ?files:(string * Multipart.file) list ->
+  'a fields ->
+  (string * string) list ->
+  ('a, error list) result
 
 (** {1 Documentation} *)
 
@@ -253,7 +266,8 @@ val decode_pairs : ?max_errors:int -> 'a fields -> (string * string) list -> ('a
     [format], a hint in that standard, may judge a few addresses differently.
     The other way round there are rules that it cannot say: those of {!map},
     that the whole numbers fit into an [int], that an {!Http_url} is [http] or
-    [https].
+    [https]. A {!file} is written as OpenAPI 3.1 has it for raw bytes: with a
+    [contentMediaType] and without a [type].
 
     A {!recursive} schema is written once under ["$defs"], and used by
     references that start at the top of the value. Raises [Invalid_argument]

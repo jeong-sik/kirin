@@ -178,8 +178,8 @@ match Kirin.form_body req with
 ## Typed Input
 
 `Kirin.Schema` declares what a handler accepts. The declaration reads JSON, a
-form or a query string into an OCaml value. Input that does not fit gives a
-list of errors with their paths.
+form with or without files, or a query string into an OCaml value. Input that
+does not fit gives a list of errors with their paths.
 
 ```ocaml
 type user = { name : string; age : int option; tags : string list }
@@ -225,6 +225,7 @@ A request that does not fit is answered without the handler:
 | `enum [ ("draft", Draft); ... ]` | one of the names | its value |
 | ``const (`String "v1")`` | exactly this value | `unit` |
 | `json` | anything | `Yojson.Safe.t` |
+| `file` | a file of a form | `Multipart.file` |
 | `list ?min_items ?max_items ?unique_items schema` | an array | `'a list` |
 | `nullable schema` | `null` as well | `'a option` |
 | `obj ?additional fields` | an object | what the fields build |
@@ -253,7 +254,8 @@ val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) resul
 val Kirin.Schema.decode :
   ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, error list) result
 val Kirin.Schema.decode_pairs :
-  ?max_errors:int -> 'a fields -> (string * string) list -> ('a, error list) result
+  ?max_errors:int -> ?files:(string * Multipart.file) list ->
+  'a fields -> (string * string) list -> ('a, error list) result
 ```
 
 A page for people shows the errors itself:
@@ -266,16 +268,40 @@ let submit req =
   | Error error -> Kirin.Input.response error
 ```
 
-### Text of a form
+### Forms
 
-The schema of a field says how its text is read. `int` takes decimal digits,
-`float` also a fraction and an exponent. `bool` takes `true`, `1`, `yes`, `on`
-and `false`, `0`, `no`, `off`. `list` takes an item for each time that the name
-is there; with any other schema a repeated name is an error. Objects and `json`
-take JSON text.
+`Input.form` takes both kinds of form that browsers send, and answers 415 for
+any other Content-Type. The schema of a field says how its text is read. `int`
+takes decimal digits, `float` also a fraction and an exponent. `bool` takes
+`true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`. `list` takes an item for
+each time that the name is there; with any other schema a repeated name is an
+error. Objects and `json` take JSON text, also when a script sends it as a
+`Blob`.
 
 A browser sends an empty text for an input that nobody filled in. So the empty
 text counts as missing for an `optional_field` and for a field with a default.
+
+A form with files is in memory as a whole, up to `Multipart.default_limits`:
+
+```ocaml
+let album =
+  Kirin.Schema.(
+    let+ title = field "title" (string ~min_length:1 ())
+    and+ photos = field "photos" (list ~min_items:1 ~max_items:10 file) in
+    { title; photos })
+
+let create_album = Kirin.validated_form album (fun album _req -> ...)
+
+(* With limits of your own *)
+let create_large_album req =
+  let limits = { Kirin.Multipart.default_limits with max_bytes = 50_000_000 } in
+  match Kirin.Multipart.read ~limits req with
+  | Error error -> Kirin.Input.response (Bad_upload error)
+  | Ok { fields; files } ->
+    (match Kirin.Schema.decode_pairs ~files album fields with
+    | Error errors -> Kirin.Input.response (Invalid errors)
+    | Ok album -> ...)
+```
 
 ### JSON Schema
 
@@ -910,6 +936,7 @@ events.onerror = () => console.log('Connection lost, reconnecting...');
 ## Multipart Forms
 
 Forms that can have files: requests whose Content-Type is `multipart/form-data`.
+To declare what such a form contains, see [Typed Input](#typed-input).
 
 ### In Memory
 

@@ -465,6 +465,68 @@ let test_error_index () =
     (Error [ { path = [ "id"; "1" ]; code = Wrong_type Integer } ])
     (Schema.decode_pairs Schema.(field "id" (list (int ()))) [ ("id", "1"); ("id", "x"); ("id", "3") ])
 
+(** {1 Files} *)
+
+let file name content : Kirin.Multipart.file = { filename = name; content_type = Some "image/png"; content }
+
+let file_value =
+  testable (fun ppf (f : Kirin.Multipart.file) -> Fmt.pf ppf "%s %a %S" f.filename Fmt.(option string) f.content_type f.content) ( = )
+
+type album = {
+  title : string;
+  cover : Kirin.Multipart.file;
+  back : Kirin.Multipart.file option;
+  photos : Kirin.Multipart.file list;
+  width : int option;
+}
+
+let album =
+  Schema.(
+    let+ title = field "title" (string ())
+    and+ cover = field "cover" file
+    and+ back = optional_field "back" file
+    and+ photos = field ~default:[] "photos" (list ~max_items:2 ~unique_items:true file)
+    and+ width = optional_field "size" (obj (field "width" (int ()))) in
+    { title; cover; back; photos; width })
+
+let test_files () =
+  let a = file "a.png" "\xffA" and b = file "b.png" "B" in
+  let decode files pairs = Schema.decode_pairs ~files album pairs in
+  let accepted label files pairs expected =
+    match decode files pairs with
+    | Error errors -> failf "%s: %s" label (Yojson.Safe.to_string (Schema.errors_to_json errors))
+    | Ok { title; cover; back; photos; width } ->
+      let title', cover', back', photos', width' = expected in
+      check Alcotest.string (label ^ ": title") title' title;
+      check file_value (label ^ ": cover") cover' cover;
+      check (option file_value) (label ^ ": back") back' back;
+      check (Alcotest.list file_value) (label ^ ": photos") photos' photos;
+      check (option Alcotest.int) (label ^ ": width") width' width
+  in
+  accepted "texts and files" [ ("photos", b); ("cover", a); ("photos", a); ("other", a) ]
+    [ ("title", "x"); ("size", {|{"width":3}|}) ]
+    ("x", a, None, [ b; a ], Some 3);
+  accepted "JSON that a script sends as a file"
+    [ ("size", { filename = "blob"; content_type = Some "application/json"; content = {|{"width":4}|} }); ("cover", b); ("back", b) ]
+    [ ("title", "x") ]
+    ("x", b, Some b, [], Some 4);
+  let refused label files pairs expected =
+    check (Alcotest.list error) label expected (match decode files pairs with Ok _ -> [] | Error errors -> errors)
+  in
+  refused "no file" [] [ ("title", "x") ] [ { path = [ "cover" ]; code = Required } ];
+  refused "the name of a file, as a form without files sends it" [] [ ("title", "x"); ("cover", "a.png") ]
+    [ { path = [ "cover" ]; code = Not_a_file } ];
+  refused "a file for a text" [ ("title", a); ("cover", a) ] [] [ { path = [ "title" ]; code = Wrong_type String } ];
+  refused "two files for one" [ ("cover", a); ("cover", b) ] [ ("title", "x") ]
+    [ { path = [ "cover" ]; code = Repeated_field } ];
+  refused "a file and a text for one" [ ("cover", a) ] [ ("title", "x"); ("cover", "a.png") ]
+    [ { path = [ "cover" ]; code = Repeated_field } ];
+  refused "the rules of a list" [ ("cover", a); ("photos", a); ("photos", b); ("photos", a) ] [ ("title", "x") ]
+    [ { path = [ "photos" ]; code = Too_many_items { max_items = 2 } }; { path = [ "photos"; "2" ]; code = Duplicate_item } ];
+  refused "a file that is not JSON" [ ("cover", a); ("size", a) ] [ ("title", "x") ]
+    [ { path = [ "size" ]; code = Not_json (Result.get_error (Kirin.Json.parse a.content)) } ];
+  check (Alcotest.list code) "JSON has no files" [ Schema.Not_a_file ] (codes (Schema.decode Schema.file (`String "a.png")))
+
 (** {1 Wrong declarations} *)
 
 let test_wrong_declarations () =
@@ -531,7 +593,8 @@ let test_json_schema () =
           "$defs":{"Tree":{"type":"object",
             "properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},
             "required":["value"]}}}|})
-    (Schema.json_schema (Schema.list tree))
+    (Schema.json_schema (Schema.list tree));
+  check json "a file" (parse {|{"contentMediaType":"application/octet-stream"}|}) (Schema.json_schema Schema.file)
 
 let test_errors_to_json () =
   check json "the shape"
@@ -544,9 +607,12 @@ let test_errors_to_json () =
 
 (** {1 Requests} *)
 
-let request ?(target = "/") body =
+let urlencoded = "application/x-www-form-urlencoded"
+
+let request ?(target = "/") ?content_type body =
   let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
-  let raw = Http.Request.make ~meth:`POST target in
+  let headers = Http.Header.of_list (match content_type with Some value -> [ ("Content-Type", value) ] | None -> []) in
+  let raw = Http.Request.make ~meth:`POST ~headers target in
   Kirin.Request.make ~peer ~raw ~body_source:(Eio.Buf_read.of_string body)
 
 let answer response =
@@ -561,7 +627,9 @@ let test_requests () =
   let same = check (pair Alcotest.int Alcotest.string) in
   same "JSON" (200, "hello Ann") (answer (from_json (request {|{"name":"Ann"}|})));
   same "query" (200, "hello Ann") (answer (from_query (request ~target:"/?name=Ann&age=3" "")));
-  same "form" (200, "hello Ann") (answer (from_form (request "name=Ann&age=")));
+  same "form" (200, "hello Ann") (answer (from_form (request ~content_type:urlencoded "name=Ann&age=")));
+  same "form with a charset" (200, "hello Ann")
+    (answer (from_form (request ~content_type:"Application/X-WWW-Form-Urlencoded; charset=UTF-8" "name=Ann")));
   same "a missing parameter"
     (400, {|{"errors":[{"path":"name","message":"is required","code":"required_field"}]}|})
     (answer (from_query (request ~target:"/?age=3" "")));
@@ -570,7 +638,49 @@ let test_requests () =
     (answer (from_json (request {|{"name":NaN}|})));
   same "too many fields"
     (413, {|{"errors":[{"path":"root","message":"more than 1000 fields","code":"too_many_fields"}]}|})
-    (answer (from_form (request (String.concat "&" (List.init 1001 (fun _ -> "a"))))))
+    (answer (from_form (request ~content_type:urlencoded (String.concat "&" (List.init 1001 (fun _ -> "a"))))));
+  List.iter
+    (fun content_type ->
+      same "not a form"
+        ( 415,
+          {|{"errors":[{"path":"root","message":"the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data","code":"not_a_form"}]}|} )
+        (answer (from_form (request ?content_type "name=Ann"))))
+    [ None; Some "application/json"; Some "application/x-www-form-urlencoded2"; Some "" ]
+
+let test_uploads () =
+  let show { title; cover; _ } _req = Kirin.text (Printf.sprintf "%s: %s, %S" title cover.filename cover.content) in
+  let upload = Kirin.validated_form album show in
+  let send body = answer (upload (request ~content_type:"multipart/form-data; boundary=B" body)) in
+  let same = check (pair Alcotest.int Alcotest.string) in
+  let title = "--B\r\nContent-Disposition: form-data; name=title\r\n\r\nx\r\n" in
+  let cover = "--B\r\nContent-Disposition: form-data; name=cover; filename=a.png\r\n\r\n\xff\r\n" in
+  same "a form with a file" (200, {|x: a.png, "\255"|}) (send (title ^ cover ^ "--B--\r\n"));
+  same "without the file"
+    (400, {|{"errors":[{"path":"cover","message":"is required","code":"required_field"}]}|})
+    (send (title ^ "--B--\r\n"));
+  same "text for the file"
+    (400, {|{"errors":[{"path":"cover","message":"must be a file","code":"not_a_file"}]}|})
+    (answer (upload (request ~content_type:urlencoded "title=x&cover=a.png")));
+  same "cut off"
+    (400, {|{"errors":[{"path":"root","message":"the body ends before its closing delimiter","code":"cut_off"}]}|})
+    (send (title ^ cover));
+  let name_and_path error =
+    match Input.to_json (Bad_upload error) with
+    | `Assoc [ ("errors", `List [ `Assoc [ ("path", `String path); ("message", _); ("code", `String name) ] ]) ] -> (name, path)
+    | _ -> fail "not the shape of an error"
+  in
+  List.iter
+    (fun (error, expected) ->
+      check (pair Alcotest.string Alcotest.string) (Kirin.Multipart.error_message error) expected (name_and_path error);
+      check Alcotest.bool "the status" true (Input.status (Bad_upload error) = Kirin.Multipart.status error))
+    [ (Kirin.Multipart.Not_multipart, ("not_multipart", "root"));
+      (Bad_boundary, ("bad_boundary", "root"));
+      (Too_many_parts { max_parts = 1 }, ("too_many_parts", "root"));
+      (Header_too_large { max_header_bytes = 1 }, ("header_too_large", "root"));
+      (Field_too_large { name = "title"; max_field_bytes = 1 }, ("field_too_large", "title"));
+      (Too_large { max_bytes = 1 }, ("too_large", "root"));
+      (Cut_off, ("cut_off", "root"));
+      (Malformed_part, ("malformed_part", "root")) ]
 
 let () =
   let quick name test = test_case name `Quick test in
@@ -597,8 +707,11 @@ let () =
           quick "recursive" test_recursive;
           quick "nested unions read each value once" test_nested_unions ] );
       ( "forms",
-        [ quick "conversions" test_conversions; quick "the position in a repeated name" test_error_index ] );
+        [ quick "conversions" test_conversions;
+          quick "the position in a repeated name" test_error_index;
+          quick "files" test_files ] );
       ("declarations", [ quick "wrong ones raise" test_wrong_declarations ]);
       ( "documents",
         [ quick "JSON Schema" test_json_schema; quick "errors as JSON" test_errors_to_json ] );
-      ("requests", [ quick "validated, validated_query, validated_form" test_requests ]) ]
+      ( "requests",
+        [ quick "validated, validated_query, validated_form" test_requests; quick "uploads" test_uploads ] ) ]

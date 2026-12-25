@@ -6,11 +6,11 @@ let ( let* ) = Option.bind
 
 (** {1 Input} *)
 
-type single = Value of Yojson.Safe.t | Text of string
+type single = Value of Yojson.Safe.t | Text of string | Upload of Multipart.file
 
 type input =
   | One of single
-  | Texts of string list  (** Every value that a form has for one name, at least one. *)
+  | Entries of single list  (** Everything that a form has for one name, at least one. *)
   | Repeated  (** A name that a JSON object has more than once. *)
 
 (* The members of a JSON object that [names] has. *)
@@ -23,18 +23,19 @@ let of_members names members =
     Names.empty members
 
 (* The fields of a form that [names] has. *)
-let of_pairs names pairs =
-  List.fold_right
-    (fun (name, text) found ->
-      if Name_set.mem name names then Names.add_to_list name text found else found)
-    pairs Names.empty
-  |> Names.map (fun texts -> Texts texts)
+let of_form names pairs files =
+  let add entry (name, value) found =
+    if Name_set.mem name names then Names.add_to_list name (entry value) found else found
+  in
+  List.fold_right (add (fun file -> Upload file)) files Names.empty
+  |> List.fold_right (add (fun text -> Text text)) pairs
+  |> Names.map (fun entries -> Entries entries)
 
 (** {1 Values without parts} *)
 
 let text_of = function
   | Value (`String text) | Text text -> if String.is_valid_utf_8 text then Ok text else Error Not_utf_8
-  | Value _ -> Error (Wrong_type String)
+  | Value _ | Upload _ -> Error (Wrong_type String)
 
 let whole_number = Pattern.compile "^-?[0-9]+$"
 let decimal_number = Pattern.compile "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
@@ -57,7 +58,7 @@ let int_of = function
   | Value (`Float n) when Float.is_integer n ->
     if fits_in_int n then Ok (Float.to_int n) else does_not_fit ~negative:(n < 0.)
   | Text text when Pattern.matches whole_number text -> int_of_digits text
-  | Value _ | Text _ -> Error (Wrong_type Integer)
+  | Value _ | Text _ | Upload _ -> Error (Wrong_type Integer)
 
 let float_of single =
   let number =
@@ -66,7 +67,7 @@ let float_of single =
     | Value (`Int n) -> Some (Float.of_int n)
     | Value (`Intlit text) -> float_of_string_opt text
     | Text text when Pattern.matches decimal_number text -> float_of_string_opt text
-    | Value _ | Text _ -> None
+    | Value _ | Text _ | Upload _ -> None
   in
   match number with
   | Some n when Float.is_finite n -> Ok n
@@ -81,13 +82,19 @@ let bool_of_word word =
   | _ -> None
 
 let bool_of single =
-  let value = match single with Value (`Bool b) -> Some b | Text word -> bool_of_word word | Value _ -> None in
+  let value =
+    match single with Value (`Bool b) -> Some b | Text word -> bool_of_word word | Value _ | Upload _ -> None
+  in
   Option.to_result ~none:(Wrong_type Boolean) value
 
-(* A field of a form that is not a simple value is JSON text. *)
+(* A field of a form that is not a simple value is JSON text. A script that says
+   that it is JSON, with a [Blob], sends it as a file. *)
 let json_of = function
   | Value value -> Ok value
-  | Text text -> Result.map_error (fun error -> Not_json error) (Json.parse text)
+  | Text text | Upload { content = text; _ } ->
+    Result.map_error (fun error -> Not_json error) (Json.parse text)
+
+let file_of = function Upload file -> Ok file | Value _ | Text _ -> Error Not_a_file
 
 let is_constant (constant : constant) single =
   match constant with
@@ -179,9 +186,8 @@ let check mode rules value =
 let single mode read input =
   let one =
     match input with
-    | One single -> Ok single
-    | Texts [ text ] -> Ok (Text text)
-    | Texts _ | Repeated -> Error Repeated_field
+    | One single | Entries [ single ] -> Ok single
+    | Entries _ | Repeated -> Error Repeated_field
   in
   match Result.bind one read with Ok value -> Some value | Error code -> fail mode code
 
@@ -191,7 +197,7 @@ let members mode input =
 
 let items mode input =
   match input with
-  | Texts texts -> Some (List.map (fun text -> Text text) texts)
+  | Entries entries -> Some entries
   | One _ | Repeated ->
     let* json = single mode json_of input in
     (match json with
@@ -207,8 +213,8 @@ let rec canonical : Yojson.Safe.t -> Yojson.Safe.t = function
     `Assoc (List.stable_sort by_name (List.map (fun (name, value) -> (name, canonical value)) members))
   | value -> value
 
-module Values = Set.Make (struct
-  type t = Yojson.Safe.t
+module Items = Set.Make (struct
+  type t = single
 
   let compare = Stdlib.compare
 end)
@@ -217,13 +223,13 @@ let all_distinct mode items =
   let _, distinct, _ =
     List.fold_left
       (fun (index, distinct, before) item ->
-        let value = canonical (match item with Value value -> value | Text text -> `String text) in
-        if Values.mem value before then begin
+        let item = match item with Value value -> Value (canonical value) | Text _ | Upload _ -> item in
+        if Items.mem item before then begin
           report (enter (Index index) mode) Duplicate_item;
           (index + 1, false, before)
         end
-        else (index + 1, distinct, Values.add value before))
-      (0, true, Values.empty) items
+        else (index + 1, distinct, Items.add item before))
+      (0, true, Items.empty) items
   in
   distinct
 
@@ -259,6 +265,7 @@ let rec read : type a. mode -> a t -> input -> a option =
     let* single = single mode Result.ok input in
     if is_constant constant single then Some () else fail mode (Not_constant constant)
   | Raw -> single mode json_of input
+  | File -> single mode file_of input
   | List { counts; distinct; item } ->
     let* items = items mode input in
     let count = check mode counts (List.length items) in
@@ -267,8 +274,8 @@ let rec read : type a. mode -> a t -> input -> a option =
     if Option.is_some count && distinct then Some values else None
   | Nullable schema ->
     (match input with
-     | One (Value `Null | Text "") | Texts [ "" ] -> Some None
-     | One _ | Texts _ | Repeated -> Option.map Option.some (read mode schema input))
+     | One (Value `Null | Text "") | Entries [ Text "" ] -> Some None
+     | One _ | Entries _ | Repeated -> Option.map Option.some (read mode schema input))
   | Record { fields = { names; shape }; additional } ->
     let* members = members mode input in
     let value = read_fields mode shape (of_members names members) in
@@ -317,11 +324,11 @@ and read_fields : type a. mode -> a shape -> input Names.t -> a option =
   | Field { name; schema; default } ->
     (match Names.find_opt name found, default with
      | None, None -> fail (enter (Name name) mode) Required
-     | (None | Some (Texts [ "" ])), Some default -> Some default
+     | (None | Some (Entries [ Text "" ])), Some default -> Some default
      | Some input, _ -> read (enter (Name name) mode) schema input)
   | Optional (name, schema) ->
     (match Names.find_opt name found with
-     | None | Some (Texts [ "" ]) -> Some None
+     | None | Some (Entries [ Text "" ]) -> Some None
      | Some input -> Option.map Option.some (read (enter (Name name) mode) schema input))
   | Both (one, other) ->
     (match read_fields mode one found with
@@ -343,5 +350,5 @@ let collect ~max_errors read =
 
 let json ~max_errors schema json = collect ~max_errors (fun mode -> read mode schema (One (Value json)))
 
-let pairs ~max_errors { names; shape } pairs =
-  collect ~max_errors (fun mode -> read_fields mode shape (of_pairs names pairs))
+let pairs ~max_errors ~files { names; shape } pairs =
+  collect ~max_errors (fun mode -> read_fields mode shape (of_form names pairs files))

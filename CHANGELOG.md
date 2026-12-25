@@ -71,7 +71,7 @@ Source-incompatible changes and their migrations are listed in
 - **Multipart**: a file name may contain `;` and quotation marks, `filename*` is read (RFC 8187), the names of parameters ignore case, and a file input that was left empty is not a file. Before, `a;b.txt` became `"a`. (#143, #PR)
 
 ### Added
-- **Schema**: one typed declaration reads JSON, a form or a query string into an OCaml value and returns all errors with their paths and a closed variant of codes. It has optional fields, lists, unions with and without a tag, recursive schemas, own checks with `map`, and it writes itself down as JSON Schema 2020-12. `Kirin.Input` reads requests with it; `Kirin.validated_query` and `Kirin.validated_form` join `Kirin.validated`. (#PR)
+- **Schema**: one typed declaration reads JSON, a form with or without files, or a query string into an OCaml value and returns all errors with their paths and a closed variant of codes. It has optional fields, lists, unions with and without a tag, recursive schemas, own checks with `map`, and it writes itself down as JSON Schema 2020-12. `Kirin.Input` reads requests with it; `Kirin.validated_query` and `Kirin.validated_form` join `Kirin.validated`. (#PR)
 - **Forms**: `Kirin.Urlencoded.parse`, and `Request.query_fields` for every parameter of the query string in order. (#PR)
 - **Multipart**: `Multipart.iter` gives each part to a function while it arrives, so an uploaded file need not fit into memory. (#PR)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)

@@ -14,6 +14,7 @@ type code =
   | Repeated_field
   | Unknown_field
   | Wrong_type of json_type
+  | Not_a_file
   | Not_utf_8
   | Too_short of { min_length : int }
   | Too_long of { max_length : int }
@@ -53,6 +54,7 @@ type 'a t =
   | Enum : 'a choices -> 'a t
   | Constant : constant -> unit t
   | Raw : Yojson.Safe.t t
+  | File : Multipart.file t
   | List : { counts : int rule list; distinct : bool; item : 'a t } -> 'a list t
   | Nullable : 'a t -> 'a option t
   | Record : { fields : 'a fields; additional : bool } -> 'a t
@@ -181,6 +183,7 @@ let float ?minimum ?maximum ?exclusive_minimum ?exclusive_maximum ?multiple_of (
 let bool = Bool
 let const constant = Constant constant
 let json = Raw
+let file = File
 
 let choices what named =
   let by_name =
@@ -252,7 +255,7 @@ let tagged tag cases =
 let rec returns_to : type a b. a Type.Id.t -> b t -> bool =
  fun id schema ->
   match schema with
-  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | List _ | Record _ | Tagged _ -> false
+  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
   | Nullable schema -> returns_to id schema
   | Map (_, schema) -> returns_to id schema
   | Any_of schemas -> List.exists (returns_to id) schemas

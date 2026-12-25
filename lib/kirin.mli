@@ -266,7 +266,8 @@ val validated :
 val validated_query :
   'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 
-(** The same for a body that is an HTML form. *)
+(** The same for a body that is an HTML form, also one with files: see
+    {!Input.form}. *)
 val validated_form :
   'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 

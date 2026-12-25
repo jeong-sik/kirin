@@ -7,6 +7,7 @@ let code_name = function
   | Repeated_field -> "repeated_field"
   | Unknown_field -> "unknown_field"
   | Wrong_type _ -> "type_error"
+  | Not_a_file -> "not_a_file"
   | Not_utf_8 -> "invalid_utf8"
   | Too_short _ -> "string_too_short"
   | Too_long _ -> "string_too_long"
@@ -49,6 +50,7 @@ let message code =
   | Repeated_field -> "is there more than once"
   | Unknown_field -> "is not a known field"
   | Wrong_type json_type -> must "be %s" (article_and_type json_type)
+  | Not_a_file -> must "be a file"
   | Not_utf_8 -> must "be UTF-8 text"
   | Too_short { min_length } -> must "be at least %d characters" min_length
   | Too_long { max_length } -> must "be at most %d characters" max_length

@@ -2,7 +2,9 @@
 
 type error =
   | Invalid of Schema.error list
+  | Not_a_form
   | Bad_form of Urlencoded.error
+  | Bad_upload of Multipart.error
 
 let invalid errors = Invalid errors
 
@@ -16,16 +18,43 @@ let pairs fields = function
   | Ok pairs -> Result.map_error invalid (Schema.decode_pairs fields pairs)
 
 let query fields req = pairs fields (Request.query_fields req)
-let form fields req = pairs fields (Request.form_body req)
+
+let is_urlencoded req =
+  match Request.content_type req with
+  | Some value -> Header_value.main value = "application/x-www-form-urlencoded"
+  | None -> false
+
+let form fields req =
+  match Multipart.read req with
+  | Ok { fields = texts; files } -> Result.map_error invalid (Schema.decode_pairs ~files fields texts)
+  | Error Not_multipart when is_urlencoded req -> pairs fields (Request.form_body req)
+  | Error Not_multipart -> Error Not_a_form
+  | Error error -> Error (Bad_upload error)
 
 let status = function
   | Invalid _ -> `Bad_request
+  | Not_a_form -> `Unsupported_media_type
   | Bad_form (Too_many_fields _) -> `Request_entity_too_large
+  | Bad_upload error -> Multipart.status error
 
-let to_json = function
+let to_json error =
+  let one ?(path = []) name text = Schema_error.entries_to_json [ { path; name; text } ] in
+  match error with
   | Invalid errors -> Schema.errors_to_json errors
-  | Bad_form (Too_many_fields _ as error) ->
-    Schema_error.entries_to_json
-      [ { path = []; name = "too_many_fields"; text = Urlencoded.error_message error } ]
+  | Not_a_form ->
+    one "not_a_form"
+      "the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data"
+  | Bad_form (Too_many_fields _ as error) -> one "too_many_fields" (Urlencoded.error_message error)
+  | Bad_upload error ->
+    let text = Multipart.error_message error in
+    (match error with
+     | Not_multipart -> one "not_multipart" text
+     | Bad_boundary -> one "bad_boundary" text
+     | Too_many_parts _ -> one "too_many_parts" text
+     | Header_too_large _ -> one "header_too_large" text
+     | Field_too_large { name; max_field_bytes = _ } -> one ~path:[ name ] "field_too_large" text
+     | Too_large _ -> one "too_large" text
+     | Cut_off -> one "cut_off" text
+     | Malformed_part -> one "malformed_part" text)
 
 let response error = Response.json ~status:(status error) (to_json error)

@@ -18,6 +18,7 @@ let rec describe : type a. definition Names.t ref -> a t -> (string * Yojson.Saf
   | Enum { allowed; by_name = _ } -> typed "string" [ ("enum", strings allowed) ]
   | Constant constant -> [ ("const", (constant :> Yojson.Safe.t)) ]
   | Raw -> []
+  | File -> [ ("contentMediaType", `String "application/octet-stream") ]
   | List { counts; distinct; item } ->
     typed "array"
       (("items", `Assoc (describe definitions item))
