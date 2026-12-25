@@ -407,6 +407,14 @@ let test_signed_field_boundaries () =
   check answer "time and value" (Error `Invalid)
     (get_at 1000. login [ Printf.sprintf "login=1000.605.%s.x" signature ])
 
+(* A client that wants to stay logged in writes other times into its cookie. *)
+let test_signed_times_cannot_be_changed () =
+  let signature = signature_of (set_at 1000. login "1") ~set_at:"1000" ~valid_for:"60" ~value:"1" in
+  let get text = get_at 1030. login [ "login=" ^ text ] in
+  check answer "unchanged" (Ok "1") (get (Printf.sprintf "1000.60.%s.1" signature));
+  check answer "set later" (Error `Invalid) (get (Printf.sprintf "1030.60.%s.1" signature));
+  check answer "valid longer" (Error `Invalid) (get (Printf.sprintf "1000.90.%s.1" signature))
+
 let test_signed_any_change =
   let sent = set_at 1000. login "user-42" in
   let first = String.length "login=" in
@@ -558,6 +566,7 @@ let signed_tests =
     test_case "missing" `Quick test_signed_missing;
     test_case "valid under its own name only" `Quick test_signed_for_one_name;
     test_case "fields cannot be cut elsewhere" `Quick test_signed_field_boundaries;
+    test_case "the times cannot be changed" `Quick test_signed_times_cannot_be_changed;
     QCheck_alcotest.to_alcotest test_signed_any_change;
     test_case "garbage" `Quick test_signed_garbage;
     test_case "expires" `Quick test_signed_expiry;
