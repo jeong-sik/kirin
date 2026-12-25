@@ -1,0 +1,7 @@
+; HTTP as bytes on a connection. Nothing here knows about routes, handlers or
+; middlewares.
+(library
+ (name kirin_http)
+ (public_name kirin.http)
+ (libraries eio http cstruct bigstringaf)
+ (instrumentation (backend bisect_ppx)))
