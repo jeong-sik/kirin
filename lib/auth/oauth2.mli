@@ -129,9 +129,10 @@ val exchange_code_params_pkce :
   provider -> string -> string -> (string * string) list
 val state_cookie : Kirin.Cookie.t
 (** The cookie that holds the state between {!login_handler} and
-    {!verify_state} unless [?state_cookie] names another: [oauth_state], kept
-    for 10 minutes. It is [Secure]. Development over plain HTTP needs one that
-    is declared with [~secure:false] and passed to both functions. *)
+    {!verify_state} unless [?state_cookie] names another:
+    [__Host-oauth_state], kept for 10 minutes. Browsers take it over HTTPS
+    only. Development over plain HTTP needs a cookie of another name, declared
+    with [~secure:false] and passed to both functions. *)
 
 val login_handler :
   provider ->
@@ -154,7 +155,9 @@ val verify_state :
     back, with the state cookie of [req], and is the response that [respond]
     gives for the outcome.
     - [Ok ()]: this browser started the login. The response also removes the
-      cookie, so the browser cannot use the same state again.
+      cookie, so the browser cannot use the same state again. With a
+      [state_cookie] whose name does not start with [__Host-], another
+      subdomain could have planted the state of its own login.
     - [Error `Missing]: there is no state cookie. The login is finished
       already, took longer than the cookie lives, or began in another browser.
     - [Error `Mismatch]: the callback belongs to another login. The cookie

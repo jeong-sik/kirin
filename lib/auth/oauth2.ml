@@ -262,7 +262,7 @@ let exchange_code_params_pkce provider code verifier =
 
 (** {1 Route Helpers} *)
 
-let state_cookie = Kirin.Cookie.make ~max_age:600 "oauth_state"
+let state_cookie = Kirin.Cookie.make ~max_age:600 "__Host-oauth_state"
 
 let login_handler provider ?(scope = []) ?(state_cookie = state_cookie) () =
   fun _req ->

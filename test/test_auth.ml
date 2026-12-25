@@ -594,14 +594,30 @@ let test_oauth_state_missing () =
   in
   check oauth_outcome "no cookie" (Error `Missing) (verify [] "anything");
   check oauth_outcome "an emptied cookie" (Error `Missing)
-    (verify [ "cookie", "oauth_state=" ] "")
+    (verify [ "cookie", "__Host-oauth_state=" ] "")
 
-let test_oauth_state_cookie_attributes () =
+let test_oauth_state_cookie () =
   let resp = Oauth2.login_handler oauth_provider () (session_make_request "/login") in
+  let _, state = oauth_login (Cookie_jar.empty ~https:true) in
   let line = Option.get (Kirin.Response.header "set-cookie" resp) in
-  check (list string) "attributes"
-    [ "Path=/"; "Max-Age=600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
-    (List.tl (List.map String.trim (String.split_on_char ';' line)))
+  match List.map String.trim (String.split_on_char ';' line) with
+  | [] -> fail "empty Set-Cookie line"
+  | pair :: attributes ->
+    check (list string) "attributes"
+      [ "Path=/"; "Max-Age=600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
+      attributes;
+    let name, value = Cookie_jar.cut pair in
+    check string "name" "__Host-oauth_state" name;
+    check bool "the next login has another state" false (value = state)
+
+(* An attacker starts a login and plants its state in the browser of a victim,
+   who would then be logged in to the account of the attacker. *)
+let test_oauth_state_cannot_be_planted () =
+  let resp = Oauth2.login_handler oauth_provider () (session_make_request "/login") in
+  let address = Uri.of_string (Option.get (Kirin.Response.header "location" resp)) in
+  let state = Option.get (Uri.get_query_param address "state") in
+  check oauth_outcome "the callback of the attacker" (Error `Missing)
+    (snd (oauth_callback (planted_elsewhere resp) state))
 
 let oauth2_tests = [
   test_case "provider google" `Quick test_oauth2_provider_google;
@@ -611,7 +627,8 @@ let oauth2_tests = [
   test_case "a state counts once" `Quick test_oauth_state_counts_once;
   test_case "another state is a mismatch" `Quick test_oauth_state_mismatch;
   test_case "no state cookie" `Quick test_oauth_state_missing;
-  test_case "state cookie attributes" `Quick test_oauth_state_cookie_attributes;
+  test_case "the state cookie" `Quick test_oauth_state_cookie;
+  test_case "a state cannot be planted" `Quick test_oauth_state_cannot_be_planted;
 ]
 
 (** {1 Auth Middleware Tests (Hmap context, no global ref)} *)
