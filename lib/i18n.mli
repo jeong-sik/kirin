@@ -7,15 +7,17 @@
 
     {[
       let catalogue =
-        I18n.create ()
-        |> I18n.add_translations "en" [ ("greeting", "Hello, {{name}}!") ]
-        |> I18n.add_translations "ko" [ ("greeting", "안녕하세요, {{name}}님!") ]
-        |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items"
+        match I18n.load_directory ~path:"locales" (I18n.create ()) with
+        | Ok catalogue -> catalogue
+        | Error error -> failwith (I18n.load_error_to_string error)
 
       let handler req =
         let t = I18n.translator_for_header catalogue (Request.header "accept-language" req) in
         Response.text (t "greeting" ~args:[ ("name", "Mina") ] ())
     ]}
+
+    {!add_translations} and {!add_plural} do the same for texts in the
+    program.
 
     Texts and arguments are plain text. For a page, put the result into a
     template with [{{name}}], or call {!Template.html_escape}.
@@ -95,16 +97,54 @@ val available_locales : t -> locale list
 (** [has_locale locale t] is whether [locale] has been added. *)
 val has_locale : locale -> t -> bool
 
-(** {1 Loading from Files} *)
+(** {1 Loading from files}
 
-(** [load_json ~locale ~path t] loads translations from a JSON file.
-    Returns [t] for chaining. *)
-val load_json : locale:locale -> path:string -> t -> t
+    A file has the texts of one language, as a JSON object:
 
-(** [load_directory ~path t] loads all JSON files from a directory
-    (filename without .json extension is used as locale).
-    Returns [t] for chaining. *)
-val load_directory : path:string -> t -> t
+    {v
+    {
+      "title": "Shop",
+      "nav": { "home": "Home", "cart": "Cart" },
+      "items": { "one": "{{count}} item", "other": "{{count}} items" }
+    }
+    v}
+
+    This file has the keys [title], [nav.home], [nav.cart] and [items]. An
+    object that uses no other names than [zero], [one], [two], [few], [many]
+    and [other] holds the plural forms of one text. Every other object is a
+    group, and its name and a dot come before the keys in it. A key can also
+    be written with its dots, as ["nav.home"].
+
+    Texts replace those that the catalogue has for the same locale and key.
+    A mistake in a file is an error, so nothing in it is left out unseen. *)
+
+(** Why a file was refused. *)
+type problem =
+  | Unreadable of string  (** What the file system says. *)
+  | Not_a_language_tag of string  (** The locale; see {!locale}. *)
+  | Not_json of string  (** What the JSON parser says. *)
+  | Not_an_object
+  | Not_a_text of key  (** The value is a number, a list, null, ... *)
+  | Duplicate_key of key
+  | Plural_without_other of key
+  | No_plural_rule of key
+      (** Plural forms in a language that {!plural_category} does not know. *)
+
+(** The first mistake in the file or directory [path]. *)
+type load_error = { path : string; problem : problem }
+
+(** [load_error_to_string error] is a line such as
+    [locales/ko.json: "items" has plural forms, but not "other"]. *)
+val load_error_to_string : load_error -> string
+
+(** [load_json ~locale ~path t] is [t] with the texts of the file [path].
+    Reads through {!Fs_compat}. *)
+val load_json : locale:locale -> path:string -> t -> (t, load_error) result
+
+(** [load_directory ~path t] loads every file of the directory whose name is a
+    locale and [.json], such as [ko.json] and [pt-BR.json]. Files with
+    another ending are ignored. *)
+val load_directory : path:string -> t -> (t, load_error) result
 
 (** {1 Translation} *)
 

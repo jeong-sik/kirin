@@ -783,6 +783,51 @@ The rules are those of CLDR 48:
 | cs sk | one (1), few (2-4), other |
 | ar | zero (0), one (1), two (2), few (3-10, 103-110, ...), many (11-99, 111-199, ...), other (100-102, ...) |
 
+### Translation Files
+
+One JSON file per locale, such as `locales/en.json` and `locales/pt-BR.json`:
+
+```json
+{
+  "title": "Shop",
+  "nav": { "home": "Home", "cart": "Cart" },
+  "items": { "one": "{{count}} item", "other": "{{count}} items" }
+}
+```
+
+This file has the keys `title`, `nav.home`, `nav.cart` and `items`. An object
+with no other names than `zero`, `one`, `two`, `few`, `many` and `other` holds
+the plural forms of one text. Every other object is a group.
+
+```ocaml
+val load_directory : path:string -> t -> (t, load_error) result
+val load_json : locale:locale -> path:string -> t -> (t, load_error) result
+
+(** The first mistake *)
+type load_error = { path : string; problem : problem }
+
+type problem =
+  | Unreadable of string
+  | Not_a_language_tag of string
+  | Not_json of string
+  | Not_an_object
+  | Not_a_text of key
+  | Duplicate_key of key
+  | Plural_without_other of key
+  | No_plural_rule of key
+
+val load_error_to_string : load_error -> string
+```
+
+**Example:**
+```ocaml
+let texts () =
+  match I18n.load_directory ~path:"locales" (I18n.create ()) with
+  | Ok catalogue -> catalogue
+  | Error error -> failwith (I18n.load_error_to_string error)
+  (* locales/ko.json: "items" has plural forms, but not "other" *)
+```
+
 ### The Locale of a Request
 
 A page that also needs the locale itself, for `<html lang>` or for dates:

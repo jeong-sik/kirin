@@ -141,6 +141,34 @@ let form = match I18n.plural_category "ru" n with
   | Some (Zero | Two | Many | Other) | None -> "файлов"
 ```
 
+### Translation files are checked when they load
+
+`I18n.load_json` and `I18n.load_directory` return a `Result` (#PR). They used to
+raise for a missing file or broken JSON, and to skip every value that was not a
+string.
+
+Nested objects are groups now: `{"nav": {"home": "Home"}}` has the key
+`nav.home`. An object with no other names than `zero`, `one`, `two`, `few`,
+`many` and `other` holds plural forms. These are errors:
+
+- a value that is a number, a boolean, a list or `null`;
+- plural forms without `other`, or for a language without a plural rule;
+- a key that is there twice;
+- a file name that is no language tag, such as `ko_KR.json`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let i18n = I18n.create () |> I18n.load_directory ~path:"locales"
+
+(* After *)
+let i18n =
+  match I18n.load_directory ~path:"locales" (I18n.create ()) with
+  | Ok i18n -> i18n
+  | Error error -> failwith (I18n.load_error_to_string error)
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |
