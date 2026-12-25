@@ -18,7 +18,8 @@ type t = {
   default_timeout : float;  (* of a statement *)
   prepared_statements : bool;
   mutable statement_timeout : float;
-  mutable usable : bool;
+  mutable usable : bool;  (* it takes statements *)
+  mutable reusable : bool;  (* [disconnect] was not called *)
   mutable transaction : transaction;
   mutable transaction_timeout : float option;  (* of a statement in this transaction *)
   mutable statement_failed : bool;  (* in this transaction *)
@@ -41,7 +42,7 @@ let server_of_uri uri =
   | Some "sqlite3" -> Sqlite
   | Some _ | None -> Other
 
-let usable session = session.usable
+let reusable session = session.usable && session.reusable
 let transaction_is_open session = session.transaction <> No_transaction
 
 (* {1 Requests} *)
@@ -265,7 +266,7 @@ let settle session =
      || Result.is_ok (limit_statements session session.default_timeout))
     && (session.answered_at > neg_infinity || Result.is_ok (ping session))
   in
-  if session.usable && not (fit ()) then session.usable <- false
+  if reusable session && not (fit ()) then session.usable <- false
 
 (* {1 The connection for the caller} *)
 
@@ -347,7 +348,7 @@ let connection session : (module CONNECTION) =
 
     let with_transaction f = in_transaction session f
     let validate () = Result.is_ok (ping session)
-    let disconnect () = session.usable <- false
+    let disconnect () = session.reusable <- false
   end)
 
 (* {1 Opening} *)
@@ -417,7 +418,7 @@ let connect ~sw ~env ~connect_timeout ~statement_timeout ~prepared_statements ur
       let session =
         {
           raw; server; uri; clock = env#clock; connect_timeout; prepared_statements;
-          default_timeout = statement_timeout; statement_timeout; usable = true;
+          default_timeout = statement_timeout; statement_timeout; usable = true; reusable = true;
           transaction = No_transaction; transaction_timeout = None; statement_failed = false;
           answered_at = neg_infinity;
         }

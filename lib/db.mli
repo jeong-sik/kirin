@@ -112,6 +112,14 @@ val connect :
 
 val stats : t -> Pool.stats
 
+type server = Postgresql | Sqlite | Other
+
+val server : t -> server
+(** What the scheme of the URI stands for. *)
+
+val clock : t -> float Eio.Time.clock_ty Eio.Resource.t
+(** The clock given to {!connect}. *)
+
 (** {1 Statements} *)
 
 (** A connection, as Caqti defines it, with these differences:
@@ -131,7 +139,8 @@ val stats : t -> Pool.stats
     - The function given to [call] and the stream given to [populate] run
       while the statement does: a cancellation does not interrupt them, and the
       time limit includes them.
-    - [disconnect] closes the connection when {!use} ends. *)
+    - [disconnect] closes the connection when {!use} ends. Until then it goes
+      on working. *)
 module type CONNECTION = Caqti_eio.CONNECTION
 
 type connection = (module CONNECTION)
@@ -186,6 +195,11 @@ val public_message : [< error ] -> string
 
 (** {1 Requests}
 
+    A request holds one statement. With several, SQLite may run only one of them
+    and report success, and PostgreSQL may run all of them and return an error:
+    it depends on the version of Caqti and on [~oneshot]. {!Migrate} splits a
+    script into its statements.
+
     Every connection keeps one prepared statement for each different SQL text. If
     a program builds its SQL text from data, so that there is no end to the
     different ones, make those requests with {!Infix} and [~oneshot:true]. *)
@@ -220,8 +234,6 @@ val health_check : t -> Health.check
     fixed sentence; the cause is logged. *)
 
 (** {1 URIs} *)
-
-val scheme_of_uri : Uri.t -> string option
 
 val safe_uri : Uri.t -> Uri.t
 (** The URI without user, password and the parameters of libpq that hold a

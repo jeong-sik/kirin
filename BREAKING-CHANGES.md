@@ -266,7 +266,8 @@ take it.
 
 Removed: `with_pool`, `pool` and `pool_config` (use `connect`, `t` and `config`);
 the old `connect`, which opened one connection without a pool (call
-`Caqti_eio_unix.connect`); `parse_uri` (call `Uri.of_string`); the constructors
+`Caqti_eio_unix.connect`); `parse_uri` (call `Uri.of_string`); `scheme_of_uri`
+(call `Db.server`, or `Uri.scheme`); the constructors
 `Connection_failed`, `Query_failed`, `Transaction_failed`, `Pool_exhausted`,
 `Timeout` and `Invalid_uri`.
 
@@ -298,6 +299,67 @@ let show_user db id =
 let main env sw =
   let config = { Kirin.Db.default_config with max_size = 20 } in
   Result.map serve (Kirin.Db.connect ~config ~sw ~env uri)
+```
+
+### `Migrate` runs a migration in a transaction, and `up` and `down` return a `result`
+
+`up`, `down` and `status` take a `Db.t` and no `~scheme` (#PR). `up` and `down`
+return the versions that they applied or rolled back, or a `failure` with the
+versions that were finished before the error.
+
+- A script and its record are one transaction. A script that contains `BEGIN`,
+  `COMMIT` or `ROLLBACK` is refused.
+- Every statement of a script runs. **On SQLite with Caqti older than 2.3,
+  kirin 2 ran only the second one of several statements, and recorded the
+  migration as applied.** Look at the databases that ran such scripts for what
+  the other statements should have made, and add a migration for what is
+  missing. On PostgreSQL kirin 2 ran all of them, but returned an error and did
+  not record the migration, so the next `up` runs it again.
+- `up` and `down` return an error if an applied script has changed, if a version
+  in the database is not in the list, and if the list has a version twice.
+  Before, `up` reported success.
+- `status` also lists versions of the database that are not in the list.
+
+The table `_kirin_migrations` and the checksums stay as they were.
+
+`type migration` is private and has a new field. Build it with `migration` or
+`migration_with_checksum`.
+
+Removed: `migration_status` (now `status`); `migration_result` and `pp_result`
+(now `failure` and `failure_to_string`); `get_create_table_sql`, `ensure_table`,
+`get_applied`, `record_migration`, `remove_migration_record`, `apply_one` and
+`rollback_one`, each of which was one step of `up` or `down` without the
+transaction and the lock around it.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let migrate pool uri =
+  match Kirin.Migrate.up pool migrations ~scheme:(Kirin.Db.scheme_of_uri uri) with
+  | Kirin.Migrate.Success { applied; _ } -> Kirin.Logger.info "%d applied" applied
+  | (Partial _ | Error _) as result -> failwith (Kirin.Migrate.pp_result result)
+
+let undo_two pool uri =
+  Kirin.Migrate.down pool migrations ~scheme:(Kirin.Db.scheme_of_uri uri) ~steps:2 ()
+
+(* After *)
+let migrate db =
+  match Kirin.Migrate.up db migrations with
+  | Ok versions -> Kirin.Logger.info "%d applied" (List.length versions)
+  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+
+let undo_two db = Kirin.Migrate.down db migrations (Kirin.Migrate.Last 2)
+```
+
+If `up` returns `Changed_script` for a script whose text changed without a
+different effect, give the recorded checksum, which is in the table:
+
+```ocaml
+let create_users =
+  Kirin.Migrate.migration_with_checksum ~version:1 ~name:"create_users"
+    ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY) -- the accounts"
+    ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
 ```
 
 ### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program

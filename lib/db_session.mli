@@ -50,7 +50,7 @@ val ping : t -> (unit, [> Caqti_error.call_or_retrieve ]) result
 val settle : t -> unit
 (** Make the session fit for the next caller: roll back a transaction that is
     open, restore the time limit, and ask the server for an answer if the last
-    statement failed. A session that cannot be made fit is not {!usable}. *)
+    statement failed. A session that cannot be made fit is not {!reusable}. *)
 
-val usable : t -> bool
+val reusable : t -> bool
 (** [false] when the connection has to be closed. *)

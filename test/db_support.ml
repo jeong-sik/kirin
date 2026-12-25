@@ -22,8 +22,8 @@ let config_for backend config =
 
 let postgres_variable = "KIRIN_TEST_POSTGRES"
 
-(* A test that takes longer hangs. *)
-let stall_limit = 120.0
+(* A test that takes more seconds than this hangs. *)
+let stall_limit = 120
 
 let ok = function
   | Ok value -> value
@@ -37,7 +37,29 @@ let with_clock clock (env : Caqti_eio.stdenv) : Caqti_eio.stdenv =
     method mono_clock = env#mono_clock
   end
 
-let with_uri backend f =
+(* Run [f] with a URI that puts the tables into a schema of their own. Two runs
+   of the tests can then share a database. [settings] are run-time parameters. *)
+let with_schema uri settings f =
+  let schema = Printf.sprintf "kirin_test_%d_%.0f" (Unix.getpid ()) (Unix.gettimeofday () *. 1e6) in
+  let execute sql =
+    let connection = new Postgresql.connection ~conninfo:uri () in
+    Fun.protect
+      ~finally:(fun () -> connection#finish)
+      (fun () -> ignore (connection#exec ~expect:[ Postgresql.Command_ok ] sql))
+  in
+  let options =
+    (* "%20-c" separates the settings, and "%3D" is "=". *)
+    String.concat ""
+      (List.map
+         (fun (name, value) -> Printf.sprintf "%%20-c%s%%3D%s" name value)
+         (("search_path", schema) :: settings))
+  in
+  execute ("CREATE SCHEMA " ^ schema);
+  Fun.protect
+    ~finally:(fun () -> execute ("DROP SCHEMA " ^ schema ^ " CASCADE"))
+    (fun () -> f (uri ^ (if String.contains uri '?' then "&" else "?") ^ "options=" ^ options))
+
+let with_uri ?(settings = []) backend f =
   match backend with
   | Sqlite_memory -> f "sqlite3::memory:"
   | Sqlite_file ->
@@ -52,14 +74,17 @@ let with_uri backend f =
       (fun () -> f ("sqlite3:" ^ path))
   | Postgres | Postgres_unprepared ->
     (match Sys.getenv_opt postgres_variable with
-     | Some uri -> f uri
+     | Some uri -> with_schema uri settings f
      | None -> Alcotest.skip ())
 
-(* Run [f] in an event loop, with the environment that [Db.connect] takes. *)
+(* Run [f] in an event loop, with the environment that [Db.connect] takes. If it
+   hangs, the alarm ends the program: a cancellation would wait for the
+   statement that hangs. *)
 let in_event_loop f =
-  Eio_main.run @@ fun env ->
-  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) stall_limit @@ fun () ->
-  f env (env :> Caqti_eio.stdenv)
+  let alarm seconds = ignore (Unix.alarm seconds : int) in
+  alarm stall_limit;
+  Fun.protect ~finally:(fun () -> alarm 0) @@ fun () ->
+  Eio_main.run @@ fun env -> f env (env :> Caqti_eio.stdenv)
 
 let yield () = for _ = 1 to 20 do Eio.Fiber.yield () done
 
@@ -69,8 +94,6 @@ let command = Db.exec_req
 let text_rows sql = Db.collect_req Caqti_type.unit Caqti_type.string sql
 let one_text sql = Db.find_req Caqti_type.unit Caqti_type.string sql
 let one_int sql = Db.find_req Caqti_type.unit Caqti_type.int sql
-
-let run_command db sql = Db.use db (fun (module C) -> C.exec (command sql) ())
 
 (* {1 The server side of PostgreSQL} *)
 

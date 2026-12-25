@@ -24,13 +24,15 @@ type error = [ Caqti_error.t | `Pool_timeout | `Pool_closed ]
 
 type isolation = Db_session.isolation = Read_committed | Repeatable_read | Serializable
 
+type server = Db_session.server = Postgresql | Sqlite | Other
+
 type t = {
   pool : (Db_session.t, Caqti_error.load_or_connect) Pool.t;
+  server : server;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   connect_timeout : float;
 }
 
-let scheme_of_uri uri = Uri.scheme uri
 let safe_uri = Db_error.safe_uri
 
 let error_to_string : [< error ] -> string = function
@@ -61,7 +63,7 @@ let with_session (type a) db (f : Db_session.t -> a) =
         | exception exn -> Raised (exn, Printexc.get_raw_backtrace ())
       in
       Db_session.settle session;
-      if Db_session.usable session then outcome else raise (Unusable outcome))
+      if Db_session.reusable session then outcome else raise (Unusable outcome))
   with
   | Ok (Returned result) | (exception Unusable (Returned result)) -> Ok result
   | Ok (Raised (exn, bt)) | (exception Unusable (Raised (exn, bt))) ->
@@ -80,6 +82,7 @@ let connect ~sw ~env ?(config = default_config) uri =
       "Kirin.Db.connect: max_size must be at least 1, acquire_timeout at least 0, and the other \
        times positive";
   let uri = Uri.of_string uri in
+  let server = Db_session.server_of_uri uri in
   let open_session ~sw =
     Db_session.connect ~sw ~env ~connect_timeout:config.connect_timeout
       ~statement_timeout:config.statement_timeout
@@ -87,17 +90,19 @@ let connect ~sw ~env ?(config = default_config) uri =
   in
   let pool =
     let max_size, idle_timeout =
-      match Db_session.server_of_uri uri with
-      | Db_session.Sqlite -> 1, infinity
-      | Db_session.(Postgresql | Other) -> config.max_size, config.idle_timeout
+      match server with
+      | Sqlite -> 1, infinity
+      | Postgresql | Other -> config.max_size, config.idle_timeout
     in
     Pool.create ~sw ~clock:env#clock ~max_size ~idle_timeout
       ~acquire_timeout:config.acquire_timeout ~check:Db_session.still_works open_session
   in
-  let db = { pool; clock = env#clock; connect_timeout = config.connect_timeout } in
+  let db = { pool; server; clock = env#clock; connect_timeout = config.connect_timeout } in
   Result.map (fun () -> db) (with_session db ignore)
 
 let stats db = Pool.stats db.pool
+let server db = db.server
+let clock db = db.clock
 
 let flatten = function
   | Ok result -> result

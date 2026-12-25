@@ -61,6 +61,10 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: `idle_timeout` and `connect_timeout` work, waiting for a connection and running a statement have a limit, and a connection that died with a restarted server is replaced before it is lent. (#PR)
 - **Db**: one database can be used from several domains. Before, a statement from another domain ran and then raised, and its connection was lost to the pool. (#PR)
 - **Db_events**: `notify` returns `Ok` after it sent the notification. Before, it always returned an error. (#PR)
+- **Migrate**: a migration may have several statements. Before, with Caqti older than 2.3, SQLite ran only the second one, and the migration was recorded as applied. PostgreSQL ran all of them, but `up` returned an error and did not record the migration. (#PR)
+- **Migrate**: a migration and its record are one transaction. Before, a script that failed or a process that stopped halfway left changes that no record knew about, and the next `up` failed on them. (#PR)
+- **Migrate**: two processes that start together apply each migration once. Before, both ran the same scripts. (#PR)
+- **Migrate**: a script that changed after it was applied, an applied version that is not in the list and a version that appears twice are errors. Before, `up` reported success. (#PR)
 - **Shutdown**: the SIGTERM and SIGINT handlers only record the signal. `Shutdown.run` reacts in a fiber: it drains, runs the hooks, cancels `server_fn` and returns. A program that calls `setup_signals` without `run` no longer stops on those signals. (#149)
 - **Server**: an exception raised by a route handler, other than `Eio.Cancel.Cancelled`, becomes a 500 with the body `{"error":"Internal server error"}`, and the connection closes after it. The exception text goes to the server log only. Before, the exception reached cohttp-eio, which wrote no response and dropped the connection. (#91)
 
@@ -85,6 +89,7 @@ Source-incompatible changes and their migrations are listed in
 - **Server**: `write_timeout` (default 60 s) closes the connection of a client that takes none of the response for that long. (#155)
 - **Fs_compat**: `regular_file_size`. (#155)
 - **Db**: `transaction ~isolation`, `stats`, `public_message` for responses, `statement_timeout`, and `prepared_statements = false` for proxies such as PgBouncer. An error about a missing driver names the package to add. (#PR)
+- **Migrate**: `without_transaction` for statements such as `CREATE INDEX CONCURRENTLY`. `down` takes `Last n`, `Down_to version` or `All`. (#PR)
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
@@ -92,6 +97,7 @@ Source-incompatible changes and their migrations are listed in
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
 - **Pool**: the pool lives in a switch, opens and closes its connections by itself, and serves callers on every domain. `use` returns a `result` with a typed error. (#PR)
 - **Db**: `connect` returns an abstract `Db.t` in place of Caqti's pool. Errors keep Caqti's cause, and a function given to `use` or `transaction` may return errors of its own. (#PR)
+- **Migrate**: `up`, `down` and `status` take a `Db.t` and no `~scheme`, and return a `result` with a typed error. (#PR)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #PR)

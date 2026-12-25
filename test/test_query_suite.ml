@@ -295,30 +295,11 @@ let test_migrate_current_version () =
   check (option int) "single" (Some 5) (Mig.current_version_from_list [5]);
   check (option int) "multiple" (Some 10) (Mig.current_version_from_list [5; 10; 3; 7])
 
-let test_migrate_pp_result_success () =
-  let r = Mig.Success { applied = 3; total = 5 } in
-  let s = Mig.pp_result r in
-  check bool "contains success" true (String.length s > 0);
-  check bool "has checkmark" true (String.sub s 0 3 = "\xe2\x9c\x93")
-
-let test_migrate_pp_result_partial () =
-  let r = Mig.Partial { applied = 2; failed_at = 3; error = "syntax error" } in
-  let s = Mig.pp_result r in
-  check bool "contains partial" true (String.length s > 0)
-
-let test_migrate_pp_result_error () =
-  let r = Mig.Error "connection failed" in
-  let s = Mig.pp_result r in
-  check bool "contains error" true (String.length s > 0)
-
 let migrate_tests = [
   test_case "create migration" `Quick test_migrate_create;
   test_case "checksum" `Quick test_migrate_checksum;
   test_case "sort migrations" `Quick test_migrate_sort;
   test_case "current version" `Quick test_migrate_current_version;
-  test_case "pp_result success" `Quick test_migrate_pp_result_success;
-  test_case "pp_result partial" `Quick test_migrate_pp_result_partial;
-  test_case "pp_result error" `Quick test_migrate_pp_result_error;
 ]
 
 (* Db without a driver: this executable links none. test_db.ml has the rest. *)

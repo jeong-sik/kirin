@@ -29,8 +29,9 @@ let contains text part =
   from 0
 
 let create_items db =
-  ok (run_command db "DROP TABLE IF EXISTS items");
-  ok (run_command db "CREATE TABLE items (name TEXT PRIMARY KEY)")
+  ok
+    (Db.use db (fun (module C) ->
+       C.exec (command "CREATE TABLE items (name TEXT PRIMARY KEY)") ()))
 
 (* A database with an empty table [items]. *)
 let with_items ?(config = Db.default_config) ?(change_env = Fun.id) f backend () =
@@ -447,8 +448,9 @@ let test_disconnect =
   on_postgres @@ fun t ->
   let db = t.connect Db.default_config in
   let first = session db in
-  ok (Db.use db (fun (module C) -> C.disconnect (); Ok ()));
-  check bool "a new session serves the next caller" true (session db <> first)
+  ok (Db.transaction db (fun ((module C) as c) -> C.disconnect (); add c "a"));
+  check bool "a new session serves the next caller" true (session db <> first);
+  stored db "the transaction was committed before" [ "a" ]
 
 (* Caqti alone connects again, repeats COMMIT there and reports success. *)
 let test_session_lost_before_commit backend =

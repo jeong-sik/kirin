@@ -1104,6 +1104,61 @@ may return errors of its own, here `` `Not_enough_money ``, next to the ones of
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that.
 
+### Migrations
+
+`Kirin.Migrate` makes each change to the schema once, in the order of the
+versions, and records it in the table `_kirin_migrations`:
+
+```ocaml
+let migrations =
+  Kirin.Migrate.[
+    migration ~version:1 ~name:"create_users"
+      ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+           CREATE INDEX users_by_name ON users (name);"
+      ~down:"DROP TABLE users";
+    migration ~version:2 ~name:"add_email"
+      ~up:"ALTER TABLE users ADD COLUMN email TEXT"
+      ~down:"ALTER TABLE users DROP COLUMN email";
+  ]
+
+let migrate db =
+  match Kirin.Migrate.up db migrations with
+  | Ok versions -> Kirin.Logger.info "%d migrations applied" (List.length versions)
+  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+```
+
+Call it after `Db.connect` and before `Kirin.run`.
+
+- A script and its record are one transaction. A script that fails leaves nothing
+  behind, and the next `up` starts with it again.
+- Several instances of an app may start at the same time. One of them migrates,
+  and the others wait and then find the work done.
+- Do not change a script that was applied somewhere, not even its indentation:
+  `up` then returns `Changed_script`. Add another migration instead.
+- `up` returns `Unknown_version` when the database has a version that the list
+  does not have. While a new release starts, an instance of the old one can meet
+  this.
+- Behind PgBouncer in transaction mode, migrate over a connection to the server
+  itself. A `SET` in a script would otherwise reach other clients.
+- `Migrate.down db migrations (Last 1)` rolls the last migration back;
+  `Down_to version` and `All` go further. `Migrate.status` lists every version.
+- PostgreSQL refuses a few statements in a transaction, such as
+  `CREATE INDEX CONCURRENTLY`. For them there is `without_transaction`:
+
+```ocaml
+let index_email =
+  Kirin.Migrate.(
+    without_transaction
+      (migration ~version:3 ~name:"index_email"
+         ~up:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email;
+              CREATE INDEX CONCURRENTLY users_by_email ON users (email)"
+         ~down:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email"))
+```
+
+If such a script stops halfway, a part of it stays in the database and the next
+`up` runs it from the start. The `DROP INDEX` removes the broken index of a build
+that failed.
+
 ---
 
 ## High-Performance Modules
