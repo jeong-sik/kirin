@@ -254,12 +254,21 @@ val tls_dev : unit -> Tls_config.t
 val tls_validate : Tls_config.t -> unit Tls_config.result
 val tls_error_string : Tls_config.error -> string
 
-(** {1 Validation} *)
+(** {1 Typed input} *)
 
+(** [validated schema handler] reads the JSON body with [schema] and gives the
+    value to [handler]. A request that does not fit gets the answer of
+    {!Input.response}, and [handler] does not run. *)
 val validated :
-  'a Validation.typed_schema ->
-  ('a -> Request.t -> Response.t) ->
-  Request.t -> Response.t
+  'a Schema.t -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for the query string. *)
+val validated_query :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for a body that is an HTML form. *)
+val validated_form :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Modules} *)
 
@@ -310,5 +319,6 @@ type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
 module Sync = Sync
 module I18n = I18n
-module Validation = Validation
+module Schema = Schema
+module Input = Input
 module Testing = Testing

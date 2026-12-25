@@ -42,8 +42,9 @@
  (libraries kirin alcotest eio fmt))
 
 (test
- (name test_validation)
- (libraries kirin alcotest str))
+ (name test_schema)
+ (modules test_schema)
+ (libraries kirin alcotest eio fmt yojson))
 
 (test
  (name test_testing)
