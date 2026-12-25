@@ -746,6 +746,29 @@ let test_middleware_api_key () =
     check string "user_id from api key" "api-user-7" info.user_id;
     check string "token_type" "api_key" info.token_type
 
+let test_middleware_session () =
+  let module Session = Kirin_auth.Session in
+  let module Middleware = Kirin_auth.Middleware in
+  let store = Session.create_memory_store () in
+  let id = Session.create store () in
+  check bool "stored" true (Session.set store id "user_id" "alice");
+  let who req = Kirin.text (Option.value (Middleware.get_user_id req) ~default:"nobody") in
+  let answers ~https ?cookie what =
+    let jar =
+      Cookie_jar.receive (Cookie_jar.empty ~https)
+        (Session.set_session_cookie ?cookie id (Kirin.html "ok"))
+    in
+    let status jar =
+      Kirin.response_status
+        (Middleware.session ~store ?cookie who
+           (make_req ~headers:(Cookie_jar.headers jar "/me") "/me"))
+    in
+    check int (what ^ ": logged in") 200 (status jar);
+    check int (what ^ ": not logged in") 302 (status (Cookie_jar.empty ~https))
+  in
+  answers ~https:true "default";
+  answers ~https:false ~cookie:plain_http_cookie "plain HTTP"
+
 (* The async logger is not started in this suite, so Kirin.Logger
    writes each entry synchronously to the configured output. *)
 let with_captured_log f =
@@ -832,6 +855,7 @@ let middleware_tests = [
   test_case "concurrent fiber isolation" `Quick test_middleware_concurrent_isolation;
   test_case "get_claims" `Quick test_middleware_get_claims;
   test_case "api_key" `Quick test_middleware_api_key;
+  test_case "session" `Quick (with_eio test_middleware_session);
   test_case "jwt wrong key: uniform body, reason logged" `Quick
     test_middleware_jwt_wrong_key_uniform_body;
   test_case "jwt missing token: not logged" `Quick

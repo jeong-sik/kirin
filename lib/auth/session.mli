@@ -22,7 +22,8 @@ val default_cookie : Kirin.Cookie.t
 
     Browsers take it over HTTPS only. Development over plain HTTP needs a cookie
     of another name, declared with [~secure:false]. An app that passes [?cookie]
-    to one of the functions below passes the same cookie to all of them. *)
+    to one of the functions below, or to {!Auth_middleware.session}, passes the
+    same cookie to all of them. *)
 
 val create_memory_store : ?max_age:float -> unit -> store
 val create : store -> ?expires_in:float -> unit -> string
