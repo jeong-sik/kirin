@@ -182,6 +182,14 @@ let only_response ?meths out =
    the test moves: how the server treats a slow client then depends on neither
    the size of the socket buffers nor the speed of the machine. *)
 module Throttled = struct
+  (* Eio's socket providers have these two since 1.4. Their types leave
+     [Eio.Net.Sockopt] out, so that they compile with Eio 1.3 as well, which
+     does not have it. *)
+  module No_options = struct
+    let setsockopt _ _ _ = ()
+    let getsockopt _ _ = Alcotest.fail "a scripted socket has no options to read"
+  end
+
   type t = {
     mutable unread : string;  (* what the client sent and the server has not read *)
     allowance : int Eio.Stream.t;  (* how many bytes the client takes next *)
@@ -190,6 +198,8 @@ module Throttled = struct
   }
 
   module Connection = struct
+    include No_options
+
     type nonrec t = t
     type tag = [ `Generic ]
 
@@ -218,6 +228,8 @@ module Throttled = struct
 
   (* Accepts the one connection, then waits. *)
   module Listener = struct
+    include No_options
+
     type nonrec t = t option ref
     type tag = [ `Generic ]
 
