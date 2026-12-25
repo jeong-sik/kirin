@@ -26,18 +26,20 @@ first the connection, then everything that stands on it.
 ## 2. Layers
 
 ```
-kirin.http   Target  Field  Head  Framing  Body      bytes to values; no socket, no clock
-kirin        Deadline  Connection  Listener          one socket, one request after another
-             Request  Response  Router  Middleware   what an application sees
-             Sse  Websocket  Static  Forms  ...      built from the line above
+kirin.http   Target  Field  Head  Framing  Body  Response   bytes to values, and back
+             Input  Output  Timers                          waiting for a client, but not forever
+             Connection  Listener                           one request after another; every client
+kirin        Request  Response  Router  Middleware          what an application sees
+             Sse  Websocket  Static  Forms  ...             built from the line above
 ```
 
 A layer uses only what is above it. Two rules follow:
 
 - An application never decides how bytes are framed. It returns a body; the
   server writes Content-Length, Transfer-Encoding, Connection and Date.
-- `kirin.http` is pure, or reads from an `Eio.Buf_read.t`. It can be tested
-  with strings, and used without the framework.
+- `kirin.http` knows nothing of the framework and can be used without it. What
+  it needs from outside is a flow, a clock and a function from requests to
+  responses. So its tests are scripts of a client on a clock that takes no time.
 
 ## 3. The HTTP engine
 
@@ -110,17 +112,20 @@ closed            error, closing         error response        cut              
    at most once from the connection, and a read that is cancelled can be
    continued. A failed read says why: too large (413), cut short or malformed
    (400), too slow (408).
-4. **What a failure sends depends on what has been sent.** Nothing yet: an error
-   response. A part of a body: the connection is cut, so that the client sees a
-   failed transfer. Everything: a log line.
+4. **What a failure sends depends on what has been sent.** Nothing yet: the
+   response that the application has for this failure, or the status alone if
+   that fails too. A part of a body: the connection is cut, so that the client
+   sees a failed transfer. A body that ends with the connection is cut with a
+   reset, because a plain end would make it look complete.
 5. **`Cancelled` is a state of a fiber, not of an exception.** Awaiting work that
    someone else stopped raises it too. The server asks
    `Eio.Fiber.is_cancelled`, and treats the exception like any other when the
    answer is no.
 6. **A client that leaves cancels its request**, also while the handler waits for
-   something else. To notice, the server reads ahead, up to the size of the
-   connection's buffer. Work that must outlive the client belongs in a switch of
-   the application.
+   something else and before it has read the body. To notice, the server reads
+   ahead, up to the size of the connection's buffer. It starts a second after
+   the request came: most are answered by then and cost nothing. Work that must
+   outlive the client belongs in a switch of the application.
 7. **The fiber that sends is the fiber that waits.** There is no write queue and
    no second fiber. Data goes to the socket in slices of 64 KiB, and `send`
    returns when the operating system has taken them.
@@ -158,6 +163,9 @@ Every wait for a client has an end. All of these are settings.
   connections open for 60 seconds must not be the one that finds them closed.
 - A body has a lowest rate instead of a time between two reads. With the second,
   one byte per interval would hold a connection for as long as a client likes.
+- Who is waited for pays. The time of a body counts while the server waits for
+  the client, not while a handler works between two reads. The time of the
+  handler stands still while it waits for the body.
 - The limit for writing is per slice, not per response. A bound on the whole
   response would cut a slow download that is making progress.
 - What the server can see of a client's reading is how much the operating system
@@ -182,8 +190,10 @@ Deadlines use the monotonic clock. Tests move a mock clock.
   wrong on two domains, silently. An application that is ready for more says so.
 - Stopping: tell long streams to end, stop accepting, answer running requests
   with `Connection: close`, wait, and cancel what is left at the deadline. A
-  request counts as running until its last byte is sent. A second signal ends
-  the process at once.
+  request counts as running until its last byte is sent. A connection between two
+  requests ends at once; a new one still has two seconds to send its first
+  request, which is probably on its way. A second signal ends the process at
+  once.
 
 ## 7. Requests
 
@@ -259,8 +269,9 @@ A bug is fixed together with a test that failed before.
 | Step | Content | State |
 |---|---|---|
 | 0 | Response framing on the current engine | [#155](https://github.com/jeong-sik/kirin/pull/155) |
-| 1 | `kirin.http`: target, fields, head, framing, body | next |
-| 2 | Deadlines, connection, listener; `cohttp` removed | |
+| 1 | `kirin.http`: target, fields, head, framing, body | [#157](https://github.com/jeong-sik/kirin/pull/157) |
+| 2 | `kirin.http`: response, timers, connection, listener | [#158](https://github.com/jeong-sik/kirin/pull/158) |
+| | Kirin on top of it, `cohttp` removed | next |
 | 3 | Start, stop, readiness | |
 | 4 | Router, error rendering | |
 | 5 | Event hub, WebSocket | |
