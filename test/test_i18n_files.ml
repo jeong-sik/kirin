@@ -167,6 +167,7 @@ let test_error_text () =
       (Not_json "Unexpected end of input", "not JSON: Unexpected end of input");
       (Not_an_object, "the file has to hold a JSON object");
       (Not_a_text "nav.home", {|the value of "nav.home" is not a text|});
+      (Not_a_text "장바구니.제목", {|the value of "장바구니.제목" is not a text|});
       (Duplicate_key "nav.home", {|"nav.home" is there twice|});
       (Plural_without_other "items", {|"items" has plural forms, but not "other"|});
       (No_plural_rule "items", {|"items" has plural forms, and there is no plural rule for the language|}) ]

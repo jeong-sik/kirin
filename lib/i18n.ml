@@ -109,15 +109,16 @@ let load_error_to_string { path; problem } =
   let problem =
     match problem with
     | Unreadable message -> message
+    (* Not %S, which would write a key like "장바구니" as numbers. *)
     | Not_a_language_tag name ->
-      Printf.sprintf "%S is not a language tag like \"ko\" or \"ko-KR\"" name
+      Printf.sprintf {|"%s" is not a language tag like "ko" or "ko-KR"|} name
     | Not_json message -> "not JSON: " ^ message
     | Not_an_object -> "the file has to hold a JSON object"
-    | Not_a_text key -> Printf.sprintf "the value of %S is not a text" key
-    | Duplicate_key key -> Printf.sprintf "%S is there twice" key
-    | Plural_without_other key -> Printf.sprintf "%S has plural forms, but not \"other\"" key
+    | Not_a_text key -> Printf.sprintf {|the value of "%s" is not a text|} key
+    | Duplicate_key key -> Printf.sprintf {|"%s" is there twice|} key
+    | Plural_without_other key -> Printf.sprintf {|"%s" has plural forms, but not "other"|} key
     | No_plural_rule key ->
-      Printf.sprintf "%S has plural forms, and there is no plural rule for the language" key
+      Printf.sprintf {|"%s" has plural forms, and there is no plural rule for the language|} key
   in
   path ^ ": " ^ problem
 

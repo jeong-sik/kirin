@@ -133,7 +133,7 @@ type problem =
 (** The first mistake in the file or directory [path]. *)
 type load_error = { path : string; problem : problem }
 
-(** [load_error_to_string error] is a line such as
+(** [load_error_to_string error] is a text such as
     [locales/ko.json: "items" has plural forms, but not "other"]. *)
 val load_error_to_string : load_error -> string
 
