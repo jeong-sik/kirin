@@ -398,26 +398,4 @@ let render ?(partials = no_partials) context t =
 
 let html ?partials context t = Response.html (render ?partials context t)
 
-(* {1 Placeholders in plain text} *)
-
-let interpolate text args =
-  let out = Buffer.create (String.length text) in
-  let rec copy from =
-    match find_double '{' text from with
-    | None -> Buffer.add_substring out text from (String.length text - from)
-    | Some at -> (
-      Buffer.add_substring out text from (at - from);
-      let value =
-        Option.bind (text_before "}}" text (at + 2)) (fun (name, next) ->
-          Option.map (fun value -> (value, next)) (List.assoc_opt (String.trim name) args))
-      in
-      match value with
-      | Some (value, next) ->
-        Buffer.add_string out value;
-        copy next
-      | None ->
-        Buffer.add_char out text.[at];
-        copy (at + 1))
-  in
-  copy 0;
-  Buffer.contents out
+let interpolate = Phrase.interpolate

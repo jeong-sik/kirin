@@ -160,9 +160,13 @@ Nested objects are groups now: `{"nav": {"home": "Home"}}` has the key
 `many` and `other` holds plural forms. These are errors:
 
 - a value that is a number, a boolean, a list or `null`;
+- a `{{` that is not closed, as in `Hello {{name}`;
 - plural forms without `other`, or for a language without a plural rule;
 - a key that is there twice;
 - a file name that is no language tag, such as `ko_KR.json`.
+
+`I18n.add_translations` and `I18n.add_plural` raise `Invalid_argument` for a text
+with a `{{` that is not closed.
 
 #### Migration
 

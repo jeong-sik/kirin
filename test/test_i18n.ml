@@ -143,6 +143,38 @@ let argument_tests = [
       (translated "{{name}}: {{count}}" ~args:[("name", "{{count}}")] ~count:3)
   );
 
+  "refuses a text with an unclosed placeholder", `Quick, (fun () ->
+    let i18n = I18n.create () in
+    let refused caller key text build =
+      Alcotest.check_raises (caller ^ " " ^ text)
+        (Invalid_argument (Printf.sprintf {|I18n.%s: "%s" has a "{{" that is not closed|} caller key))
+        (fun () -> ignore (build text))
+    in
+    List.iter
+      (fun text ->
+        refused "add_translations" "hi" text (fun text ->
+          I18n.add_translations "en" [("title", "Shop"); ("hi", text)] i18n);
+        refused "add_plural" "items.other" text (fun other ->
+          I18n.add_plural "en" ~key:"items" ~one:"an item" ~other i18n))
+      ["Hello {{name"; "Hello {{name}"; "{{"; "{{a {{b}}"; "{{b}} {{a"; "{{a}b}}"; "{{a{b}}"; "{{{{a}}}}"];
+    let add ?zero ?one ?two ?few ?many () =
+      I18n.add_plural "ar" ~key:"items" ?zero ?one ?two ?few ?many ~other:"" i18n
+    in
+    refused "add_plural" "items.zero" "{{" (fun zero -> add ~zero ());
+    refused "add_plural" "items.one" "{{" (fun one -> add ~one ());
+    refused "add_plural" "items.two" "{{" (fun two -> add ~two ());
+    refused "add_plural" "items.few" "{{" (fun few -> add ~few ());
+    refused "add_plural" "items.many" "{{" (fun many -> add ~many ())
+  );
+
+  "other braces are plain text", `Quick, (fun () ->
+    List.iter
+      (fun (text, expected) ->
+        Alcotest.(check string) text expected (translated text ~args:[("a", "1")]))
+      [ ("{", "{"); ("}", "}"); ("}}", "}}"); ("{a}", "{a}"); ("{ {a}}", "{ {a}}"); ("{{a}}}}", "1}}");
+        ("{{{a}}}", "{1}"); ("{{}}", "{{}}") ]
+  );
+
   "a name without a value stays", `Quick, (fun () ->
     Alcotest.(check string) "stays" "Hello {{name}}" (translated "Hello {{name}}" ~args:[("nme", "Ann")])
   );

@@ -116,6 +116,10 @@ let test_mistakes () =
       ({|{ "on": true }|}, Not_a_text "on");
       ({|{ "n": { "one": 1, "other": "x" } }|}, Not_a_text "n.one");
       ({|{ "n": { "one": { "a": "b" }, "other": "x" } }|}, Not_a_text "n.one");
+      ({|{ "hi": "Hello {{name" }|}, Unclosed_placeholder "hi");
+      ({|{ "nav": { "home": "{{a {{b}}" } }|}, Unclosed_placeholder "nav.home");
+      ({|{ "n": { "one": "{{count} item", "other": "{{count}} items" } }|}, Unclosed_placeholder "n.one");
+      ({|{ "n": { "one": "an item", "other": "{{" } }|}, Unclosed_placeholder "n.other");
       ({|{ "a": "x", "a": "y" }|}, Duplicate_key "a");
       ({|{ "nav": { "home": "x" }, "nav.home": "y" }|}, Duplicate_key "nav.home");
       ({|{ "n": { "one": "x", "one": "y", "other": "z" } }|}, Duplicate_key "n.one");
@@ -168,6 +172,7 @@ let test_error_text () =
       (Not_an_object, "the file has to hold a JSON object");
       (Not_a_text "nav.home", {|the value of "nav.home" is not a text|});
       (Not_a_text "장바구니.제목", {|the value of "장바구니.제목" is not a text|});
+      (Unclosed_placeholder "items.one", {|"items.one" has a "{{" that is not closed|});
       (Duplicate_key "nav.home", {|"nav.home" is there twice|});
       (Plural_without_other "items", {|"items" has plural forms, but not "other"|});
       (No_plural_rule "items", {|"items" has plural forms, and there is no plural rule for the language|}) ]

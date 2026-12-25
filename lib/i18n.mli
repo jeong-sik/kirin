@@ -22,6 +22,17 @@
     Texts and arguments are plain text. For a page, put the result into a
     template with [{{name}}], or call {!Template.html_escape}.
 
+    {2 Placeholders}
+
+    A placeholder is two opening braces, a name without braces in it, and two
+    closing braces: [{{name}}]. Spaces around the name do not matter.
+
+    A [{{] that belongs to no placeholder is unclosed, as in [Hello {{name],
+    [Hello {{name}] and [{{a {{b}}]. That is a mistake of the author, so the
+    text is refused when it is added or loaded. All other braces are plain
+    text: [{name}], [}}], and the outer ones of [{{{name}}}]. To show two
+    opening braces, take them from an argument.
+
     @since 1.0.0
     @status stable *)
 
@@ -47,7 +58,9 @@ type t
 val create : ?default_locale:locale -> unit -> t
 
 (** [add_translations locale pairs t] is [t] with these texts. A text with
-    the same key is replaced. *)
+    the same key is replaced.
+
+    @raise Invalid_argument if a text has an unclosed placeholder. *)
 val add_translations : locale -> (key * string) list -> t -> t
 
 (** The plural forms that languages have, with the names of CLDR. *)
@@ -82,7 +95,7 @@ val plural_category : locale -> int -> plural_category option
     does not use is never shown.
 
     @raise Invalid_argument if {!plural_category} has no rule for the
-    language. *)
+    language, or if a text has an unclosed placeholder. *)
 val add_plural :
   locale ->
   key:key ->
@@ -129,13 +142,15 @@ val has_locale : locale -> t -> bool
     Texts replace those that the catalogue has for the same locale and key.
     A mistake in a file is an error, so nothing in it is left out unseen. *)
 
-(** Why a file was refused. *)
+(** Why a file was refused. If the mistake is in one plural form, the key is
+    that of the form: [items.one]. *)
 type problem =
   | Unreadable of string  (** What the file system says. *)
   | Not_a_language_tag of string  (** The locale; see {!locale}. *)
   | Not_json of string  (** What the JSON parser says. *)
   | Not_an_object
   | Not_a_text of key  (** The value is a number, a list, null, ... *)
+  | Unclosed_placeholder of key  (** As in [Hello {{name}]. *)
   | Duplicate_key of key
   | Plural_without_other of key
   | No_plural_rule of key

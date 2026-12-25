@@ -727,6 +727,11 @@ are plain text: they are not searched for placeholders, and not HTML-escaped. In
 a page, print a translation with `{{name}}` in a template or with
 `Kirin.html_escape`.
 
+A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
+the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
+and a file with it does not load. Other braces are plain text: `{name}`, `}}`.
+To show two opening braces, take them from a value.
+
 **Example:**
 ```ocaml
 module I18n = Kirin.I18n
@@ -840,6 +845,7 @@ type problem =
   | Not_json of string
   | Not_an_object
   | Not_a_text of key
+  | Unclosed_placeholder of key
   | Duplicate_key of key
   | Plural_without_other of key
   | No_plural_rule of key

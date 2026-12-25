@@ -5,6 +5,8 @@ type key = string
 let not_a_language_tag text =
   Printf.sprintf {|"%s" is not a language tag like "ko" or "ko-KR"|} text
 
+let unclosed_placeholder key = Printf.sprintf {|"%s" has a "{{" that is not closed|} key
+
 let check_locale caller locale =
   if not (Language_tag.is_valid locale) then
     invalid_arg (Printf.sprintf "I18n.%s: %s" caller (not_a_language_tag locale))
@@ -27,11 +29,11 @@ let plural_category locale count =
   Option.map (fun rule -> rule count) (Plural_rules.for_locale locale)
 
 type message =
-  | Plain of string
+  | Plain of Phrase.t
   | Plural of {
       rule : int -> plural_category;  (* of the language of the text *)
-      forms : (plural_category * string) list;
-      other : string;
+      forms : (plural_category * Phrase.t) list;
+      other : Phrase.t;
     }
 
 type entry = { messages : message Key_map.t; fallback : locale option }
@@ -55,21 +57,38 @@ let add_messages locale messages t =
     (fun entry -> { entry with messages = Key_map.union newest entry.messages messages })
     t
 
+(* A text of the program. In a file, the same mistake is a [problem]. *)
+let phrase_exn caller key text =
+  match Phrase.parse text with
+  | Some phrase -> phrase
+  | None -> invalid_arg (Printf.sprintf "I18n.%s: %s" caller (unclosed_placeholder key))
+
 let add_translations locale pairs t =
   check_locale "add_translations" locale;
-  add_messages locale
-    (Key_map.of_seq (Seq.map (fun (key, text) -> (key, Plain text)) (List.to_seq pairs)))
-    t
+  let message (key, text) = (key, Plain (phrase_exn "add_translations" key text)) in
+  add_messages locale (Key_map.of_seq (Seq.map message (List.to_seq pairs))) t
+
+let category_name = function
+  | Zero -> "zero"
+  | One -> "one"
+  | Two -> "two"
+  | Few -> "few"
+  | Many -> "many"
+  | Other -> "other"
+
+let form_key key category = key ^ "." ^ category_name category
 
 let add_plural locale ~key ?zero ?one ?two ?few ?many ~other t =
   check_locale "add_plural" locale;
   match Plural_rules.for_locale locale with
   | None -> invalid_arg (Printf.sprintf "I18n.add_plural: no plural rule for the language of %S" locale)
   | Some rule ->
-    let given (category, text) = Option.map (fun text -> (category, text)) text in
+    let phrase category = phrase_exn "add_plural" (form_key key category) in
+    let given (category, text) = Option.map (fun text -> (category, phrase category text)) text in
     let forms =
       List.filter_map given [ (Zero, zero); (One, one); (Two, two); (Few, few); (Many, many) ]
     in
+    let other = phrase Other other in
     add_messages locale (Key_map.singleton key (Plural { rule; forms; other })) t
 
 let set_fallback ~locale ~fallback t =
@@ -102,6 +121,7 @@ type problem =
   | Not_json of string
   | Not_an_object
   | Not_a_text of key
+  | Unclosed_placeholder of key
   | Duplicate_key of key
   | Plural_without_other of key
   | No_plural_rule of key
@@ -116,6 +136,7 @@ let load_error_to_string { path; problem } =
     | Not_json message -> "not JSON: " ^ message
     | Not_an_object -> "the file has to hold a JSON object"
     | Not_a_text key -> Printf.sprintf {|the value of "%s" is not a text|} key
+    | Unclosed_placeholder key -> unclosed_placeholder key
     | Duplicate_key key -> Printf.sprintf {|"%s" is there twice|} key
     | Plural_without_other key -> Printf.sprintf {|"%s" has plural forms, but not "other"|} key
     | No_plural_rule key ->
@@ -133,30 +154,31 @@ let parse_json text =
     | json -> Ok json
     | exception Yojson.Json_error message -> Error (Not_json message)
 
-let category_of_name = function
-  | "zero" -> Some Zero
-  | "one" -> Some One
-  | "two" -> Some Two
-  | "few" -> Some Few
-  | "many" -> Some Many
-  | "other" -> Some Other
-  | _ -> None
+let category_of_name name =
+  List.find_opt
+    (fun category -> category_name category = name)
+    [ Zero; One; Two; Few; Many; Other ]
 
 (* The plural forms, if all names are plural categories. *)
 let plural_forms fields =
-  let form (name, value) = Option.map (fun category -> (category, name, value)) (category_of_name name) in
+  let form (name, value) = Option.map (fun category -> (category, value)) (category_of_name name) in
   let forms = List.filter_map form fields in
   if fields <> [] && List.length forms = List.length fields then Some forms else None
+
+let parse_phrase key text = Option.to_result ~none:(Unclosed_placeholder key) (Phrase.parse text)
 
 let plural_of_forms ~rule key forms =
   let* forms =
     List.fold_left
-      (fun forms (category, name, (value : Yojson.Safe.t)) ->
+      (fun forms (category, (value : Yojson.Safe.t)) ->
         let* forms = forms in
+        let form_key = form_key key category in
         match value with
-        | `String _ when List.mem_assoc category forms -> Error (Duplicate_key (key ^ "." ^ name))
-        | `String text -> Ok ((category, text) :: forms)
-        | _ -> Error (Not_a_text (key ^ "." ^ name)))
+        | `String _ when List.mem_assoc category forms -> Error (Duplicate_key form_key)
+        | `String text ->
+          let* phrase = parse_phrase form_key text in
+          Ok ((category, phrase) :: forms)
+        | _ -> Error (Not_a_text form_key))
       (Ok []) forms
   in
   match (rule, List.assoc_opt Other forms) with
@@ -170,7 +192,9 @@ let rec add_value ~rule key (value : Yojson.Safe.t) messages =
     else Ok (Key_map.add key message messages)
   in
   match value with
-  | `String text -> add (Plain text)
+  | `String text ->
+    let* phrase = parse_phrase key text in
+    add (Plain phrase)
   | `Assoc fields -> (
     match plural_forms fields with
     | Some forms -> Result.bind (plural_of_forms ~rule key forms) add
@@ -234,16 +258,16 @@ let translate t ~locale ?(args = []) ?count key =
   match find_message t locale key with
   | None -> key
   | Some message ->
-    let text =
+    let phrase =
       match (message, count) with
-      | Plain text, _ -> text
+      | Plain phrase, _ -> phrase
       | Plural { other; _ }, None -> other
       | Plural { rule; forms; other }, Some count ->
         Option.value (List.assoc_opt (rule count) forms) ~default:other
     in
     (* The first value of a name counts, so the caller's own "count" does. *)
     let count = Option.map (fun count -> ("count", string_of_int count)) count in
-    Template.interpolate text (args @ Option.to_list count)
+    Phrase.fill phrase (args @ Option.to_list count)
 
 type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
 

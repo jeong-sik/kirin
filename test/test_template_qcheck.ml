@@ -5,6 +5,7 @@
    difference. *)
 
 module Template = Kirin.Template
+module I18n = Kirin.I18n
 
 type kind = If | Unless | Each
 
@@ -168,22 +169,35 @@ let prop_any_text =
         line >= 1 && column >= 1 && line <= List.length lines
         && column <= String.length (List.nth lines (line - 1)))
 
-(* {1 Interpolation} *)
+(* {1 Placeholders} *)
 
-let prop_interpolate =
+let placeholder = Str.regexp "{{\\([^{}]*\\)}}"
+
+let test_text_and_args ~name law =
   let gen_args = QCheck2.Gen.(list_size (int_range 0 3) (pair (one_of [ "a"; "b.c"; "else"; "" ]) gen_text)) in
-  QCheck2.Test.make ~name:"interpolate replaces like a regular expression" ~count:20_000
+  QCheck2.Test.make ~name ~count:20_000
     ~print:QCheck2.Print.(pair string (list (pair string string)))
     QCheck2.Gen.(pair gen_text gen_args)
-    (fun (text, args) ->
-      let value matched =
-        let name = String.trim (Str.matched_group 1 matched) in
-        Option.value (List.assoc_opt name args) ~default:(Str.matched_string matched)
-      in
-      let expected = Str.global_substitute (Str.regexp "{{\\([^{}]*\\)}}") value text in
-      String.equal expected (Template.interpolate text args))
+    (fun (text, args) -> law text args)
+
+let prop_interpolate =
+  test_text_and_args ~name:"interpolate replaces like a regular expression" (fun text args ->
+    let value matched =
+      let name = String.trim (Str.matched_group 1 matched) in
+      Option.value (List.assoc_opt name args) ~default:(Str.matched_string matched)
+    in
+    String.equal (Str.global_substitute placeholder value text) (Template.interpolate text args))
+
+let prop_translation =
+  test_text_and_args ~name:"a translation reads like interpolate, or is refused" (fun text args ->
+    let is_unclosed = contains_double_brace (Str.global_replace placeholder "x" text) in
+    match I18n.add_translations "en" [ ("text", text) ] (I18n.create ()) with
+    | exception Invalid_argument _ -> is_unclosed
+    | catalogue ->
+      (not is_unclosed)
+      && String.equal (Template.interpolate text args) (I18n.translate catalogue ~locale:"en" ~args "text"))
 
 let () =
   Alcotest.run "Template_qcheck"
-    [ ( "template",
-        List.map QCheck_alcotest.to_alcotest [ prop_parse_and_render; prop_any_text; prop_interpolate ] ) ]
+    [ ("template", List.map QCheck_alcotest.to_alcotest [ prop_parse_and_render; prop_any_text ]);
+      ("placeholders", List.map QCheck_alcotest.to_alcotest [ prop_interpolate; prop_translation ]) ]
