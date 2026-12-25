@@ -292,7 +292,7 @@ let album =
 
 let create_album = Kirin.validated_form album (fun album _req -> ...)
 
-(* With limits of your own *)
+(* With a limit of your own. The server has one too: Kirin.start ~max_body_size *)
 let create_large_album req =
   let limits = { Kirin.Multipart.default_limits with max_bytes = 50_000_000 } in
   match Kirin.Multipart.read ~limits req with
@@ -973,7 +973,8 @@ let upload_handler req =
 ```
 
 A file input that the user left empty is not in `files`. A name that the form
-repeats is in the list once for each.
+repeats is in the list once for each. The body is kept, so a middleware and the
+handler can both read the form.
 
 ### Part by Part
 
@@ -1016,6 +1017,9 @@ type limits = {
 
 Kirin.Multipart.(iter ~limits:{ default_limits with max_bytes = 1_000_000_000 } req save)
 ```
+
+`read` also keeps to the `max_body_size` of the server, which is 10 MiB unless
+`Kirin.start` gets another one.
 
 | Error | Status |
 |---|---|

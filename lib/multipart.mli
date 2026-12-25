@@ -51,7 +51,9 @@ type limits = {
   max_bytes : int;  (** The whole body. What follows the closing delimiter is not read. *)
 }
 
-(** 1000 parts, 16 KiB for a header, 1 MiB for a field, 10 MiB for all. *)
+(** 1000 parts, 16 KiB for a header, 1 MiB for a field, 10 MiB for all. The
+    [max_body_size] of the server is a limit of its own, which {!read} keeps to
+    as well: for larger forms raise both. *)
 val default_limits : limits
 
 (** {1 Errors} *)
@@ -102,8 +104,8 @@ exception Failed of error
     the connection, pass through.
 
     The parts are not kept: {!Request.body} does not have them afterwards, and
-    a second [iter] finds nothing. When {!Request.body} was read before, the
-    parts come from that text. *)
+    a second [iter] finds nothing. When the body was read before, with {!read}
+    or {!Request.body}, the parts come from what was kept. *)
 val iter : ?limits:limits -> Request.t -> (part -> unit) -> (unit, error) result
 
 (** {1 In memory} *)
@@ -118,7 +120,10 @@ type file = {
     that the form repeats is there once for each. *)
 type t = { fields : (string * string) list; files : (string * file) list }
 
-(** [read req] is the whole form, read with {!iter}. The fields are text: bytes
-    that are not UTF-8 become U+FFFD. {!Schema.decode_pairs} makes typed values
-    of them. *)
+(** [read req] is the whole form. The fields are text: bytes that are not UTF-8
+    become U+FFFD. {!Schema.decode_pairs} makes typed values of them, and of the
+    files.
+
+    The body is kept with {!Request.body}, so a middleware and the handler can
+    both read the form. *)
 val read : ?limits:limits -> Request.t -> (t, error) result

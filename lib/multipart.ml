@@ -345,37 +345,35 @@ let read_part reader f =
             body = Eio.Resource.T (content, body_handler) });
   skip content
 
-let input_of (req : Request.t) =
-  match req.cached_body with
-  | Some body -> Eio.Buf_read.of_string body
-  | None -> req.body_source
-
-let iter ?(limits = default_limits) req f =
-  match boundary_of req with
-  | Error _ as error -> error
-  | Ok boundary ->
-    let reader =
-      { input = input_of req;
-        delimiter = line_break ^ "--" ^ boundary;
-        limits;
-        taken = 0;
-        at_line_start = true }
-    in
-    let rec parts before = function
-      | Closing -> ()
-      | Next_part when before >= limits.max_parts ->
-        fail (Too_many_parts { max_parts = limits.max_parts })
-      | Next_part -> parts (before + 1) (read_part reader f)
-    in
-    let before_the_first = start_content reader ~limited:None in
-    (match parts 0 (skip before_the_first) with () -> Ok () | exception Failed error -> Error error)
-
-let read ?limits req =
-  let fields = ref [] and files = ref [] in
-  let keep { name; filename; content_type; body } =
-    let content = Eio.Flow.read_all body in
-    match filename with
-    | None -> fields := (name, Octets.to_utf_8 content) :: !fields
-    | Some filename -> files := (name, { filename; content_type; content }) :: !files
+let read_parts limits boundary input f =
+  let reader =
+    { input; delimiter = line_break ^ "--" ^ boundary; limits; taken = 0; at_line_start = true }
   in
-  iter ?limits req keep |> Result.map (fun () -> { fields = List.rev !fields; files = List.rev !files })
+  let rec parts before = function
+    | Closing -> ()
+    | Next_part when before >= limits.max_parts ->
+      fail (Too_many_parts { max_parts = limits.max_parts })
+    | Next_part -> parts (before + 1) (read_part reader f)
+  in
+  let before_the_first = start_content reader ~limited:None in
+  match parts 0 (skip before_the_first) with () -> Ok () | exception Failed error -> Error error
+
+(* In pieces, so that there is no second copy of the body. *)
+let from_text body = Eio.Buf_read.of_flow ~max_size:max_int (Eio.Flow.string_source body)
+
+let iter ?(limits = default_limits) (req : Request.t) f =
+  Result.bind (boundary_of req) (fun boundary ->
+      let input = match req.cached_body with Some body -> from_text body | None -> req.body_source in
+      read_parts limits boundary input f)
+
+let read ?(limits = default_limits) req =
+  Result.bind (boundary_of req) (fun boundary ->
+      let fields = ref [] and files = ref [] in
+      let keep { name; filename; content_type; body } =
+        let content = Eio.Flow.read_all body in
+        match filename with
+        | None -> fields := (name, Octets.to_utf_8 content) :: !fields
+        | Some filename -> files := (name, { filename; content_type; content }) :: !files
+      in
+      read_parts limits boundary (from_text (Request.body req)) keep
+      |> Result.map (fun () -> { fields = List.rev !fields; files = List.rev !files }))

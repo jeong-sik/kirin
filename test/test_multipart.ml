@@ -560,6 +560,25 @@ let test_body_that_was_read () =
   check outcome "still there" expected (read_all request);
   check outcome "and again" expected (read_all request)
 
+(* As with the other forms: a middleware may read one, and the handler again. *)
+let test_read_again () =
+  let body = form [ text "_csrf" "token"; text "a" "1" ] in
+  let request = request (reader [ body ]) in
+  let fields () = Result.map (fun (form : Multipart.t) -> form.fields) (Multipart.read request) in
+  let expected = Ok [ ("_csrf", "token"); ("a", "1") ] in
+  let fields_or_error = result (list (pair string string)) error in
+  check fields_or_error "by a middleware" expected (fields ());
+  check fields_or_error "by the handler" expected (fields ());
+  check outcome "part by part" ([ field "_csrf" "token"; field "a" "1" ], Ok ()) (read_all request);
+  check string "as it is" body (Kirin.Request.body request)
+
+(* [max_body_size] of the server is the size of the reader. *)
+let test_limit_of_the_server () =
+  let body = form (List.init 20 (fun _ -> text "a" "1")) in
+  let request () = request (Eio.Buf_read.of_flow ~max_size:(String.length body - 1) (source_of_chunks (cut 10 body))) in
+  check_raises "in memory" Eio.Buf_read.Buffer_limit_exceeded (fun () -> ignore (Multipart.read (request ())));
+  check (result unit error) "part by part, nothing is kept" (Ok ()) (snd (read_all (request ())))
+
 let () =
   run "Multipart"
     [ ( "forms",
@@ -587,4 +606,7 @@ let () =
           test_case "an upload that breaks off" `Quick test_broken_upload;
           test_case "other exceptions" `Quick test_other_exceptions;
           test_case "read too late" `Quick test_after_the_function;
-          test_case "a body that was read before" `Quick test_body_that_was_read ] ) ]
+          test_case "a body that was read before" `Quick test_body_that_was_read ] );
+      ( "in memory",
+        [ test_case "read again" `Quick test_read_again;
+          test_case "the limit of the server" `Quick test_limit_of_the_server ] ) ]
