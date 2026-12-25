@@ -58,7 +58,7 @@ let basic_tests = [
     let refused caller locale build =
       Alcotest.check_raises (caller ^ " " ^ locale)
         (Invalid_argument
-           (Printf.sprintf "I18n.%s: %S is not a language tag like \"ko\" or \"ko-KR\"" caller locale))
+           (Printf.sprintf {|I18n.%s: "%s" is not a language tag like "ko" or "ko-KR"|} caller locale))
         (fun () -> ignore (build locale))
     in
     List.iter
@@ -68,7 +68,7 @@ let basic_tests = [
         refused "add_plural" locale (fun locale -> I18n.add_plural locale ~key:"k" ~one:"" ~other:"" i18n);
         refused "set_fallback" locale (fun locale -> I18n.set_fallback ~locale ~fallback:"en" i18n);
         refused "set_fallback" locale (fun fallback -> I18n.set_fallback ~locale:"en" ~fallback i18n))
-      [""; "ko_KR"; "ko-"; "ko KR"; "kor/../en"; "1a"; "abcdefghi"; "en-abcdefghi"; "*"]
+      [""; "ko_KR"; "ko-"; "ko KR"; "kor/../en"; "1a"; "abcdefghi"; "en-abcdefghi"; "*"; "한국어"]
   );
 ]
 

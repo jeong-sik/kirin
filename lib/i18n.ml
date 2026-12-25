@@ -1,10 +1,13 @@
 type locale = string
 type key = string
 
+(* Not %S, here and in the errors of files: it writes "한국어" as numbers. *)
+let not_a_language_tag text =
+  Printf.sprintf {|"%s" is not a language tag like "ko" or "ko-KR"|} text
+
 let check_locale caller locale =
   if not (Language_tag.is_valid locale) then
-    invalid_arg
-      (Printf.sprintf "I18n.%s: %S is not a language tag like \"ko\" or \"ko-KR\"" caller locale)
+    invalid_arg (Printf.sprintf "I18n.%s: %s" caller (not_a_language_tag locale))
 
 let same_locale a b = Language_tag.compare a b = 0
 
@@ -109,9 +112,7 @@ let load_error_to_string { path; problem } =
   let problem =
     match problem with
     | Unreadable message -> message
-    (* Not %S, which would write a key like "장바구니" as numbers. *)
-    | Not_a_language_tag name ->
-      Printf.sprintf {|"%s" is not a language tag like "ko" or "ko-KR"|} name
+    | Not_a_language_tag name -> not_a_language_tag name
     | Not_json message -> "not JSON: " ^ message
     | Not_an_object -> "the file has to hold a JSON object"
     | Not_a_text key -> Printf.sprintf {|the value of "%s" is not a text|} key
