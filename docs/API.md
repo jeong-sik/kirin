@@ -45,11 +45,13 @@ type route = Router.route
 Start the HTTP server.
 
 ```ocaml
-val start : ?port:int -> handler -> unit
+val start : ?port:int -> ?limits:Limits.t -> ?domains:int -> handler -> unit
 ```
 
 **Parameters:**
 - `?port` - Port number (default: 8000)
+- `?limits` - Times and sizes, see [Limits](#limits)
+- `?domains` - How many domains serve requests (default: one per core)
 - `handler` - Request handler (typically a router)
 
 **Example:**
@@ -61,23 +63,70 @@ let () = Kirin.start ~port:3000
 
 ### `Kirin.run`
 
-Run server with custom configuration.
+Run the server inside your own Eio program.
 
 ```ocaml
-val run : ?config:config -> sw:Eio.Switch.t -> env:Eio_main.stdenv -> handler -> unit
+val run :
+  ?config:config -> ?stop:unit Eio.Promise.t ->
+  sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> handler -> unit
 ```
+
+When `stop` is resolved, no new connection is accepted, running requests get
+their responses, and `run` returns.
+
+`Kirin.Server.serve ~env ~socket handler` does the same on a socket that you are
+listening on already, for example one on a free port in a test.
 
 ### Configuration Types
 
 ```ocaml
 type config = {
-  port : int;      (* Default: 8000 *)
-  host : string;   (* Default: "0.0.0.0" *)
-  backlog : int;   (* Default: 128 *)
+  port : int;             (* Default: 8000 *)
+  host : string;          (* Default: "0.0.0.0" *)
+  backlog : int;          (* Default: 128 *)
+  max_connections : int;  (* Default: 1000; at the limit new clients wait *)
+  limits : Limits.t;
 }
 
 val default_config : config
 ```
+
+### Limits
+
+How long a connection waits, in seconds, and how much it takes, in bytes. A time
+may be `infinity`.
+
+| Field | Default | |
+|---|---|---|
+| `idle` | 75 | Until the first byte of the next request. Keep it above the time a load balancer in front keeps its connections. |
+| `head` | 10 | From the first byte of a request to the end of its head |
+| `head_size` | 65536 | |
+| `body` | 20 | Waiting for the body of a request, all waits together |
+| `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
+| `body_size` | 10485760 | A longer body is answered with 413 |
+| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504 |
+| `write` | 60 | Until the client has taken the next 64 KiB of a response |
+| `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
+| `close` | 2 | Reading what a client still sends when the server is done with it |
+
+```ocaml
+let limits = { Kirin.Limits.default with body_size = 1_000_000 }
+let () = Kirin.start ~limits routes
+
+(* For one route *)
+Kirin.post "/video" (fun req ->
+  Kirin.Request.set_body_limit 2_000_000_000 req;
+  Kirin.Request.set_time_limit 600. req;
+  save (Kirin.Request.body_source req))
+```
+
+### What happens when something fails
+
+- A handler that raises is answered with 500. The exception goes to the log.
+- When the client closes the connection, its handler is cancelled, usually within
+  a second. Work that must go on belongs in a switch of the application.
+- When a streamed body fails after its first bytes, the connection is cut, so
+  that the client sees a failed transfer.
 
 ---
 
@@ -87,15 +136,23 @@ val default_config : config
 
 ```ocaml
 module Request : sig
-  type t = {
-    meth : Http.Method.t;
-    uri : Uri.t;
-    headers : Http.Header.t;
-    body : string;
-    params : (string * string) list;
-    raw : Http.Request.t;
-  }
+  type t
+
+  val meth : t -> Http.Method.t
+  val path : t -> string            (* percent-encoded, as the client sent it *)
+  val uri : t -> Uri.t
+  val headers : t -> Http.Header.t
+  val peer : t -> Eio.Net.Sockaddr.stream
+
+  (* For tests: a request without a connection *)
+  val make :
+    ?peer:Eio.Net.Sockaddr.stream -> ?headers:(string * string) list -> ?body:string ->
+    Http.Method.t -> string -> t
 end
+```
+
+```ocaml
+let answer = handler (Kirin.Request.make `POST "/users?page=2" ~body:{|{"name":"a"}|})
 ```
 
 ### Path Parameters
@@ -171,6 +228,12 @@ let form = Kirin.form_body req
 let email = List.assoc "email" form |> List.hd
 ```
 
+A long body can be read as it arrives, without keeping it:
+
+```ocaml
+Eio.Flow.copy (Kirin.Request.body_source req) file
+```
+
 ---
 
 ## Response
@@ -179,13 +242,20 @@ let email = List.assoc "email" form |> List.hd
 
 ```ocaml
 module Response : sig
+  type body =
+    | String of string
+    | Stream of { length : int option; write : (string -> unit) -> unit }
+    | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+
   type t = {
     status : Http.Status.t;
     headers : Http.Header.t;
-    body : string;
+    body : body;
   }
 end
 ```
+
+The server writes Content-Length, Transfer-Encoding, Connection and Date.
 
 ### Basic Responses
 
@@ -645,11 +715,10 @@ type ws_close_code =
 (** Check if request is WebSocket upgrade *)
 val is_websocket_upgrade : Request.t -> bool
 
-(** Create upgrade response *)
-val websocket_upgrade : Request.t -> (Response.t, string) result
-
-(** WebSocket middleware *)
-val websocket : path:string -> handler:Websocket.handler -> middleware
+(** Create upgrade response. The function gets the connection after the client
+    has the response. *)
+val websocket_upgrade :
+  Request.t -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> (Response.t, string) result
 ```
 
 ### Frame Creation
@@ -679,39 +748,6 @@ val ws_encode : ws_frame -> string
 
 (** Decode received frame *)
 val ws_decode : string -> (ws_frame * int, string) result
-```
-
-### WebSocket Handler
-
-```ocaml
-type handler = {
-  on_open : unit -> unit;
-  on_message : frame -> frame option;
-  on_close : close_code option -> string -> unit;
-  on_error : string -> unit;
-}
-
-val ws_echo_handler : handler  (* Default echo handler *)
-```
-
-**Example:**
-```ocaml
-let chat_handler = {
-  Kirin.Websocket.on_open = (fun () ->
-    print_endline "New connection");
-  on_message = (fun frame ->
-    match frame.opcode with
-    | Kirin.Text ->
-      broadcast_message frame.payload;
-      None  (* Don't echo back *)
-    | Kirin.Ping ->
-      Some (Kirin.ws_pong ~payload:frame.payload)
-    | _ -> None);
-  on_close = (fun _ reason ->
-    print_endline ("Disconnected: " ^ reason));
-  on_error = (fun msg ->
-    print_endline ("Error: " ^ msg));
-}
 ```
 
 ---

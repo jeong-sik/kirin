@@ -16,11 +16,11 @@
     nothing to the body and sends them at once; a writer that may wait long
     for its first chunk, such as an event stream, starts with it.
 
-    When [write] raises, the server logs the exception and closes the
-    connection before the promised end of the body, so the client sees a
-    failed transfer instead of a short body that looks complete. An HTTP/1.0
-    client can tell only when [length] is given: without it, a complete body
-    ends with the connection too.
+    When [write] raises before its first [send], the client gets an error
+    response, as if the handler had raised. After that the server logs the
+    exception and closes the connection before the promised end of the body, so
+    the client sees a failed transfer instead of a short body that looks
+    complete.
 
     A [send] that is cancelled, by a timeout around it for example, may leave
     a part of its chunk behind, and nothing can follow that. Every later
@@ -28,25 +28,27 @@
     To skip chunks for a slow client, choose before calling [send] what is
     still worth sending.
 
-    When the client closes the connection, or takes nothing for
-    [Server.config.write_timeout] seconds, [write] is cancelled. Open files
-    and subscriptions inside [write], in a switch or a [with_] function that
-    releases them. A closed connection is noticed only by the next [send]
-    while part of the request body is still unread, and when the client has
-    sent more than 64 KiB after the request.
+    When the client closes the connection, [write] is cancelled, usually within
+    a second. When the client takes nothing for {!Kirin_http.Limits.t.write}
+    seconds, [send] raises. Open files and subscriptions inside [write], in a
+    switch or a [with_] function that releases them.
 
     [write] is not called when the response has no body: for a HEAD request
-    and for the statuses 1xx, 204 and 304.
+    and for the statuses 204 and 304.
 
     [length] is the number of bytes [write] will send, when that is known. It
     is sent as Content-Length. A [send] that would exceed it raises, and a
-    writer that stops short of it counts as failed. *)
-type body =
+    writer that stops short of it counts as failed.
+
+    [Upgrade run] is for the status 101: the client gets the head, and [run]
+    the connection, see {!upgrade}. *)
+type body = Kirin_http.Response.body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
 
 (** Response type. *)
-type t = {
+type t = Kirin_http.Response.t = {
   status : Http.Status.t;
   headers : Http.Header.t;
   body : body;
@@ -58,25 +60,21 @@ type t = {
 
     Content-Length, Transfer-Encoding and Connection describe the bytes on
     the connection, not the response. The server derives them from the body
-    it sends and drops the ones in [headers], with three exceptions:
-    [Connection: close] closes the connection after this response, the
-    Connection of a 101 is sent as given, since it belongs to the upgrade,
-    and so is a Content-Length on an empty response to HEAD, since only the
-    handler knows the length GET would have.
-    @raise Invalid_argument if a header name or value contains CR, LF or NUL. *)
+    it sends and drops the ones in [headers], with two exceptions:
+    [Connection: close] closes the connection after this response, and a
+    Content-Length on an empty response to HEAD is sent as given, since only
+    the handler knows the length GET would have. The server adds [Date], unless
+    it is there.
+
+    @raise Invalid_argument if a header name is empty or has a character other
+    than letters, digits and [!#$%&'*+-.^_`|~], or if a value has a control
+    character, such as a line break. The same holds for every function below
+    that takes headers. *)
 val make :
   ?status:Http.Status.t ->
   ?headers:Http.Header.t ->
   [< `String of string | `Stream of (string -> unit) -> unit ] ->
   t
-
-(** [unsafe_header_name headers] is the name of the first header whose name
-    or value contains CR, LF or NUL, or [None]. Such a byte ends the header
-    line early, and the rest of the value is read as another header. The
-    constructors above refuse these headers; the server checks every
-    response with this before writing it, since [t] can also be built or
-    updated directly. *)
-val unsafe_header_name : Http.Header.t -> string option
 
 (** [status t] returns the HTTP status. *)
 val status : t -> Http.Status.t
@@ -89,7 +87,8 @@ val body : t -> body
 
 (** [body_to_string t] is the whole body as one string. For a streamed body
     it runs the writer and collects what it sends, so it does not return for
-    a stream that never ends, and what the writer raises passes through. *)
+    a stream that never ends, and what the writer raises passes through. An
+    upgrade has no body. *)
 val body_to_string : t -> string
 
 (** [header name t] returns the value of header [name]. *)
@@ -98,12 +97,10 @@ val header : string -> t -> string option
 (** [status_code t] returns the status as an integer. *)
 val status_code : t -> int
 
-(** [with_header name value t] adds a header to the response.
-    @raise Invalid_argument if [name] or [value] contains CR, LF or NUL. *)
+(** [with_header name value t] adds a header to the response. *)
 val with_header : string -> string -> t -> t
 
-(** [with_headers hs t] adds multiple headers as [(name, value)] pairs.
-    @raise Invalid_argument if a name or value contains CR, LF or NUL. *)
+(** [with_headers hs t] adds multiple headers as [(name, value)] pairs. *)
 val with_headers : (string * string) list -> t -> t
 
 (** [with_status status t] sets the HTTP status. *)
@@ -125,8 +122,7 @@ val json_string : ?status:Http.Status.t -> string -> t
 (** [empty status] creates an empty response with the given status. *)
 val empty : Http.Status.t -> t
 
-(** [redirect ?status location] creates a redirect response (default 302).
-    @raise Invalid_argument if [location] contains CR, LF or NUL. *)
+(** [redirect ?status location] creates a redirect response (default 302). *)
 val redirect : ?status:Http.Status.t -> string -> t
 
 (** [redirect_permanent location] creates a 301 redirect. *)
@@ -143,8 +139,7 @@ val server_error : ?body:string -> unit -> t
 
 (** [stream ?status ?headers ?length write] is a response whose body [write]
     produces while it is sent; see {!type-body}.
-    @raise Invalid_argument if a header name or value contains CR, LF or NUL,
-    or if [length] is negative. *)
+    @raise Invalid_argument if [length] is negative. *)
 val stream :
   ?status:Http.Status.t ->
   ?headers:(string * string) list ->
@@ -152,6 +147,16 @@ val stream :
   ((string -> unit) -> unit) ->
   t
 
-(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers.
-    @raise Invalid_argument if [target] or [swap] contains CR, LF or NUL. *)
+(** [upgrade ~protocol run] is a 101 response: the client asked to go on with
+    [protocol] on this connection. [run] gets the connection after the head was
+    sent. It starts with the first byte that the client sent after its request,
+    and closes when [run] returns. {!Kirin_http.Limits.t.write} still applies to
+    what [run] sends; for the time it waits for the client there is no limit. *)
+val upgrade :
+  protocol:string ->
+  ?headers:(string * string) list ->
+  (Eio.Flow.two_way_ty Eio.Resource.t -> unit) ->
+  t
+
+(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)
 val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> t

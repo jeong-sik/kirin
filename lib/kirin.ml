@@ -12,7 +12,7 @@
     ]}
 
     For SSR adapters, import directly: [Kirin_react], [Kirin_vue], etc.
-    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.middleware], etc.
+    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade_response], etc.
 *)
 
 (** {1 Core Types} *)
@@ -93,6 +93,7 @@ let run = Server.run
 
 type config = Server.config
 let default_config = Server.default_config
+module Limits = Kirin_http.Limits
 type cors_config = Middleware.cors_config
 let default_cors_config = Middleware.default_cors_config
 
@@ -138,7 +139,6 @@ let with_etag etag resp =
 
 let is_websocket_upgrade = Websocket.is_upgrade_request
 let websocket_upgrade = Websocket.upgrade_response
-let websocket = Websocket.middleware
 let ws_text = Websocket.text_frame
 let ws_binary = Websocket.binary_frame
 let ws_ping = Websocket.ping_frame
@@ -146,7 +146,6 @@ let ws_pong = Websocket.pong_frame
 let ws_close = Websocket.close_frame
 let ws_encode = Websocket.encode_frame
 let ws_decode = Websocket.decode_frame
-let ws_echo_handler = Websocket.echo_handler
 
 type ws_opcode = Websocket.opcode =
   | Continuation | Text | Binary | Close | Ping | Pong

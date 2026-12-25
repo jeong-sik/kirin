@@ -12,7 +12,7 @@
     ]}
 
     For SSR adapters, import directly: [Kirin_react], [Kirin_vue], etc.
-    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.middleware], etc.
+    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade_response], etc.
 *)
 
 (** {1 Core Types} *)
@@ -86,22 +86,23 @@ val pipeline : Middleware.t list -> Middleware.t
 (** {1 Server} *)
 
 val start :
-  ?port:int ->
-  ?request_timeout:float ->
-  ?write_timeout:float ->
-  ?max_body_size:int ->
-  ?domains:int -> Router.handler -> unit
+  ?port:int -> ?limits:Kirin_http.Limits.t -> ?domains:int -> Router.handler -> unit
 val run :
   ?config:Server.config ->
+  ?stop:unit Eio.Promise.t ->
   sw:Eio.Switch.t ->
-  env:< clock : [> float Eio.Time.clock_ty ] Eio.Time.clock;
-        net : [> [> `Generic ] Eio.Net.ty ] Eio.Net.t; .. > ->
+  env:< clock : _ Eio.Time.clock;
+        mono_clock : _ Eio.Time.Mono.t;
+        net : _ Eio.Net.t; .. > ->
   Router.handler -> unit
 
 (** {1 Configuration} *)
 
 type config = Server.config
 val default_config : Server.config
+
+(** How long the server waits for a client, and how much it takes. *)
+module Limits = Kirin_http.Limits
 type cors_config = Middleware.cors_config
 val default_cors_config : Middleware.cors_config
 
@@ -158,10 +159,8 @@ val with_etag : Etag.t -> Response.t -> Response.t
 (** {1 WebSocket Shortcuts} *)
 
 val is_websocket_upgrade : Request.t -> bool
-val websocket_upgrade : Request.t -> (Response.t, string) result
-val websocket :
-  path:string -> handler:Websocket.handler ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
+val websocket_upgrade :
+  Request.t -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> (Response.t, string) result
 val ws_text : ?fin:bool -> string -> Websocket.frame
 val ws_binary : ?fin:bool -> string -> Websocket.frame
 val ws_ping : ?payload:string -> unit -> Websocket.frame
@@ -171,7 +170,6 @@ val ws_close :
   ?reason:string -> unit -> Websocket.frame
 val ws_encode : Websocket.frame -> string
 val ws_decode : ?max_payload_size:int -> string -> (Websocket.frame * int, string) result
-val ws_echo_handler : Websocket.handler
 
 type ws_opcode = Websocket.opcode =
   | Continuation | Text | Binary | Close | Ping | Pong

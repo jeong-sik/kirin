@@ -237,34 +237,6 @@ let handshake_tests = [
   test_case "accept key (RFC 6455)" `Quick test_accept_key;
 ]
 
-(* -- echo_handler -------------------------------------------------- *)
-
-let test_echo_text () =
-  let frame = Kirin.Websocket.text_frame "echo me" in
-  let result = Kirin.Websocket.echo_handler.Kirin.Websocket.on_message frame in
-  check bool "returns frame" true (Option.is_some result);
-  let resp = Option.get result in
-  check string "echoed payload" "echo me" resp.Kirin.Websocket.payload
-
-let test_echo_ping_to_pong () =
-  let frame = Kirin.Websocket.ping_frame ~payload:"ping-data" () in
-  let result = Kirin.Websocket.echo_handler.Kirin.Websocket.on_message frame in
-  check bool "returns pong" true (Option.is_some result);
-  let resp = Option.get result in
-  check bool "is pong" true (resp.Kirin.Websocket.opcode = Kirin.Websocket.Pong);
-  check string "pong payload" "ping-data" resp.Kirin.Websocket.payload
-
-let test_echo_close_ignored () =
-  let frame = Kirin.Websocket.close_frame () in
-  let result = Kirin.Websocket.echo_handler.Kirin.Websocket.on_message frame in
-  check bool "close returns None" true (Option.is_none result)
-
-let echo_tests = [
-  test_case "echo text" `Quick test_echo_text;
-  test_case "ping to pong" `Quick test_echo_ping_to_pong;
-  test_case "close ignored" `Quick test_echo_close_ignored;
-]
-
 (* -- run ----------------------------------------------------------- *)
 
 let () =
@@ -276,5 +248,4 @@ let () =
     ("encode/decode", encode_tests);
     ("close_payload", close_payload_tests);
     ("handshake", handshake_tests);
-    ("echo_handler", echo_tests);
   ]

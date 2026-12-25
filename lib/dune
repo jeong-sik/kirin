@@ -4,8 +4,8 @@
  (libraries
   eio
   eio_main
-  cohttp
-  cohttp-eio
+  http
+  kirin_http
   yojson
   uri
   mirage-crypto

@@ -39,8 +39,7 @@ let keep_alive = "keep-alive"
 let asks_to_close t = List.mem close (Field.members t.headers connection)
 
 let problem t =
-  let is_field (name, value) = Field.is_token name && String.for_all Field.is_value_char value in
-  match List.find_opt (fun field -> not (is_field field)) (Http.Header.to_list t.headers) with
+  match List.find_opt (fun field -> not (Field.is_valid field)) (Http.Header.to_list t.headers) with
   | Some (name, _) ->
     Some (Printf.sprintf "the header %S has a character that no header may have" name)
   | None -> (

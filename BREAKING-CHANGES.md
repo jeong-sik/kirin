@@ -4,6 +4,85 @@ This document lists breaking changes and how to migrate.
 
 ## Unreleased
 
+### Kirin serves HTTP itself, and its limits are in one place
+
+`cohttp` and `cohttp-eio` are gone (#159). `Kirin.start`, `Kirin.run`,
+`Kirin.Server.serve` and handlers are written as before. These parts changed:
+
+**Limits.** The settings of the server that say how long it waits for a client,
+and how much it takes, are one record, `Kirin.Limits.t`. `Server.config` has it
+as `limits`, and `Kirin.start` takes `?limits`.
+
+| Before | Now |
+|---|---|
+| `request_timeout` | `limits.handler`: the time a handler has, without the time it waits for the request body |
+| `write_timeout` | `limits.write`: the time a client has to take each 64 KiB of a response |
+| `max_body_size` | `limits.body_size` |
+
+```ocaml
+(* Before *)
+let () = Kirin.start ~request_timeout:60. ~max_body_size:1_000_000 routes
+
+(* After *)
+let limits = { Kirin.Limits.default with handler = 60.; body_size = 1_000_000 }
+let () = Kirin.start ~limits routes
+```
+
+A single route can have its own: call `Request.set_time_limit` or
+`Request.set_body_limit` in its handler.
+
+There are limits where there were none: 75 seconds for a connection between two
+requests, 10 seconds and 64 KiB for the head of a request, 20 seconds and one
+more for every 500 bytes for its body, 1,000 open connections
+(`config.max_connections`). A client that uploads slower than that gets a 408.
+Behind a load balancer, `limits.idle` has to be longer than the time the
+balancer keeps its connections.
+
+**`env`.** `Kirin.run` and `Kirin.Server.serve` also read `mono_clock` from
+`env`. The `env` of `Eio_main.run` has it.
+
+**Requests in tests.** `Request.make` takes what a test has at hand:
+
+```ocaml
+(* Before *)
+let raw = Http.Request.make ~meth:`POST ~headers:(Http.Header.of_list headers) "/users" in
+let body_source = Eio.Buf_read.of_string body in
+Kirin.Request.make ~peer ~raw ~body_source
+
+(* After *)
+Kirin.Request.make `POST "/users" ~headers ~body
+```
+
+**Fields of a request.** `Request.t` is private: its fields can be read, and
+`with_meth`, `with_params` and `with_ctx` make changed copies. The fields `uri`,
+`raw`, `body_source` and `cached_body` are gone. Use the functions `Request.uri`,
+`Request.target` and `Request.body_source`. The last one now is an
+`Eio.Flow.source`, not an `Eio.Buf_read.t`:
+`Eio.Buf_read.of_flow ~max_size (Request.body_source req)` makes one.
+
+**A response has a third kind of body,** `Upgrade`, for the status 101. Code
+that matches on `Response.body` needs a case for it. A 101 without it is
+answered with a 500, because nobody would serve the connection after it.
+`Response.unsafe_header_name` is gone. The constructors refuse every header name
+and value that HTTP does not allow, not only those with a line break.
+
+**WebSocket.** `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and
+`ws_echo_handler` are gone. They sent the 101 and called `on_open`, but nothing
+read the connection, so no message ever reached `on_message`.
+`Websocket.upgrade_response` takes a function that gets the connection.
+
+**What clients see:**
+
+- A request that two servers could read in two ways gets a 400, and the
+  connection closes: several lengths, a length next to chunks, a missing or
+  repeated Host, a bare line feed in the head, `..` in the path.
+- An error of the server is JSON, `{"error":"..."}`, for malformed requests too.
+  The 413 has no `max_bytes` any more; its text says the limit.
+- After a 500 the connection goes on, if the rest of the request could be read.
+- A handler that reads the body of a request with `Expect: 100-continue` makes
+  the server send `100 Continue`.
+- Every response has a `Date`.
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |
@@ -13,6 +92,7 @@ Producer of (string option Eio.Stream.t -> unit)`. It is now (#155):
 type body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
 ```
 
 `write send` calls `send` for every chunk and returns when the body is
@@ -29,18 +109,17 @@ kept: `Connection: close` closes the connection after the response, and a
 Content-Length on an empty response to HEAD is sent as given. Code that sets
 the others can delete that line.
 
-Four behaviours are different for clients:
+Three behaviours are different for clients:
 
 - When a producer raises, the connection closes without the last chunk. The
   client reports a failed transfer. Before, it saw a complete, shorter body.
   The same happens when a producer cancels a `send`, with a timeout around it
   for example, even if it goes on afterwards.
-- When a client closes the connection while a body is streamed, the producer
-  is cancelled at once. This includes a client that closes only its sending
-  side, such as `nc -N`.
-- A client that takes none of the response for `write_timeout` seconds
-  (default 60) loses the connection.
-- The connection closes after a request with a chunked body.
+- When a client closes the connection, the handler or the producer that works
+  for it is cancelled, usually within a second. This includes a client that
+  closes only its sending side, such as `nc -N`.
+- A client that does not take the next 64 KiB of the response within
+  `limits.write` seconds (default 60) loses the connection.
 
 Also removed: `stream_read_timeout` in `Server.config` and `Kirin.start`,
 `Stream.write_to_buffer`, `Stream.to_response`, `Kirin.stream_to_response`,
