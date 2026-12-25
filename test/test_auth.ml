@@ -484,7 +484,9 @@ let oauth_provider =
 (* What a browser holds after it was sent to the provider, and the state that
    the provider will send back. *)
 let oauth_login ?state_cookie jar =
-  let resp = Oauth2.login_handler oauth_provider ?state_cookie () () in
+  let resp =
+    Oauth2.login_handler oauth_provider ?state_cookie () (session_make_request "/login")
+  in
   let address = Uri.of_string (Option.get (Kirin.Response.header "location" resp)) in
   Cookie_jar.receive jar resp, Option.get (Uri.get_query_param address "state")
 
@@ -548,7 +550,7 @@ let test_oauth_state_missing () =
     (verify [ "cookie", "oauth_state=" ] "")
 
 let test_oauth_state_cookie_attributes () =
-  let resp = Oauth2.login_handler oauth_provider () () in
+  let resp = Oauth2.login_handler oauth_provider () (session_make_request "/login") in
   let line = Option.get (Kirin.Response.header "set-cookie" resp) in
   check (list string) "attributes"
     [ "Path=/"; "Max-Age=600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]

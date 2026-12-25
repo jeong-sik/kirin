@@ -138,7 +138,7 @@ val login_handler :
   ?scope:string list ->
   ?state_cookie:Kirin.Cookie.t ->
   unit ->
-  'a ->
+  Kirin.Request.t ->
   Kirin.Response.t
 (** [login_handler provider ()] is a handler that sends the user to the
     provider. It puts a new state into the address and into the cookie. The
