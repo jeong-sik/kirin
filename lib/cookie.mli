@@ -13,6 +13,21 @@
 
     Declarations are immutable, and any domain may use them.
 
+    A browser tells cookies apart by name, domain and path. When a release
+    changes the domain or the path of a declaration, it declares another
+    cookie: browsers keep the one of before and send both. {!get} may then
+    return the value of before, and {!delete} does not remove it. So give the
+    cookie a new name as well, or delete it with the old declaration too,
+    wherever the new one is set or deleted:
+
+    {[
+      let old_theme = Cookie.make "theme"
+      let theme = Cookie.make ~domain:"example.com" "theme"
+
+      let dark _req =
+        Response.redirect "/" |> Cookie.delete old_theme |> Cookie.set theme "dark"
+    ]}
+
     @since 1.0.0
     @status stable *)
 
@@ -63,9 +78,9 @@ val make :
     request does not carry the cookie. The value comes from the client, who
     can send anything.
 
-    A request carries a name twice when the browser holds one cookie for this
-    path or host and another for a wider one. The first is taken: browsers
-    send the one with the longest path first. *)
+    When the request carries the name more than once, [get] takes the first
+    one. Which cookie of a browser that is, is not defined: RFC 6265 tells
+    servers not to rely on the order. {!get_all} returns all of them. *)
 val get : t -> Request.t -> string option
 
 (** [get_all req] is the name and value of every cookie in the request, in the
@@ -77,13 +92,17 @@ val get_all : Request.t -> (string * string) list
     turns them back.
 
     A later [set] or {!delete} of the same cookie (the same name, domain and
-    path) on one response replaces the earlier one.
+    path) on one response replaces the earlier one. Cookies with one name and
+    different domains or paths keep a line each. RFC 6265bis tells servers not
+    to send such lines together. This is an exception on purpose, because it is
+    how a cookie moves: one line deletes the old one, and one sets the new one.
 
     A browser ignores a cookie whose name and encoded value are longer than
     4096 bytes together, and keeps the value it had. *)
 val set : t -> string -> Response.t -> Response.t
 
-(** [delete cookie resp] makes the browser forget the cookie. *)
+(** [delete cookie resp] makes the browser forget the cookie. One with the same
+    name and another domain or path stays. *)
 val delete : t -> Response.t -> Response.t
 
 (** Cookies that the client can read but not change.
@@ -180,6 +199,7 @@ module Signed : sig
       bytes of the 4096. *)
   val set : ?clock:_ Eio.Time.clock -> t -> string -> Response.t -> Response.t
 
-  (** [delete cookie resp] makes the browser forget the cookie. *)
+  (** [delete cookie resp] makes the browser forget the cookie, as
+      {!Cookie.delete} does. *)
   val delete : t -> Response.t -> Response.t
 end

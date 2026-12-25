@@ -185,16 +185,9 @@ let test_several_cookie_headers () =
     (Cookie.get_all (request [ "a=1"; "b=2; c=3" ]))
 
 let test_first_of_two_wins () =
-  let wide = Cookie.make "tab" and narrow = Cookie.make ~path:"/app" "tab" in
-  let jar =
-    ok |> Cookie.set wide "wide" |> Cookie.set narrow "narrow"
-    |> Cookie_jar.receive (Cookie_jar.empty ~https:true)
-  in
-  let get path =
-    Cookie.get wide (Test_helpers.make_test_request ~headers:(Cookie_jar.headers jar path) path)
-  in
-  check (option string) "below /app" (Some "narrow") (get "/app/page");
-  check (option string) "elsewhere" (Some "wide") (get "/other")
+  let get cookies = Cookie.get (Cookie.make "tab") (request cookies) in
+  check (option string) "one header" (Some "1") (get [ "tab=1; tab=2" ]);
+  check (option string) "two headers" (Some "1") (get [ "tab=1"; "tab=2" ])
 
 let read_tests =
   [
@@ -217,13 +210,32 @@ let test_last_set_wins () =
   check (list string) "delete after set" [ "them=1"; "theme=" ]
     (List.map (fun line -> fst (split line)) (set_cookie_lines resp))
 
-(* A browser keeps these apart, so moving a cookie takes both lines. *)
-let test_other_scope_is_kept () =
-  let old = Cookie.make ~path:"/app" "sid"
-  and shared = Cookie.make ~domain:"example.com" "sid"
-  and new_ = Cookie.make "sid" in
-  let resp = ok |> Cookie.delete old |> Cookie.set shared "1" |> Cookie.set new_ "2" in
-  check int "lines" 3 (List.length (set_cookie_lines resp))
+(* The declaration of a cookie changes, and browsers hold the one of before. *)
+let test_cookie_moves () =
+  let move what ~before ~after =
+    let receive = Cookie_jar.receive in
+    let browser =
+      receive (Cookie_jar.empty ~https:true) (Cookie.set before "light" ok)
+    in
+    let get jar =
+      let headers = Cookie_jar.headers jar "/app" in
+      Cookie.get after (Test_helpers.make_test_request ~headers "/app")
+    in
+    let moved = receive browser (ok |> Cookie.delete before |> Cookie.set after "dark") in
+    check (option string) (what ^ ": set") (Some "dark") (get moved);
+    check (option string) (what ^ ": only the new one deleted") (Some "light")
+      (get (receive browser (Cookie.delete after ok)));
+    let both_deleted = ok |> Cookie.delete before |> Cookie.delete after in
+    check (option string) (what ^ ": deleted") None (get (receive browser both_deleted));
+    check (option string) (what ^ ": set, then deleted") None (get (receive moved both_deleted))
+  in
+  let here = Cookie.make "theme"
+  and shared = Cookie.make ~domain:"example.com" "theme"
+  and below = Cookie.make ~path:"/app" "theme" in
+  move "to the subdomains" ~before:here ~after:shared;
+  move "from the subdomains" ~before:shared ~after:here;
+  move "to a path" ~before:here ~after:below;
+  move "from a path" ~before:below ~after:here
 
 let test_other_headers_are_kept () =
   let resp =
@@ -298,7 +310,7 @@ let test_delete_repeats_the_attributes () =
 let write_tests =
   [
     test_case "the last set or delete wins" `Quick test_last_set_wins;
-    test_case "another path or domain is another cookie" `Quick test_other_scope_is_kept;
+    test_case "a cookie moves to another domain or path" `Quick test_cookie_moves;
     test_case "other headers are kept" `Quick test_other_headers_are_kept;
     test_case "lines of other code" `Quick test_other_code_sets_the_cookie;
     test_case "a deleted cookie is gone" `Quick test_deleted_is_gone;
