@@ -1,0 +1,97 @@
+type t = {
+  clock : Eio.Time.Mono.ty Eio.Resource.t;
+  tick : float;
+  limits : limit Lwt_dllist.t;  (* the ones that run *)
+  (* Wakes the fiber that looks at the limits. It sleeps when there are none. *)
+  mutable on_first : unit Eio.Promise.u option;
+}
+
+and limit = {
+  group : t;
+  mutable due : int;  (* nanoseconds on [group.clock] *)
+  on_end : unit -> unit;
+  mutable place : limit Lwt_dllist.node option;  (* in [group.limits] *)
+}
+
+let nanoseconds_per_second = 1e9
+let now_ns t = Int64.to_int (Mtime.to_uint64_ns (Eio.Time.Mono.now t.clock))
+let now t = float_of_int (now_ns t) /. nanoseconds_per_second
+
+let never = max_int
+
+let from_now t seconds =
+  let now = now_ns t in
+  let nanoseconds = seconds *. nanoseconds_per_second in
+  if nanoseconds < float_of_int (never - now) then now + int_of_float nanoseconds else never
+
+let cancel limit =
+  Option.iter Lwt_dllist.remove limit.place;
+  limit.place <- None
+
+let expire limit =
+  if Option.is_some limit.place then begin
+    cancel limit;
+    limit.on_end ()
+  end
+
+let set limit seconds = limit.due <- from_now limit.group seconds
+
+let after t seconds on_end =
+  let limit = { group = t; due = from_now t seconds; on_end; place = None } in
+  limit.place <- Some (Lwt_dllist.add_r limit t.limits);
+  Option.iter (fun wake -> Eio.Promise.resolve wake ()) t.on_first;
+  t.on_first <- None;
+  limit
+
+let end_what_is_due t =
+  let now = now_ns t in
+  Lwt_dllist.iter_l (fun limit -> if limit.due <= now then expire limit) t.limits
+
+let rec watch t =
+  if Lwt_dllist.is_empty t.limits then begin
+    let first, on_first = Eio.Promise.create () in
+    t.on_first <- Some on_first;
+    Eio.Promise.await first
+  end;
+  Eio.Time.Mono.sleep t.clock t.tick;
+  end_what_is_due t;
+  watch t
+
+let create ~sw ~tick clock =
+  let t =
+    {
+      clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
+      tick;
+      limits = Lwt_dllist.create ();
+      on_first = None;
+    }
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () -> watch t);
+  t
+
+(* What the fiber sees as the reason when a limit cancels it. *)
+exception Limit_ended
+
+let within t seconds fn =
+  let ended = ref false in
+  match
+    Eio.Cancel.sub (fun context ->
+      let limit =
+        after t seconds (fun () ->
+          ended := true;
+          Eio.Cancel.cancel context Limit_ended)
+      in
+      Fun.protect ~finally:(fun () -> cancel limit) (fun () -> fn limit))
+  with
+  | result -> Ok result
+  (* When the fiber itself is being cancelled, that comes first. *)
+  | exception _ when !ended && not (Eio.Fiber.is_cancelled ()) -> Error `Timeout
+
+let paused limit fn =
+  if limit.due = never then fn ()
+  else begin
+    let left = limit.due - now_ns limit.group in
+    limit.due <- never;
+    Fun.protect fn ~finally:(fun () ->
+      if limit.due = never then limit.due <- now_ns limit.group + left)
+  end

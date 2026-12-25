@@ -1,0 +1,177 @@
+module Timers = Kirin_http.Timers
+
+let tick = 0.2
+
+(* Runs [fn] on a clock that moves on when everybody waits. *)
+let with_timers fn =
+  Eio_mock.Backend.run_full @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio.Stdenv.mono_clock env in
+  let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now clock)) /. 1e9 in
+  fn ~now ~sleep:(Eio.Time.Mono.sleep clock) (Timers.create ~sw ~tick clock)
+
+let outcome = Alcotest.(result string (of_pp (fun ppf `Timeout -> Fmt.string ppf "Timeout")))
+
+(* A limit is never early, and at most a tick late. *)
+let check_took name expected seconds =
+  if seconds < expected || seconds > expected +. tick +. 1e-6 then
+    Alcotest.failf "%s took %gs, not %gs" name seconds expected
+
+let timed ~now name expected fn =
+  let start = now () in
+  let result = fn () in
+  check_took name expected (now () -. start);
+  result
+
+let result_or_timeout () =
+  with_timers @@ fun ~now ~sleep t ->
+  Alcotest.check outcome "in time" (Ok "done")
+    (timed ~now "in time" 3. (fun () -> Timers.within t 5. (fun _ -> sleep 3.; "done")));
+  Alcotest.check outcome "too late" (Error `Timeout)
+    (timed ~now "too late" 5. (fun () -> Timers.within t 5. (fun _ -> sleep 9.; "done")));
+  Alcotest.check outcome "no limit" (Ok "done")
+    (Timers.within t infinity (fun _ -> sleep 1000.; "done"));
+  Alcotest.check_raises "its own exception" Exit (fun () ->
+    ignore (Timers.within t 5. (fun _ -> sleep 3.; raise Exit)))
+
+(* The bytes of a read that ended just now must not get lost. *)
+let a_result_at_the_last_moment () =
+  with_timers @@ fun ~now:_ ~sleep t ->
+  Alcotest.check outcome "a result" (Ok "done")
+    (Timers.within t 5. (fun _ -> Eio.Cancel.protect (fun () -> sleep 9.); "done"));
+  Alcotest.check outcome "an exception" (Error `Timeout)
+    (Timers.within t 5. (fun _ -> try sleep 9.; "done" with Eio.Cancel.Cancelled _ -> raise Exit))
+
+let nested () =
+  with_timers @@ fun ~now ~sleep t ->
+  let both ~outer ~inner =
+    match
+      Timers.within t outer (fun _ ->
+        match Timers.within t inner (fun _ -> sleep 100.) with
+        | Ok () -> "neither"
+        | Error `Timeout -> "inner")
+    with
+    | Ok s -> s
+    | Error `Timeout -> "outer"
+  in
+  let check name ~outer ~inner expected =
+    Alcotest.(check string) name expected
+      (timed ~now name (Float.min outer inner) (fun () -> both ~outer ~inner))
+  in
+  check "the inner one ends first" ~outer:8. ~inner:3. "inner";
+  check "the outer one ends first" ~outer:3. ~inner:8. "outer";
+  check "both end at once" ~outer:3. ~inner:3. "outer"
+
+(* The fiber is told to stop at the moment the limit ends. To take that for a
+   timeout would let it go on. *)
+let cancelled_from_outside () =
+  with_timers @@ fun ~now:_ ~sleep t ->
+  let seen = ref "nothing" in
+  let run ~expire =
+    let started = ref None in
+    Eio.Fiber.first
+      (fun () ->
+        match Timers.within t 50. (fun limit -> started := Some limit; sleep 100.) with
+        | Ok () -> seen := "a result"
+        | Error `Timeout -> seen := "a timeout"
+        | exception Eio.Cancel.Cancelled _ -> seen := "a cancellation")
+      (fun () ->
+        sleep 1.;
+        if expire then Option.iter Timers.expire !started);
+    !seen
+  in
+  Alcotest.(check string) "cancelled" "a cancellation" (run ~expire:false);
+  Alcotest.(check string) "both" "a cancellation" (run ~expire:true)
+
+let set () =
+  with_timers @@ fun ~now ~sleep t ->
+  let check name expected seconds =
+    ignore
+      (timed ~now name expected (fun () ->
+         Timers.within t 5. (fun limit ->
+           sleep 2.;
+           Timers.set limit seconds;
+           sleep 100.)))
+  in
+  check "longer" 12. 10.;
+  check "shorter" 3. 1.;
+  check "no limit any more" 102. infinity
+
+let paused () =
+  with_timers @@ fun ~now ~sleep t ->
+  let check name expected fn =
+    ignore (timed ~now name expected (fun () -> Timers.within t 5. fn))
+  in
+  check "a pause does not count" 25. (fun limit ->
+    sleep 2.;
+    Timers.paused limit (fun () -> sleep 20.);
+    sleep 100.);
+  check "a pause that ends with an exception" 25. (fun limit ->
+    sleep 2.;
+    (try Timers.paused limit (fun () -> sleep 20.; raise Exit) with Exit -> ());
+    sleep 100.);
+  check "set in a pause" 24. (fun limit ->
+    Timers.paused limit (fun () -> sleep 20.; Timers.set limit 4.);
+    sleep 100.);
+  check "a pause without a limit" 120. (fun limit ->
+    Timers.set limit infinity;
+    Timers.paused limit (fun () -> sleep 20.);
+    sleep 100.)
+
+let after () =
+  with_timers @@ fun ~now ~sleep t ->
+  let ended = ref [] in
+  let start = now () in
+  let limit name seconds =
+    Timers.after t seconds (fun () -> ended := (name, now () -. start) :: !ended)
+  in
+  let _short = limit "short" 1. and _long = limit "long" 3. in
+  let taken_back = limit "taken back" 2. and at_once = limit "at once" 2. in
+  Timers.cancel taken_back;
+  Timers.expire at_once;
+  Timers.expire at_once;
+  Timers.expire taken_back;
+  Timers.set taken_back 1.;
+  sleep 10.;
+  let ended = List.rev !ended in
+  Alcotest.(check (list string)) "which ones, in order" [ "at once"; "short"; "long" ]
+    (List.map fst ended);
+  List.iter2 (fun (name, took) expected -> check_took name expected took) ended [ 0.; 1.; 3. ]
+
+(* Without a limit the fiber that looks at them sleeps, instead of waking up
+   for nothing. The mock clock would go on for ever otherwise. *)
+let rests () =
+  Alcotest.check_raises "nothing is left to do" Eio_mock.Backend.Deadlock_detected (fun () ->
+    with_timers @@ fun ~now:_ ~sleep t ->
+    ignore (Timers.within t 5. (fun _ -> sleep 1.));
+    Eio.Fiber.await_cancel ())
+
+let many_at_once =
+  QCheck2.Test.make ~name:"many at once" ~count:100
+    QCheck2.Gen.(list_size (int_range 1 30) (pair (int_range 0 100) (int_range 0 100)))
+    (fun waits ->
+      with_timers @@ fun ~now ~sleep t ->
+      Eio.Fiber.List.map
+        (fun (limit, work) ->
+          let limit = float limit /. 10. and work = float work /. 10. in
+          let start = now () in
+          let result = Timers.within t limit (fun _ -> sleep work) in
+          let took = now () -. start in
+          match result with
+          | Ok () -> abs_float (took -. work) < 1e-6 && work <= limit +. tick +. 1e-6
+          | Error `Timeout -> took >= limit && took <= limit +. tick +. 1e-6 && took < work +. 1e-6)
+        waits
+      |> List.for_all Fun.id)
+
+let tests =
+  [
+    Alcotest.test_case "a result or a timeout" `Quick result_or_timeout;
+    Alcotest.test_case "a result at the last moment" `Quick a_result_at_the_last_moment;
+    Alcotest.test_case "nested" `Quick nested;
+    Alcotest.test_case "cancelled from outside" `Quick cancelled_from_outside;
+    Alcotest.test_case "set" `Quick set;
+    Alcotest.test_case "paused" `Quick paused;
+    Alcotest.test_case "after" `Quick after;
+    Alcotest.test_case "rests without limits" `Quick rests;
+    QCheck_alcotest.to_alcotest many_at_once;
+  ]

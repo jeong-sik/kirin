@@ -6,4 +6,8 @@ let () =
       ("head", Test_head.tests);
       ("framing", Test_framing.tests);
       ("body", Test_body.tests);
+      ("timers", Test_timers.tests);
+      ("date", Test_date.tests);
+      ("connection", Test_connection.tests);
+      ("listener", Test_listener.tests);
     ]

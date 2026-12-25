@@ -3,5 +3,5 @@
 (library
  (name kirin_http)
  (public_name kirin.http)
- (libraries eio http cstruct bigstringaf)
+ (libraries eio eio.unix unix http cstruct bigstringaf lwt-dllist mtime)
  (instrumentation (backend bisect_ppx)))

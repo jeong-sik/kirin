@@ -1,0 +1,54 @@
+(** A response, and how it looks on an HTTP/1.1 connection.
+
+    Content-Length, Transfer-Encoding and Connection tell the client where the
+    response ends and whether another one follows. They have to match the bytes
+    that are sent, so they are written here, from the body that is about to be
+    sent, and never copied from the response: a length that a handler or a
+    middleware set goes stale as soon as another one changes the body, and the
+    client then waits for bytes that do not come. *)
+
+type body =
+  | String of string
+  | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+      (** For a 101: what goes on with the connection after the head. The flow
+          starts with the first byte the client sent after its request. The
+          connection closes when the function returns. *)
+
+type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
+
+(** How the client finds the end of the response. *)
+type framing =
+  | No_content
+      (** The head is the whole response: an answer to HEAD, or a 101, 204 or
+          304 status (RFC 9110 §6.4.1). *)
+  | Sized of int  (** [Content-Length] *)
+  | Chunked  (** [Transfer-Encoding: chunked] *)
+  | Until_close
+      (** The end of the connection is the end of the body: a streamed body of
+          unknown length for an HTTP/1.0 client, which may not be sent chunks
+          (RFC 9112 §6.1). *)
+
+val framing : meth:Http.Method.t -> version:Head.version -> t -> framing
+
+(** [asks_to_close t] is [true] when the handler set [Connection: close]. *)
+val asks_to_close : t -> bool
+
+(** [problem t] says why [t] cannot be sent: a header field that is no field,
+    such as one with a line break, which would let its value go on as another
+    header; a status that is not the last word on a request; a 101 without
+    {!Upgrade}, or the other way round. *)
+val problem : t -> string option
+
+(** [head ~meth ~version ~closes ~date framing t] is the status line and the
+    header fields of [t], up to the empty line. [closes] says that the server
+    ends the connection after this response. [date] is for the Date field,
+    unless [t] has one. *)
+val head :
+  meth:Http.Method.t ->
+  version:Head.version ->
+  closes:bool ->
+  date:string ->
+  framing ->
+  t ->
+  string
