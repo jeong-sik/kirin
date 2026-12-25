@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [ main ]
+  # Whatever the base is: a PR on top of another PR gets the same checks.
   pull_request:
-    branches: [ main ]
 
 # One run per PR, and one per branch for pushes to main.
 # On a PR a new push cancels the run for the old head, which no longer
