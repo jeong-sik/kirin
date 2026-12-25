@@ -21,7 +21,7 @@ Source-incompatible changes and their migrations are listed in
 - **CSRF**: a rejected request gets the 403 body `CSRF validation failed`. The specific reason is logged as a warning. (#103)
 - **JWT middleware**: the default `on_error` answers 401 with `{"error":"Unauthorized"}` and logs the reason for a rejected token. A missing token is not logged. A custom `~on_error` still receives the reason. (#104)
 - **Static**: a file whose real path, after following symlinks, is outside `dir` falls through to the next handler. New `Static.resolve_under`. (#107)
-- **WebSocket**: a handshake from a web page of another host gets a 403, unless `~origins` lets it in. A browser sends the cookies of its user along, whatever page asks. (#PR)
+- **WebSocket**: a handshake from a web page of another host gets a 403, unless `~origins` lets it in. A browser sends the cookies of its user along, whatever page asks. (#160)
 - **Cookie**: `build_set_cookie`, and `set` and `delete` through it, raise `Invalid_argument` when the name, `path`, `domain` or `expires` contains CR, LF or NUL. (#109)
 - **ETag**: `If-Match` uses strong comparison, so a weak tag on either side does not match. `*` still matches. `generate` and `generate_from_stats` hash with SHA-256 (64 hex characters) instead of MD5. (#111)
 - **Session**: the middleware sets a session cookie whenever it creates a new session, including when the request carried an expired or evicted session id. Before, such a request created another server-side session on every call and the client kept the dead id. (#112)
@@ -87,7 +87,7 @@ Source-incompatible changes and their migrations are listed in
 - **Server**: `Kirin.Limits` has a limit for every wait for a client, and for every size a client decides: idle connections, the head and the body of a request, a response the client does not take, the number of connections. A route can set its own with `Request.set_time_limit` and `Request.set_body_limit`. (#155, #159)
 - **Server**: `run` and `serve` take `?stop`, a promise that ends the server after the running requests. (#159)
 - **Request**: `Request.make` builds a request for a test from a method, a target, headers and a body. New `target` and `with_meth`. (#159)
-- **WebSocket**: `Websocket.upgrade` serves a connection: a function receives and sends whole messages, and Kirin answers pings, sends its own, bounds what waits, and closes with a code. (#PR)
+- **WebSocket**: `Websocket.upgrade` serves a connection: a function receives and sends whole messages, and Kirin answers pings, sends its own, bounds what waits, and closes with a code. (#160)
 - **Response**: `Response.upgrade` answers with a 101 and hands the connection to a function. (#159)
 - **Fs_compat**: `regular_file_size`. A path that goes through a file, or a name that is too long, counts as no file. (#155)
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
@@ -97,9 +97,9 @@ Source-incompatible changes and their migrations are listed in
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
-- **Removed**: `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and `ws_echo_handler`, which answered with a 101 and then left the connection to nobody (#159); the functions of `Websocket` for single frames and handshakes, `Kirin.ws_*`, `Kirin.is_websocket_upgrade` and `Kirin.websocket_upgrade` (#PR).
+- **Removed**: `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and `ws_echo_handler`, which answered with a 101 and then left the connection to nobody (#159); the functions of `Websocket` for single frames and handshakes, `Kirin.ws_*`, `Kirin.is_websocket_upgrade` and `Kirin.websocket_upgrade` (#160).
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
-- **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#PR)
+- **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.1 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133)
 
 ## [2.1.0] - 2026-03-22
