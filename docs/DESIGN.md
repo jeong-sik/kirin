@@ -140,7 +140,26 @@ closed            error, closing         error response        cut              
     the response that tells it why.
 
 An upgrade to another protocol is a kind of response. Its function receives the
-connection together with the bytes that were read ahead.
+connection together with the bytes that were read ahead, the timers of the
+server, and a promise that tells it when the server wants to stop.
+
+### WebSocket connections
+
+The application gets whole messages and sends whole messages. Four decisions are
+behind that.
+
+1. **One fiber always reads.** It reads while the application is busy, so that
+   pings get their answer. What it has read waits in a queue that is bounded in
+   bytes; when the queue is full it stops reading, and the client has to wait.
+2. **Silence counts only while the server listens.** A client is gone when a ping
+   had time for an answer and nothing came. A server that has stopped reading
+   does not hear the answer, so that time does not count.
+3. **The end is the last message.** A client may send something and close at once.
+   The application still answers what came before, and learns of the end when it
+   asks for the next message. The client gets its Close frame then, or after two
+   seconds.
+4. **The first to end the connection decides the code.** There is one state that
+   only goes forward, so two Close frames cannot be sent.
 
 ## 5. Time and size limits
 
@@ -260,7 +279,7 @@ response, whatever ended it.
 | Does a slow or leaving client get what section 4 says? | a scripted connection on a mock clock; the test fails at once when the server waits for something that never comes |
 | Does it hold on a real socket? | loopback tests on Linux and macOS, OCaml 5.2 and 5.4 |
 | Would a test notice the bug it is for? | the bug is put in and the test has to fail |
-| Do others read it the same way? | later: Http11Probe, h2spec, Autobahn, the MCP conformance suite, on a schedule |
+| Do others read it the same way? | Autobahn, with every pull request; later Http11Probe, h2spec and the MCP conformance suite |
 
 A bug is fixed together with a test that failed before.
 
@@ -274,7 +293,8 @@ A bug is fixed together with a test that failed before.
 | | Kirin on top of it, `cohttp` removed | [#159](https://github.com/jeong-sik/kirin/pull/159) |
 | 3 | Start, stop, readiness | |
 | 4 | Router, error rendering | |
-| 5 | Event hub, WebSocket | |
+| 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
+| | Event hub | |
 | 6 | TLS, HTTP/2 | |
 | 7 | Test client on an in-memory connection | |
 
