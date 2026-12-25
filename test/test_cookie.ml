@@ -313,8 +313,8 @@ let secret = String.make 32 'k'
 let key = Signed.key secret
 
 (* 60 seconds, so that a cookie set at 1000 expires at 1060. *)
-let max_age = 60
-let login = Signed.make ~key ~max_age "login"
+let valid_for = 60
+let login = Signed.make ~key ~valid_for "login"
 
 let at time =
   let clock = Eio_mock.Clock.make () in
@@ -344,19 +344,41 @@ let test_signed_round_trip =
 
 (* The signature was computed with Python's hmac module. *)
 let test_signed_format () =
-  let login = Signed.make ~key ~max_age:3600 "login" in
-  let resp = Signed.set ~clock:(at 1_700_000_000.) login "user-42" ok in
+  let login = Signed.make ~key ~valid_for:3600 "login" in
   check string "text" "login=1700003600.vVrxNNtzfV48ItXt20l6PPpCmW7XJiI2uC--1kcLMt8.user-42"
-    (pair_of resp);
-  check (list string) "attributes"
-    [ "Path=/"; "Max-Age=3600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
-    (attributes_of resp)
+    (set_at 1_700_000_000. login "user-42")
+
+(* The options are those of [Cookie.make], with the same defaults. *)
+let test_signed_attributes () =
+  let sent cookie = attributes_of (Signed.set ~clock:(at 1000.) cookie "1" ok) in
+  check (list string) "without options" [ "Path=/"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
+    (sent login);
+  check (list string) "all of them"
+    [ "Domain=example.com"; "Path=/app"; "Max-Age=3600"; "Secure"; "SameSite=None" ]
+    (sent
+       (Signed.make ~domain:"example.com" ~path:"/app" ~max_age:3600 ~http_only:false
+          ~same_site:`None ~key ~valid_for "login"));
+  check (list string) "plain HTTP" [ "Path=/"; "HttpOnly"; "SameSite=Strict" ]
+    (sent (Signed.make ~secure:false ~same_site:`Strict ~key ~valid_for "login"))
+
+let test_signed_refused () =
+  let refused what declare =
+    match declare () with
+    | exception Invalid_argument _ -> ()
+    | (_ : Signed.t) -> failf "%s was accepted" what
+  in
+  List.iter
+    (fun valid_for ->
+      refused (Printf.sprintf "valid_for %d" valid_for) (fun () ->
+        Signed.make ~key ~valid_for "login"))
+    [ 0; -1 ];
+  refused "a name with a space" (fun () -> Signed.make ~key ~valid_for "log in")
 
 let test_signed_missing () =
   check answer "no cookie" (Error `Missing) (get_at 1000. login [ "other=1" ])
 
 let test_signed_for_one_name () =
-  let nickname = Signed.make ~key ~max_age "nickname" in
+  let nickname = Signed.make ~key ~valid_for "nickname" in
   let _, text = Cookie_jar.cut (set_at 1000. nickname "1") in
   check answer "as nickname" (Ok "1") (get_at 1000. nickname [ "nickname=" ^ text ]);
   check answer "as login" (Error `Invalid) (get_at 1000. login [ "login=" ^ text ])
@@ -364,7 +386,7 @@ let test_signed_for_one_name () =
 (* The same bytes, cut into fields at another place: "login" and "11000"
    against "login1" and "1000", "1060" and "5x" against "10605" and "x". *)
 let test_signed_field_boundaries () =
-  let login1 = Signed.make ~key ~max_age "login1" in
+  let login1 = Signed.make ~key ~valid_for "login1" in
   let expires, signature, value = parts (set_at 10_940. login "v") in
   check string "expiry" "11000" expires;
   check answer "name and expiry" (Error `Invalid)
@@ -412,7 +434,7 @@ let test_signed_default_clock () =
 
 let test_signed_key_change () =
   let old = String.make 32 'o' and new_ = String.make 40 'n' in
-  let with_key key = Signed.make ~key ~max_age "login" in
+  let with_key key = Signed.make ~key ~valid_for "login" in
   let before = with_key (Signed.key old)
   and during = with_key (Signed.key ~previous:[ secret; old ] new_)
   and after = with_key (Signed.key new_) in
@@ -446,7 +468,7 @@ let test_signed_first_valid_wins () =
   check answer "none signed" (Error `Invalid) (get [ planted ])
 
 let test_signed_delete () =
-  let login = Signed.make ~key ~max_age ~domain:"example.com" "login" in
+  let login = Signed.make ~key ~valid_for ~domain:"example.com" "login" in
   let jar =
     Cookie_jar.receive (Cookie_jar.empty ~https:true) (Signed.set ~clock:(at 1000.) login "1" ok)
   in
@@ -458,6 +480,8 @@ let signed_tests =
   [
     QCheck_alcotest.to_alcotest test_signed_round_trip;
     test_case "format" `Quick test_signed_format;
+    test_case "attributes" `Quick test_signed_attributes;
+    test_case "refused declarations" `Quick test_signed_refused;
     test_case "missing" `Quick test_signed_missing;
     test_case "valid under its own name only" `Quick test_signed_for_one_name;
     test_case "fields cannot be cut elsewhere" `Quick test_signed_field_boundaries;

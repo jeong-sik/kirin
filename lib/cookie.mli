@@ -95,7 +95,7 @@ val delete : t -> Response.t -> Response.t
 
     {[
       let key = Cookie.Signed.key (Sys.getenv "COOKIE_KEY")
-      let login = Cookie.Signed.make ~key ~max_age:3600 "login"
+      let login = Cookie.Signed.make ~key ~valid_for:3600 "login"
 
       let log_in user_id = Response.redirect "/" |> Cookie.Signed.set login user_id
       let log_out _req = Response.redirect "/" |> Cookie.Signed.delete login
@@ -126,17 +126,21 @@ module Signed : sig
   (** A declared signed cookie. *)
   type t
 
-  (** [make ~key ~max_age name] declares a cookie that is valid for [max_age]
-      seconds after it was set. The options are those of {!Cookie.make}.
-      @raise Invalid_argument where {!Cookie.make} does. *)
+  (** [make ~key ~valid_for name] declares a cookie. The server accepts a value
+      for [valid_for] seconds after it was set. The options are those of
+      {!Cookie.make}. So [max_age] is how long the browser keeps the cookie, and
+      without it the browser forgets the cookie when it closes.
+      @raise Invalid_argument where {!Cookie.make} does, and for a [valid_for]
+      of zero or less. *)
   val make :
     ?domain:string ->
     ?path:string ->
+    ?max_age:int ->
     ?secure:bool ->
     ?http_only:bool ->
     ?same_site:[ `Strict | `Lax | `None ] ->
     key:key ->
-    max_age:int ->
+    valid_for:int ->
     string ->
     t
 

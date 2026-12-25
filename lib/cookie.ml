@@ -180,10 +180,12 @@ module Signed = struct
       invalid_arg (Printf.sprintf "Cookie.Signed.key: a key needs %d bytes or more" min_key_length);
     { current; previous }
 
-  type t = { cookie : cookie; key : key; max_age : int }
+  type t = { cookie : cookie; key : key; valid_for : int }
 
-  let make ?domain ?path ?secure ?http_only ?same_site ~key ~max_age name =
-    { cookie = make ?domain ?path ?secure ?http_only ?same_site ~max_age name; key; max_age }
+  let make ?domain ?path ?max_age ?secure ?http_only ?same_site ~key ~valid_for name =
+    if valid_for <= 0 then
+      invalid_arg (Printf.sprintf "Cookie.Signed.make: %S: valid_for is not positive" name);
+    { cookie = make ?domain ?path ?max_age ?secure ?http_only ?same_site name; key; valid_for }
 
   (* Each field goes in after its length, so that no two different lists of
      fields sign the same bytes. The first one keeps this use of the key apart
@@ -200,7 +202,7 @@ module Signed = struct
     | None -> Time_compat.now ()
 
   let set ?clock t value resp =
-    let expires = string_of_int (int_of_float (time clock) + t.max_age) in
+    let expires = string_of_int (int_of_float (time clock) + t.valid_for) in
     let signature = signature t ~secret:t.key.current ~expires value in
     set t.cookie (String.concat "." [ expires; signature; value ]) resp
 

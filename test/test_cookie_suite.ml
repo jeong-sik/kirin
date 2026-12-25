@@ -26,7 +26,7 @@ let test_delete () =
   check bool "Max-Age=0" true (string_contains line "; Max-Age=0")
 
 let login =
-  Kirin.Cookie.Signed.(make ~key:(key (String.make 32 'k')) ~max_age:3600 "login")
+  Kirin.Cookie.Signed.(make ~key:(key (String.make 32 'k')) ~valid_for:3600 "login")
 
 let test_signed () =
   let req = next_request (Kirin.html "ok" |> Kirin.set_cookie_signed login "42") in
