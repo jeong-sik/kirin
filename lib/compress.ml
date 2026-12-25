@@ -196,7 +196,7 @@ let middleware ?(min_size = min_compress_size) : (Request.t -> Response.t) -> (R
     let resp = handler req in
     
     match Response.body resp with
-    | Response.Stream _ | Response.Producer _ -> resp (* Streaming compression not yet supported *)
+    | Response.Stream _ -> resp (* Streaming compression not yet supported *)
     | Response.String body ->
       let body_len = String.length body in
 

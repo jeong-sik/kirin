@@ -80,18 +80,9 @@ let parse_stream_line line =
 let response_start ~content_type =
   let headers = [
     ("Content-Type", content_type);
-    ("Transfer-Encoding", "chunked");
     ("X-Content-Type-Options", "nosniff");
   ] in
   headers
-
-(** Format chunk for chunked transfer encoding *)
-let format_chunk data =
-  let len = String.length data in
-  Printf.sprintf "%x\r\n%s\r\n" len data
-
-(** End chunk *)
-let end_chunk = "0\r\n\r\n"
 
 (** {1 SSE Streaming} *)
 

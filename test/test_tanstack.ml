@@ -831,7 +831,7 @@ let test_handler () =
   let body_string resp =
     match Kirin.Response.body resp with
     | Kirin.Response.String s -> s
-    | Kirin.Response.Stream _ | Kirin.Response.Producer _ ->
+    | Kirin.Response.Stream _ ->
       failwith "expected a string body"
   in
 

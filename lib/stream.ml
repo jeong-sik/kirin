@@ -1,7 +1,6 @@
 (** Kirin Streaming Module
 
-    High-performance streaming I/O for large data handling.
-    Uses Eio's direct-style async for efficient chunked transfers.
+    Responses produced while they are sent, and request bodies saved to files.
 *)
 
 (** {1 Types} *)
@@ -69,63 +68,51 @@ let max_chunk_size = 1024 * 1024
 
 (** {1 Constructors} *)
 
-(** [run_then_end stream f] runs [f], then adds [None] to [stream] so its
-    reader stops, also when [f] raises. A cancelled fiber adds nothing and
-    re-raises [Eio.Cancel.Cancelled]: the server cancels a producer only when
-    its reader is gone, and adding to a full stream would block again. *)
-let run_then_end stream f =
-  match f () with
-  | () -> Eio.Stream.add stream None
-  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
-  | exception exn ->
-    let bt = Printexc.get_raw_backtrace () in
-    Eio.Stream.add stream None;
-    Printexc.raise_with_backtrace exn bt
-
 (** Create a streaming response from a producer function. *)
-let response ?(status = `OK) ?(headers = Http.Header.init ()) producer = 
-  let headers = Http.Header.add headers "transfer-encoding" "chunked" in 
-  let stream_producer stream =
-    let yield chunk = Eio.Stream.add stream (Some chunk) in
-    run_then_end stream (fun () -> producer yield)
-  in
-  Response.make ~status ~headers (`Producer stream_producer)
+let response ?(status = `OK) ?(headers = Http.Header.init ()) ?length producer =
+  Response.stream ~status ~headers:(Http.Header.to_list headers) ?length producer
+
+(* An Eio sink over the [send] of a response body. *)
+module Body_sink = struct
+  type t = string -> unit
+
+  let single_write send bufs =
+    List.iter (fun buf -> send (Cstruct.to_string buf)) bufs;
+    Cstruct.lenv bufs
+
+  let copy send ~src = Eio.Flow.Pi.simple_copy ~single_write send ~src
+end
+
+let body_sink =
+  let ops = Eio.Flow.Pi.sink (module Body_sink) in
+  fun send -> Eio.Resource.T (send, ops)
 
 (** Create a streaming response from an Eio flow writer. *)
-let flow_response ?(status = `OK) ?(headers = Http.Header.init ()) _writer =
-  let headers = Http.Header.add headers "transfer-encoding" "chunked" in  (* Flow response not fully supported with new Producer type yet, fallback to String *)
-  Response.make ~status ~headers (`String "") 
+let flow_response ?status ?headers ?length writer =
+  response ?status ?headers ?length (fun send -> writer (body_sink send))
 
-(** Read file in chunks and push to an Eio.Stream.
-    Uses Eio.Path when Fs_compat.get_fs is set, blocking Unix otherwise. *)
-let read_file_to_stream ~path ~chunk_size stream =
+(** Send the first [length] bytes of the file at [path], in chunks of at most
+    [chunk_size] bytes. [length] is what the response declared: a file that
+    has grown since is sent as it was, one that has shrunk ends early and
+    fails the response. *)
+let write_file ~path ~length ~chunk_size send =
+  let buf = Cstruct.create (min chunk_size max_chunk_size) in
+  let rec copy read left =
+    if left > 0 then
+      match read (Cstruct.sub buf 0 (min left (Cstruct.length buf))) with
+      | 0 -> ()
+      | n ->
+        send (Cstruct.to_string buf ~len:n);
+        copy read (left - n)
+  in
   match Fs_compat.get_fs () with
   | Some fs ->
-    let p = Eio.Path.(fs / path) in
-    Eio.Path.with_open_in p (fun flow ->
-      let buf = Cstruct.create chunk_size in
-      let rec loop () =
-        match Eio.Flow.single_read flow buf with
-        | n ->
-          let chunk = Cstruct.to_string ~off:0 ~len:n buf in
-          Eio.Stream.add stream (Some chunk);
-          loop ()
-        | exception End_of_file -> ()
-      in
-      loop ())
+    Eio.Path.with_open_in Eio.Path.(fs / path) (fun file ->
+      copy (fun dst -> try Eio.Flow.single_read file dst with End_of_file -> 0) length)
   | None ->
-    let fd = Unix.openfile path [Unix.O_RDONLY] 0 in
+    let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 in
     Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-      let buffer = Bytes.create chunk_size in
-      let rec loop () =
-        let n = Unix.read fd buffer 0 chunk_size in
-        if n > 0 then begin
-          let chunk = Bytes.sub_string buffer 0 n in
-          Eio.Stream.add stream (Some chunk);
-          loop ()
-        end
-      in
-      loop ())
+      copy (fun dst -> Unix.read_bigarray fd dst.Cstruct.buffer dst.off dst.len) length)
 
 (** [quoted_string s] is [s] as an RFC 6266 / RFC 9110 quoted-string: a
     double quote or backslash gets a backslash in front (a quoted-pair), so
@@ -145,68 +132,31 @@ let quoted_string s =
   Buffer.add_char buf '"';
   Buffer.contents buf
 
+(* The headers are checked first, so a bad [filename] or [content_type] is
+   reported whether or not the file is there. *)
+let file ~headers ~chunk_size path =
+  let head = Response.make ~headers (`String "") in
+  match Fs_compat.regular_file_size path with
+  | None -> Response.not_found ()
+  | Some length ->
+    { head with body = Response.Stream { length = Some length; write = write_file ~path ~length ~chunk_size } }
+
 (** Create a file download response with streaming. *)
 let file_response ?filename ?content_type ?(chunk_size = default_chunk_size) path =
-  let filename = match filename with
-    | Some f -> f
-    | None -> Filename.basename path
+  let filename = Option.value filename ~default:(Filename.basename path) in
+  let content_type = Option.value content_type ~default:(mime_of_filename path) in
+  let headers =
+    Http.Header.of_list
+      [ ("content-type", content_type);
+        ("content-disposition", "attachment; filename=" ^ quoted_string filename) ]
   in
-  let content_type = match content_type with
-    | Some ct -> ct
-    | None -> mime_of_filename path
-  in
-  let headers = Http.Header.init ()
-    |> fun h -> Http.Header.add h "content-type" content_type
-    |> fun h -> Http.Header.add h "content-disposition"
-        ("attachment; filename=" ^ quoted_string filename)
-    |> fun h -> Http.Header.add h "transfer-encoding" "chunked"
-  in
-  
-  let stream_producer stream =
-    run_then_end stream (fun () ->
-      let chunk_size = min chunk_size max_chunk_size in
-      read_file_to_stream ~path ~chunk_size stream)
-  in
-
-  Response.make ~status:`OK ~headers (`Producer stream_producer)
+  file ~headers ~chunk_size path
 
 (** Create an inline file response *)
 let file_inline ?content_type ?(chunk_size = default_chunk_size) path =
-  let content_type = match content_type with
-    | Some ct -> ct
-    | None -> mime_of_filename path
-  in
-  let headers = Http.Header.init ()
-    |> fun h -> Http.Header.add h "content-type" content_type
-    |> fun h -> Http.Header.add h "transfer-encoding" "chunked"
-  in
+  let content_type = Option.value content_type ~default:(mime_of_filename path) in
+  file ~headers:(Http.Header.of_list [ ("content-type", content_type) ]) ~chunk_size path
 
-  let stream_producer stream =
-    run_then_end stream (fun () ->
-      let chunk_size = min chunk_size max_chunk_size in
-      read_file_to_stream ~path ~chunk_size stream)
-  in
-
-  Response.make ~status:`OK ~headers (`Producer stream_producer)
-
-(** {1 Chunked Encoding} *)
-
-(** Encode a chunk for HTTP chunked transfer encoding. *)
-let encode_chunk data = 
-  let len = String.length data in 
-  if len = 0 then "" 
-  else Printf.sprintf "%x\r\n%s\r\n" len data
-
-(** Encode the final chunk *)
-let final_chunk = "0\r\n\r\n"
-
-(** {1 Writing Streams} *)
-
-(** Write a streaming response to an Eio buffer. 
-    Deprecated: Server handles Response.body directly now.
-*)
-let write_to_buffer _buf (_resp : Response.t) =
-  () (* No-op *)
 (** {1 Reading Streams} *)
 
 (** Read a stream body in chunks *)
@@ -323,13 +273,10 @@ let status t = Response.status t
 let headers t = Response.headers t
 
 (** Check if response is a streaming response *)
-let is_streaming (t : Response.t) = 
-  match Response.body t with 
-  | Response.Producer _ | Response.Stream _ -> true
-  | _ -> false
-
-(** Convert streaming response to regular Response.t (Identity) *)
-let to_response (t : Response.t) = t
+let is_streaming (t : Response.t) =
+  match Response.body t with
+  | Response.Stream _ -> true
+  | Response.String _ -> false
 
 (** Add a header to streaming response *)
 let with_header name value (t : Response.t) = 

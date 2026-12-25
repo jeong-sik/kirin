@@ -4,6 +4,79 @@ This document lists breaking changes and how to migrate.
 
 ## Unreleased
 
+### A streamed body is a function, and only the server frames it
+
+`Response.body` was `String | Stream of string option Eio.Stream.t |
+Producer of (string option Eio.Stream.t -> unit)`. It is now (#155):
+
+```ocaml
+type body =
+  | String of string
+  | Stream of { length : int option; write : (string -> unit) -> unit }
+```
+
+`write send` calls `send` for every chunk and returns when the body is
+complete. There is no queue and no `None` at the end. `send` returns once the
+client's connection took the chunk.
+
+`Kirin.stream`, `Stream.response` and `Sse.response` are called as before.
+Code that matched on `Producer`, or built a body from an `Eio.Stream.t`, no
+longer compiles.
+
+The server decides Content-Length, Transfer-Encoding and Connection from the
+body it sends, and ignores those headers on the response. Two values are
+kept: `Connection: close` closes the connection after the response, and a
+Content-Length on an empty response to HEAD is sent as given. Code that sets
+the others can delete that line.
+
+Three behaviours are different for clients:
+
+- When a producer raises, the connection closes without the last chunk. The
+  client reports a failed transfer. Before, it saw a complete, shorter body.
+- When a client closes the connection while a body is streamed, the producer
+  is cancelled at once. This includes a client that closes only its sending
+  side, such as `nc -N`.
+- A client that takes none of the response for `write_timeout` seconds
+  (default 60) loses the connection.
+
+Also removed: `stream_read_timeout` in `Server.config` and `Kirin.start`,
+`Stream.write_to_buffer`, `Stream.to_response`, `Kirin.stream_to_response`,
+`Stream.encode_chunk`, `Stream.final_chunk`,
+`Kirin_solid.Streaming.format_chunk` and `end_chunk`,
+`Kirin_vue.Streaming.encode_chunked` and `encode_chunked_end`.
+`Kirin_vue.Streaming.finish` returns `unit`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let numbers _req =
+  let fill stream =
+    for i = 1 to 3 do Eio.Stream.add stream (Some (string_of_int i)) done;
+    Eio.Stream.add stream None
+  in
+  Kirin.Response.make (`Producer fill)
+  |> Kirin.with_header "transfer-encoding" "chunked"
+
+(* After *)
+let numbers _req =
+  Kirin.stream (fun send ->
+    for i = 1 to 3 do send (string_of_int i) done)
+
+(* After: a queue that another fiber fills *)
+let from_queue queue =
+  Kirin.stream (fun send ->
+    let rec next () =
+      match Eio.Stream.take queue with
+      | Some chunk -> send chunk; next ()
+      | None -> ()
+    in
+    next ())
+
+(* Reading a body in a test *)
+let body_of resp = Kirin.Response.body_to_string resp
+```
+
 ### OAuth2 state cookie is `Secure` by default
 
 `Oauth2.login_handler` now sets the `oauth_state` cookie with the `Secure`

@@ -9,14 +9,18 @@ type config = {
   host : string;
   backlog : int;
   request_timeout : float;
-  stream_read_timeout : float;
+  write_timeout : float;
+      (** Seconds a client may go without taking any of the response before
+          its connection is closed. A streamed body whose next chunk is not
+          ready yet does not count: only waiting for the client does. *)
   max_body_size : int;
 }
 
-(** Default server configuration (port 8000, 30s request timeout). *)
+(** Default server configuration (port 8000, 30s request timeout, 60s write
+    timeout, 10 MB request bodies). *)
 val default_config : config
 
-(** [serve ?config ~sw ~env ~socket handler] serves [handler] on [socket],
+(** [serve ?config ~env ~socket handler] serves [handler] on [socket],
     a socket the caller is already listening on. [config.port] and
     [config.backlog] are not used. A client may connect as soon as the
     caller's [Eio.Net.listen] has returned; with [run], which listens itself,
@@ -24,7 +28,6 @@ val default_config : config
     suspends the fiber). *)
 val serve :
   ?config:config ->
-  sw:Eio.Switch.t ->
   env:< clock : _ Eio.Time.clock ; .. > ->
   socket:_ Eio.Net.listening_socket ->
   Router.handler ->
@@ -39,14 +42,15 @@ val run :
   Router.handler ->
   unit
 
-(** [start ?port ?request_timeout ?stream_read_timeout ?max_body_size ?domains handler]
+(** [start ?port ?request_timeout ?write_timeout ?max_body_size ?domains handler]
     is the main entry point. Sets up Eio, multicore domains, and starts serving.
     Blocks until the server shuts down.
+    @param write_timeout See {!type-config} (default: 60 s).
     @param max_body_size Maximum request body size in bytes (default: 10 MB). *)
 val start :
   ?port:int ->
   ?request_timeout:float ->
-  ?stream_read_timeout:float ->
+  ?write_timeout:float ->
   ?max_body_size:int ->
   ?domains:int ->
   Router.handler ->

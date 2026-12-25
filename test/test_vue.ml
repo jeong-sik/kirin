@@ -429,9 +429,21 @@ let test_streaming_finish () =
   let ctx = create_context () in
   start ctx;
   check bool "streaming state" true (ctx.state = Streaming);
-  let end_marker = finish ctx in
-  check bool "has end marker" true (String.length end_marker > 0);
+  finish ctx;
   check bool "complete state" true (ctx.state = Complete)
+
+let test_streaming_body_is_plain_html () =
+  let open Kirin_vue in
+  let ctx = Streaming.create_context () in
+  let resp =
+    Handler.handle_streaming ~ctx ~shell:"<html>"
+      ~chunks:[ Streaming.script_chunk ~content:"1" ] ()
+  in
+  check string "the server frames the body" "<html><script>1</script>" resp.Handler.body;
+  check (list string) "one content type" [ "text/html; charset=utf-8" ]
+    (List.filter_map
+       (fun (name, value) -> if name = "Content-Type" then Some value else None)
+       resp.Handler.headers)
 
 (* Handler Tests *)
 
@@ -593,6 +605,7 @@ let streaming_tests = [
   "shell chunk", `Quick, test_streaming_shell;
   "suspense chunk", `Quick, test_streaming_suspense;
   "finish", `Quick, with_eio test_streaming_finish;
+  "plain html", `Quick, with_eio test_streaming_body_is_plain_html;
   "sse event", `Quick, test_streaming_sse_event;
 ]
 

@@ -3,4 +3,4 @@
 ; test/dune take every module of that directory.
 (library
  (name test_socket)
- (libraries kirin alcotest eio eio_main))
+ (libraries kirin alcotest cstruct eio eio.mock eio_main))

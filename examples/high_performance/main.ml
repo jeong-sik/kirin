@@ -236,27 +236,16 @@ let rate_limited_handler _req =
 (* 6. Streaming (Large Data)                                    *)
 (* ============================================================ *)
 
-(** Streaming demo - demonstrates chunked transfer encoding
-
-    Note: In a full implementation, Stream.t responses would be handled
-    directly by the HTTP server for true streaming. This demo uses
-    stream_to_response to convert to a regular response for simplicity.
-*)
+(** Streaming demo: the lines are produced while they are sent *)
 let streaming_handler req =
   let size = Kirin.query_opt "size" req
              |> Option.map int_of_string
              |> Option.value ~default:100 in  (* Keep small for demo *)
 
-  (* Create streaming response *)
-  let stream = Kirin.stream (fun yield ->
+  Kirin.stream (fun yield ->
     for i = 1 to size do
       yield (Printf.sprintf "Line %d: %s\n" i (String.make 50 'x'))
-    done
-  ) in
-
-  (* Convert to regular response for demo
-     In production, you'd handle Stream.t directly in the server *)
-  Kirin.stream_to_response stream
+    done)
 
 (* ============================================================ *)
 (* Home Page (API Overview)                                     *)

@@ -102,6 +102,22 @@ let is_directory path =
   | None ->
     Sys.is_directory path
 
+(** Size in bytes of the regular file at [path], following symlinks.
+    Uses Eio.Path when fs is set, falls back to Unix.stat. *)
+let regular_file_size path =
+  match !global_fs with
+  | Some fs ->
+    (match Eio.Path.stat ~follow:true Eio.Path.(fs / path) with
+     | { kind = `Regular_file; size; _ } -> Some (Optint.Int63.to_int size)
+     | { kind = `Unknown | `Fifo | `Character_special | `Directory | `Block_device
+              | `Symbolic_link | `Socket; _ } -> None
+     | exception Eio.Io (Eio.Fs.E (Eio.Fs.Not_found _), _) -> None)
+  | None ->
+    (match Unix.LargeFile.stat path with
+     | { st_kind = S_REG; st_size; _ } -> Some (Int64.to_int st_size)
+     | { st_kind = S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ } -> None
+     | exception Unix.Unix_error (ENOENT, _, _) -> None)
+
 (** List directory contents.
     Uses Eio.Path when fs is set, falls back to Sys.readdir. *)
 let readdir path =

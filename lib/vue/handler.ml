@@ -124,28 +124,15 @@ let handle_ssr_with_fallback ~engine ~url ~fallback () =
 
 (** {1 Streaming Handler} *)
 
-(** Streaming response builder *)
-type streaming_response = {
-  headers: (string * string) list;
-  write_chunk: string -> unit;
-  finish: unit -> unit;
-}
-
-(** Handle streaming SSR request *)
+(** Handle streaming SSR request: the shell and the chunks after it, as one
+    body *)
 let handle_streaming ~ctx ~shell ~chunks () =
-  (* Start with shell *)
   Streaming.start ctx;
-  let shell_chunk = Streaming.shell_chunk ~html:shell in
-  let initial = Streaming.send_chunk ctx shell_chunk in
-
-  (* Send additional chunks *)
-  let content_chunks = List.map (fun c -> Streaming.send_chunk ctx c) chunks in
-
-  (* Finish *)
-  let end_marker = Streaming.finish ctx in
-
-  html_response ~headers:(Streaming.streaming_headers ())
-    (String.concat "" (initial :: content_chunks @ [end_marker]))
+  let html =
+    List.map (Streaming.send_chunk ctx) (Streaming.shell_chunk ~html:shell :: chunks)
+  in
+  Streaming.finish ctx;
+  { status = 200; headers = Streaming.streaming_headers (); body = String.concat "" html }
 
 (** {1 Dev Mode Handler} *)
 
@@ -237,7 +224,7 @@ type middleware = request_info -> response option
 
 (** Auth middleware *)
 let auth_middleware ~check_auth =
-  fun request ->
+  fun (request : request_info) ->
     if check_auth request.headers then None
     else Some (error_response ~status:401 "Unauthorized")
 

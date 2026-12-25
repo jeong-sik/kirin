@@ -7,7 +7,6 @@ let response_body_to_string body =
   match body with
   | Kirin.Response.String s -> s
   | Kirin.Response.Stream _ -> "<stream>"
-  | Kirin.Response.Producer _ -> "<producer>"
 
 (* Requests built in tests come from a loopback client. *)
 let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)

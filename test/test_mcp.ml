@@ -830,7 +830,7 @@ let test_adapter_tool_exception_not_leaked () =
   let resp_body =
     match Kirin.Response.body resp with
     | Kirin.Response.String s -> s
-    | Kirin.Response.Stream _ | Kirin.Response.Producer _ ->
+    | Kirin.Response.Stream _ ->
       fail "expected a string body"
   in
   check bool "exception text not in response" false

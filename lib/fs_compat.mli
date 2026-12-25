@@ -53,5 +53,11 @@ val file_exists : string -> bool
 (** [is_directory path] returns [true] if the path is a directory. *)
 val is_directory : string -> bool
 
+(** [regular_file_size path] is the size in bytes of the regular file at
+    [path], after following symlinks, or [None] when nothing is there or it
+    is not a regular file. Other errors, such as a directory that may not be
+    searched, raise. *)
+val regular_file_size : string -> int option
+
 (** [readdir path] lists the contents of a directory. *)
 val readdir : string -> string list

@@ -669,17 +669,6 @@ let test_streaming () =
     assert_contains script "function" "should be a function"
   );
 
-  test "format chunk" (fun () ->
-    let chunk = Streaming.format_chunk "test data" in
-    assert_contains chunk "9" "should have length in hex";
-    assert_contains chunk "test data" "should contain data"
-  );
-
-  test "end chunk" (fun () ->
-    let chunk = Streaming.end_chunk in
-    assert_eq "0\r\n\r\n" chunk "end chunk should be zero length"
-  );
-
   test "SSE event format" (fun () ->
     let event = Streaming.sse_event ~event_type:"shell" ~data:"<html>" in
     assert_contains event "event: shell" "should have event type";
