@@ -57,18 +57,29 @@ type plural_category = Zero | One | Two | Few | Many | Other
     uses for [count] things, by the cardinal rules of CLDR 48. A negative
     count has the form of its absolute value.
 
-    [None] means that kirin has no rule for the language. It has one for: af
-    an ar az be bg bm bo ca ce cs da de dv dz ee el en eo es et eu fi fo fr fy
-    gl ha hu ia id ig ii io it ja jv ka kk kl km ko ks ku ky lb lg lo ml mn mr
-    ms my nb nd ne nl nn no nr ny om or os pl ps pt rm ru sc sd sg sk sn so sq
-    ss st su sv sw ta te th tk tn to tr ts ug uk ur uz ve vi vo wo xh yi yo
-    zh. *)
+    [None] means that kirin has no rule for the language. It has those of all
+    217 languages in CLDR 48: af ak am an ar ars as asa ast az bal be bem bez
+    bg bho blo bm bn bo br brx bs ca ce ceb cgg chr ckb cs csw cv cy da de doi
+    dsb dv dz ee el en eo es et eu fa ff fi fil fo fr fur fy ga gd gl gsw gu
+    guw gv ha haw he hi hnj hr hsb hu hy ia id ie ig ii io is it iu ja jbo jgo
+    jmc jv ka kab kaj kcg kde kea kk kkj kl km kn ko kok ks ksb ksh ku kw ky
+    lag lb lg lij lkt lld ln lo lt lv mas mg mgo mk ml mn mr ms mt my nah naq
+    nb nd ne nl nn nnh no nqo nr nso ny nyn om or os osa pa pap pcm pl prg ps
+    pt rm ro rof ru rwk sah saq sat sc scn sd sdh se seh ses sg sgs shi si sk
+    sl sma smi smj smn sms sn so sq sr ss ssy st su sv sw syr ta te teo th ti
+    tig tk tn to tpi tr ts tzm ug uk ur uz ve vec vi vo vun wa wae wo xh xog
+    yi yo yue zh zu.
+
+    [count] is a whole number, so the forms that a language has for fractions
+    only are never the answer: [Many] in cs, gv, lt, sgs and sk, and [Other]
+    in be, pl, ru and uk. *)
 val plural_category : locale -> int -> plural_category option
 
 (** [add_plural locale ~key ?zero ?one ?two ?few ?many ~other t] is [t] with
     a text that depends on a number. Every language needs [other]. It also
     stands in for a form that is left out, so [~other] alone is enough for a
-    language without plural forms, such as Korean.
+    language without plural forms, such as Korean. A form that the language
+    does not use is never shown.
 
     @raise Invalid_argument if {!plural_category} has no rule for the
     language. *)

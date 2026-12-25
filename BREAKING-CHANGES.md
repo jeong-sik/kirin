@@ -110,7 +110,8 @@ let handler req =
 `I18n.plural_category` returns an option, and the type has a new constructor
 `Two` (#PR). `None` means that kirin has no rule for the language; such
 languages used to get the English rule. `I18n.add_plural` raises
-`Invalid_argument` for them. The languages are listed in `docs/API.md`.
+`Invalid_argument` for them. There are rules for 217 languages, listed in
+`docs/API.md`.
 
 `add_plural` takes `?two`, and `one` is optional: Korean and Japanese need only
 `~other`. Calls that pass `~one` and `~other` compile as before.
@@ -124,6 +125,13 @@ Some numbers have another form now:
 | Arabic | 2 | few | two |
 | Portuguese, not `pt-PT` | 0 | other | one |
 | Spanish, French, Italian, Portuguese | whole millions | other | many |
+| Croatian, Serbian, Bosnian | 2-4, 21-24, 31-34, ... | other | one, few |
+| Hebrew | 2 | other | two |
+| Hindi, Persian, Bengali, Zulu, ... | 0 | other | one |
+
+The last three rows are examples. Only 18 languages had a rule. All others used
+that of a language with the same first two letters, or the English one, and have
+their own now.
 
 A form that a text does not have falls back to `other`, so a Polish text without
 `~many` reads the same.

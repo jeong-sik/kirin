@@ -771,18 +771,45 @@ let cart_line locale count = I18n.translate cart ~locale ~count "items"
 ```
 
 `add_plural` raises `Invalid_argument` for a language that is not in this table.
-The rules are those of CLDR 48:
+The rules are those of CLDR 48, for all 217 languages that it has rules for:
 
 | Languages | Forms |
 |---|---|
-| bm bo dz id ig ii ja jv km ko lo ms my sg su th to vi wo yo zh | other |
-| af an az bg ce da de dv ee el en eo et eu fi fo fy gl ha hu ia io ka kk kl ks ku ky lb lg ml mn mr nb nd ne nl nn no nr ny om or os ps rm sc sd sn so sq ss st sv sw ta te tk tn tr ts ug ur uz ve vo xh yi | one (1), other |
-| ca es it pt-PT | one (1), many (whole millions), other |
-| fr pt | one (0, 1), many (whole millions), other |
-| be ru uk | one (1, 21, 31, ...), few (2-4, 22-24, ...), many (0, 5-20, 25-30, ...) |
-| pl | one (1), few (2-4, 22-24, ...), many (0, 5-21, 25-31, ...) |
+| bm bo dz hnj id ig ii ja jbo jv kde kea km ko lkt lo ms my nqo osa sah ses sg su th to tpi vi wo yo yue zh | other |
+| af an asa ast az bal bem bez bg brx ce cgg chr ckb da de dv ee el en eo et eu fi fo fur fy gl gsw ha haw hu ia ie io jgo jmc ka kaj kcg kk kkj kl ks ksb ku ky lb lg lij mas mgo ml mn mr nah nb nd ne nl nn nnh no nr ny nyn om or os pap ps rm rof rwk saq sc sd sdh seh sn so sq ss ssy st sv sw syr ta te teo tig tk tn tr ts ug ur uz ve vo vun wae xh xog yi | one (1), other |
+| ak am as bho bn csw doi fa ff gu guw hi hy kab kn kok ln mg nso pa pcm si ti wa zu | one (0-1), other |
+| ceb fil | one (0-3, 5, 7-8, ...), other |
+| is mk | one (1, 21, 31, ...), other |
+| tzm | one (0-1, 11-99), other |
+| he iu naq sat se sma smi smj smn sms | one (1), two (2), other |
+| ca es it lld pt-PT scn vec | one (1), many (whole millions), other |
+| blo cv ksh lag | zero (0), one (1), other |
+| be ru uk | one (1, 21, 31, ...), few (2-4, 22-24, 32-34, ...), many (0, 5-20, 25-30, ...) |
+| bs hr sr | one (1, 21, 31, ...), few (2-4, 22-24, 32-34, ...), other |
 | cs sk | one (1), few (2-4), other |
-| ar | zero (0), one (1), two (2), few (3-10, 103-110, ...), many (11-99, 111-199, ...), other (100-102, ...) |
+| fr pt | one (0-1), many (whole millions), other |
+| lv prg | zero (0, 10-20, 30, ...), one (1, 21, 31, ...), other |
+| lt | one (1, 21, 31, ...), few (2-9, 22-29, 32-39, ...), other |
+| pl | one (1), few (2-4, 22-24, 32-34, ...), many (0, 5-21, 25-31, ...) |
+| ro | one (1), few (0, 2-19, 101-119, ...), other |
+| shi | one (0-1), few (2-10), other |
+| dsb hsb sl | one (1, 101, 201, ...), two (2, 102, 202, ...), few (3-4, 103-104, 203-204, ...), other |
+| gd | one (1, 11), two (2, 12), few (3-10, 13-19), other |
+| gv | one (1, 11, 21, ...), two (2, 12, 22, ...), few (0, 20, 40, ...), other |
+| sgs | one (1, 21, 31, ...), two (2), few (3-9, 22-29, 32-39, ...), other |
+| br | one (1, 21, 31, ...), two (2, 22, 32, ...), few (3-4, 9, 23-24, ...), many (whole millions), other |
+| ga | one (1), two (2), few (3-6), many (7-10), other |
+| mt | one (1), two (2), few (0, 3-10, 103-110, ...), many (11-19, 111-119, 211-219, ...), other |
+| ar ars | zero (0), one (1), two (2), few (3-10, 103-110, 203-210, ...), many (11-99, 111-199, 211-299, ...), other |
+| cy | zero (0), one (1), two (2), few (3), many (6), other |
+| kw | zero (0), one (1), two (2, 22, 42, ..., and some whole thousands), few (3, 23, 43, ...), many (21, 41, 61, ...), other |
+
+A count is a whole number. The forms that a language has for fractions only are
+not in the table and are never chosen: `many` in cs, gv, lt, sgs and sk, and
+`other` in be, pl, ru and uk. A text needs `other` in every language, because it
+is also the text without a `~count`.
+
+Use the codes `he`, `id` and `fil`, not their old names `iw`, `in` and `tl`.
 
 ### Translation Files
 

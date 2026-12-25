@@ -1,49 +1,59 @@
-// Prints test/intl_tables.ml: what Intl (ICU, CLDR) answers for the languages
-// that lib/plural_rules.ml and lib/locale_format.ml list.
+// Prints test/intl_tables.ml: the plural rules of all languages that Intl (ICU,
+// CLDR) knows, and the formats of those that lib/locale_format.ml lists.
 //
 //   node test/print_intl_tables.js > test/intl_tables.ml
 
 // {1 Plural rules}
 
-// Languages with one rule stand together. The script stops if Intl disagrees.
-const pluralFamilies = [
-  'bm bo dz id ig ii ja jv km ko lo ms my sg su th to vi wo yo zh',
-  'af an az bg ce da de dv ee el en eo et eu fi fo fy gl ha hu ia io ka kk kl ks ku ky lb lg ' +
-    'ml mn mr nb nd ne nl nn no nr ny om or os ps rm sc sd sn so sq ss st sv sw ta te tk tn tr ' +
-    'ts ug ur uz ve vo xh yi',
-  'ca es it pt-PT',
-  'fr pt pt-AO pt-BR',
-  'be ru uk',
-  'pl',
-  'cs sk',
-  'ar',
-];
-
 const letters = { zero: 'z', one: 'o', two: 't', few: 'f', many: 'm', other: 'x' };
+
+// Whole thousands count in Cornish, whole millions in Breton and in most
+// Romance languages; the last two digits decide in all the others.
 const largeCounts = [
-  1_100, 9_999, 10_000, 100_000, 999_999, 1_000_000, 1_000_001, 1_000_002, 1_000_005, 1_000_011,
-  1_000_100, 1_500_000, 2_000_000, 1_000_000_000, 1_000_000_001, 3_000_000_000_000,
+  1_000, 1_100, 2_000, 9_999, 10_000, 20_000, 21_000, 30_000, 40_000, 50_000, 60_000, 80_000,
+  100_000, 101_000, 200_000, 999_999, 1_000_000, 1_000_001, 1_000_002, 1_000_005, 1_000_011,
+  1_000_100, 1_100_000, 1_500_000, 2_000_000, 1_000_000_000, 1_000_000_001, 3_000_000_000_000,
 ];
 
-function categories(language, counts) {
-  const rules = new Intl.PluralRules(language);
+const alphabet = [...'abcdefghijklmnopqrstuvwxyz'];
+const oneMoreLetter = (codes) => codes.flatMap((code) => alphabet.map((letter) => code + letter));
+const twoLetters = oneMoreLetter(alphabet);
+
+// Intl answers under another name when it has no rule for this one.
+const hasRule = (tag) => new Intl.PluralRules(tag).resolvedOptions().locale === tag;
+const languages = [...twoLetters, ...oneMoreLetter(twoLetters)].filter(hasRule).sort();
+const regions = twoLetters.map((code) => code.toUpperCase());
+const languagesInRegions = languages.flatMap((language) =>
+  regions.map((region) => `${language}-${region}`).filter(hasRule));
+
+function categories(tag, counts) {
+  const rules = new Intl.PluralRules(tag);
   return counts.map((n) => letters[rules.select(n)]).join('');
 }
 
 const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
 
-function pluralRow(family) {
-  const languages = family.split(' ');
-  const [small, large] = [range(0, 200), largeCounts].map((n) => categories(languages[0], n));
-  for (const language of languages) {
-    // From 200 on, the last two digits decide. The test relies on it.
-    const all = categories(language, range(0, 1001));
-    const repeated = range(0, 1001).map((n) => small[n < 200 ? n : 100 + (n % 100)]).join('');
-    if (all !== repeated || categories(language, largeCounts) !== large)
-      throw new Error(`${language} is not like ${languages[0]}`);
-  }
-  return `    (${text(family)},\n     "${small.slice(0, 100)}\\\n      ${small.slice(100)}",\n     "${large}");`;
+function pluralRow(tag) {
+  const small = categories(tag, range(0, 1000));
+  // From 200 on, the last two digits decide. The test relies on it.
+  if (range(200, 1000).some((n) => small[n] !== small[100 + (n % 100)]))
+    throw new Error(`the table is too short for ${tag}`);
+  return `"${small.slice(0, 100)}\\\n      ${small.slice(100, 200)}",\n     "${categories(tag, largeCounts)}"`;
 }
+
+// Tags with the same row, as [row, tags].
+const pluralFamilies = Object.entries(
+  Object.groupBy([...languages, ...languagesInRegions].sort(), pluralRow));
+
+// The languages in which only fractions have this category.
+const onlyForFractions = (category) =>
+  languages.filter((language) =>
+    new Intl.PluralRules(language).resolvedOptions().pluralCategories.includes(category) &&
+    !pluralRow(language).includes(letters[category]));
+const fractionCategories = Object.keys(letters)
+  .map((category) => [category, onlyForFractions(category)])
+  .filter(([, tags]) => tags.length > 0)
+  .map(([category, tags]) => `${category} in ${tags.join(' ')}`);
 
 // {1 Numbers, money and dates}
 
@@ -96,21 +106,28 @@ function formatRow(family) {
 // An OCaml string in which spaces and marks that cannot be seen are written out.
 const text = (s) =>
   JSON.stringify(s).replace(/[\u0080-\u00a0\u200b-\u200f\u2028-\u202f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
+const folded = (s, end = '') => s.replace(/(.{70,85}) /g, `$1${end}\n    `);
+// A backslash joins the lines of an OCaml string without the blanks between.
+const foldedText = (s) => folded(text(s), ' \\').replace(/\n    /g, '\n      ');
 const list = (strings) => `[ ${strings.map(text).join('; ')} ]`;
 const floats = (ns) => `[ ${ns.map((n) => (/[.e]/.test(`${n}`) ? `${n}` : `${n}.`)).join('; ')} ]`;
 
 console.log(`(* Printed by test/print_intl_tables.js with ICU ${process.versions.icu}, CLDR ${process.versions.cldr}.
    Do not edit. *)
 
-(* Languages with one rule; their categories for 0 to 199 (z zero, o one,
-   t two, f few, m many, x other); and for [large_counts]. Every count from
-   200 to 1000 has the category of 100 + its last two digits. *)
+(* The ${languages.length} languages that Intl.PluralRules has rules for, and the regions with
+   a rule of their own. Those with one rule stand together; then come their
+   categories for 0 to 199 (z zero, o one, t two, f few, m many, x other); then
+   those for [large_counts]. Every count from 200 to 999 has the category of
+   100 + its last two digits.
+
+   Only fractions have the category ${fractionCategories.join(', and ')}. *)
 let large_counts =
-  [ ${largeCounts.join('; ')} ]
+  [ ${folded(largeCounts.join('; '))} ]
 
 let plurals =
   [
-${pluralFamilies.map(pluralRow).join('\n')}
+${pluralFamilies.map(([row, tags]) => `    (${foldedText(tags.join(' '))},\n     ${row});`).join('\n')}
   ]
 
 (* Locales with one format; [numbers]; [amounts] in each of [currencies]; and
