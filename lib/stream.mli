@@ -1,14 +1,17 @@
 (** Kirin Streaming Module
 
-    High-performance streaming I/O for large data handling.
-    Uses Eio's direct-style async for chunked transfers.
+    Responses whose body is produced while it is sent, and request bodies
+    saved to files. A producer is plain direct-style code: it calls its
+    {!type-yielder} for every chunk and returns when the body is complete.
+    See {!Response.type-body} for what happens when it raises or the client
+    goes away.
 
     @since 1.0.0
     @status stable *)
 
 (** {1 Types} *)
 
-(** Chunk yielder function type. *)
+(** Sends one chunk of the body; returns once the client's connection took it. *)
 type yielder = string -> unit
 
 (** Stream producer - generates chunks on demand. *)
@@ -39,25 +42,30 @@ val max_chunk_size : int
 
 (** {1 Constructors} *)
 
-(** [response ?status ?headers producer] creates a streaming response
-    from a producer function. *)
+(** [response ?status ?headers ?length producer] is a response whose body
+    [producer] sends. [length] is the number of bytes it will send, when
+    known; see {!Response.stream}. *)
 val response :
   ?status:Http.Status.t ->
   ?headers:Http.Header.t ->
+  ?length:int ->
   producer ->
   Response.t
 
-(** [flow_response ?status ?headers writer] creates a streaming response
-    from an Eio flow writer. *)
+(** [flow_response ?status ?headers ?length writer] is {!response} for code
+    that writes to an Eio flow, such as [Eio.Flow.copy source]. The body ends
+    when [writer] returns. *)
 val flow_response :
   ?status:Http.Status.t ->
   ?headers:Http.Header.t ->
-  ('a -> unit) ->
+  ?length:int ->
+  (Eio.Flow.sink_ty Eio.Resource.t -> unit) ->
   Response.t
 
-(** [file_response ?filename ?content_type ?chunk_size path] creates a
-    file download response with streaming and Content-Disposition header.
-    A quote or backslash in [filename] is escaped as a quoted-pair.
+(** [file_response ?filename ?content_type ?chunk_size path] is the regular
+    file at [path] as a download, read while it is sent, with
+    Content-Disposition and Content-Length. When there is no such file it is
+    a 404. A quote or backslash in [filename] is escaped as a quoted-pair.
     @raise Invalid_argument if [filename] or [content_type] contains CR, LF
     or NUL. *)
 val file_response :
@@ -67,27 +75,14 @@ val file_response :
   string ->
   Response.t
 
-(** [file_inline ?content_type ?chunk_size path] creates an inline file
-    response (displayed in browser, not downloaded).
+(** [file_inline ?content_type ?chunk_size path] is {!file_response} without
+    Content-Disposition: the browser shows the file instead of saving it.
     @raise Invalid_argument if [content_type] contains CR, LF or NUL. *)
 val file_inline :
   ?content_type:string ->
   ?chunk_size:int ->
   string ->
   Response.t
-
-(** {1 Chunked Encoding} *)
-
-(** [encode_chunk data] encodes a string for HTTP chunked transfer encoding. *)
-val encode_chunk : string -> string
-
-(** The final chunk marker for chunked transfer encoding. *)
-val final_chunk : string
-
-(** {1 Writing Streams} *)
-
-(** [write_to_buffer buf resp] is a no-op (deprecated). *)
-val write_to_buffer : 'a -> Response.t -> unit
 
 (** {1 Reading Streams} *)
 
@@ -143,9 +138,6 @@ val headers : Response.t -> Http.Header.t
 
 (** [is_streaming t] returns [true] if the response uses streaming body. *)
 val is_streaming : Response.t -> bool
-
-(** [to_response t] returns the response unchanged (identity). *)
-val to_response : Response.t -> Response.t
 
 (** [with_header name value t] adds a header to the response. *)
 val with_header : string -> string -> Response.t -> Response.t

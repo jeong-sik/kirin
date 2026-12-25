@@ -88,7 +88,7 @@ val pipeline : Middleware.t list -> Middleware.t
 val start :
   ?port:int ->
   ?request_timeout:float ->
-  ?stream_read_timeout:float ->
+  ?write_timeout:float ->
   ?max_body_size:int ->
   ?domains:int -> Router.handler -> unit
 val run :
@@ -194,7 +194,8 @@ val sse_last_id : Request.t -> string option
 
 val stream :
   ?status:Http.Status.t ->
-  ?headers:Http.Header.t -> Stream.producer -> Response.t
+  ?headers:Http.Header.t ->
+  ?length:int -> Stream.producer -> Response.t
 val stream_file :
   ?filename:string ->
   ?content_type:string -> ?chunk_size:int -> string -> Response.t
@@ -205,7 +206,6 @@ val save_upload :
   dest_path:string -> ?chunk_size:int -> unit -> int
 val read_chunks :
   request:Request.t -> chunk_size:int -> (string -> unit) -> unit
-val stream_to_response : Response.t -> Response.t
 
 (** {1 Template Shortcuts} *)
 

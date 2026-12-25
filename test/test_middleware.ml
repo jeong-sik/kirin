@@ -8,7 +8,6 @@ let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 
 let body_to_string = function
   | Kirin.Response.String s -> s
   | Kirin.Response.Stream _ -> "<stream>"
-  | Kirin.Response.Producer _ -> "<producer>"
 
 let make_req ?(meth = `GET) ?(headers = []) path =
   let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in

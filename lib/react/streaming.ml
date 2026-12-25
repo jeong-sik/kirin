@@ -178,7 +178,6 @@ module SSE = struct
       Kirin.Response.make ~status:`OK (`String body)
       |> Kirin.Response.with_header "Content-Type" "text/event-stream"
       |> Kirin.Response.with_header "Cache-Control" "no-cache"
-      |> Kirin.Response.with_header "Connection" "keep-alive"
     | Error msg ->
       let body = error msg in
       Kirin.Response.make ~status:`Internal_server_error (`String body)
@@ -202,8 +201,6 @@ let kirin_stream_response ~engine ~url ?(props = `Assoc []) () =
   (* For now, return non-streaming response *)
   (* Full streaming would require Eio stream integration *)
   match Ssr.render engine ~url ~props () with
-  | Ok html ->
-    Kirin.Response.html html
-    |> Kirin.Response.with_header "Transfer-Encoding" "chunked"
+  | Ok html -> Kirin.Response.html html
   | Error msg ->
     Kirin.Response.text ~status:`Internal_server_error ("SSR Error: " ^ msg)

@@ -172,7 +172,6 @@ let stream_file = Stream.file_response
 let stream_file_inline = Stream.file_inline
 let save_upload = Stream.save_upload
 let read_chunks = Stream.read_chunks
-let stream_to_response = Stream.to_response
 
 (** {1 Template Shortcuts} *)
 

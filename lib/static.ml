@@ -85,11 +85,9 @@ let static prefix ~dir =
           if Fs_compat.is_directory file_path then next req
           else
             let content = Fs_compat.load_binary file_path in
-            let len = String.length content in
             let ext = Filename.extension file_path in
             let mime = mime_of_ext ext in
             Response.make ~status:`OK (`String content)
             |> Response.with_header "content-type" mime
-            |> Response.with_header "content-length" (string_of_int len)
     else
       next req

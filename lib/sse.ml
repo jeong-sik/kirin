@@ -143,26 +143,26 @@ module Broadcaster = struct
     )
 end
 
-(** Create SSE response from an event stream.
-    Reads events from the Eio stream, encodes them to SSE wire format,
-    and yields the encoded strings via the Producer pattern. *)
+(** Create SSE response from an event stream. The response does not end by
+    itself: it stops when the client goes away. *)
 let response stream =
   let headers = Http.Header.of_list [
     ("Content-Type", "text/event-stream");
     ("Cache-Control", "no-cache");
-    ("Connection", "keep-alive");
     ("X-Accel-Buffering", "no");
   ] in
-  let stream_producer body_stream =
+  let write send =
+    (* The first event may be far off; the browser reports the stream as open
+       when the headers arrive. *)
+    send "";
     let rec loop () =
-      let evt = Eio.Stream.take stream in
-      Eio.Stream.add body_stream (Some (encode evt));
+      send (encode (Eio.Stream.take stream));
       loop ()
     in
-    (try loop () with Eio.Io _ | End_of_file -> ());
-    Eio.Stream.add body_stream None
+    loop ()
   in
-  Response.make ~status:`OK ~headers (`Producer stream_producer)
+  Response.make ~status:`OK ~headers (`Stream write)
+
 (** Keep-alive ping *)
 let ping = ": ping\n\n"
 
@@ -179,11 +179,10 @@ let handler broadcaster _req =
 
   let _id, stream = Broadcaster.subscribe broadcaster in
 
-  (* Note: We need a way to detect disconnect and unsubscribe.
-
-     Currently Response.stream doesn't provide a callback.
-
-     For now, we rely on GC or explicit heartbeat failure. *)
+  (* The subscription outlives the response: nothing unsubscribes the client
+     when it leaves, and its queue fills until [Broadcaster.broadcast] waits
+     for it. Unsubscribing here would need the lock that such a broadcast
+     holds, so the broadcaster has to change first (#147). *)
 
   response stream
 

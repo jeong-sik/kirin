@@ -2,8 +2,7 @@
 
 type body =
   | String of string
-  | Stream of string option Eio.Stream.t
-  | Producer of (string option Eio.Stream.t -> unit)
+  | Stream of { length : int option; write : (string -> unit) -> unit }
 
 (** Response type *)
 type t = {
@@ -40,8 +39,7 @@ let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
    | Some name -> refuse_unsafe ~fn:"make" name);
   let body = match body with
     | `String s -> String s
-    | `Stream s -> Stream s
-    | `Producer p -> Producer p
+    | `Stream write -> Stream { length = None; write }
   in
   { status; headers; body }
 
@@ -53,6 +51,15 @@ let headers t = t.headers
 
 (** Get body *)
 let body t = t.body
+
+(** The whole body as one string; runs the writer of a streamed body *)
+let body_to_string t =
+  match t.body with
+  | String s -> s
+  | Stream { write; length = _ } ->
+    let buf = Buffer.create 1024 in
+    write (Buffer.add_string buf);
+    Buffer.contents buf
 
 (** Get a specific header by name *)
 let header name t = Http.Header.get t.headers name
@@ -126,8 +133,11 @@ let server_error ?(body = "Internal Server Error") () =
   text ~status:`Internal_server_error body
 
 (** Stream response *)
-let stream ?(status = `OK) ?(headers = []) s =
-  make ~status (`Stream s)
+let stream ?(status = `OK) ?(headers = []) ?length write =
+  (match length with
+   | Some n when n < 0 -> invalid_arg (Printf.sprintf "Response.stream: negative length %d" n)
+   | Some _ | None -> ());
+  { (make ~status (`Stream write)) with body = Stream { length; write } }
   |> with_headers headers
 
 (** HTMX-specific response with swap headers *)

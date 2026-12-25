@@ -107,24 +107,11 @@ window.__NUXT_ISLANDS__['%s'] = %s;
   | Flush -> ""
   | End -> ""
 
-(** {1 Stream Protocol} *)
-
-(** Encode for chunked transfer *)
-let encode_chunked content =
-  let len = String.length content in
-  if len = 0 then ""
-  else Printf.sprintf "%x\r\n%s\r\n" len content
-
-(** Encode end of chunked transfer *)
-let encode_chunked_end () =
-  "0\r\n\r\n"
-
 (** {1 Streaming Headers} *)
 
 (** Get streaming response headers *)
 let streaming_headers ?(content_type="text/html; charset=utf-8") () = [
   ("Content-Type", content_type);
-  ("Transfer-Encoding", "chunked");
   ("X-Content-Type-Options", "nosniff");
   ("Cache-Control", "no-cache");
 ]
@@ -178,19 +165,18 @@ let resolve_island ctx id =
   Eio.Mutex.use_rw ~protect:true ctx.mutex (fun () ->
     ctx.islands_pending <- List.filter (fun i -> i <> id) ctx.islands_pending)
 
-(** Send chunk *)
+(** Count [chunk] as sent and return its HTML *)
 let send_chunk ctx chunk =
   Eio.Mutex.use_rw ~protect:true ctx.mutex (fun () ->
     ctx.chunks_sent <- ctx.chunks_sent + 1;
     let html = render_chunk chunk in
     ctx.bytes_sent <- ctx.bytes_sent + String.length html;
-    encode_chunked html)
+    html)
 
 (** Finish streaming *)
 let finish ctx =
   Eio.Mutex.use_rw ~protect:true ctx.mutex (fun () ->
-    ctx.state <- Complete);
-  encode_chunked_end ()
+    ctx.state <- Complete)
 
 (** Check if complete *)
 let is_complete ctx =

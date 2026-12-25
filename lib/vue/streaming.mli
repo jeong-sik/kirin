@@ -21,8 +21,6 @@ val script_chunk : content:string -> chunk
 val flush_chunk : unit -> chunk
 val end_chunk : unit -> chunk
 val render_chunk : chunk -> string
-val encode_chunked : string -> string
-val encode_chunked_end : unit -> string
 val streaming_headers :
   ?content_type:string -> unit -> (string * string) list
 type context = {
@@ -41,7 +39,7 @@ val add_island : context -> string -> unit
 val resolve_suspense : context -> string -> unit
 val resolve_island : context -> string -> unit
 val send_chunk : context -> chunk -> string
-val finish : context -> string
+val finish : context -> unit
 val is_complete : context -> bool
 type sse_event = {
   event_type : string option;

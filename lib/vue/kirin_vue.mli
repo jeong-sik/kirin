@@ -85,7 +85,7 @@ val streaming_context : ?config:Streaming.config -> unit -> Streaming.context
 val start_streaming : Streaming.context -> unit
 val send_shell : Streaming.context -> html:string -> string
 val send_suspense : Streaming.context -> id:string -> html:string -> string
-val finish_streaming : Streaming.context -> string
+val finish_streaming : Streaming.context -> unit
 val discover_routes :
   pages_dir:string -> unit -> File_router.discovered_route list
 val manifest_from_routes :
