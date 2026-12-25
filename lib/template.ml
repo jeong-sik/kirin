@@ -285,8 +285,8 @@ let text_of_value : context -> string = function
     | None -> string_of_float f)
   | `Bool b -> string_of_bool b
   | `Null -> ""
-  | `List _ -> "[array]"
   | `Assoc _ -> "[object]"
+  | _ -> "[array]"  (* `List, and `Tuple and `Variant of yojson 2 *)
 
 let is_true : context option -> bool = function
   | None | Some (`Null | `Bool false | `String "" | `Int 0 | `List []) -> false

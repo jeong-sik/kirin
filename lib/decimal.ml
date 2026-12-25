@@ -11,21 +11,24 @@ let make ~negative ~digits ~point =
   else
     { negative; digits = String.sub digits first (zeros_after length - first); point = point - first }
 
-(* Enough significant digits to tell any two floats apart. *)
-let max_significant_digits = 17
+(* A decimal number with 15 digits is still the same after it was a float. So
+   if [f] can be written with fewer, its 15 digits are those and zeros. *)
+let sure_digits = 15
+
+(* Enough digits to tell any two floats apart. *)
+let max_digits = 17
 
 let of_float f =
   if not (Float.is_finite f) then None
   else
     let magnitude = Float.abs f in
-    let rec shortest significant =
-      let text = Printf.sprintf "%.*e" (significant - 1) magnitude in
-      if significant = max_significant_digits || Float.equal (float_of_string text) magnitude
-      then text
-      else shortest (significant + 1)
+    let rec shortest count =
+      let text = Printf.sprintf "%.*e" (count - 1) magnitude in
+      if count = max_digits || Float.equal (float_of_string text) magnitude then text
+      else shortest (count + 1)
     in
-    (* "1.25e+01" *)
-    let text = shortest 1 in
+    (* "1.25e+01". Floats below [Float.min_float] have fewer sure digits. *)
+    let text = shortest (if magnitude < Float.min_float then 1 else sure_digits) in
     let e = String.index text 'e' in
     let digits = String.concat "" (String.split_on_char '.' (String.sub text 0 e)) in
     let exponent = int_of_string (String.sub text (e + 1) (String.length text - e - 1)) in

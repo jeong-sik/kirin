@@ -139,5 +139,51 @@ let prop_parse_and_render =
         if String.equal expected found then true
         else QCheck2.Test.fail_reportf "expected %S\nfound    %S" expected found)
 
+(* {1 Any text} *)
+
+(* Pieces of tags in any order: most of it is no template. *)
+let gen_text =
+  QCheck2.Gen.(
+    map (String.concat "")
+      (list_size (int_range 0 12)
+         (one_of
+            [ "{"; "}"; "{{"; "}}"; "{{{"; "}}}"; "#if a"; "/if a"; "/if"; "#each b"; "/each"; "#unless a";
+              "else"; "!"; "> p"; "a"; "b.c"; "this"; "@index"; "@"; "."; " "; "\n"; "\000"; "\xff"; "한" ])))
+
+let context = `Assoc [ ("a", `Bool true); ("b", `List [ `Int 1; `Assoc [ ("c", `String "{{a}}") ] ]) ]
+
+let contains_double_brace text = List.length (Str.split_delim (Str.regexp_string "{{") text) > 1
+
+let prop_any_text =
+  QCheck2.Test.make ~name:"any text is a template or an error with a position" ~count:20_000
+    ~print:(Printf.sprintf "%S") gen_text
+    (fun text ->
+      match Template.parse text with
+      | Ok template ->
+        let rendered = Template.render context template in
+        contains_double_brace text || String.equal rendered text
+      | Error { line; column; reason = _ } ->
+        let lines = String.split_on_char '\n' text in
+        (* A tag starts on the line, not after it. *)
+        line >= 1 && column >= 1 && line <= List.length lines
+        && column <= String.length (List.nth lines (line - 1)))
+
+(* {1 Interpolation} *)
+
+let prop_interpolate =
+  let gen_args = QCheck2.Gen.(list_size (int_range 0 3) (pair (one_of [ "a"; "b.c"; "else"; "" ]) gen_text)) in
+  QCheck2.Test.make ~name:"interpolate replaces like a regular expression" ~count:20_000
+    ~print:QCheck2.Print.(pair string (list (pair string string)))
+    QCheck2.Gen.(pair gen_text gen_args)
+    (fun (text, args) ->
+      let value matched =
+        let name = String.trim (Str.matched_group 1 matched) in
+        Option.value (List.assoc_opt name args) ~default:(Str.matched_string matched)
+      in
+      let expected = Str.global_substitute (Str.regexp "{{\\([^{}]*\\)}}") value text in
+      String.equal expected (Template.interpolate text args))
+
 let () =
-  Alcotest.run "Template_qcheck" [ ("template", [ QCheck_alcotest.to_alcotest prop_parse_and_render ]) ]
+  Alcotest.run "Template_qcheck"
+    [ ( "template",
+        List.map QCheck_alcotest.to_alcotest [ prop_parse_and_render; prop_any_text; prop_interpolate ] ) ]
