@@ -55,6 +55,12 @@ Source-incompatible changes and their migrations are listed in
 - **Server**: when a handler answers without reading the request body, the server reads and drops the rest, up to `max_body_size` bytes within `request_timeout`, so the next keep-alive request is parsed from the right bytes. A larger or slower body, a 413 response and an unread `Expect: 100-continue` body close the connection after the response. (#131)
 - **Server**: `Response.Producer` responses (`Sse.response`, `Stream.response`, `Stream.file_response`) stream while the response is written. Before, they stalled once 16 chunks were queued. The producer is cancelled when the client disconnects. New `Server.serve` serves on a socket the caller already listens on. (#146)
 - **Pool**: `min_size` and `idle_timeout` work, and a closed pool lends nothing. Before, connections were opened and closed only when the program called `init` and `cleanup_idle`, and after `shutdown` the pool went on lending. (#PR)
+- **Db**: an exception or a cancellation inside `transaction` rolls the transaction back. Before, the connection went back to the pool with the transaction open, and what later callers wrote through it was reported as stored and then lost. (#PR)
+- **Db**: a request that is cancelled while it waits for a connection gives up its place. Before, it left the pool locked, and every later query waited forever. (#PR)
+- **Db**: a transaction returns an error when its connection breaks before the commit, or when a statement of it failed and the function ignored that. Before, both could be reported as stored although nothing was. (#PR)
+- **Db**: `idle_timeout` and `connect_timeout` work, waiting for a connection and running a statement have a limit, and a connection that died with a restarted server is replaced before it is lent. (#PR)
+- **Db**: one database can be used from several domains. Before, a statement from another domain ran and then raised, and its connection was lost to the pool. (#PR)
+- **Db_events**: `notify` returns `Ok` after it sent the notification. Before, it always returned an error. (#PR)
 - **Shutdown**: the SIGTERM and SIGINT handlers only record the signal. `Shutdown.run` reacts in a fiber: it drains, runs the hooks, cancels `server_fn` and returns. A program that calls `setup_signals` without `run` no longer stops on those signals. (#149)
 - **Server**: an exception raised by a route handler, other than `Eio.Cancel.Cancelled`, becomes a 500 with the body `{"error":"Internal server error"}`, and the connection closes after it. The exception text goes to the server log only. Before, the exception reached cohttp-eio, which wrote no response and dropped the connection. (#91)
 
@@ -78,15 +84,18 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `Response.stream` and `Stream.response` take `?length`, sent as Content-Length. A body that turns out longer or shorter closes the connection. New `Response.body_to_string`. (#155)
 - **Server**: `write_timeout` (default 60 s) closes the connection of a client that takes none of the response for that long. (#155)
 - **Fs_compat**: `regular_file_size`. (#155)
+- **Db**: `transaction ~isolation`, `stats`, `public_message` for responses, `statement_timeout`, and `prepared_statements = false` for proxies such as PgBouncer. An error about a missing driver names the package to add. (#PR)
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
 - **Tests**: test code waits with `Eio.Time.sleep` instead of `Unix.sleepf`. (#83)
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
 - **Pool**: the pool lives in a switch, opens and closes its connections by itself, and serves callers on every domain. `use` returns a `result` with a typed error. (#PR)
+- **Db**: `connect` returns an abstract `Db.t` in place of Caqti's pool. Errors keep Caqti's cause, and a function given to `use` or `transaction` may return errors of its own. (#PR)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
-- **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.1 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133)
+- **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #PR)
+- **Tests**: the database tests run on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#PR)
 
 ## [2.1.0] - 2026-03-22
 

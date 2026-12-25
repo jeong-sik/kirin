@@ -321,42 +321,34 @@ let migrate_tests = [
   test_case "pp_result error" `Quick test_migrate_pp_result_error;
 ]
 
-(* Db Module Type Tests *)
+(* Db without a driver: this executable links none. test_db.ml has the rest. *)
 
 module D = Kirin.Db
 
-let test_db_error_to_string () =
-  check string "connection failed"
-    "Connection failed: timeout"
-    (D.error_to_string (D.Connection_failed "timeout"));
-  check string "query failed"
-    "Query failed: syntax error"
-    (D.error_to_string (D.Query_failed "syntax error"));
-  check string "pool exhausted"
-    "Connection pool exhausted"
-    (D.error_to_string D.Pool_exhausted);
-  check string "timeout"
-    "Database operation timed out"
-    (D.error_to_string D.Timeout)
-
-let test_db_default_config () =
-  check int "max_size" 10 D.default_config.max_size;
-  check (option (float 0.01)) "idle_timeout" (Some 300.0) D.default_config.idle_timeout;
-  check (option (float 0.01)) "connect_timeout" (Some 30.0) D.default_config.connect_timeout
-
-let test_db_parse_uri () =
-  match D.parse_uri "postgresql://localhost/test" with
-  | Ok uri -> check string "scheme" "postgresql" (Option.get (Uri.scheme uri))
-  | Error _ -> fail "parse_uri should succeed"
+let test_db_missing_driver () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let expect_hint uri library =
+    match D.connect ~sw ~env:(env :> Caqti_eio.stdenv) uri with
+    | Error (`Load_failed _ as error) ->
+      let text = D.error_to_string error in
+      let hint = "add " ^ library ^ " to the libraries" in
+      check bool (Printf.sprintf "%S contains %S" text hint) true
+        (Test_helpers.string_contains text hint)
+    | Error error -> fail (D.error_to_string error)
+    | Ok _ -> fail "connected without a driver"
+  in
+  expect_hint "postgresql://localhost/shop" "caqti-driver-postgresql";
+  expect_hint "sqlite3::memory:" "caqti-driver-sqlite3"
 
 let test_db_safe_uri () =
-  let uri = Uri.of_string "postgresql://user:pass@localhost/db" in
-  let safe = D.safe_uri uri in
-  check (option string) "no userinfo" None (Uri.userinfo safe)
+  let uri =
+    Uri.of_string "postgresql://user:pass@localhost/db?password=pass&sslpassword=pass&sslmode=require"
+  in
+  check string "no user and no password" "postgresql://localhost/db?sslmode=require"
+    (Uri.to_string (D.safe_uri uri))
 
 let db_tests = [
-  test_case "error_to_string" `Quick test_db_error_to_string;
-  test_case "default config" `Quick test_db_default_config;
-  test_case "parse uri" `Quick test_db_parse_uri;
+  test_case "missing driver" `Quick test_db_missing_driver;
   test_case "safe uri" `Quick test_db_safe_uri;
 ]

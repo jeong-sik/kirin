@@ -100,12 +100,12 @@ val rollback_one : (module Db.CONNECTION) -> migration -> (unit, string) result
 (** {1 Public API with Pool} *)
 
 (** [up pool migrations ~scheme] runs all pending migrations. *)
-val up : Db.pool -> migration list -> scheme:string option -> migration_result
+val up : Db.t -> migration list -> scheme:string option -> migration_result
 
 (** [down pool migrations ~scheme ?steps ()] rolls back migrations.
     @param steps Number of migrations to roll back (default: 1) *)
 val down :
-  Db.pool ->
+  Db.t ->
   migration list ->
   scheme:string option ->
   ?steps:int ->
@@ -114,7 +114,7 @@ val down :
 
 (** [status pool migrations ~scheme] returns the status of all migrations. *)
 val status :
-  Db.pool ->
+  Db.t ->
   migration list ->
   scheme:string option ->
   (migration_status list, string) result

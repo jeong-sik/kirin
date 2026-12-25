@@ -244,6 +244,62 @@ let pool =
     ~check:Client.is_alive (connect address)
 ```
 
+### `Db.connect` returns a database with its own connections
+
+`Db.connect` returns a `Db.t`, which replaces the Caqti pool that `with_pool`
+handed out (#PR). `use`, `transaction`, `health_check` and `Db_events.notify`
+take it.
+
+- `Db.error` is ``[ Caqti_error.t | `Pool_timeout | `Pool_closed ]``. Before, its
+  constructors held only a text. `Caqti_error.cause` tells a unique violation
+  from other errors. The function given to `use` and `transaction` may return
+  errors of its own next to these.
+- One statement may run for 15 seconds and a caller waits 10 seconds for a free
+  connection, unless the config says otherwise. Before, there was no limit.
+  `C.set_statement_timeout` changes the limit for the rest of a transaction or
+  of `use`.
+- `transaction` rolls back after an exception and after a cancellation too. In
+  it, `start`, `commit` and `rollback` of the connection raise
+  `Invalid_argument`. A transaction on SQLite takes the write lock when it
+  starts.
+- `C.fold_s` and `C.iter_s` read all rows before they call the function.
+
+Removed: `with_pool`, `pool` and `pool_config` (use `connect`, `t` and `config`);
+the old `connect`, which opened one connection without a pool (call
+`Caqti_eio_unix.connect`); `parse_uri` (call `Uri.of_string`); the constructors
+`Connection_failed`, `Query_failed`, `Transaction_failed`, `Pool_exhausted`,
+`Timeout` and `Invalid_uri`.
+
+kirin requires `caqti` and `caqti-eio` 2.2.4 or later, and below 3.0.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let show_user pool id =
+  match Kirin.Db.use pool (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error -> Kirin.server_error ~body:(Kirin.Db.error_to_string error) ()
+
+let main env sw =
+  let config = { Kirin.Db.default_config with max_size = 20; connect_timeout = Some 5.0 } in
+  Kirin.Db.with_pool ~config ~sw ~env uri (fun pool -> serve pool)
+
+(* After *)
+let show_user db id =
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error ->
+    Kirin.Logger.error "show_user: %s" (Kirin.Db.error_to_string error);
+    Kirin.server_error ~body:(Kirin.Db.public_message error) ()
+
+let main env sw =
+  let config = { Kirin.Db.default_config with max_size = 20 } in
+  Result.map serve (Kirin.Db.connect ~config ~sw ~env uri)
+```
+
 ### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program
 
 Two behaviors changed (#128, #149):

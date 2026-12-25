@@ -19,6 +19,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
 - [ETag](#etag)
+- [Database](#database)
 - [React Integration](#react-integration)
 
 ---
@@ -996,6 +997,115 @@ let etag = Kirin.Etag.generate "content"
 
 ---
 
+## Database
+
+`Kirin.Db` runs statements on PostgreSQL and SQLite through
+[Caqti](https://github.com/paurkedal/ocaml-caqti).
+
+kirin links no database driver. Add the one you need to your executable and to
+your opam file:
+
+```dune
+(executable
+ (name main)
+ (libraries kirin caqti-driver-postgresql)) ; or caqti-driver-sqlite3
+```
+
+### Connect
+
+Connect once, when the program starts, and pass the database to the handlers:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env:(env :> Caqti_eio.stdenv) "postgresql://app@db.internal/shop" with
+  | Error error -> failwith (Kirin.Db.error_to_string error)
+  | Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/users/:id" (show_user db) ])
+```
+
+`connect` opens one connection, so a wrong address or password shows at the
+start. Further connections are opened when requests need them, and all are closed
+when `sw` ends. Every domain may use the database.
+
+| Field of `Db.config` | Default | Meaning |
+|---|---|---|
+| `max_size` | 10 | The most connections open at one time |
+| `idle_timeout` | 300 s | A connection that nobody used for this long is closed |
+| `acquire_timeout` | 10 s | How long a request waits for a free connection |
+| `connect_timeout` | 5 s | How long the server may take to accept a connection |
+| `statement_timeout` | 15 s | How long one statement may run |
+| `prepared_statements` | `true` | Set it to `false` behind PgBouncer in transaction mode |
+
+SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
+data until `sw` ends. `statement_timeout` is then the time a statement waits for
+another process that has locked the file.
+
+### Statements
+
+A request is an SQL text with the types of its parameters and of its rows.
+Define it once, outside of the handler:
+
+```ocaml
+let user_name =
+  Kirin.Db.find_opt_req Kirin.Db.Type.int Kirin.Db.Type.string
+    "SELECT name FROM users WHERE id = ?"
+
+let unavailable error =
+  Kirin.Logger.error "database: %s" (Kirin.Db.error_to_string error);
+  Kirin.Response.make ~status:`Service_unavailable
+    (`String (Kirin.Db.public_message error))
+
+let show_user db req =
+  let id = int_of_string (Kirin.param "id" req) in
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error -> unavailable error
+```
+
+`error_to_string` names the host and the statement and belongs in the log.
+`public_message` is one fixed sentence for each kind of error and may go into a
+response.
+
+A statement that was sent runs to its end, also when the request is cancelled.
+The cancellation takes effect before the next statement.
+
+### Transactions
+
+```ocaml
+let balance =
+  Kirin.Db.find_req Kirin.Db.Type.int Kirin.Db.Type.int
+    "SELECT balance FROM accounts WHERE id = ? FOR UPDATE"
+
+let add_to_balance =
+  Kirin.Db.(Infix.(Type.(t2 int int) ->. Type.unit))
+    "UPDATE accounts SET balance = balance + ? WHERE id = ?"
+
+let transfer db ~from ~into amount =
+  Kirin.Db.transaction db (fun (module C) ->
+    let ( let* ) = Result.bind in
+    let* available = C.find balance from in
+    if available < amount then Error `Not_enough_money
+    else
+      let* () = C.exec add_to_balance (-amount, from) in
+      C.exec add_to_balance (amount, into))
+```
+
+`Ok` commits. An `Error`, an exception and a cancellation roll back. The function
+may return errors of its own, here `` `Not_enough_money ``, next to the ones of
+`Db.error`. To tell errors of a statement apart, ask Caqti:
+
+```ocaml
+  | Error (`Request_failed _ as error) when Caqti_error.cause error = `Unique_violation ->
+    Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+```
+
+`~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
+runs every transaction like that.
+
+---
+
 ## High-Performance Modules
 
 ### Streaming
@@ -1444,15 +1554,14 @@ Kirin.Streaming.file_source "huge.csv"
 ### Connection Pooling
 ```ocaml
 (* BAD: New connection per request *)
-let handler req =
-  let conn = Db.connect () in
-  let result = Db.query conn "..." in
-  Db.close conn;
-  result
+let handler env req =
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  | Ok db -> show_user db req
+  | Error error -> unavailable error
 
-(* GOOD: Borrow one of the open connections *)
-let handler pool req =
-  Kirin.Pool.use pool (fun conn -> Db.query conn "...")
+(* GOOD: Connect once, and borrow one of the open connections *)
+let handler db req = show_user db req
 ```
 
 ### Caching Hot Data

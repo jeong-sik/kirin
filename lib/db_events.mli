@@ -58,10 +58,10 @@ val subscribe : t -> notification Eio.Stream.t
 
 (** {1 Publishing} *)
 
-(** [notify pool channel payload] publishes a NOTIFY on the given channel.
-    Uses pg_notify() via the connection pool. *)
+(** [notify db channel payload] sends [payload] to the sessions that listen on
+    [channel]. PostgreSQL only. *)
 val notify :
-  Db.pool ->
+  Db.t ->
   string ->
   string ->
   (unit, Db.error) result

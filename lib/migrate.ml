@@ -225,7 +225,7 @@ let rollback_one (module C : Db.CONNECTION) (migration : migration) : (unit, str
 
 (** Run pending migrations (up) *)
 let up pool migrations ~scheme : migration_result =
-  match Caqti_eio.Pool.use (fun (module C : Db.CONNECTION) ->
+  match Db.use pool (fun (module C : Db.CONNECTION) ->
     match ensure_table (module C) scheme with
     | Stdlib.Error err -> Stdlib.Ok (Stdlib.Error (Printf.sprintf "Failed to create migrations table: %s" (Caqti_error.show err)))
     | Stdlib.Ok () ->
@@ -245,14 +245,14 @@ let up pool migrations ~scheme : migration_result =
             | Stdlib.Ok () -> apply_all (count + 1) rest
         in
         Stdlib.Ok (Stdlib.Ok (apply_all 0 pending))
-  ) pool with
+  ) with
   | Stdlib.Ok (Stdlib.Ok result) -> result
   | Stdlib.Ok (Stdlib.Error msg) -> Error msg
-  | Stdlib.Error err -> Error (Printf.sprintf "Pool error: %s" (Caqti_error.show err))
+  | Stdlib.Error err -> Error (Printf.sprintf "Pool error: %s" (Db.error_to_string err))
 
 (** Rollback migrations (down) *)
 let down pool migrations ~scheme ?(steps = 1) () : migration_result =
-  match Caqti_eio.Pool.use (fun (module C : Db.CONNECTION) ->
+  match Db.use pool (fun (module C : Db.CONNECTION) ->
     match ensure_table (module C) scheme with
     | Stdlib.Error err -> Stdlib.Ok (Stdlib.Error (Printf.sprintf "Failed to create migrations table: %s" (Caqti_error.show err)))
     | Stdlib.Ok () ->
@@ -281,14 +281,14 @@ let down pool migrations ~scheme ?(steps = 1) () : migration_result =
             | Stdlib.Ok () -> rollback_all (count + 1) rest
         in
         Stdlib.Ok (Stdlib.Ok (rollback_all 0 limited))
-  ) pool with
+  ) with
   | Stdlib.Ok (Stdlib.Ok result) -> result
   | Stdlib.Ok (Stdlib.Error msg) -> Error msg
-  | Stdlib.Error err -> Error (Printf.sprintf "Pool error: %s" (Caqti_error.show err))
+  | Stdlib.Error err -> Error (Printf.sprintf "Pool error: %s" (Db.error_to_string err))
 
 (** Get migration status *)
 let status pool migrations ~scheme : (migration_status list, string) Stdlib.result =
-  match Caqti_eio.Pool.use (fun (module C : Db.CONNECTION) ->
+  match Db.use pool (fun (module C : Db.CONNECTION) ->
     match ensure_table (module C) scheme with
     | Stdlib.Error err -> Stdlib.Ok (Stdlib.Error (Printf.sprintf "Failed: %s" (Caqti_error.show err)))
     | Stdlib.Ok () ->
@@ -315,7 +315,7 @@ let status pool migrations ~scheme : (migration_status list, string) Stdlib.resu
               checksum_match = checksum = m.checksum }
         ) sorted in
         Stdlib.Ok (Stdlib.Ok statuses)
-  ) pool with
+  ) with
   | Stdlib.Ok (Stdlib.Ok result) -> Stdlib.Ok result
   | Stdlib.Ok (Stdlib.Error msg) -> Stdlib.Error msg
-  | Stdlib.Error err -> Stdlib.Error (Printf.sprintf "Pool error: %s" (Caqti_error.show err))
+  | Stdlib.Error err -> Stdlib.Error (Printf.sprintf "Pool error: %s" (Db.error_to_string err))

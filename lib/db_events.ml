@@ -80,11 +80,12 @@ let create ~sw ~env ~config =
 (** Subscribe to notifications *)
 let subscribe t = t.stream
 
-(** Publish a notification (NOTIFY) *)
-let notify pool channel payload =
-  let open Caqti_request.Infix in
-  let query = (Caqti_type.(t2 string string) ->. Caqti_type.unit) "SELECT pg_notify(?, ?)" in
-  
-  Db.use pool (fun (module C : Db.CONNECTION) ->
-    C.exec query (channel, payload)
-  )
+(* [pg_notify] returns a value of type void, and Caqti has no type for it. The
+   query returns a number for each call instead. *)
+let notify_req =
+  Caqti_request.Infix.(Caqti_type.(t2 string string) ->! Caqti_type.int)
+    "SELECT 1 FROM pg_notify(?, ?)"
+
+let notify db channel payload =
+  Db.use db (fun (module C) ->
+    Result.map (fun (_ : int) -> ()) (C.find notify_req (channel, payload)))

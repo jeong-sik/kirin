@@ -134,6 +134,14 @@
  (name test_cache)
  (libraries kirin alcotest eio eio_main))
 
+; The databases of these tests are described in db_support.ml.
+
+(tests
+ (names test_db)
+ (modules test_db db_support)
+ (libraries kirin alcotest caqti caqti-eio caqti-driver-sqlite3
+  caqti-driver-postgresql postgresql eio eio.mock eio_main unix uri))
+
 (test
  (name test_pool)
  (libraries kirin alcotest eio eio.mock eio_main))
