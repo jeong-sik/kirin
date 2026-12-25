@@ -865,6 +865,50 @@ let page req =
        (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
 ```
 
+### Numbers, Money and Dates
+
+```ocaml
+val format_number : ?locale:locale -> float -> string
+
+(** [currency] is an ISO 4217 code, such as "EUR" *)
+val format_currency : ?locale:locale -> currency:string -> float -> string
+
+val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string
+```
+
+The formats are those of CLDR 48:
+
+| Locale | Number | EUR | Date |
+|---|---|---|---|
+| `en` | 1,234.5 | €1,234.50 | 01/05/2024 |
+| `ko` | 1,234.5 | €1,234.50 | 2024년 1월 5일 |
+| `ja`, `zh` | 1,234.5 | €1,234.50 | 2024年1月5日 |
+| `th` | 1,234.5 | €1,234.50 | 05/01/2567 |
+| `de` | 1.234,5 | 1.234,50 € | 05.01.2024 |
+| `es`, `it` | 1234,5 | 1234,50 € | 05/01/2024 |
+| `pt` | 1.234,5 | € 1.234,50 | 05/01/2024 |
+| `nl` | 1.234,5 | € 1.234,50 | 05-01-2024 |
+| `vi` | 1.234,5 | 1.234,50 € | 05/01/2024 |
+| `fr` | 1 234,5 | 1 234,50 € | 05/01/2024 |
+| `ru` | 1 234,5 | 1 234,50 € | 05.01.2024 |
+| `uk` | 1 234,5 | 1 234,50 EUR | 05.01.2024 |
+| `pl` | 1234,5 | 1234,50 € | 05.01.2024 |
+| `cs`, `sk` | 1 234,5 | 1 234,50 € | 05. 01. 2024 |
+| `ar` | 1,234.5 | 1,234.50 € | 05/01/2024 |
+| all others | 1234.5 | 1234.50 EUR | 2024-01-05 |
+
+A language has its format alone and with its main region (`en-US`, `es-ES`,
+`pt-BR`, `zh-CN`, `zh-Hans`; `ar` only alone). Other regions, such as `en-GB`
+and `es-MX`, are among "all others", because they write the same digits with
+another meaning.
+
+- `es`, `it` and `pl` group digits from five digits on: `12.345,6`.
+- Spaces are no-break spaces (U+00A0, in French numbers U+202F). Arabic texts
+  contain direction marks.
+- Amounts in USD, EUR, GBP and CNY have two digits after the point, amounts in
+  JPY and KRW none; a five rounds away from zero. Other currencies show their
+  code and all digits of the amount.
+
 ---
 
 ## WebSocket

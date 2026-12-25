@@ -260,62 +260,11 @@ let translator_for_header t header =
   in
   translator t ~locale
 
-(** {1 Utilities} *)
+(* {1 Numbers, money and dates} *)
 
-(** Format number according to locale (basic) *)
-let format_number ?(locale = "en") n =
-  let s = string_of_float n in
-  let s = if String.get s (String.length s - 1) = '.' then
-    String.sub s 0 (String.length s - 1)
-  else s in
-  let separator = match String.sub locale 0 (min 2 (String.length locale)) with
-    | "de" | "fr" | "es" | "it" | "pt" | "ru" -> "."
-    | _ -> ","
-  in
-  let decimal_sep = match String.sub locale 0 (min 2 (String.length locale)) with
-    | "de" | "fr" | "es" | "it" | "pt" | "ru" -> ","
-    | _ -> "."
-  in
-  (* Simple thousands separator insertion *)
-  let parts = String.split_on_char '.' s in
-  match parts with
-  | [int_part] ->
-    let len = String.length int_part in
-    let buf = Buffer.create (len + len / 3) in
-    String.iteri (fun i c ->
-      if i > 0 && (len - i) mod 3 = 0 then Buffer.add_string buf separator;
-      Buffer.add_char buf c
-    ) int_part;
-    Buffer.contents buf
-  | [int_part; frac_part] ->
-    let len = String.length int_part in
-    let buf = Buffer.create (len + len / 3 + String.length frac_part + 1) in
-    String.iteri (fun i c ->
-      if i > 0 && (len - i) mod 3 = 0 then Buffer.add_string buf separator;
-      Buffer.add_char buf c
-    ) int_part;
-    Buffer.add_string buf decimal_sep;
-    Buffer.add_string buf frac_part;
-    Buffer.contents buf
-  | _ -> s
+let format_number ?(locale = "en") n = Locale_format.number ~locale n
 
-(** Format currency (basic) *)
 let format_currency ?(locale = "en") ~currency amount =
-  let formatted = format_number ~locale amount in
-  match currency with
-  | "USD" -> "$" ^ formatted
-  | "EUR" -> formatted ^ " €"
-  | "GBP" -> "£" ^ formatted
-  | "JPY" -> "¥" ^ formatted
-  | "KRW" -> "₩" ^ formatted
-  | "CNY" -> "¥" ^ formatted
-  | c -> formatted ^ " " ^ c
+  Locale_format.currency ~locale ~currency amount
 
-(** Format date (basic ISO format) *)
-let format_date ?(locale = "en") ~year ~month ~day () =
-  let lang = String.sub locale 0 (min 2 (String.length locale)) in
-  match lang with
-  | "en" -> Printf.sprintf "%02d/%02d/%04d" month day year
-  | "ko" | "ja" | "zh" -> Printf.sprintf "%04d년 %02d월 %02d일" year month day
-  | "de" | "ru" -> Printf.sprintf "%02d.%02d.%04d" day month year
-  | _ -> Printf.sprintf "%04d-%02d-%02d" year month day  (* ISO default *)
+let format_date ?(locale = "en") ~year ~month ~day () = Locale_format.date ~locale ~year ~month ~day

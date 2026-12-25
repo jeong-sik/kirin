@@ -204,13 +204,36 @@ val parse_accept_language : string -> locale list
     {!detect_locale} finds, or for the default locale without a header. *)
 val translator_for_header : t -> string option -> translator
 
-(** {1 Formatting Utilities} *)
+(** {1 Numbers, money and dates}
 
-(** [format_number ?locale n] formats a number with locale-appropriate separators. *)
-val format_number : ?locale:string -> float -> string
+    kirin has the formats of CLDR 48 for the languages [ar], [cs], [de], [en],
+    [es], [fr], [it], [ja], [ko], [nl], [pl], [pt], [ru], [sk], [th], [uk],
+    [vi] and [zh]. They hold for the language alone and for its main region:
+    [en-US], [es-ES], [pt-BR], [zh-CN], [zh-Hans] and so on ([ar] only alone).
 
-(** [format_currency ?locale ~currency amount] formats a currency value. *)
-val format_currency : ?locale:string -> currency:string -> float -> string
+    Every other locale gets a form that all readers understand: [1234567.5],
+    [12.50 EUR], [2024-01-05]. So do the other regions of these languages.
+    They write the same text with another meaning: [05/01/2024] is in May in
+    the United States and in January in the United Kingdom.
 
-(** [format_date ?locale ~year ~month ~day ()] formats a date according to locale. *)
-val format_date : ?locale:string -> year:int -> month:int -> day:int -> unit -> string
+    Spaces in a number, and between a number and its currency, are no-break
+    spaces: U+00A0, or U+202F in French numbers. *)
+
+(** [format_number ?locale n] is [n] with all its digits, [1,234,567.89] in
+    English. The default for [locale] is ["en"], here and below. NaN and the
+    infinities are [NaN], [∞] and [-∞]. *)
+val format_number : ?locale:locale -> float -> string
+
+(** [format_currency ?locale ~currency amount] is an amount of money,
+    [$1,234.50] in English. [currency] is an ISO 4217 code in upper case.
+
+    [USD], [EUR], [GBP] and [CNY] are rounded to two digits after the point,
+    [JPY] and [KRW] to none; a five rounds away from zero. Any other currency
+    is shown by its code, with all digits of [amount]. *)
+val format_currency : ?locale:locale -> currency:string -> float -> string
+
+(** [format_date ?locale ~year ~month ~day ()] is the date in digits:
+    [12/25/2024] in English, [2024년 12월 25일] in Korean. [year] is in the
+    Common Era; Thai adds 543 for the Buddhist Era. The three numbers are not
+    checked. *)
+val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string

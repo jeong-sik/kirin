@@ -58,6 +58,27 @@ let test_plural_rule_of_a_tag () =
       check (option char) (Printf.sprintf "%s %d" locale count) (Some expected) (category locale count))
     [ ("EN-us", 1, 'o'); ("zh-Hant-TW", 1, 'x'); ("pt-pt", 0, 'x'); ("PT-BR", 0, 'o'); ("ar-EG", 2, 't') ]
 
+(* {1 Numbers, money and dates} *)
+
+let test_formats () =
+  List.iter
+    (fun (locales, numbers, amounts, dates) ->
+      List.iter
+        (fun locale ->
+          check (list string) (locale ^ " numbers") numbers
+            (List.map (I18n.format_number ~locale) Intl_tables.numbers);
+          List.iter2
+            (fun currency expected ->
+              check (list string) (locale ^ " " ^ currency) expected
+                (List.map (I18n.format_currency ~locale ~currency) Intl_tables.amounts))
+            Intl_tables.currencies amounts;
+          check (list string) (locale ^ " dates") dates
+            (List.map
+               (fun (year, month, day) -> I18n.format_date ~locale ~year ~month ~day ())
+               Intl_tables.dates))
+        (words locales))
+    Intl_tables.formats
+
 let () =
   run "I18n and Intl"
     [
@@ -67,4 +88,5 @@ let () =
           test_case "no rule without a reference" `Quick test_no_unchecked_rule;
           test_case "region, script and case" `Quick test_plural_rule_of_a_tag;
         ] );
+      ("formats", [ test_case "numbers, money and dates" `Quick test_formats ]);
     ]

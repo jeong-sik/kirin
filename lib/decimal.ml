@@ -2,12 +2,17 @@
    is empty for zero, which is never negative. *)
 type t = { negative : bool; digits : string; point : int }
 
+let make ~negative ~digits ~point =
+  let length = String.length digits in
+  let rec zeros_before i = if i < length && digits.[i] = '0' then zeros_before (i + 1) else i in
+  let rec zeros_after i = if digits.[i - 1] = '0' then zeros_after (i - 1) else i in
+  let first = zeros_before 0 in
+  if first = length then { negative = false; digits = ""; point = 0 }
+  else
+    { negative; digits = String.sub digits first (zeros_after length - first); point = point - first }
+
 (* Enough significant digits to tell any two floats apart. *)
 let max_significant_digits = 17
-
-let without_trailing_zeros digits =
-  let rec length n = if n > 0 && digits.[n - 1] = '0' then length (n - 1) else n in
-  String.sub digits 0 (length (String.length digits))
 
 let of_float f =
   if not (Float.is_finite f) then None
@@ -22,13 +27,29 @@ let of_float f =
     (* "1.25e+01" *)
     let text = shortest 1 in
     let e = String.index text 'e' in
-    let digits =
-      String.sub text 0 e |> String.split_on_char '.' |> String.concat ""
-      |> without_trailing_zeros
-    in
+    let digits = String.concat "" (String.split_on_char '.' (String.sub text 0 e)) in
     let exponent = int_of_string (String.sub text (e + 1) (String.length text - e - 1)) in
-    if digits = "" then Some { negative = false; digits; point = 0 }
-    else Some { negative = Float.sign_bit f; digits; point = exponent + 1 }
+    Some (make ~negative:(Float.sign_bit f) ~digits ~point:(exponent + 1))
+
+let round ~fraction_digits t =
+  let kept = t.point + fraction_digits in
+  if kept >= String.length t.digits then t
+  else if kept < 0 then make ~negative:false ~digits:"" ~point:0
+  else begin
+    (* The zero in front takes the carry of 9.99. *)
+    let digits = Bytes.of_string ("0" ^ String.sub t.digits 0 kept) in
+    let rec add_one i =
+      match Bytes.get digits i with
+      | '9' ->
+        Bytes.set digits i '0';
+        add_one (i - 1)
+      | digit -> Bytes.set digits i (Char.chr (Char.code digit + 1))
+    in
+    if t.digits.[kept] >= '5' then add_one kept;
+    make ~negative:t.negative ~digits:(Bytes.to_string digits) ~point:(t.point + 1)
+  end
+
+let is_negative t = t.negative
 
 let integer_part { digits; point; negative = _ } =
   let length = String.length digits in

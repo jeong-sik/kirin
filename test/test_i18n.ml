@@ -584,12 +584,52 @@ let formatting_tests = [
 
   "format currency eur", `Quick, (fun () ->
     let formatted = I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 in
-    Alcotest.(check string) "eur" "99,99 €" formatted
+    Alcotest.(check string) "eur" "99,99\u{a0}€" formatted
   );
 
   "format currency krw", `Quick, (fun () ->
     let formatted = I18n.format_currency ~locale:"ko" ~currency:"KRW" 10000. in
     Alcotest.(check string) "krw" "₩10,000" formatted
+  );
+
+  "zero has no sign", `Quick, (fun () ->
+    Alcotest.(check string) "number" "0" (I18n.format_number (-0.0));
+    Alcotest.(check string) "amount" "$0.00" (I18n.format_currency ~currency:"USD" (-0.004));
+    Alcotest.(check string) "amount without cents" "₩0" (I18n.format_currency ~currency:"KRW" (-0.4))
+  );
+
+  "rounding carries", `Quick, (fun () ->
+    let dollars amount = I18n.format_currency ~currency:"USD" amount in
+    List.iter
+      (fun (amount, expected) -> Alcotest.(check string) expected expected (dollars amount))
+      [ (0.995, "$1.00"); (999.995, "$1,000.00"); (-9.999, "-$10.00"); (0.005, "$0.01"); (0.0049, "$0.00");
+        (2.675, "$2.68"); (1e20, "$100,000,000,000,000,000,000.00") ]
+  );
+
+  "not a number", `Quick, (fun () ->
+    Alcotest.(check (list string)) "numbers" ["NaN"; "∞"; "-∞"]
+      (List.map (I18n.format_number ~locale:"en") [Float.nan; Float.infinity; Float.neg_infinity]);
+    Alcotest.(check string) "amount" "-∞\u{a0}€" (I18n.format_currency ~locale:"de" ~currency:"EUR" Float.neg_infinity)
+  );
+
+  "a currency without a symbol", `Quick, (fun () ->
+    (* kirin does not know how many digits it has, so it shows all of them. *)
+    let amount locale = I18n.format_currency ~locale ~currency:"KWD" 1234.125 in
+    Alcotest.(check string) "en" "KWD\u{a0}1,234.125" (amount "en");
+    Alcotest.(check string) "de" "1.234,125\u{a0}KWD" (amount "de")
+  );
+
+  "a locale without a format", `Quick, (fun () ->
+    (* en-GB writes the day first and es-MX 1,234.5, so the language alone
+       does not decide. *)
+    List.iter
+      (fun locale ->
+        Alcotest.(check string) (locale ^ " number") "-1234567.5" (I18n.format_number ~locale (-1234567.5));
+        Alcotest.(check string) (locale ^ " amount") "1234.50\u{a0}EUR"
+          (I18n.format_currency ~locale ~currency:"EUR" 1234.5);
+        Alcotest.(check string) (locale ^ " date") "2024-01-05"
+          (I18n.format_date ~locale ~year:2024 ~month:1 ~day:5 ()))
+      ["en-GB"; "es-MX"; "de-AT"; "zh-TW"; "ar-EG"; "sv"; "eng"; "e"; ""]
   );
 
   "format date en", `Quick, (fun () ->

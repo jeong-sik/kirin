@@ -195,6 +195,40 @@ I18n.add_translations "ko-KR" texts
 I18n.add_translations "ko" texts
 ```
 
+### Numbers, amounts and dates are written as in CLDR
+
+`I18n.format_number`, `I18n.format_currency` and `I18n.format_date` keep their
+types and return other texts (#PR):
+
+| Call | Before | Now |
+|---|---|---|
+| `format_number (-123.)` | `-,123` | `-123` |
+| `format_number ~locale:"fr" 1234.5` | `1.234,5` | `1 234,5` (U+202F) |
+| `format_number ~locale:"ru" 1234.5` | `1.234,5` | `1 234,5` (U+00A0) |
+| `format_currency ~currency:"USD" 5.` | `$5` | `$5.00` |
+| `format_currency ~currency:"EUR" 5.` | `5 €` | `€5.00` |
+| `format_currency ~locale:"ko" ~currency:"JPY" 500.` | `¥500` | `JP¥500` |
+| `format_date ~locale:"ko" ...` | `2024년 01월 05일` | `2024년 1월 5일` |
+| `format_date ~locale:"ja" ...` | `2024년 01월 05일` | `2024年1月5日` |
+| `format_date ~locale:"fr" ...` | `2024-01-05` | `05/01/2024` |
+| `format_date ~locale:"en-GB" ...` | `01/05/2024` | `2024-01-05` |
+
+18 languages have a format, alone and with their main region. Every other locale,
+such as `en-GB`, gets `1234.5`, `12.50 EUR` and `2024-01-05`; it used to get the
+format of a language with the same first two letters, or the English one.
+
+#### Migration
+
+The space between an amount and its symbol is a no-break space:
+
+```ocaml
+(* Before *)
+assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99 €")
+
+(* After *)
+assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99\u{a0}€")
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |
