@@ -84,12 +84,16 @@ let test_refused_prefixes () =
     (fun prefix ->
       refused (prefix ^ " without Secure") (fun () ->
         Cookie.make ~secure:false (prefix ^ "sid")))
-    [ "__Secure-"; "__secure-"; "__Host-"; "__HOST-" ];
+    [ "__Secure-"; "__secure-"; "__Host-"; "__HOST-"; "__Http-"; "__Host-Http-" ];
+  List.iter
+    (fun prefix ->
+      refused (prefix ^ " without HttpOnly") (fun () ->
+        Cookie.make ~http_only:false (prefix ^ "sid")))
+    [ "__Http-"; "__http-"; "__Host-Http-" ];
   refused "__Host- with a domain" (fun () -> Cookie.make ~domain:"example.com" "__Host-sid");
   refused "__Host- with a path" (fun () -> Cookie.make ~path:"/app" "__Host-sid");
-  let (_ : Cookie.t) = Cookie.make "__Host-sid" in
-  let (_ : Cookie.t) = Cookie.make ~domain:"example.com" ~path:"/app" "__Secure-sid" in
-  ()
+  refused "__Host-Http- with a domain" (fun () ->
+    Cookie.make ~domain:"example.com" "__Host-Http-sid")
 
 let declaration_tests =
   [
@@ -230,6 +234,8 @@ let declarations =
     "path", Cookie.make ~path:"/app" ~max_age:60 "sid";
     "__Host-", Cookie.make "__Host-sid";
     "__Secure-", Cookie.make ~domain:"example.com" "__Secure-sid";
+    "__Host-Http-", Cookie.make "__Host-Http-sid";
+    "__Http-", Cookie.make ~domain:"example.com" ~path:"/app" "__Http-sid";
     "cross-site", Cookie.make ~same_site:`None ~http_only:false "sid";
   ]
 

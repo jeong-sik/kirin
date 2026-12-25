@@ -1,6 +1,7 @@
 (** What a browser does with cookies, as far as the tests need it: the storage
-    rules of RFC 6265bis section 5.7 and the Cookie header of section 5.8. It
-    reads the header lines itself and shares no code with [Kirin.Cookie]. *)
+    rules of RFC 6265bis section 5.7 with the newer name prefixes of
+    draft-ietf-httpbis-layered-cookies, and the Cookie header. It reads the
+    header lines itself and shares no code with [Kirin.Cookie]. *)
 
 type stored = {
   name : string;
@@ -44,6 +45,8 @@ let receive_line jar line =
       || (has_prefix "__secure-" && not cookie.secure)
       || has_prefix "__host-"
          && not (cookie.secure && cookie.domain = None && attribute "path" = Some "/")
+      || (has_prefix "__http-" || has_prefix "__host-http-")
+         && not (cookie.secure && List.mem_assoc "httponly" attributes)
       || String.length name + String.length value > 4096
     in
     let expired =

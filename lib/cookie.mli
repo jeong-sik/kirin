@@ -6,9 +6,9 @@
     {[
       let theme = Cookie.make ~max_age:(30 * 24 * 3600) "theme"
 
-      let choose req = Cookie.set theme (Request.param "name" req) (Response.redirect "/")
-      let page req = render (Cookie.get theme req)
-      let reset _req = Cookie.delete theme (Response.redirect "/")
+      let dark _req = Response.redirect "/" |> Cookie.set theme "dark"
+      let page req = render ~theme:(Cookie.get theme req)
+      let reset _req = Response.redirect "/" |> Cookie.delete theme
     ]}
 
     Declarations are immutable, and any domain may use them.
@@ -45,7 +45,9 @@ type t
     name; a [path] that does not start with [/] or has a [;], a control
     character or a non-ASCII one; a [max_age] of zero or less;
     [same_site:`None] or a [__Secure-] name with [secure:false]; a [__Host-]
-    name with [secure:false], a [domain] or a [path] other than [/]. *)
+    name with [secure:false], a [domain] or a [path] other than [/]; an
+    [__Http-] or [__Host-Http-] name with [secure:false] or
+    [http_only:false]. *)
 val make :
   ?domain:string ->
   ?path:string ->
@@ -94,8 +96,8 @@ val delete : t -> Response.t -> Response.t
       let key = Cookie.Signed.key (Sys.getenv "COOKIE_KEY")
       let login = Cookie.Signed.make ~key ~max_age:3600 "login"
 
-      let log_in user_id = Cookie.Signed.set login user_id (Response.redirect "/")
-      let log_out _req = Cookie.Signed.delete login (Response.redirect "/")
+      let log_in user_id = Response.redirect "/" |> Cookie.Signed.set login user_id
+      let log_out _req = Response.redirect "/" |> Cookie.Signed.delete login
 
       let page req =
         match Cookie.Signed.get login req with

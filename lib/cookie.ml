@@ -50,6 +50,9 @@ let make ?domain ?(path = "/") ?max_age ?(secure = true) ?(http_only = true) ?(s
   refuse_if
     (has_prefix "__host-" && not (secure && path = "/" && Option.is_none domain))
     "a __Host- name needs Secure, the path / and no domain";
+  refuse_if
+    ((has_prefix "__http-" || has_prefix "__host-http-") && not (secure && http_only))
+    "an __Http- or __Host-Http- name needs Secure and HttpOnly";
   {
     name;
     scope = Option.fold domain ~none:"" ~some:(fun d -> "; Domain=" ^ d) ^ "; Path=" ^ path;
