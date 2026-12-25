@@ -330,6 +330,7 @@ let test_malformed () =
            "name=a; filename*=UTF-8''b; filename*=UTF-8''c";
            "name=a; filename*=b";
            "name=a; filename*=ISO-8859-1''%E9";
+           "name=a; filename*=ISO-8859-1''%C3%A9";
            "name=a; filename*=UTF-8''%E9";
            "name=a; filename*=UTF-8''%";
            "name=a; filename*=UTF-8''%4";
