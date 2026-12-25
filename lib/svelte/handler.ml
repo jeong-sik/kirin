@@ -127,6 +127,17 @@ let load_handler ~loader req =
 
 (** {1 Action Handler} *)
 
+module Names = Map.Make (String)
+
+(** A name that the form repeats becomes one [Multiple], as [FormData.getAll]
+    sees it. *)
+let form_data_of_fields fields : Action.form_data =
+  List.fold_right (fun (name, value) -> Names.add_to_list name (Action.Text value)) fields Names.empty
+  |> Names.bindings
+  |> List.map (function
+    | name, [ value ] -> (name, value)
+    | name, values -> (name, Action.Multiple values))
+
 (** Form action handler for +page.server.ts style actions *)
 let action_handler ~actions req =
   let url = Kirin.Request.path req in
@@ -134,31 +145,26 @@ let action_handler ~actions req =
   (* Extract action name from URL query param *)
   let action_name = Kirin.Request.query "action" req in
 
-  (* Parse form data - form_body returns (string * string list) list *)
-  let raw_form = Kirin.Request.form_body req in
-  let form_data =
-    List.concat_map (fun (k, values) ->
-      match values with
-      | [v] -> [(k, Action.Text v)]
-      | vs -> [(k, Action.Multiple (List.map (fun v -> Action.Text v) vs))]
-    ) raw_form
-  in
-
   (* Find and execute action *)
   let action = Action.find_action actions action_name in
-  match action with
-  | None ->
+  match action, Kirin.Request.form_body req with
+  | None, _ ->
     Kirin.Response.json ~status:`Not_found (`Assoc [
       ("type", `String "error");
       ("message", `String "Action not found");
     ])
-  | Some a ->
+  | Some _, Error e ->
+    Kirin.Response.json ~status:`Request_entity_too_large (`Assoc [
+      ("type", `String "error");
+      ("message", `String (Kirin.Urlencoded.error_message e));
+    ])
+  | Some a, Ok fields ->
     let ctx = Action.create_context
       ~url ~route_id:url
       ~headers:[] ~cookies:[]
       ()
     in
-    match a.Action.handler ctx form_data with
+    match a.Action.handler ctx (form_data_of_fields fields) with
     | Action.ActionSuccess data ->
       Kirin.Response.json (`Assoc [
         ("type", `String "success");

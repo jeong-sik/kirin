@@ -29,7 +29,7 @@ val query : string -> Request.t -> string
 val query_opt : string -> Request.t -> string option
 val body : Request.t -> string
 val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
-val form_body : Request.t -> (string * string list) list
+val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
 (** {1 Response Helpers} *)
@@ -264,6 +264,7 @@ val validated :
 (** {1 Modules} *)
 
 module Json = Json
+module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
 module Router = Router

@@ -145,7 +145,7 @@ let auth = Kirin.header "Authorization" req
 (* Body *)
 let body = Kirin.body req                 (* Raw string *)
 let json = Kirin.json_body req            (* Result of Yojson.Safe.t *)
-let form = Kirin.form_body req            (* (string * string list) list *)
+let form = Kirin.form_body req            (* Result of (string * string) list *)
 
 (* Cookies *)
 let session = Kirin.cookie "session" req

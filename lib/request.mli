@@ -78,8 +78,14 @@ val with_ctx : Hmap.t -> t -> t
     Content-Type. *)
 val json_body : t -> (Yojson.Safe.t, Json.error) result
 
-(** [form_body req] parses the request body as URL-encoded form data. *)
-val form_body : t -> (string * string list) list
+(** [form_body req] is {!Urlencoded.parse} of the request body: the fields of
+    an HTML form in order, a repeated name once per value. It does not look at
+    the Content-Type; for a form with files see {!Multipart}. *)
+val form_body : t -> ((string * string) list, Urlencoded.error) result
+
+(** [query_fields req] is {!Urlencoded.parse} of the query string: every
+    parameter in order, a repeated name once per value. *)
+val query_fields : t -> ((string * string) list, Urlencoded.error) result
 
 (** [content_type req] returns the Content-Type header, if present. *)
 val content_type : t -> string option

@@ -32,6 +32,34 @@ match Kirin.json_body req with
 Kirin.Json.parse ~max_depth:1000 (Kirin.body req)
 ```
 
+### `form_body` returns pairs and an error
+
+`Request.form_body` and `Kirin.form_body` return
+`((string * string) list, Kirin.Urlencoded.error) result` instead of
+`(string * string list) list` (#PR).
+
+The old type came from Uri, which splits every value at commas. A text field
+with a comma in it arrived in pieces. Now each field of the form is one pair,
+in the order of the form, and a name that the form repeats, as a group of
+checkboxes does, is in the list once per value. A form with more than 1000
+fields is an error; answer it with 413.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let form = Kirin.form_body req in
+let comment = List.assoc "comment" form |> List.hd
+
+(* After *)
+match Kirin.form_body req with
+| Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
+| Ok form ->
+  let comment = List.assoc_opt "comment" form in
+  let tags = List.filter_map (fun (name, value) -> if name = "tag" then Some value else None) form in
+  ...
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

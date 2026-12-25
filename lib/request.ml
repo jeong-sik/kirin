@@ -91,8 +91,11 @@ let with_ctx ctx t = { t with ctx }
 let json_body t = Json.parse (body t)
 
 (** Parse body as form data (application/x-www-form-urlencoded) *)
-let form_body t =
-  Uri.query_of_encoded (body t)
+let form_body t = Urlencoded.parse (body t)
+
+(** Parse the query string, the same format *)
+let query_fields t =
+  Urlencoded.parse (Option.value (Uri.verbatim_query t.uri) ~default:"")
 
 (** Get content-type header *)
 let content_type t = header "content-type" t

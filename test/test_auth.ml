@@ -439,11 +439,24 @@ let test_csrf_middleware_uniform_rejection () =
       check string "uniform body" "CSRF validation failed" body
   | _ -> fail "expected a string body"
 
+let test_csrf_form_field () =
+  let secret = "csrf-secret" and session_id = "sess-123" in
+  let token = Kirin_auth.Csrf.generate ~secret ~session_id () in
+  let validate body =
+    let raw = Http.Request.make ~meth:`POST "/form" in
+    Kirin_auth.Csrf.validate ~secret ~session_id
+      (Kirin.Request.make ~peer:loopback_peer ~raw ~body_source:(Eio.Buf_read.of_string body))
+  in
+  let field = "_csrf=" ^ Uri.pct_encode ~component:`Query_value token in
+  check bool "token in the form" true (Result.is_ok (validate ("title=a,b&" ^ field)));
+  check bool "form without a token" false (Result.is_ok (validate "title=a,b"))
+
 let csrf_tests = [
   test_case "generate" `Quick test_csrf_generate;
   test_case "validate" `Quick test_csrf_validate;
   test_case "wrong session" `Quick test_csrf_wrong_session;
   test_case "wrong secret" `Quick test_csrf_wrong_secret;
+  test_case "token in a form field" `Quick test_csrf_form_field;
   test_case "middleware uniform rejection" `Quick
     test_csrf_middleware_uniform_rejection;
 ]

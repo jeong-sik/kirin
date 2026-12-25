@@ -33,7 +33,6 @@ Source-incompatible changes and their migrations are listed in
 - **Rate limit**: `get_client_id`, the default key of `rate_limit`, is the connection's peer address. It used to be the first `X-Forwarded-For` entry, which any client can write, so a client could take a new bucket per request or spend someone else's. `X-Forwarded-For` is read only with `~proxy_hops:n`, and then only the entry `n` places left of the peer. `X-Real-IP` is not read. New `Request.peer`; `Request.make` takes `~peer`. (#125)
 - **GraphQL Relay**: `connection_from_list` returns `Error` for a cursor it did not issue, a cursor outside the list, and a negative `first` or `last`, instead of reading a bad cursor as index 0. `first` and `last` are clamped to `?max_page_size` (default `default_max_page_size`, 1000). New `connection_error` and `connection_error_message`. (#114)
 - **Multipart**: `extract_boundary` returns `None` for a boundary that is empty, longer than 70 characters, ends in a space or has characters outside RFC 2046, and unquotes a quoted boundary. `parse` and `from_request` take `?max_parts` (default `default_max_parts`, 1000) and return no parts when a body has more. (#127)
-
 - **JSON bodies**: `Request.json_body` and `Kirin.json_body` accept JSON as RFC 8259 defines it, with at most 128 arrays and objects inside each other. `NaN`, `Infinity`, comments, invalid UTF-8 and numbers such as `1e400` are errors. Before, a `NaN` passed validation and made the answer a 500, and a deeply nested body took longer than its size explains. New `Kirin.Json`. (#PR, #141)
 
 ### Fixed
@@ -68,8 +67,10 @@ Source-incompatible changes and their migrations are listed in
 - **Stream**: `flow_response` runs its writer. Before, it sent an empty body. (#155)
 - **Stream**: `file_response` and `file_inline` send Content-Length, and answer 404 when there is no regular file at the path. Before, a missing file was a 200 with a cut body. (#155)
 - **Vue**: `Handler.auth_middleware` takes a `request_info`, so it can be used in `with_middleware`. `Handler.handle_streaming` sends one Content-Type. (#155)
+- **Forms**: `Request.form_body` and `Kirin.form_body` read a form as the URL standard says: pairs in order, no split at commas, a repeated name once per value, at most 1000 fields. Before, a comment `hello, world` was read as `hello` with the pattern that the docs showed. (#PR)
 
 ### Added
+- **Forms**: `Kirin.Urlencoded.parse`, and `Request.query_fields` for every parameter of the query string in order. (#PR)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
 - **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)
 - **Parallel**: `Pool.try_map`, `try_iter` and `try_reduce` return ``Error `Pool_shutdown`` instead of raising `Failure`. Each call reads the pool's active flag once. (#87)

@@ -155,8 +155,8 @@ val body : Request.t -> string
 (** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
 val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
-(** Parse body as form data *)
-val form_body : Request.t -> (string * string list) list
+(** Parse body as an HTML form: its fields in order, a repeated name once per value *)
+val form_body : Request.t -> ((string * string) list, Kirin.Urlencoded.error) result
 ```
 
 **Example:**
@@ -167,8 +167,9 @@ match Kirin.json_body req with
 | Ok json -> (* ... *)
 | Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
 
-let form = Kirin.form_body req
-let email = List.assoc "email" form |> List.hd
+match Kirin.form_body req with
+| Ok form -> let email = List.assoc_opt "email" form in (* ... *)
+| Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
 ```
 
 ---
