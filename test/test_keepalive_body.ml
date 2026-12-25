@@ -148,10 +148,17 @@ let test_malformed_chunks () =
        (Printf.sprintf "%017x\r\n%s\r\n0\r\n\r\n" (String.length inner) inner))
 
 let test_two_lengths () =
-  check_one_answer "Content-Length twice" 404
-    (Printf.sprintf
-       "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\nContent-Length: 0\r\n\r\n%s"
-       (String.length inner) inner);
+  (* Whoever believes the shorter length finds a request behind the body. *)
+  let short = "hello" in
+  let whole = short ^ inner in
+  let lengths = (String.length short, String.length whole) in
+  List.iter
+    (fun (first, second) ->
+      check_one_answer (Printf.sprintf "Content-Length %d, then %d" first second) 404
+        (Printf.sprintf
+           "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\nContent-Length: %d\r\n\r\n%s"
+           first second whole))
+    [ lengths; (snd lengths, fst lengths) ];
   check_one_answer "Content-Length next to Transfer-Encoding" 404
     (Printf.sprintf
        "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\
@@ -162,7 +169,9 @@ let test_chunked_body_is_read () =
   List.iter
     (fun (path, expected) ->
       let out = exchange (chunked path "5\r\nhello\r\n0\r\n\r\n") in
-      Alcotest.(check string) path expected (Test_socket.body (only_response out)))
+      let answer = only_response out in
+      Alcotest.(check string) path expected (Test_socket.body answer);
+      Alcotest.(check bool) (path ^ ": connection: close") true (has_close answer))
     [ ("/echo", "hello"); ("/stream-echo", "got:hello") ]
 
 (* The handler times out while it waits for the rest of a chunk. What arrives

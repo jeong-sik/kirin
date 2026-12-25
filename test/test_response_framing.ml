@@ -485,14 +485,18 @@ let test_awaiting_a_stopped_job () =
         Kirin.get "/stream" (fun _ ->
           Kirin.Stream.response (fun send -> send "a"; await_stopped_job ())) ]
   in
-  S.with_client handler (get "/answer") (fun client ->
+  let closed_by_a_running_server client =
     S.take_everything client;
     S.await_closed client;
+    (* A server that stops makes [with_client] fail, a little later. *)
+    S.settle ()
+  in
+  S.with_client handler (get "/answer") (fun client ->
+    closed_by_a_running_server client;
     Alcotest.(check int) "an error of the handler" 500
       (T.only_response (S.received client)).status);
   S.with_client handler (get "/stream") (fun client ->
-    S.take_everything client;
-    S.await_closed client;
+    closed_by_a_running_server client;
     match T.parse_responses (S.received client) with
     | Error ([], _) -> ()
     | Ok _ | Error _ -> Alcotest.fail "the body looks complete")
