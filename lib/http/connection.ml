@@ -324,10 +324,14 @@ let deliver c ~head ~send outcome =
               | Until_close -> Ok Reset
               | No_content | Sized _ | Chunked -> Ok Close
             in
-            match Output.failure c.output with
-            | Some not_taken -> cut (Not_taken not_taken)
-            | None when c.begun -> cut (Writer_failed failure)
-            | None -> Error failure))
+            match Output.failure c.output, exn with
+            | Some ((Stalled | Lost _) as not_taken), _
+            | Some (Interrupted as not_taken), Output.Failed _ ->
+              cut (Not_taken not_taken)
+            (* The writer failed while another of its fibers was sending. *)
+            | Some Interrupted, _ -> cut (Writer_failed failure)
+            | None, _ when c.begun -> cut (Writer_failed failure)
+            | None, _ -> Error failure))
   in
   let send_status_alone failure trouble =
     report head (No_failure_response trouble);

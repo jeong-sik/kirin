@@ -538,11 +538,16 @@ let cut_responses () =
   let too_long = "the body has 7 bytes but declares a length of 5" in
   check "too long" ~cut:too_long (C.stream ~length:5 (fun send -> send "ab"; send "cdefg"));
   check "too long, and the writer hides it" ~cut:too_long
-    (C.stream ~length:5 (fun send -> send "ab"; try send "cdefg" with _ -> ()))
+    (C.stream ~length:5 (fun send -> send "ab"; try send "cdefg" with _ -> ()));
+  (* Another part of the program stopped what the writer waits for. *)
+  let cancelled = Eio.Cancel.Cancelled (Failure "stopped") in
+  check "awaiting work that was stopped" ~cut:(Printexc.to_string cancelled)
+    (C.stream (fun send -> send "partial"; raise cancelled))
 
 (* A send that was cancelled may have left half a chunk. *)
 let interrupted_sends () =
-  let check name ?(version = "1.1") ?(reset = false) ?length writer =
+  let check name ?(version = "1.1") ?(reset = false) ?length
+      ?(trouble = "an earlier send was cancelled halfway") writer =
     let respond ~sleep _ = C.stream ?length (writer ~sleep) in
     C.with_client respond @@ fun c ->
     C.take_only c 1000;
@@ -550,7 +555,7 @@ let interrupted_sends () =
     c.sleep 10.;
     C.take c max_int;
     ignore (C.await_closed c);
-    check_cut name ~reset ~trouble:"an earlier send was cancelled halfway" c
+    check_cut name ~reset ~trouble c
   in
   let big = String.make 100_000 'x' in
   let give_up ~sleep send = Eio.Fiber.first (fun () -> send big) (fun () -> sleep 2.) in
@@ -560,7 +565,11 @@ let interrupted_sends () =
     try send "more" with Output.Failed _ -> ());
   check "a known length" ~length:100_000 (fun ~sleep send -> give_up ~sleep send);
   check "until the end of the connection" ~version:"1.0" ~reset:true (fun ~sleep send ->
-    give_up ~sleep send)
+    give_up ~sleep send);
+  (* The cause is reported, not that it has cancelled a send. *)
+  check "another fiber of the writer raises" ~trouble:(Printexc.to_string (Failure secret))
+    (fun ~sleep send ->
+      Eio.Fiber.both (fun () -> send big) (fun () -> sleep 2.; failwith secret))
 
 (* The response to a malformed request can fail as well. *)
 let failing_refusals () =
