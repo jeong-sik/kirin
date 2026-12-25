@@ -776,7 +776,7 @@ let cart_line locale count = I18n.translate cart ~locale ~count "items"
 ```
 
 `add_plural` raises `Invalid_argument` for a language that is not in this table.
-The rules are those of CLDR 48, for all 217 languages that it has rules for:
+The rules are those of CLDR 48, which has them for 217 languages:
 
 | Languages | Forms |
 |---|---|
