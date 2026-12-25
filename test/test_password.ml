@@ -239,6 +239,7 @@ let test_malformed pool =
       phc "1000" (String.make 64 'g') (String.make 64 '0') ]
 
 let test_too_many_iterations pool =
+  check int "max_iterations" 10_000_000 Password.max_iterations;
   let n = Password.max_iterations + 1 in
   let hex = String.make 64 '0' and b64 = String.make 43 'A' in
   List.iter
@@ -251,6 +252,7 @@ let test_too_many_iterations pool =
 let test_needs_rehash pool =
   let stored = hash ~pool "secret" in
   check bool "the same count" false (Password.needs_rehash ~iterations stored);
+  check bool "fewer than the default" true (Password.needs_rehash stored);
   check bool "more wanted" true (Password.needs_rehash ~iterations:(iterations + 1) stored);
   check bool "fewer wanted" false (Password.needs_rehash ~iterations:(iterations - 1) stored)
 
@@ -331,12 +333,28 @@ let test_cancelled_while_waiting pool =
   let waited = Sys.time () -. start in
   if waited > 1. then failf "the next job waited for %.1f s of computing" waited
 
+(* A million iterations are about a second of CPU time. The caller is cancelled
+   when a tenth of a second has gone into them and into its own waiting. *)
+let test_cancelled_while_computing pool =
+  Eio.Executor_pool.submit_exn pool ~weight:1.0 ignore;
+  let start = Sys.time () in
+  let spent () = Sys.time () -. start in
+  Fiber.first
+    (fun () -> ignore (Password.hash ~pool ~iterations:1_000_000 "secret" : string))
+    (fun () ->
+      while spent () < 0.1 do
+        Fiber.yield ()
+      done);
+  if spent () > 0.5 then failf "the caller was back after %.1f s of computing" (spent ())
+
 let pool_tests =
   [
     test_case "the pool does the work" `Quick (with_pool test_waits_for_a_worker);
     test_case "other fibers run meanwhile" `Quick (with_pool test_other_fibers_run);
     test_case "a cancelled caller leaves no job behind" `Quick
       (with_pool test_cancelled_while_waiting);
+    test_case "a cancelled caller does not wait for a computation" `Quick
+      (with_pool test_cancelled_while_computing);
   ]
 
 (* -- strength ------------------------------------------------------- *)
