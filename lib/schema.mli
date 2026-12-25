@@ -219,8 +219,8 @@ val default_max_errors : int
 (** [decode schema json] is the value that [schema] makes of [json], or all of
     its errors: the fields in the order of their declaration, the items in the
     order of the list. After [max_errors] (default {!default_max_errors}) the
-    rest are only counted, in a last error {!More_errors}, because two bytes of
-    a list of wrong items would otherwise be a hundred in the answer.
+    rest are only counted, in a last error {!More_errors}. Without that, the
+    answer to 2 MB of wrong items would be 67 MB of errors.
 
     The time is in proportion to the size of [json], also for unions inside
     recursive schemas. The stack grows with the depth of [json], which
@@ -249,9 +249,11 @@ val decode_pairs : ?max_errors:int -> 'a fields -> (string * string) list -> ('a
 (** {1 Documentation} *)
 
 (** The schema as JSON Schema 2020-12, which OpenAPI 3.1 uses. Everything that
-    {!decode} accepts is valid for it. The other way round there are rules that
-    it cannot say: those of {!map}, that the whole numbers fit into an [int],
-    that an {!Http_url} is [http] or [https].
+    {!decode} accepts is valid for it, except that a validator which checks
+    [format], a hint in that standard, may judge a few addresses differently.
+    The other way round there are rules that it cannot say: those of {!map},
+    that the whole numbers fit into an [int], that an {!Http_url} is [http] or
+    [https].
 
     A {!recursive} schema is written once under ["$defs"], and used by
     references that start at the top of the value. Raises [Invalid_argument]

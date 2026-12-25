@@ -60,6 +60,68 @@ match Kirin.form_body req with
   ...
 ```
 
+### `Schema` replaces `Validation`
+
+`Kirin.Validation` described JSON with an untyped schema and needed a decoder
+next to it, which could say something else. `Kirin.Schema` describes the value
+once: the same declaration checks the input, builds the OCaml value, reads
+forms and query strings, and writes itself down as JSON Schema (#PR).
+
+#### Migration
+
+```ocaml
+(* Before *)
+let user_of_json json = (* a decoder by hand, or by ppx *)
+
+let user = Kirin.Validation.Type.(obj user_of_json [
+  "name" %> string ~min:2 ~max:20 ();
+  "age"  %> int ~min:0 ();
+])
+
+(* After: every field gives its value, and may be optional *)
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:2 ~max_length:20 ())
+    and+ age = optional_field "age" (int ~minimum:0 ()) in
+    { name; age })
+
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> ...)
+let search = Kirin.validated_query paging (fun paging req -> ...)
+let submit = Kirin.validated_form user (fun user _req -> ...)
+```
+
+| `Validation` | `Schema` |
+|---|---|
+| `validate schema json`, `validate_type of_json schema json` | `decode schema json` |
+| `validate_string_json`, `validate_body` | `Input.json schema req`, or `Json.parse` and `decode` |
+| `validate_query_params` | `Input.query fields req`, or `decode_pairs fields pairs` |
+| `object_ ~required [ field ... ]` | `obj (let+ ... and+ ... in ...)` with `field` and `optional_field` |
+| `array` | `list` |
+| `optional schema` | `nullable schema` for `null`, `optional_field` for a missing field |
+| `one_of` | `tagged` where a field names the case, otherwise `any_of` |
+| `all_of` | one schema with all the limits, or `map` |
+| `any ()`, `null ()` | `json`, `nullable` |
+| ``enum [ `String "a"; ... ]`` | `enum [ ("a", A); ... ]` |
+| `custom f` | `map f schema` |
+| `email ()`, `uuid ()`, `uri ()`, `date ()`, `datetime ()` | `string ~format:Email ()`, `Uuid`, `Http_url`, `Date`, `Date_time` |
+| `positive_int ()`, `percentage ()` and the like | `int ~minimum:1 ()`, `float ~minimum:0. ~maximum:100. ()` |
+| `error.code = "string_too_long"` | `error.code = Too_long { max_length }`; the JSON has the same names as before |
+
+Some input is judged differently:
+
+- `~pattern` has the syntax of JavaScript instead of OCaml's `Str`: write
+  `^(a|b){2}$`, not `^\\(a\\|b\\)\\(a\\|b\\)$`. It is searched anywhere in the text, so
+  a pattern without `^` accepts more than before. `$` is the end of the text
+  only.
+- A date and time needs its offset, `Z` or `+09:00`, as RFC 3339 and the format
+  `date-time` of JSON Schema say. For a local time write a `~pattern`.
+- Members that the schema does not know are ignored. `obj ~additional:false`
+  refuses them, as `Validation.Type.obj` did.
+- A member that is there twice is an error.
+- `min_length` and `max_length` count characters instead of bytes.
+- `3.0` is accepted as a whole number, and `0x10` in a query string is not.
+- At most 100 errors are listed, unless `decode` gets `~max_errors`.
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

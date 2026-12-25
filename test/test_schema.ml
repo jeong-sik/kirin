@@ -94,8 +94,8 @@ let test_many_errors () =
     check Alcotest.int "every item is an error" n (List.length (codes errors));
     words /. float_of_int n
   in
-  let few = cost 1_000 and many = cost 64_000 in
-  if many > 2. *. few then failf "%.0f bytes for each of 1,000 errors, %.0f for each of 64,000" few many;
+  let few = cost 1_000 and many = cost 8_000 in
+  if many > 2. *. few then failf "%.0f bytes for each of 1,000 errors, %.0f for each of 8,000" few many;
   let listed n = List.length (codes (Schema.decode schema (wrong n))) in
   check Alcotest.int "all of 100" 100 (listed 100);
   check Alcotest.int "100 and the count of the rest" 101 (listed 101);

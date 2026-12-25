@@ -28,6 +28,7 @@ let () = Kirin.start ~port:8000
 ### Core Web Framework
 - **Direct-style async** - No Lwt monads, just functions
 - **Type-safe routing** - Path params with `:name` syntax
+- **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
 - **Multicore performance** - Built on Eio for performance
 - **WebSocket support** - RFC 6455 compliant
@@ -151,6 +152,30 @@ let form = Kirin.form_body req            (* Result of (string * string) list *)
 let session = Kirin.cookie "session" req
 let signed = Kirin.cookie_signed "token" req  (* HMAC-verified *)
 ```
+
+## Typed Input
+
+```ocaml
+type user = { name : string; age : int option; tags : string list }
+
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:1 ~max_length:100 ())
+    and+ age = optional_field "age" (int ~minimum:0 ())
+    and+ tags = field ~default:[] "tags" (list (string ())) in
+    { name; age; tags })
+
+(* The handler runs only when the body fits. Otherwise the answer is a 400
+   with all errors: {"errors":[{"path":"name","message":"is required",...}]} *)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
+  Kirin.text ("hello " ^ user.name))
+
+let create_from_form = Kirin.validated_form user (fun user _req ->
+  Kirin.redirect ("/users/" ^ user.name))
+```
+
+`Kirin.validated_query` reads the query string, and `Kirin.Schema.json_schema`
+writes the declaration as JSON Schema.
 
 ## Response Helpers
 

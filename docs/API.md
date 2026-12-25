@@ -7,6 +7,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Core Types](#core-types)
 - [Server](#server)
 - [Request](#request)
+- [Typed Input](#typed-input)
 - [Response](#response)
 - [Router](#router)
 - [Middleware](#middleware)
@@ -171,6 +172,116 @@ match Kirin.form_body req with
 | Ok form -> let email = List.assoc_opt "email" form in (* ... *)
 | Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
 ```
+
+---
+
+## Typed Input
+
+`Kirin.Schema` declares what a handler accepts. The declaration reads JSON, a
+form or a query string into an OCaml value. Input that does not fit gives a
+list of errors with their paths.
+
+```ocaml
+type user = { name : string; age : int option; tags : string list }
+
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:1 ~max_length:100 ())
+    and+ age = optional_field "age" (int ~minimum:0 ())
+    and+ tags = field ~default:[] "tags" (list (string ())) in
+    { name; age; tags })
+
+(* A JSON body *)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
+  Kirin.text ("hello " ^ user.name))
+
+(* The same fields from an HTML form *)
+let create_from_form = Kirin.validated_form user (fun user _req ->
+  Kirin.redirect ("/users/" ^ user.name))
+
+(* A query string: /users?page=2 *)
+let page = Kirin.Schema.(field ~default:1 "page" (int ~minimum:1 ()))
+let list_users = Kirin.validated_query page (fun page _req ->
+  Kirin.text (Printf.sprintf "page %d" page))
+```
+
+A request that does not fit is answered without the handler:
+
+```json
+{"errors": [
+  {"path": "name", "message": "is required", "code": "required_field"},
+  {"path": "tags.2", "message": "must be a string", "code": "type_error"}
+]}
+```
+
+### Schemas
+
+| Schema | Accepts | Gives |
+|---|---|---|
+| `string ?min_length ?max_length ?pattern ?format ()` | text; lengths in characters | `string` |
+| `int ?minimum ?maximum ?multiple_of ()` | whole numbers | `int` |
+| `float ?minimum ?maximum ?exclusive_minimum ?exclusive_maximum ?multiple_of ()` | finite numbers | `float` |
+| `bool` | `true`, `false` | `bool` |
+| `enum [ ("draft", Draft); ... ]` | one of the names | its value |
+| ``const (`String "v1")`` | exactly this value | `unit` |
+| `json` | anything | `Yojson.Safe.t` |
+| `list ?min_items ?max_items ?unique_items schema` | an array | `'a list` |
+| `nullable schema` | `null` as well | `'a option` |
+| `obj ?additional fields` | an object | what the fields build |
+| `tagged "type" [ ("circle", fields); ... ]` | an object whose `type` names the case | what that case builds |
+| `any_of [ schema; ... ]` | what one of them accepts, the first one first | `'a` |
+| `map check schema` | what `check` returns `Ok` for | the checked value |
+| `recursive "Tree" (fun tree -> ...)` | a value that contains itself | `'a` |
+
+The formats of `string` are `Email`, `Uuid`, `Http_url`, `Date` and
+`Date_time`. A `pattern` has the syntax of JavaScript's `u` flag. It is
+searched anywhere in the text: write `^` and `$` to describe the whole text.
+
+A wrong declaration, such as a broken pattern or a field that is declared
+twice, raises `Invalid_argument` when the schema is built. Build schemas when
+the program starts.
+
+### Reading
+
+```ocaml
+(* Whole requests *)
+val Kirin.Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
+val Kirin.Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+
+(* Values that you have already *)
+val Kirin.Schema.decode :
+  ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, error list) result
+val Kirin.Schema.decode_pairs :
+  ?max_errors:int -> 'a fields -> (string * string) list -> ('a, error list) result
+```
+
+A page for people shows the errors itself:
+
+```ocaml
+let submit req =
+  match Kirin.Input.form user req with
+  | Ok user -> Kirin.redirect ("/users/" ^ user.name)
+  | Error (Invalid errors) -> Kirin.html ~status:`Bad_request (form_page ~errors)
+  | Error error -> Kirin.Input.response error
+```
+
+### Text of a form
+
+The schema of a field says how its text is read. `int` takes decimal digits,
+`float` also a fraction and an exponent. `bool` takes `true`, `1`, `yes`, `on`
+and `false`, `0`, `no`, `off`. `list` takes an item for each time that the name
+is there; with any other schema a repeated name is an error. Objects and `json`
+take JSON text.
+
+A browser sends an empty text for an input that nobody filled in. So the empty
+text counts as missing for an `optional_field` and for a field with a default.
+
+### JSON Schema
+
+`Kirin.Schema.json_schema schema` is the declaration as JSON Schema 2020-12, the
+dialect of OpenAPI 3.1. `Kirin.Openapi` writes OpenAPI 3.0.3 documents and has
+schemas of its own.
 
 ---
 

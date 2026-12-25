@@ -60,8 +60,9 @@ lib/
 ├── Internationalization (Phase 15)
 │   └── i18n.ml        - Multi-language support
 │
-├── Validation (Phase 16)
-│   └── validation.ml  - Schema-based validation
+├── Typed input (Phase 16)
+│   ├── schema.ml      - Typed schemas for JSON, forms and query strings
+│   └── input.ml       - Reading requests with a schema
 │
 ├── Testing (Phase 17)
 │   └── testing.ml     - Test utilities and mocks
@@ -372,20 +373,18 @@ lib/
 
 ---
 
-### Phase 16: Schema-based Validation ✅ Complete
-**Goal**: 요청 데이터 검증
+### Phase 16: Typed Input ✅ Complete
+**Goal**: 요청 데이터를 선언 하나로 OCaml 값으로 읽기
 
-- [x] JSON Schema validators (string, int, float, bool, null)
+- [x] JSON 본문, 폼, 쿼리 문자열을 같은 선언으로 읽기
 - [x] String constraints (min/max length, pattern, format)
 - [x] Number constraints (min/max, exclusive, multiple_of)
-- [x] Array validation (min/max items, unique items)
-- [x] Object validation (required fields, additional properties)
-- [x] Format validators (email, uuid, uri, date, datetime)
-- [x] Composition (oneOf, anyOf, allOf, enum, const)
-- [x] Query parameter coercion (string→int/bool)
-- [x] Custom validators
-- [x] Error formatting (JSON, string)
-- [x] 60 validation tests
+- [x] Lists (min/max items, unique items)
+- [x] Objects (required, optional and default fields, additional properties)
+- [x] Format validators (email, uuid, http url, date, date-time)
+- [x] Unions (tagged, any_of), enum, const, nullable, recursive schemas
+- [x] Own checks and conversions (`map`)
+- [x] JSON Schema 2020-12 output
 
 ---
 
@@ -848,7 +847,7 @@ dune exec examples/high_performance/main.exe
 | 13 | Authentication | 20 |
 | 14 | OpenAPI | 32 |
 | 15 | i18n | 36 |
-| 16 | Validation | 60 |
+| 16 | Typed input | 25 |
 | 17 | Testing | 44 |
 | 18 | React | 58 |
 | 19 | HTMX+ | 38 |
