@@ -33,6 +33,8 @@ Source-incompatible changes and their migrations are listed in
 - **Rate limit**: `get_client_id`, the default key of `rate_limit`, is the connection's peer address. It used to be the first `X-Forwarded-For` entry, which any client can write, so a client could take a new bucket per request or spend someone else's. `X-Forwarded-For` is read only with `~proxy_hops:n`, and then only the entry `n` places left of the peer. `X-Real-IP` is not read. New `Request.peer`; `Request.make` takes `~peer`. (#125)
 - **GraphQL Relay**: `connection_from_list` returns `Error` for a cursor it did not issue, a cursor outside the list, and a negative `first` or `last`, instead of reading a bad cursor as index 0. `first` and `last` are clamped to `?max_page_size` (default `default_max_page_size`, 1000). New `connection_error` and `connection_error_message`. (#114)
 - **Multipart**: `extract_boundary` returns `None` for a boundary that is empty, longer than 70 characters, ends in a space or has characters outside RFC 2046, and unquotes a quoted boundary. `parse` and `from_request` take `?max_parts` (default `default_max_parts`, 1000) and return no parts when a body has more. (#127)
+- **Template**: `parse` reports a mistake with line, column and reason, and rendering takes a parsed template. Before, a section that was not closed with exactly `{{/if key}}` lost its condition and showed its content to everyone. (#PR)
+- **Template**: `interpolate` reads the text once and never looks into the values. Before, a value that held its own placeholder never returned and blocked the domain, and a value could print the value of another key. (#PR)
 
 ### Fixed
 - **GraphQL**: `handler`, `middleware`, `introspection_handler` and `batched_handler` send a GraphQL error response as the body. Before, a resolver error on a non-null field, and any validation error, reached the client as the whole response turned into a string inside `errors[0].message`. `execute` returns every error as a GraphQL response object, including a parse error and over-deep variables, which used to be `` `String``. (#153)
@@ -66,6 +68,12 @@ Source-incompatible changes and their migrations are listed in
 - **Stream**: `flow_response` runs its writer. Before, it sent an empty body. (#155)
 - **Stream**: `file_response` and `file_inline` send Content-Length, and answer 404 when there is no regular file at the path. Before, a missing file was a 200 with a cut body. (#155)
 - **Vue**: `Handler.auth_middleware` takes a `request_info`, so it can be used in `with_middleware`. `Handler.handle_streaming` sends one Content-Type. (#155)
+- **Template**: `{{else}}` and end tags belong to the innermost open section, and `{{else}}` works in `unless` and `each`. Before, an `if` in an `if` printed parts of the wrong branch, and `{{#if user}}` around `{{#if user_admin}}` was never closed. (#PR)
+- **Template**: inside `each`, a name that the item does not have is looked up outside of it, and `{{this.name}}` works. Before, it printed nothing. (#PR)
+- **Template**: spaces inside the braces mean the same in every tag, the key in an end tag can be left out (`{{/if}}`), and a comment can hold a single `}`. (#PR)
+- **Template**: numbers print as in JSON: `10`, not `10.`, and large amounts with all digits. `0.0` counts as false, like `0`. (#PR)
+- **Template**: `each` walks the list once. Before, it counted the list twice for every row. (#PR)
+- **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#PR)
 
 ### Added
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)

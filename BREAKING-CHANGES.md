@@ -4,6 +4,67 @@ This document lists breaking changes and how to migrate.
 
 ## Unreleased
 
+### Templates are parsed once, and a mistake in a template is an error
+
+`Template.render`, `Template.html`, `Kirin.template_render` and
+`Kirin.template_html` take a parsed template, not a string (#PR).
+`Template.parse` returns a `Result`. `Template.parse_exn` raises
+`Invalid_argument` and is meant for templates in the program text: at the top
+level of a module it stops the program when it starts. A `partials` function
+returns a parsed template too.
+
+Text between two braces that is no tag used to be printed, or read as a
+variable without a value. Now `parse` refuses it:
+
+- a section that is not closed or closed in the wrong order, a second
+  `{{else}}`, and an `{{else}}` or an end tag without a section;
+- `{{#key}}...{{/key}}`, which did the same as `{{#if key}}` and was not
+  documented;
+- tags of other template languages (`{{^key}}`, `{{&key}}`,
+  `{{else if key}}`), keys with spaces, and `@` names other than `@index`,
+  `@first` and `@last`.
+
+Five things render differently:
+
+- `{{else}}` belongs to the innermost open section. In `unless` and `each` it
+  used to be a variable without a value.
+- Inside `{{#each}}`, a name that the item does not have is looked up outside
+  of it. A partial that includes itself for the children of an item needs
+  `{{#each this.children}}`, or an item without children finds the children of
+  its parent.
+- `{{this}}` is the current item, also when the item is an object. A field with
+  the name `this` is `{{this.this}}`.
+- `10.0` prints `10`, not `10.`, and large numbers keep all digits.
+- `0.0` counts as false.
+
+The context is a `Yojson.Safe.t` in every signature. A `Yojson.Basic.t` needs
+`(value :> Yojson.Safe.t)`.
+
+Removed: `Template.node`, `render_nodes`, `render_node`, `lookup`,
+`value_to_string`, `is_truthy` and `from_string`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let template = "{{#admin}}<a href=/admin>{{label}}</a>{{/admin}}{{> footer}}"
+let partials = function "footer" -> Some "<footer>{{site}}</footer>" | _ -> None
+let handler _req = Kirin.template_html ~partials context template
+
+(* After *)
+let page = Kirin.template_parse_exn
+  "{{#if admin}}<a href=/admin>{{label}}</a>{{/if}}{{> footer}}"
+let footer = Kirin.template_parse_exn "<footer>{{site}}</footer>"
+let partials = function "footer" -> Some footer | _ -> None
+let handler _req = Kirin.template_html ~partials context page
+
+(* After: a template from a file *)
+let load path =
+  match Kirin.template_parse (Kirin.Fs_compat.load path) with
+  | Ok page -> page
+  | Error e -> failwith (path ^ ": " ^ Kirin.Template.error_to_string e)
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

@@ -528,6 +528,46 @@ let protected_handler req =
 
 ## Templates
 
+A template is parsed once, when the program starts, and rendered for every
+request.
+
+### Parsing
+
+```ocaml
+type template = Template.t
+
+(** The template, or the first mistake in the text *)
+val template_parse : string -> (template, Template.error) result
+
+(** The same for a template in the program text. Raises [Invalid_argument] *)
+val template_parse_exn : string -> template
+```
+
+```ocaml
+(* In Kirin.Template *)
+type error = { line : int; column : int; reason : reason }
+
+type reason =
+  | Unterminated_tag
+  | Unknown_tag of string
+  | Section_without_end of string
+  | End_without_section of string
+  | Wrong_end of { expected : string; found : string }
+  | Else_without_section
+  | Second_else of string
+
+val error_to_string : error -> string
+```
+
+**Example:**
+```ocaml
+let () =
+  match Kirin.template_parse "{{#if admin}}<a href=/admin>Admin</a>" with
+  | Ok _ -> ()
+  | Error e -> prerr_endline (Kirin.Template.error_to_string e)
+  (* line 1, column 1: {{#if admin}} has no {{/if admin}} *)
+```
+
 ### Context
 
 ```ocaml
@@ -547,18 +587,27 @@ val template_context_of : (string * Yojson.Safe.t) list -> template_context
 ### Rendering
 
 ```ocaml
+(** The template for a name in {{> name}}; None prints nothing *)
+type Template.partials = string -> Template.t option
+
 (** Render template with context *)
-val template_render : template_context -> string -> string
+val template_render : ?partials:Template.partials -> template_context -> template -> string
 
 (** Render template to HTML response *)
-val template_html : ?partials:(string -> string option) -> template_context -> string -> Response.t
+val template_html : ?partials:Template.partials -> template_context -> template -> Response.t
 
-(** Simple string interpolation *)
+(** Replace {{name}} in plain text; no parsing and no escaping *)
 val template_interpolate : string -> (string * string) list -> string
 
 (** HTML escape string *)
 val html_escape : string -> string
 ```
+
+`template_interpolate` reads the text once and never looks into the values. A
+placeholder without a value stays as it is.
+
+Partials nest at most 32 deep and expand at most 100,000 times per render. An
+include past a limit prints nothing and logs one warning.
 
 ### Template Syntax
 
@@ -566,42 +615,61 @@ val html_escape : string -> string
 |--------|-------------|
 | `{{var}}` | HTML-escaped interpolation |
 | `{{{var}}}` | Raw interpolation (no escaping) |
-| `{{#if key}}...{{/if key}}` | Conditional |
-| `{{#if key}}...{{else}}...{{/if key}}` | Conditional with else |
-| `{{#unless key}}...{{/unless key}}` | Inverted conditional |
-| `{{#each key}}...{{/each key}}` | Iteration |
+| `{{#if key}}...{{else}}...{{/if key}}` | Conditional |
+| `{{#unless key}}...{{else}}...{{/unless key}}` | Inverted conditional |
+| `{{#each key}}...{{else}}...{{/each key}}` | Iteration; `{{else}}` is for a list without items |
 | `{{user.name}}` | Dot notation |
 | `{{! comment }}` | Comment (ignored) |
 | `{{> partial}}` | Partial include |
 
+- `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
+  belong to the innermost open section.
+- Spaces and line breaks inside the braces do not matter.
+- Every other text between two braces is a mistake that `template_parse`
+  reports. To show two braces on a page, take them from a value: values are
+  never searched for tags.
+- A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters.
+- A key that is not in the context prints nothing and counts as false. Also
+  false are `null`, `false`, `0`, `""` and `[]`.
+- Numbers print as in JSON, without an exponent: `10.0` prints `10`.
+
 ### Iteration Variables
 
 Inside `{{#each}}` blocks:
-- `{{this}}` - Current item (for simple values)
+- `{{this}}` - Current item, and `{{this.name}}` a field of it
 - `{{@index}}` - Current index (0-based)
 - `{{@first}}` - True if first item
 - `{{@last}}` - True if last item
 
+Other names are looked up in the item, then in the items around it, then in the
+context. `{{this.name}}` looks only in the item. A partial that includes itself
+for the children of an item needs `{{#each this.children}}`: without `this`, an
+item without children would find the children of its parent.
+
 **Example:**
 ```ocaml
-let template = {|
+let page = Kirin.template_parse_exn {|
 <ul>
 {{#each users}}
-  <li class="{{#if @first}}first{{/if @first}}">
-    {{@index}}. {{name}} ({{email}})
+  <li class="{{#if @first}}first{{/if}}">
+    <a href="{{base}}/{{id}}">{{name}}</a> ({{email}})
   </li>
-{{/each users}}
+{{else}}
+  <li>Nobody yet</li>
+{{/each}}
 </ul>
 |}
 
-let ctx = Kirin.template_context_of [
-  ("users", `List [
-    `Assoc [("name", `String "Alice"); ("email", `String "alice@example.com")];
-    `Assoc [("name", `String "Bob"); ("email", `String "bob@example.com")];
-  ])
-]
-
-let resp = Kirin.template_html ctx template
+let handler _req =
+  Kirin.template_html
+    (Kirin.template_context_of [
+       ("base", `String "/users");
+       ("users", `List [
+         `Assoc [("id", `Int 1); ("name", `String "Alice"); ("email", `String "alice@example.com")];
+         `Assoc [("id", `Int 2); ("name", `String "Bob"); ("email", `String "bob@example.com")];
+       ]);
+     ])
+    page
 ```
 
 ---
