@@ -329,11 +329,11 @@ let answer = result string (testable (Fmt.of_to_string (function
 let set_at time cookie value = pair_of (Signed.set ~clock:(at time) cookie value ok)
 let get_at time cookie cookies = Signed.get ~clock:(at time) cookie (request cookies)
 
-(* The parts of a signed cookie: expiry, signature, value. The values used
-   with it have no character that is escaped. *)
-let parts pair =
-  match String.split_on_char '.' (String.sub pair 6 (String.length pair - 6)) with
-  | [ expires; signature; value ] -> expires, signature, value
+(* The signature in a signed cookie, whose other parts have to be the ones
+   given here. *)
+let signature_of pair ~set_at ~valid_for ~value =
+  match String.split_on_char '.' (snd (Cookie_jar.cut pair)) with
+  | [ a; b; signature; c ] when (a, b, c) = (set_at, valid_for, value) -> signature
   | _ -> failf "unexpected signed cookie %S" pair
 
 let test_signed_round_trip =
@@ -345,7 +345,7 @@ let test_signed_round_trip =
 (* The signature was computed with Python's hmac module. *)
 let test_signed_format () =
   let login = Signed.make ~key ~valid_for:3600 "login" in
-  check string "text" "login=1700003600.vVrxNNtzfV48ItXt20l6PPpCmW7XJiI2uC--1kcLMt8.user-42"
+  check string "text" "login=1700000000.3600.VcNdPvPO0vU4wgH8jCGWp3efx4sqNlvTgjBSXO9pT3c.user-42"
     (set_at 1_700_000_000. login "user-42")
 
 (* The options are those of [Cookie.make], with the same defaults. *)
@@ -383,18 +383,17 @@ let test_signed_for_one_name () =
   check answer "as nickname" (Ok "1") (get_at 1000. nickname [ "nickname=" ^ text ]);
   check answer "as login" (Error `Invalid) (get_at 1000. login [ "login=" ^ text ])
 
-(* The same bytes, cut into fields at another place: "login" and "11000"
-   against "login1" and "1000", "1060" and "5x" against "10605" and "x". *)
+(* The same bytes, cut into fields at another place. *)
 let test_signed_field_boundaries () =
   let login1 = Signed.make ~key ~valid_for "login1" in
-  let expires, signature, value = parts (set_at 10_940. login "v") in
-  check string "expiry" "11000" expires;
-  check answer "name and expiry" (Error `Invalid)
-    (get_at 0. login1 [ Printf.sprintf "login1=1000.%s.%s" signature value ]);
-  let expires, signature, _ = parts (set_at 1000. login "5x") in
-  check string "expiry" "1060" expires;
-  check answer "expiry and value" (Error `Invalid)
-    (get_at 1000. login [ Printf.sprintf "login=10605.%s.x" signature ])
+  let signature = signature_of (set_at 11000. login "v") ~set_at:"11000" ~valid_for:"60" ~value:"v" in
+  check answer "name and time" (Error `Invalid)
+    (get_at 1000. login1 [ Printf.sprintf "login1=1000.60.%s.v" signature ]);
+  let signature = signature_of (set_at 1000. login "5x") ~set_at:"1000" ~valid_for:"60" ~value:"5x" in
+  check answer "the two times" (Error `Invalid)
+    (get_at 100. login [ Printf.sprintf "login=100.060.%s.5x" signature ]);
+  check answer "time and value" (Error `Invalid)
+    (get_at 1000. login [ Printf.sprintf "login=1000.605.%s.x" signature ])
 
 let test_signed_any_change =
   let sent = set_at 1000. login "user-42" in
@@ -411,15 +410,48 @@ let test_signed_garbage () =
   List.iter
     (fun text -> check answer (Printf.sprintf "%S" text) (Error `Invalid)
         (get_at 0. login [ "login=" ^ text ]))
-    [ ""; "x"; "."; ".."; "1060"; "1060.x"; "1060..x"; "x.y.z"; "-1.y.z";
+    [ ""; "x"; "."; "..."; "0"; "0.60"; "0.60.x"; "0.60..x"; "0.60.y.x"; "x.60.y.z"; "0.x.y.z";
       "42.2jmj7l5rSw0yVb/vlWAYkK/YBwk=" ]
 
 let test_signed_expiry () =
   let sent = set_at 1000.9 login "1" in
   check answer "at once" (Ok "1") (get_at 1000.9 login [ sent ]);
-  check answer "just before" (Ok "1") (get_at 1059.9 login [ sent ]);
-  check answer "on time" (Error `Expired) (get_at 1060. login [ sent ]);
-  check answer "much later" (Error `Expired) (get_at 1e9 login [ sent ])
+  check answer "just before the end" (Ok "1") (get_at 1060.8 login [ sent ]);
+  check answer "a second after the end" (Error `Expired) (get_at 1061.9 login [ sent ]);
+  check answer "much later" (Error `Expired) (get_at 1e9 login [ sent ]);
+  let sent = set_at 1000. login "1" in
+  check answer "on time" (Error `Expired) (get_at 1060. login [ sent ])
+
+(* The server that set the cookie had a clock that was ahead of this one. *)
+let test_signed_clock_ahead () =
+  let year_2027 = 1_800_000_000. in
+  check answer "five minutes" (Ok "1")
+    (get_at year_2027 login [ set_at (year_2027 +. 300.) login "1" ]);
+  check answer "more" (Error `Expired)
+    (get_at year_2027 login [ set_at (year_2027 +. 301.) login "1" ]);
+  let year_2100 = 4_102_444_800. in
+  check answer "decades" (Error `Expired) (get_at year_2027 login [ set_at year_2100 login "1" ])
+
+let test_signed_longest_time () =
+  let login = Signed.make ~key ~valid_for:max_int "login" in
+  let sent = set_at 1_800_000_000. login "1" in
+  check answer "at once" (Ok "1") (get_at 1_800_000_000. login [ sent ]);
+  check answer "in a thousand years" (Ok "1") (get_at 33_000_000_000. login [ sent ])
+
+(* A new release changes [valid_for] while browsers hold cookies of the old
+   one. The shorter time counts, and what is refused once stays refused. *)
+let test_signed_valid_for_changes () =
+  let hour = 3600 and month = 30 * 24 * 3600 in
+  let valid_for seconds = Signed.make ~key ~valid_for:seconds "login" in
+  let after seconds ~set ~read =
+    get_at (1000. +. float_of_int seconds) (valid_for read) [ set_at 1000. (valid_for set) "1" ]
+  in
+  check answer "shorter now, within the hour" (Ok "1") (after (hour - 1) ~set:month ~read:hour);
+  check answer "shorter now, after an hour" (Error `Expired) (after hour ~set:month ~read:hour);
+  check answer "shorter now, at the end of the month" (Error `Expired)
+    (after (month - 1) ~set:month ~read:hour);
+  check answer "longer now, within the hour" (Ok "1") (after (hour - 1) ~set:hour ~read:month);
+  check answer "longer now, after an hour" (Error `Expired) (after hour ~set:hour ~read:month)
 
 let test_signed_default_clock () =
   let clock = at 1000. in
@@ -457,15 +489,40 @@ let test_signed_key_length () =
   refused "a short key" (fun () -> Signed.key short);
   refused "a short previous key" (fun () -> Signed.key ~previous:[ secret; short ] secret)
 
-(* One name twice, as when another subdomain plants a cookie. *)
-let test_signed_first_valid_wins () =
-  let expired = set_at 0. login "old" and valid = set_at 1000. login "1" in
+(* One name twice. Every pair comes in both orders. *)
+let test_signed_last_set_wins () =
+  let expired = set_at 0. login "expired" and ahead = set_at 9999. login "ahead"
+  and older = set_at 1000. login "older" and newer = set_at 1010. login "newer" in
   let planted = "login=planted" in
-  let get = get_at 1000. login in
-  check answer "after a planted one" (Ok "1") (get [ planted ^ "; " ^ valid ]);
-  check answer "after an expired one" (Ok "1") (get [ expired ^ "; " ^ valid ]);
-  check answer "none valid" (Error `Expired) (get [ planted ^ "; " ^ expired ]);
-  check answer "none signed" (Error `Invalid) (get [ planted ])
+  let both what expected a b =
+    check answer what expected (get_at 1020. login [ a ^ "; " ^ b ]);
+    check answer (what ^ ", the other way round") expected (get_at 1020. login [ b ^ "; " ^ a ])
+  in
+  both "two valid ones" (Ok "newer") older newer;
+  both "one without a signature" (Ok "older") older planted;
+  both "an expired one" (Ok "older") older expired;
+  both "one from a clock that was ahead" (Ok "older") older ahead;
+  both "none valid" (Error `Expired) planted expired;
+  check answer "none signed" (Error `Invalid) (get_at 1020. login [ planted ])
+
+(* Release 2 declares the login for the subdomains as well. The browser keeps
+   the cookie of release 1 beside the new one, and sends the older one first. *)
+let test_signed_cookie_moves () =
+  let release_1 = Signed.make ~key ~valid_for "login"
+  and release_2 = Signed.make ~key ~valid_for ~domain:"example.com" "login" in
+  let read time jar =
+    Signed.get ~clock:(at time) release_2
+      (Test_helpers.make_test_request ~headers:(Cookie_jar.headers jar "/") "/")
+  in
+  let alice =
+    Cookie_jar.receive (Cookie_jar.empty ~https:true) (Signed.set ~clock:(at 1000.) release_1 "alice" ok)
+  in
+  check answer "alice stays logged in" (Ok "alice") (read 1010. alice);
+  let bob = Cookie_jar.receive alice (Signed.set ~clock:(at 1010.) release_2 "bob" ok) in
+  check answer "bob logs in" (Ok "bob") (read 1010. bob);
+  let logged_out = ok |> Signed.delete release_1 |> Signed.delete release_2 in
+  check answer "a logout that deletes both" (Error `Missing)
+    (read 1020. (Cookie_jar.receive bob logged_out))
 
 let test_signed_delete () =
   let login = Signed.make ~key ~valid_for ~domain:"example.com" "login" in
@@ -488,10 +545,14 @@ let signed_tests =
     QCheck_alcotest.to_alcotest test_signed_any_change;
     test_case "garbage" `Quick test_signed_garbage;
     test_case "expires" `Quick test_signed_expiry;
+    test_case "set by a clock that was ahead" `Quick test_signed_clock_ahead;
+    test_case "the longest time" `Quick test_signed_longest_time;
+    test_case "valid_for changes" `Quick test_signed_valid_for_changes;
     test_case "default clock" `Quick test_signed_default_clock;
     test_case "a key can be replaced" `Quick test_signed_key_change;
     test_case "a short key is refused" `Quick test_signed_key_length;
-    test_case "the first valid of two with one name wins" `Quick test_signed_first_valid_wins;
+    test_case "the one that was set last wins" `Quick test_signed_last_set_wins;
+    test_case "the domain changes" `Quick test_signed_cookie_moves;
     test_case "a deleted one is gone" `Quick test_signed_delete;
   ]
 

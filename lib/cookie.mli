@@ -88,14 +88,14 @@ val delete : t -> Response.t -> Response.t
 
 (** Cookies that the client can read but not change.
 
-    The browser gets the value, the time it expires and an HMAC-SHA256 over
-    both and the name of the cookie. A value is accepted only under the name
-    it was set for, and only until it expires, also from a client that keeps
-    it longer than it should.
+    The browser gets the value, the time it was set, how long it is valid, and
+    an HMAC-SHA256 over these and the name of the cookie. A value is accepted
+    only under the name it was set for, and only for that long, also from a
+    client that keeps it longer than it should.
 
     {[
       let key = Cookie.Signed.key (Sys.getenv "COOKIE_KEY")
-      let login = Cookie.Signed.make ~key ~valid_for:3600 "login"
+      let login = Cookie.Signed.make ~key ~valid_for:3600 "__Host-login"
 
       let log_in user_id = Response.redirect "/" |> Cookie.Signed.set login user_id
       let log_out _req = Response.redirect "/" |> Cookie.Signed.delete login
@@ -107,19 +107,23 @@ val delete : t -> Response.t -> Response.t
     ]}
 
     The value is not encrypted: whoever holds the cookie can read it. A copy
-    of the cookie that was taken before {!delete} stays valid until it expires.
-    A login that must end at once needs a record on the server. *)
+    of the cookie that was taken before {!delete} stays valid until its time is
+    over. A login that must end at once needs a record on the server. *)
 module Signed : sig
-  (** The key that signs, and older ones that are still accepted. *)
+  (** The key that signs, and others that are accepted as well. *)
   type key
 
   (** [key secret] signs with [secret], which is random and at least 32 bytes
       long; [openssl rand -hex 32] prints one. Whoever knows it can sign any
       value, so it stays out of the source code.
 
-      [previous] holds keys that verify but no longer sign. To replace a key
-      without logging everyone out, move it to [previous], and drop it when
-      the cookies that it signed have expired.
+      [previous] holds keys that are accepted but do not sign. Replacing a key
+      takes three releases. Then nobody is logged out, not even while servers
+      of two releases run side by side:
+      + Add the new key to [previous].
+      + Sign with the new key, and put the old one into [previous].
+      + Drop the old key, once the values that it signed are no longer valid.
+
       @raise Invalid_argument if a key is shorter than 32 bytes. *)
   val key : ?previous:string list -> string -> key
 
@@ -130,6 +134,10 @@ module Signed : sig
       for [valid_for] seconds after it was set. The options are those of
       {!Cookie.make}. So [max_age] is how long the browser keeps the cookie, and
       without it the browser forgets the cookie when it closes.
+
+      When a release changes [valid_for], the shorter time counts for the
+      values that browsers hold already. A shorter one ends them earlier, and a
+      longer one does not prolong them.
       @raise Invalid_argument where {!Cookie.make} does, and for a [valid_for]
       of zero or less. *)
   val make :
@@ -146,13 +154,18 @@ module Signed : sig
 
   (** [get cookie req] is the value that {!set} was given.
       - [`Missing]: the request does not carry the cookie.
-      - [`Expired]: the signature is right, and the time is over.
+      - [`Expired]: the signature is right, but the time is over. This is also
+        the answer when the clock of the server that set the value was more
+        than five minutes ahead.
       - [`Invalid]: the text was changed, was set for another name, or is
         signed with a key that [key] does not hold.
 
-      When the request carries the name more than once, the first valid one is
-      taken, so a cookie planted from another subdomain does not hide the real
-      one.
+      When the request carries the name more than once, the valid value that
+      was set last is taken. So a cookie without a valid signature does not hide
+      the real one, whoever planted it. A valid one can: somebody who has an
+      account can plant their own cookie from another subdomain, and the victim
+      then uses that account. A name that starts with [__Host-] prevents it,
+      because browsers accept such a cookie from this host only.
 
       [clock] tells the time. The default is {!Time_compat}, which the server
       sets. *)
@@ -163,8 +176,8 @@ module Signed : sig
     (string, [ `Missing | `Invalid | `Expired ]) result
 
   (** [set cookie value resp] makes the browser store [value], signed. The
-      limits of {!Cookie.set} apply; the signature and the time take 55 bytes
-      of the 4096. *)
+      limits of {!Cookie.set} apply; the signature and the times take about 60
+      bytes of the 4096. *)
   val set : ?clock:_ Eio.Time.clock -> t -> string -> Response.t -> Response.t
 
   (** [delete cookie resp] makes the browser forget the cookie. *)

@@ -190,8 +190,8 @@ module Signed = struct
   (* Each field goes in after its length, so that no two different lists of
      fields sign the same bytes. The first one keeps this use of the key apart
      from any other. *)
-  let signature t ~secret ~expires value =
-    [ "kirin signed cookie 1"; t.cookie.name; expires; value ]
+  let signature t ~secret ~set_at ~valid_for value =
+    [ "kirin signed cookie 1"; t.cookie.name; set_at; valid_for; value ]
     |> List.concat_map (fun field -> [ string_of_int (String.length field); ":"; field ])
     |> Digestif.SHA256.hmacv_string ~key:secret
     |> Digestif.SHA256.to_raw_string
@@ -201,21 +201,35 @@ module Signed = struct
     | Some clock -> Eio.Time.now clock
     | None -> Time_compat.now ()
 
+  (* The time is rounded up, so that no value ends early. *)
   let set ?clock t value resp =
-    let expires = string_of_int (int_of_float (time clock) + t.valid_for) in
-    let signature = signature t ~secret:t.key.current ~expires value in
-    set t.cookie (String.concat "." [ expires; signature; value ]) resp
+    let set_at = string_of_int (int_of_float (Float.ceil (time clock))) in
+    let valid_for = string_of_int t.valid_for in
+    let signature = signature t ~secret:t.key.current ~set_at ~valid_for value in
+    set t.cookie (String.concat "." [ set_at; valid_for; signature; value ]) resp
 
+  (* How far the clock of another server may be ahead, in seconds. Kerberos
+     recommends the same (RFC 4120 section 8.2). *)
+  let clock_skew = 300.
+
+  (* The value and the time it was set. *)
   let read t ~now text =
     match String.split_on_char '.' text with
-    | expires :: given :: (_ :: _ as rest) -> (
+    | set_at :: valid_for :: given :: (_ :: _ as rest) -> (
       let value = String.concat "." rest in
-      let signed_with secret = Eqaf.equal given (signature t ~secret ~expires value) in
-      match int_of_string_opt expires with
-      | Some until when List.exists signed_with (t.key.current :: t.key.previous) ->
-        if now < float_of_int until then Ok value else Error `Expired
-      | Some _ | None -> Error `Invalid)
-    | [] | [ _ ] | [ _; _ ] -> Error `Invalid
+      let signed_with secret =
+        Eqaf.equal given (signature t ~secret ~set_at ~valid_for value)
+      in
+      match int_of_string_opt set_at, int_of_string_opt valid_for with
+      | Some set_at, Some valid_for
+        when List.exists signed_with (t.key.current :: t.key.previous) ->
+        let age = now -. float_of_int set_at in
+        (* The declaration may have changed since. The shorter time counts. *)
+        if age >= -.clock_skew && age < float_of_int (min valid_for t.valid_for) then
+          Ok (set_at, value)
+        else Error `Expired
+      | (Some _ | None), (Some _ | None) -> Error `Invalid)
+    | [] | [ _ ] | [ _; _ ] | [ _; _; _ ] -> Error `Invalid
 
   let get ?clock t req =
     let now = time clock in
@@ -225,9 +239,10 @@ module Signed = struct
           if String.equal name t.cookie.name then Some (read t ~now text) else None)
         (get_all req)
     in
-    match List.find_opt Result.is_ok answers with
-    | Some answer -> answer
-    | None ->
+    let newest_first (a, _) (b, _) = Int.compare b a in
+    match List.sort newest_first (List.filter_map Result.to_option answers) with
+    | (_, value) :: _ -> Ok value
+    | [] ->
       Error
         (if answers = [] then `Missing
          else if List.mem (Error `Expired) answers then `Expired
