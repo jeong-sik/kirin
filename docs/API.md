@@ -152,8 +152,8 @@ let content_type = Kirin.header "Content-Type" req
 (** Get raw body as string *)
 val body : Request.t -> string
 
-(** Parse body as JSON *)
-val json_body : Request.t -> (Yojson.Safe.t, [`Json_parse_error of string]) result
+(** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
+val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
 (** Parse body as form data *)
 val form_body : Request.t -> (string * string list) list
@@ -165,7 +165,7 @@ let raw = Kirin.body req
 
 match Kirin.json_body req with
 | Ok json -> (* ... *)
-| Error (`Json_parse_error msg) -> Kirin.bad_request ()
+| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
 
 let form = Kirin.form_body req
 let email = List.assoc "email" form |> List.hd

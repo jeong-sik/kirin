@@ -28,9 +28,7 @@ val param_opt : string -> Request.t -> string option
 val query : string -> Request.t -> string
 val query_opt : string -> Request.t -> string option
 val body : Request.t -> string
-val json_body :
-  Request.t ->
-  (Yojson.Safe.t, [> `Json_parse_error of string ]) result
+val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> (string * string list) list
 val header : string -> Request.t -> string option
 
@@ -265,6 +263,7 @@ val validated :
 
 (** {1 Modules} *)
 
+module Json = Json
 module Request = Request
 module Response = Response
 module Router = Router

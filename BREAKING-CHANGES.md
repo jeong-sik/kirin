@@ -4,6 +4,34 @@ This document lists breaking changes and how to migrate.
 
 ## Unreleased
 
+### `json_body` is strict and returns a typed error
+
+`Request.json_body` and `Kirin.json_body` return `Error of Kirin.Json.error`
+instead of `` Error (`Json_parse_error message) `` (#PR). The error has the
+position and a closed variant for the reason; `Json.error_message` makes one
+line of text from it.
+
+Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
+numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
+escape, and more than 128 arrays and objects inside each other.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.json_body req with
+| Ok json -> handle json
+| Error (`Json_parse_error message) -> Kirin.bad_request ~body:message ()
+
+(* After *)
+match Kirin.json_body req with
+| Ok json -> handle json
+| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
+
+(* After: a body that is nested deeper *)
+Kirin.Json.parse ~max_depth:1000 (Kirin.body req)
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

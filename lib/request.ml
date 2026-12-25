@@ -88,9 +88,7 @@ let ctx t = t.ctx
 let with_ctx ctx t = { t with ctx }
 
 (** Parse body as JSON *)
-let json_body t =
-  try Ok (Yojson.Safe.from_string (body t))
-  with Yojson.Json_error msg -> Error (`Json_parse_error msg)
+let json_body t = Json.parse (body t)
 
 (** Parse body as form data (application/x-www-form-urlencoded) *)
 let form_body t =

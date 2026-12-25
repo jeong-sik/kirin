@@ -198,6 +198,7 @@ let validated = Validation.validated
 
 (** {1 Modules} *)
 
+module Json = Json
 module Request = Request
 module Response = Response
 module Router = Router

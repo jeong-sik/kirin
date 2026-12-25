@@ -32,6 +32,11 @@
  (libraries kirin alcotest str))
 
 (test
+ (name test_json)
+ (modules test_json)
+ (libraries kirin alcotest eio fmt qcheck-core qcheck-alcotest yojson))
+
+(test
  (name test_validation)
  (libraries kirin alcotest str))
 

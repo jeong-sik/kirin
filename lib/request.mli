@@ -73,8 +73,10 @@ val ctx : t -> Hmap.t
 (** [with_ctx ctx req] returns a copy of [req] with a new context map. *)
 val with_ctx : Hmap.t -> t -> t
 
-(** [json_body req] parses the request body as JSON. *)
-val json_body : t -> (Yojson.Safe.t, [> `Json_parse_error of string ]) result
+(** [json_body req] is {!Json.parse} of the request body: strict JSON, nested
+    at most {!Json.default_max_depth} deep. It does not look at the
+    Content-Type. *)
+val json_body : t -> (Yojson.Safe.t, Json.error) result
 
 (** [form_body req] parses the request body as URL-encoded form data. *)
 val form_body : t -> (string * string list) list
