@@ -58,7 +58,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 
 - OCaml 5.2+
 - eio, eio_main
-- cohttp-eio 6.x
+- http 6.x
 - yojson, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip/deflate)
@@ -307,30 +307,6 @@ let handler _req =
 - `{{user.profile.name}}` - Dot notation for nested values
 
 ## WebSocket
-
-```ocaml
-let ws_handler : Kirin.Websocket.handler = {
-  on_open = (fun () -> print_endline "Client connected");
-  on_message = (fun frame ->
-    match frame.opcode with
-    | Kirin.Text ->
-      print_endline ("Received: " ^ frame.payload);
-      Some (Kirin.ws_text ("Echo: " ^ frame.payload))
-    | Kirin.Ping ->
-      Some (Kirin.ws_pong ~payload:frame.payload)
-    | Kirin.Close ->
-      None
-    | _ -> None);
-  on_close = (fun code reason ->
-    print_endline ("Closed: " ^ reason));
-  on_error = (fun msg ->
-    print_endline ("Error: " ^ msg));
-}
-
-let () = Kirin.start ~port:8000
-  @@ Kirin.websocket ~path:"/ws" ~handler:ws_handler
-  @@ routes
-```
 
 ### WebSocket Frames
 

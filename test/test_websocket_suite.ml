@@ -8,39 +8,25 @@ let test_ws_accept_key () =
   let accept_key = Kirin.Websocket.compute_accept_key client_key in
   check string "accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" accept_key
 
+let upgrade_request =
+  Kirin.Request.make `GET "/"
+    ~headers:
+      [
+        ("upgrade", "websocket");
+        ("connection", "Upgrade");
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+      ]
+
 let test_ws_is_upgrade_request () =
   (* Valid upgrade request *)
-  let raw_valid = Http.Request.make
-    ~headers:(Http.Header.of_list [
-      ("upgrade", "websocket");
-      ("connection", "Upgrade");
-      ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
-    ])
-    ~meth:`GET "/" in
-  let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req_valid = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw:raw_valid ~body_source in
-  check bool "is upgrade" true (Kirin.is_websocket_upgrade req_valid);
+  check bool "is upgrade" true (Kirin.is_websocket_upgrade upgrade_request);
 
   (* Non-upgrade request *)
-  let raw_invalid = Http.Request.make
-    ~headers:(Http.Header.of_list [("content-type", "text/html")])
-    ~meth:`GET "/" in
-  let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req_invalid = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw:raw_invalid ~body_source in
-  check bool "not upgrade" false (Kirin.is_websocket_upgrade req_invalid)
+  let other = Kirin.Request.make `GET "/" ~headers:[ ("content-type", "text/html") ] in
+  check bool "not upgrade" false (Kirin.is_websocket_upgrade other)
 
 let test_ws_upgrade_response () =
-  let raw = Http.Request.make
-    ~headers:(Http.Header.of_list [
-      ("upgrade", "websocket");
-      ("connection", "Upgrade");
-      ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
-    ])
-    ~meth:`GET "/" in
-  let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  let req = Kirin.Request.make ~peer:Test_helpers.loopback_peer ~raw ~body_source in
-
-  match Kirin.websocket_upgrade req with
+  match Kirin.websocket_upgrade upgrade_request ignore with
   | Ok resp ->
     check int "status 101" 101 (Kirin.Response.status_code resp);
     check (option string) "upgrade header" (Some "websocket")

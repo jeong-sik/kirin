@@ -1,7 +1,6 @@
 (** WebSocket support per RFC 6455.
 
-    Handles the HTTP upgrade handshake, frame encoding/decoding,
-    and provides a middleware for routing WebSocket connections.
+    Handles the HTTP upgrade handshake and frame encoding/decoding.
 
     @since 1.0.0
     @status stable *)
@@ -56,9 +55,11 @@ val compute_accept_key : string -> string
 (** [is_upgrade_request req] returns [true] if the request is a WebSocket upgrade. *)
 val is_upgrade_request : Request.t -> bool
 
-(** [upgrade_response req] creates a 101 Switching Protocols response
-    or returns an error if the key header is missing. *)
-val upgrade_response : Request.t -> (Response.t, string) result
+(** [upgrade_response req run] is a 101 Switching Protocols response, or an
+    error if the key header is missing. [run] gets the connection once the
+    client has the response, see {!Response.upgrade}. *)
+val upgrade_response :
+  Request.t -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> (Response.t, string) result
 
 (** {1 Frame Operations} *)
 
@@ -107,25 +108,3 @@ val close_frame : ?code:close_code -> ?reason:string -> unit -> frame
 
 (** [parse_close_payload payload] extracts the close code and reason from a close frame. *)
 val parse_close_payload : string -> close_code option * string
-
-(** {1 Handler} *)
-
-(** WebSocket connection handler callbacks. *)
-type handler = {
-  on_open : unit -> unit;
-  on_message : frame -> frame option;
-  on_close : close_code option -> string -> unit;
-  on_error : string -> unit;
-}
-
-(** Default handler that echoes text/binary messages and responds to pings. *)
-val echo_handler : handler
-
-(** {1 Middleware} *)
-
-(** [middleware ~path ~handler] creates a middleware that upgrades
-    matching requests to WebSocket connections. *)
-val middleware :
-  path:string ->
-  handler:handler ->
-  (Request.t -> Response.t) -> (Request.t -> Response.t)

@@ -8,54 +8,43 @@ type config = {
   port : int;
   host : string;
   backlog : int;
-  request_timeout : float;
-  write_timeout : float;
-      (** Seconds a connection may go without taking any more of the response
-          before it is closed. A streamed body whose next chunk is not ready
-          yet does not count: only waiting for the client does. The operating
-          system buffers a part of the response and takes more only after the
-          client has read a good part of that, up to some megabytes. So a
-          client that reads, but less than that within this time, is dropped
-          like one that reads nothing. *)
-  max_body_size : int;
+  max_connections : int;  (** Open connections. At the limit new clients wait. *)
+  limits : Kirin_http.Limits.t;  (** Times and sizes for each connection. *)
 }
 
-(** Default server configuration (port 8000, 30s request timeout, 60s write
-    timeout, 10 MB request bodies). *)
+(** Port 8000, 1,000 connections, {!Kirin_http.Limits.default}. *)
 val default_config : config
 
-(** [serve ?config ~env ~socket handler] serves [handler] on [socket],
-    a socket the caller is already listening on. [config.port] and
-    [config.backlog] are not used. A client may connect as soon as the
-    caller's [Eio.Net.listen] has returned; with [run], which listens itself,
-    the caller cannot tell when that has happened (on eio_linux, listening
-    suspends the fiber). *)
+(** [serve ~env ~socket handler] serves [handler] on [socket], a socket the
+    caller is already listening on. [config.port] and [config.backlog] are not
+    used. A client may connect as soon as the caller's [Eio.Net.listen] has
+    returned; with [run], which listens itself, the caller cannot tell when that
+    has happened (on eio_linux, listening suspends the fiber).
+
+    When [stop] is resolved, no new connection is accepted, running requests get
+    their responses, and [serve] returns. To give them only so much time, cancel
+    [serve]. *)
 val serve :
   ?config:config ->
-  env:< clock : _ Eio.Time.clock ; .. > ->
+  ?stop:unit Eio.Promise.t ->
+  env:< clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
   socket:_ Eio.Net.listening_socket ->
   Router.handler ->
   unit
 
-(** [run ?config ~sw ~env handler] runs the server within an existing Eio switch.
-    Use this when you need control over the Eio environment. *)
+(** [run ~sw ~env handler] listens on [config.port] and serves [handler] within
+    an existing Eio switch. Use this when you need control over the Eio
+    environment. *)
 val run :
   ?config:config ->
+  ?stop:unit Eio.Promise.t ->
   sw:Eio.Switch.t ->
-  env:< net : _ Eio.Net.t ; clock : _ Eio.Time.clock ; .. > ->
+  env:
+    < net : _ Eio.Net.t ; clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
   Router.handler ->
   unit
 
-(** [start ?port ?request_timeout ?write_timeout ?max_body_size ?domains handler]
-    is the main entry point. Sets up Eio, multicore domains, and starts serving.
-    Blocks until the server shuts down.
-    @param write_timeout See {!type-config} (default: 60 s).
-    @param max_body_size Maximum request body size in bytes (default: 10 MB). *)
+(** [start handler] is the main entry point. It sets up Eio and one server for
+    each of [domains], and blocks until the process ends. *)
 val start :
-  ?port:int ->
-  ?request_timeout:float ->
-  ?write_timeout:float ->
-  ?max_body_size:int ->
-  ?domains:int ->
-  Router.handler ->
-  unit
+  ?port:int -> ?limits:Kirin_http.Limits.t -> ?domains:int -> Router.handler -> unit

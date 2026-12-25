@@ -6,16 +6,11 @@ open Alcotest
 let response_body_to_string body =
   match body with
   | Kirin.Response.String s -> s
-  | Kirin.Response.Stream _ -> "<stream>"
-
-(* Requests built in tests come from a loopback client. *)
-let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+  | Kirin.Response.(Stream _ | Upgrade _) -> "<stream>"
 
 (** Construct a test request with optional peer, method, headers, and body *)
-let make_test_request ?(peer=loopback_peer) ?(meth=`GET) ?(headers=[]) ?(body="") path =
-  let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in
-  let body_source = Eio.Flow.string_source body |> Eio.Buf_read.of_flow ~max_size:(max 1024 (String.length body + 1)) in
-  Kirin.Request.make ~peer ~raw ~body_source
+let make_test_request ?peer ?(meth = `GET) ?headers ?body path =
+  Kirin.Request.make ?peer ?headers ?body meth path
 
 (** Check if [needle] is a substring of [haystack] *)
 let string_contains haystack needle =

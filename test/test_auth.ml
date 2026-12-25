@@ -2,9 +2,6 @@
 
 open Alcotest
 
-(* Requests built in tests come from a loopback client. *)
-let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
-
 (** {1 JWT Tests} *)
 
 let jwt_secret = "test-secret-key-for-jwt"
@@ -315,12 +312,7 @@ let test_session_destroy () =
    now sets the cookie whenever a *new* session was created — not
    whenever the cookie was *missing*. *)
 
-let session_make_request ?(headers=[]) path =
-  let raw = Http.Request.make ~meth:`GET ~headers:(Http.Header.of_list headers) path in
-  let body_source =
-    Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024
-  in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+let session_make_request ?headers path = Kirin.Request.make ?headers `GET path
 
 let test_session_middleware_creates_cookie_when_missing () =
   let store = Kirin_auth.Session.create_memory_store () in
@@ -419,14 +411,7 @@ let test_csrf_wrong_secret () =
     The header value below is not base64url; the specific reason
     ("Invalid token encoding") must not reach the client. *)
 let test_csrf_middleware_uniform_rejection () =
-  let raw =
-    Http.Request.make ~meth:`POST
-      ~headers:(Http.Header.of_list [("x-csrf-token", "garbage!!")]) "/form"
-  in
-  let body_source =
-    Eio.Buf_read.of_flow ~max_size:1024 (Eio.Flow.string_source "")
-  in
-  let req = Kirin.Request.make ~peer:loopback_peer ~raw ~body_source in
+  let req = Kirin.Request.make `POST "/form" ~headers:[("x-csrf-token", "garbage!!")] in
   let handler _req = fail "handler must not run for a rejected token" in
   let protected =
     Kirin_auth.Csrf.middleware ~secret:"csrf-secret" (fun _req -> Some "sess-123")
@@ -503,14 +488,7 @@ let test_oauth2_pkce () =
      guard, and a non-Secure cookie is readable by any active network
      attacker on the same path. *)
 
-let oauth_make_request ?(headers=[]) path =
-  let raw =
-    Http.Request.make ~meth:`GET ~headers:(Http.Header.of_list headers) path
-  in
-  let body_source =
-    Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024
-  in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+let oauth_make_request ?headers path = Kirin.Request.make ?headers `GET path
 
 let oauth_make_response_with_state_cookie state =
   let req = oauth_make_request
@@ -603,10 +581,7 @@ let oauth2_tests = [
 
 (** {1 Auth Middleware Tests (Hmap context, no global ref)} *)
 
-let make_req ?(meth = `GET) ?(headers = []) path =
-  let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in
-  let body_source = Eio.Buf_read.of_flow ~max_size:1024 (Eio.Flow.string_source "") in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+let make_req ?(meth = `GET) ?headers path = Kirin.Request.make ?headers meth path
 
 (** set_auth_info stores into Hmap, get_auth_info reads back *)
 let test_middleware_set_get_auth_info () =
@@ -812,10 +787,8 @@ let middleware_tests = [
 
 (** {1 Auth Middleware Tests (any_of)} *)
 
-let make_test_request ?(meth=`GET) ?(headers=[]) ?(body="") path =
-  let raw = Http.Request.make ~meth ~headers:(Http.Header.of_list headers) path in
-  let body_source = Eio.Flow.string_source body |> Eio.Buf_read.of_flow ~max_size:(max 1024 (String.length body + 1)) in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+let make_test_request ?(meth = `GET) ?headers ?body path =
+  Kirin.Request.make ?headers ?body meth path
 
 (** Count how many times the handler is invoked *)
 let test_any_of_no_double_execution () =

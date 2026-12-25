@@ -2,13 +2,7 @@
 
 open Alcotest
 
-(* Requests built in tests come from a loopback client. *)
-let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
-
-let make_req ?(headers = []) path =
-  let raw = Http.Request.make ~meth:`GET ~headers:(Http.Header.of_list headers) path in
-  let body_source = Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024 in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+let make_req ?headers path = Kirin.Request.make ?headers `GET path
 
 (** Check if [sub] is a substring of [s]. *)
 let contains_substring s sub =

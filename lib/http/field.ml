@@ -7,6 +7,7 @@ let is_token_char = function
 let is_token s = s <> "" && String.for_all is_token_char s
 
 let is_value_char c = (c >= ' ' && c <> '\x7f') || c = '\t'
+let is_valid (name, value) = is_token name && String.for_all is_value_char value
 
 let for_all_between p s start stop =
   let rec go i = i = stop || (p s.[i] && go (i + 1)) in

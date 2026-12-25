@@ -126,8 +126,15 @@ let create_answer peer ~remote_sdp =
     client cannot predict another peer's id from its own. *)
 let peer_id_random_bytes = 12
 
-(** Create signaling server WebSocket handler.
-    Use with Kirin.websocket for signaling. *)
+let read_to_the_end flow =
+  let buffer = Cstruct.create 4096 in
+  try
+    while true do
+      ignore (Eio.Flow.single_read flow buffer : int)
+    done
+  with End_of_file -> ()
+
+(** Create signaling server WebSocket handler. *)
 let signaling_handler () =
   let server = Signaling.create_server () in
   fun req ->
@@ -136,8 +143,14 @@ let signaling_handler () =
     else
       let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
       let room_id = Request.query "room" req |> Option.value ~default:"default" in
-      Signaling.join_room server ~room_id ~peer_id;
-      match Websocket.upgrade_response req with
+      let stay_in_the_room flow =
+        Signaling.join_room server ~room_id ~peer_id;
+        Fun.protect
+          ~finally:(fun () ->
+            Eio.Cancel.protect (fun () -> Signaling.leave_room server ~room_id ~peer_id))
+          (fun () -> read_to_the_end flow)
+      in
+      match Websocket.upgrade_response req stay_in_the_room with
       | Ok resp ->
         Response.with_header "X-Peer-Id" peer_id resp
       | Error msg ->

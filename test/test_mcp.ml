@@ -2,9 +2,6 @@
 
 open Alcotest
 
-(* Requests built in tests come from a loopback client. *)
-let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
-
 module J = Kirin_mcp.Jsonrpc
 module S = Kirin_mcp.Schema
 module P = Kirin_mcp.Protocol
@@ -819,18 +816,14 @@ let test_adapter_tool_exception_not_leaked () =
         ("params", `Assoc [("name", `String "boom"); ("arguments", `Assoc [])]);
       ])
   in
-  let raw =
-    Http.Request.make ~meth:`POST
-      ~headers:(Http.Header.of_list [("content-type", "application/json")])
-      "/mcp"
+  let req =
+    Kirin.Request.make `POST "/mcp" ~headers:[("content-type", "application/json")] ~body
   in
-  let body_source = Eio.Buf_read.of_string body in
-  let req = Kirin.Request.make ~peer:loopback_peer ~raw ~body_source in
   let resp = Kirin.Router.dispatch routes req in
   let resp_body =
     match Kirin.Response.body resp with
     | Kirin.Response.String s -> s
-    | Kirin.Response.Stream _ ->
+    | Kirin.Response.(Stream _ | Upgrade _) ->
       fail "expected a string body"
   in
   check bool "exception text not in response" false
