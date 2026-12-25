@@ -271,7 +271,7 @@ A bug is fixed together with a test that failed before.
 | 0 | Response framing on the current engine | [#155](https://github.com/jeong-sik/kirin/pull/155) |
 | 1 | `kirin.http`: target, fields, head, framing, body | [#157](https://github.com/jeong-sik/kirin/pull/157) |
 | 2 | `kirin.http`: response, timers, connection, listener | [#158](https://github.com/jeong-sik/kirin/pull/158) |
-| | Kirin on top of it, `cohttp` removed | next |
+| | Kirin on top of it, `cohttp` removed | [#159](https://github.com/jeong-sik/kirin/pull/159) |
 | 3 | Start, stop, readiness | |
 | 4 | Router, error rendering | |
 | 5 | Event hub, WebSocket | |
