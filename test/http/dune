@@ -1,4 +1,6 @@
-; The wire level: no server and no socket, only bytes in and values out.
+; The clients of most tests are scripts on a clock that needs no time. Only the
+; last tests of the listener use sockets.
 (test
  (name test_http)
- (libraries kirin_http http alcotest qcheck-core qcheck-alcotest str eio eio.mock cstruct))
+ (libraries kirin_http test_responses http alcotest qcheck-core qcheck-alcotest str eio eio.mock
+  eio.unix eio_main cstruct mtime unix))

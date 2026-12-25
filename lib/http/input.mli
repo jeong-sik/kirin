@@ -30,6 +30,10 @@ val length : t -> int
 
 val max_size : t -> int
 
+(** The number of bytes that have arrived since the beginning, with the ones
+    that were consumed. *)
+val received : t -> int
+
 (** [consume t n] drops the first [n] bytes. *)
 val consume : t -> int -> unit
 

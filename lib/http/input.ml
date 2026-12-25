@@ -40,6 +40,7 @@ let create ?(initial_size = default_initial_size) ?reads_in ~max_size source =
 let peek t = Cstruct.sub t.buffer t.start t.length
 let length t = t.length
 let max_size t = t.max_size
+let received t = t.received
 
 let consume t n =
   if n < 0 || n > t.length then

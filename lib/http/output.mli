@@ -1,0 +1,44 @@
+(** What a connection sends.
+
+    The fiber that sends is the fiber that waits. There is no queue: {!send}
+    returns when the operating system has taken the bytes, so whoever produces
+    a response is as slow as its client, and learns of a failure at once. *)
+
+type t
+
+(** Why nothing more can be sent. The bytes of a {!send} that failed may have
+    left in part, and nothing can follow half a chunk. So the first failure is
+    final. *)
+type failure =
+  | Stalled  (** The client did not make room for the next slice in time. *)
+  | Lost of exn  (** The connection is broken. *)
+  | Interrupted  (** A {!send} was cancelled. *)
+
+exception Failed of failure
+
+val pp_failure : Format.formatter -> failure -> unit
+
+(** Buffers for {!send}, shared by the connections of one domain. *)
+type slices
+
+val slices : unit -> slices
+
+(** The size of one slice: 64 KiB. *)
+val slice_size : int
+
+(** [create ~timers ~slices ~limit sink]. The client has [limit] seconds to
+    make room for each slice. *)
+val create : timers:Timers.t -> slices:slices -> limit:float -> _ Eio.Flow.sink -> t
+
+(** [send t pieces] sends the strings one after another, in slices. The pieces
+    of one call stay together when several fibers send.
+    @raise Failed as described there. The call that is cancelled raises
+    [Cancelled], the later ones [Failed Interrupted]. *)
+val send : t -> string list -> unit
+
+(** [write t buffers] writes some bytes of [buffers], as
+    {!Eio.Flow.single_write} does, with the time limit of {!send}. When it is
+    cancelled it has written nothing, and that is no failure. *)
+val write : t -> Cstruct.t list -> int
+
+val failure : t -> failure option

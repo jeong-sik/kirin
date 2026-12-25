@@ -1,0 +1,189 @@
+(* A client that does what a test says, at the other end of a connection that
+   {!Kirin_http.Connection} serves.
+
+   The clock moves on whenever everybody waits, so a test that lasts minutes
+   for the server takes no time, and one in which the server waits for
+   something that never comes fails at once. *)
+
+module Connection = Kirin_http.Connection
+module Limits = Kirin_http.Limits
+module Response = Kirin_http.Response
+module Body = Kirin_http.Body
+
+type t = {
+  now : unit -> float;
+  sleep : float -> unit;
+  incoming : [ `Bytes of string | `End | `Reset ] Eio.Stream.t;
+  mutable unread : string;  (* what the server has not read of the last [`Bytes] *)
+  mutable bytes_read : int;
+  mutable room : int;  (* how many bytes the client still takes *)
+  mutable more_room : unit Eio.Promise.t * unit Eio.Promise.u;
+  received : Buffer.t;
+  mutable writes : (float * string) list;  (* the last one first *)
+  mutable write_error : exn option;
+  mutable shut_down_at : float option;  (* the server has ended its side *)
+  mutable was_reset : bool;
+  mutable failures : string list;  (* reported by the connection, the last one first *)
+  mutable troubles : string list;
+  (* When the server was done with the connection. *)
+  closed : float Eio.Promise.t * float Eio.Promise.u;
+  finish : unit -> unit;  (* stops the server *)
+}
+
+let create ?(finish = ignore) mono_clock =
+  {
+    now = (fun () -> Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9);
+    sleep = Eio.Time.Mono.sleep mono_clock;
+    incoming = Eio.Stream.create max_int;
+    unread = "";
+    bytes_read = 0;
+    room = max_int;
+    more_room = Eio.Promise.create ();
+    received = Buffer.create 1000;
+    writes = [];
+    write_error = None;
+    shut_down_at = None;
+    was_reset = false;
+    failures = [];
+    troubles = [];
+    closed = Eio.Promise.create ();
+    finish;
+  }
+
+module Flow = struct
+  type nonrec t = t
+
+  let read_methods = []
+
+  let rec single_read t dst =
+    if t.unread <> "" then begin
+      let n = min (Cstruct.length dst) (String.length t.unread) in
+      Cstruct.blit_from_string t.unread 0 dst 0 n;
+      t.unread <- String.sub t.unread n (String.length t.unread - n);
+      t.bytes_read <- t.bytes_read + n;
+      n
+    end
+    else
+      match Eio.Stream.take t.incoming with
+      | `Bytes s ->
+        t.unread <- s;
+        single_read t dst
+      | `End ->
+        Eio.Stream.add t.incoming `End;
+        raise End_of_file
+      | `Reset ->
+        Eio.Stream.add t.incoming `Reset;
+        raise (Eio.Net.err (Connection_reset Eio_mock.Simulated_failure))
+
+  let rec single_write t buffers =
+    Option.iter raise t.write_error;
+    if Option.is_some t.shut_down_at then failwith "the server writes after it has ended its side";
+    if t.room = 0 then begin
+      Eio.Promise.await (fst t.more_room);
+      single_write t buffers
+    end
+    else begin
+      let data = Cstruct.concat buffers in
+      let n = min t.room (Cstruct.length data) in
+      t.room <- t.room - n;
+      let taken = Cstruct.to_string ~len:n data in
+      Buffer.add_string t.received taken;
+      t.writes <- (t.now (), taken) :: t.writes;
+      n
+    end
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+
+  let shutdown t = function
+    | `Send -> t.shut_down_at <- Some (t.now ())
+    | `Receive | `All -> failwith "the server ends the client's side"
+end
+
+let flow_ops = Eio.Flow.Pi.two_way (module Flow)
+let close t = Eio.Promise.resolve (snd t.closed) (t.now ())
+
+(* What a listener accepts. *)
+let connection ~fd t : [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t =
+  let bindings =
+    Eio.Resource.H (Eio.Resource.Close, close)
+    :: Eio.Resource.H (Eio_unix.Resource.T, fun _ -> fd)
+    :: Eio.Resource.bindings flow_ops
+  in
+  Eio.Resource.T (t, Eio.Resource.handler bindings)
+
+let send t s = Eio.Stream.add t.incoming (`Bytes s)
+let leave t = Eio.Stream.add t.incoming `End
+let break t =
+  t.write_error <- Some (Eio.Net.err (Connection_reset Eio_mock.Simulated_failure));
+  Eio.Stream.add t.incoming `Reset
+
+(* The client takes no more than [n] further bytes. *)
+let take_only t n = t.room <- n
+
+let take t n =
+  t.room <- (if n > max_int - t.room then max_int else t.room + n);
+  let _, wake = t.more_room in
+  t.more_room <- Eio.Promise.create ();
+  Eio.Promise.resolve wake ()
+
+let received t = Buffer.contents t.received
+let is_closed t = Eio.Promise.is_resolved (fst t.closed)
+
+(* Waits until the server is done with the connection; the time of that. *)
+let await_closed t = Eio.Promise.await (fst t.closed)
+
+let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
+
+let text ?(status = `OK) ?(headers = []) s : Response.t =
+  { status; headers = Http.Header.of_list headers; body = String s }
+
+let stream ?length ?(headers = []) write : Response.t =
+  { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
+
+let on_failure _ failure =
+  text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
+
+(* [with_client_and_switch respond fn] is [fn client]. [respond] gets the switch
+   of the whole test, for fibers that outlive their request. *)
+let with_client_and_switch ?(limits = Limits.default) ?(on_failure = on_failure) respond fn =
+  Eio_mock.Backend.run_full @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let failures = ref [] and troubles = ref [] in
+  let note list pp x = list := Fmt.str "%a" pp x :: !list in
+  let shared =
+    Connection.share ~sw ~limits ~clock ~mono_clock
+      {
+        respond = (fun request -> respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock) request);
+        on_failure =
+          (fun head failure ->
+            note failures Connection.pp_failure failure;
+            on_failure head failure);
+        report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
+      }
+  in
+  let t = create mono_clock ~finish:(fun () -> Connection.finish shared) in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Connection.serve shared ~peer
+      ~reset:(fun () -> t.was_reset <- true)
+      (Eio.Resource.T (t, flow_ops));
+    t.failures <- !failures;
+    t.troubles <- !troubles;
+    close t;
+    `Stop_daemon);
+  fn t
+
+let with_client ?limits ?on_failure respond fn =
+  with_client_and_switch ?limits ?on_failure (fun ~sw:_ -> respond) fn
+
+(* Requests *)
+
+let request ?(meth = "GET") ?(version = "1.1") ?(headers = []) ?(body = "") target =
+  let fields = List.map (fun (name, value) -> Printf.sprintf "%s: %s\r\n" name value) headers in
+  let length =
+    if body = "" then "" else Printf.sprintf "Content-Length: %d\r\n" (String.length body)
+  in
+  Printf.sprintf "%s %s HTTP/%s\r\nHost: t\r\n%s%s\r\n%s" meth target version
+    (String.concat "" fields) length body
+
+let close = [ "Connection", "close" ]

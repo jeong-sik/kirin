@@ -1,0 +1,112 @@
+type event =
+  | Full of int
+  | Cannot_accept of exn
+  | Failed of exn * Printexc.raw_backtrace
+
+let pause = 1.
+
+let pp_event ppf = function
+  | Full n -> Format.fprintf ppf "%d connections are open, new ones have to wait" n
+  | Cannot_accept exn ->
+    Format.fprintf ppf "cannot accept a connection, trying again in %gs: %s" pause
+      (Printexc.to_string exn)
+  | Failed (exn, _) -> Format.fprintf ppf "a connection failed: %s" (Printexc.to_string exn)
+
+type slots = {
+  count : int;
+  free : Eio.Semaphore.t;
+  is_full : bool Atomic.t;  (* and [Full] was reported *)
+}
+
+let slots count = { count; free = Eio.Semaphore.make count; is_full = Atomic.make false }
+
+let take_slot slots ~on_event =
+  let is_full = Eio.Semaphore.get_value slots.free = 0 in
+  let was_full = Atomic.exchange slots.is_full is_full in
+  if is_full && not was_full then on_event (Full slots.count);
+  Eio.Semaphore.acquire slots.free
+
+let unix_error : exn -> Unix.error option = function
+  | Eio.Io
+      ( ( Eio.Exn.X cause
+        | Eio.Net.E (Connection_reset cause)
+        | Eio.Fs.E (Permission_denied cause) ),
+        _ ) -> (
+      match cause with Eio_unix.Unix_error (error, _, _) -> Some error | _ -> None)
+  | _ -> None
+
+(* The numbers of ENONET and EPROTO on Linux, which [Unix.error] does not name. *)
+let linux_enonet = 64
+let linux_eproto = 71
+
+type reason =
+  | This_connection  (* it failed before it was accepted *)
+  | No_resources
+  | This_socket
+
+(* Linux reports errors of the network of a new connection here, and accept(2)
+   asks to go on after them. EPERM is a rule of the firewall. *)
+let reason exn =
+  match unix_error exn with
+  | Some
+      ( ECONNABORTED | ECONNRESET | EPERM | ENETDOWN | ENOPROTOOPT | EHOSTDOWN | EHOSTUNREACH
+      | EOPNOTSUPP | ENETUNREACH ) ->
+    This_connection
+  | Some (EUNKNOWNERR n) when n = linux_enonet || n = linux_eproto -> This_connection
+  | Some (EMFILE | ENFILE | ENOBUFS | ENOMEM) -> No_resources
+  | Some _ | None -> This_socket
+
+let with_descriptor flow fn =
+  match Eio_unix.Resource.fd_opt flow with
+  | Some fd -> Eio_unix.Fd.use fd fn ~if_closed:ignore
+  | None -> ()
+
+(* A response goes out in as many writes as it has parts. Without this the
+   operating system would hold back a small one until the client has
+   acknowledged the one before, which takes a client up to 40 ms. *)
+let send_at_once peer flow =
+  match (peer : Eio.Net.Sockaddr.stream) with
+  | `Unix _ -> ()
+  | `Tcp _ ->
+    with_descriptor flow (fun fd ->
+      (* The client may have gone already. *)
+      try Unix.setsockopt fd TCP_NODELAY true with Unix.Unix_error _ -> ())
+
+(* Lets the operating system end the connection with a reset when it is
+   closed. *)
+let reset flow () =
+  with_descriptor flow (fun fd ->
+    try Unix.setsockopt_optint fd SO_LINGER (Some 0) with Unix.Unix_error _ -> ())
+
+let serve shared flow peer =
+  Fun.protect
+    ~finally:(fun () -> Eio.Resource.close flow)
+    (fun () ->
+      send_at_once peer flow;
+      Connection.serve shared ~peer ~reset:(reset flow) flow)
+
+let run ~stop ~slots ~on_event ~mono_clock share socket =
+  Eio.Switch.run ~name:"listener" @@ fun sw ->
+  let shared = share sw in
+  let give_back () = Eio.Semaphore.release slots.free in
+  let rec accept () =
+    take_slot slots ~on_event;
+    (match Eio.Net.accept ~sw socket with
+     | flow, peer ->
+       Eio.Fiber.fork ~sw (fun () ->
+         match Fun.protect ~finally:give_back (fun () -> serve shared flow peer) with
+         | () -> ()
+         | exception exn when not (Eio.Fiber.is_cancelled ()) ->
+           on_event (Failed (exn, Printexc.get_raw_backtrace ())))
+     | exception exn ->
+       give_back ();
+       (match reason exn with
+        | This_connection -> ()
+        | No_resources ->
+          on_event (Cannot_accept exn);
+          Eio.Time.Mono.sleep mono_clock pause
+        | This_socket -> raise exn));
+    accept ()
+  in
+  Eio.Fiber.first accept (fun () -> Eio.Promise.await stop);
+  Connection.finish shared
