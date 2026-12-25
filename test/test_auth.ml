@@ -511,117 +511,96 @@ let test_oauth2_pkce () =
   check bool "state non-empty" true (String.length state > 0);
   check bool "verifier non-empty" true (String.length verifier > 0)
 
-(* OAuth state hardening regression tests.
+(* The state cookie is the only thing that ties a callback to the browser that
+   started the login. *)
 
-   Two distinct defenses pinned individually so a future "simplification"
-   trips a specific test instead of silently re-opening one of them:
+module Oauth2 = Kirin_auth.Oauth2
 
-   - verify_state must agree byte-for-byte with [=] on functional
-     output: matching, different, shorter and longer values. These
-     tests check the result only; the constant-time property comes
-     from [Eqaf.equal].
+let oauth_provider =
+  Oauth2.Provider.google ~client_id:"id" ~client_secret:"sec" ~redirect_uri:"https://app/cb"
 
-   - login_handler must default the Secure flag on. Production OAuth
-     callbacks travel over HTTPS; the state cookie is the only CSRF
-     guard, and a non-Secure cookie is readable by any active network
-     attacker on the same path. *)
+(* What a browser holds after it was sent to the provider, and the state that
+   the provider will send back. *)
+let oauth_login ?state_cookie jar =
+  let resp = Oauth2.login_handler oauth_provider ?state_cookie () () in
+  let address = Uri.of_string (Option.get (Kirin.Response.header "location" resp)) in
+  Cookie_jar.receive jar resp, Option.get (Uri.get_query_param address "state")
 
-let oauth_make_request ?(headers=[]) path =
-  let raw =
-    Http.Request.make ~meth:`GET ~headers:(Http.Header.of_list headers) path
+(* The browser after a callback, and what the callback was told. *)
+let oauth_callback ?state_cookie jar state =
+  let outcome = ref None in
+  let req = session_make_request ~headers:(Cookie_jar.headers jar "/cb") "/cb" in
+  let resp =
+    Oauth2.verify_state ?state_cookie req state (fun result ->
+      outcome := Some result;
+      Kirin.redirect "/home")
   in
-  let body_source =
-    Eio.Flow.string_source "" |> Eio.Buf_read.of_flow ~max_size:1024
+  check (option string) "the response of the app" (Some "/home")
+    (Kirin.Response.header "location" resp);
+  Cookie_jar.receive jar resp, Option.get !outcome
+
+let oauth_outcome =
+  result unit
+    (testable (Fmt.of_to_string (function `Missing -> "Missing" | `Mismatch -> "Mismatch")) ( = ))
+
+let test_oauth_state_counts_once () =
+  let once ?state_cookie ~https what =
+    let jar, state = oauth_login ?state_cookie (Cookie_jar.empty ~https) in
+    let jar, first = oauth_callback ?state_cookie jar state in
+    check oauth_outcome (what ^ ": first callback") (Ok ()) first;
+    let _, second = oauth_callback ?state_cookie jar state in
+    check oauth_outcome (what ^ ": second callback") (Error `Missing) second
   in
-  Kirin.Request.make ~peer:loopback_peer ~raw ~body_source
+  once ~https:true "default";
+  once ~https:true ~state_cookie:(Kirin.Cookie.make ~max_age:60 "__Host-login") "__Host-";
+  once ~https:false ~state_cookie:(Kirin.Cookie.make ~secure:false "login") "plain HTTP"
 
-let oauth_make_response_with_state_cookie state =
-  let req = oauth_make_request
-    ~headers:[("cookie", "oauth_state=" ^ state)] "/cb" in
-  req
+let test_oauth_state_mismatch () =
+  let jar, state = oauth_login (Cookie_jar.empty ~https:true) in
+  let forged =
+    [ ""; "x"; state ^ "x"; String.sub state 0 (String.length state - 1);
+      String.map (fun c -> if c = 'a' then 'b' else 'a') state ]
+  in
+  let jar =
+    List.fold_left
+      (fun jar state ->
+        let jar, outcome = oauth_callback jar state in
+        check oauth_outcome (Printf.sprintf "%S" state) (Error `Mismatch) outcome;
+        jar)
+      jar forged
+  in
+  check oauth_outcome "the login in progress" (Ok ()) (snd (oauth_callback jar state))
 
-let test_oauth_verify_state_match () =
-  let req = oauth_make_response_with_state_cookie "abc123" in
-  check bool "matching state passes" true
-    (Kirin_auth.Oauth2.verify_state req "abc123")
-
-let test_oauth_verify_state_mismatch () =
-  let req = oauth_make_response_with_state_cookie "abc123" in
-  check bool "different value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abcxxx");
-  check bool "shorter value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abc");
-  check bool "longer value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abc1234")
-
-let test_oauth_verify_state_no_cookie () =
-  let req = oauth_make_request "/cb" in
-  check bool "missing cookie rejected" false
-    (Kirin_auth.Oauth2.verify_state req "anything")
-
-let test_oauth_login_handler_secure_default () =
-  (* The Secure attribute must be present on the state cookie unless
-     the caller explicitly opts out. Inspect the raw Set-Cookie value. *)
-  let p = Kirin_auth.Oauth2.Provider.google
-    ~client_id:"id" ~client_secret:"sec"
-    ~redirect_uri:"https://app/cb" in
-  let handler = Kirin_auth.Oauth2.login_handler p () in
-  let req = oauth_make_request "/login" in
-  let resp = handler req in
-  match Kirin.Response.header "set-cookie" resp with
-  | None -> Alcotest.fail "expected set-cookie header"
-  | Some v ->
-    let contains needle =
-      let nl = String.length needle in
-      let vl = String.length v in
-      let rec scan i =
-        if i + nl > vl then false
-        else if String.sub v i nl = needle then true
-        else scan (i + 1)
-      in
-      scan 0
+let test_oauth_state_missing () =
+  let verify headers state =
+    let outcome = ref None in
+    let (_ : Kirin.Response.t) =
+      Oauth2.verify_state (session_make_request ~headers "/cb") state (fun result ->
+        outcome := Some result;
+        Kirin.redirect "/")
     in
-    check bool "Secure flag present by default" true (contains "; Secure")
+    Option.get !outcome
+  in
+  check oauth_outcome "no cookie" (Error `Missing) (verify [] "anything");
+  check oauth_outcome "an emptied cookie" (Error `Missing)
+    (verify [ "cookie", "oauth_state=" ] "")
 
-let test_oauth_login_handler_secure_opt_out () =
-  (* Local-dev callers can pass ~secure:false. The flag must then be
-     absent so the cookie works on plain HTTP. *)
-  let p = Kirin_auth.Oauth2.Provider.google
-    ~client_id:"id" ~client_secret:"sec"
-    ~redirect_uri:"https://app/cb" in
-  let handler = Kirin_auth.Oauth2.login_handler p ~secure:false () in
-  let req = oauth_make_request "/login" in
-  let resp = handler req in
-  match Kirin.Response.header "set-cookie" resp with
-  | None -> Alcotest.fail "expected set-cookie header"
-  | Some v ->
-    let contains needle =
-      let nl = String.length needle in
-      let vl = String.length v in
-      let rec scan i =
-        if i + nl > vl then false
-        else if String.sub v i nl = needle then true
-        else scan (i + 1)
-      in
-      scan 0
-    in
-    check bool "Secure flag absent when opted out" false
-      (contains "; Secure")
+let test_oauth_state_cookie_attributes () =
+  let resp = Oauth2.login_handler oauth_provider () () in
+  let line = Option.get (Kirin.Response.header "set-cookie" resp) in
+  check (list string) "attributes"
+    [ "Path=/"; "Max-Age=600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
+    (List.tl (List.map String.trim (String.split_on_char ';' line)))
 
 let oauth2_tests = [
   test_case "provider google" `Quick test_oauth2_provider_google;
   test_case "provider github" `Quick test_oauth2_provider_github;
   test_case "authorization url" `Quick test_oauth2_authorization_url;
   test_case "pkce" `Quick test_oauth2_pkce;
-  test_case "verify_state matches" `Quick test_oauth_verify_state_match;
-  test_case "verify_state rejects mismatch / length diff" `Quick
-    test_oauth_verify_state_mismatch;
-  test_case "verify_state rejects when cookie missing" `Quick
-    test_oauth_verify_state_no_cookie;
-  test_case "login_handler sets Secure by default" `Quick
-    test_oauth_login_handler_secure_default;
-  test_case "login_handler honours ~secure:false" `Quick
-    test_oauth_login_handler_secure_opt_out;
+  test_case "a state counts once" `Quick test_oauth_state_counts_once;
+  test_case "another state is a mismatch" `Quick test_oauth_state_mismatch;
+  test_case "no state cookie" `Quick test_oauth_state_missing;
+  test_case "state cookie attributes" `Quick test_oauth_state_cookie_attributes;
 ]
 
 (** {1 Auth Middleware Tests (Hmap context, no global ref)} *)
