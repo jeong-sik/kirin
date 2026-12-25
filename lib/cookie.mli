@@ -135,8 +135,8 @@ module Signed : sig
   (** [key secret] signs with [secret], which is random and at least 32 bytes
       long; [openssl rand -hex 32] prints one. Whoever knows it can sign any
       value, so it stays out of the source code. It signs cookies and nothing
-      else: a text of a user that is signed with it elsewhere could be made to
-      look like a cookie.
+      else. [Kirin_auth.Csrf] needs a secret of its own: its tokens sign text
+      that the client chose, which can be made to look like a cookie.
 
       [previous] holds keys that are accepted but do not sign. Replacing a key
       takes three releases. Then nobody is logged out, not even while servers

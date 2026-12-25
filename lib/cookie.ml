@@ -188,8 +188,7 @@ module Signed = struct
     { cookie = make ?domain ?path ?max_age ?secure ?http_only ?same_site name; key; valid_for }
 
   (* Each field goes in after its length, so that no two different lists of
-     fields sign the same bytes. The first one keeps this use of the key apart
-     from any other. *)
+     fields sign the same bytes. The first one names the format. *)
   let signature t ~secret ~set_at ~valid_for value =
     [ "kirin signed cookie 1"; t.cookie.name; set_at; valid_for; value ]
     |> List.concat_map (fun field -> [ string_of_int (String.length field); ":"; field ])

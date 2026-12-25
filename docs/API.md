@@ -579,8 +579,10 @@ let protected_handler req =
 - When a release changes `valid_for`, the shorter time counts for the values that
   browsers hold already.
 - A key is random and at least 32 bytes long: `openssl rand -hex 32` prints one.
-  Whoever knows it can sign any value, so keep it out of the source code, and use
-  it for nothing but cookies.
+  Whoever knows it can sign any value, so keep it out of the source code.
+- Use the key for nothing but cookies. `Kirin_auth.Csrf` needs a secret of its
+  own: its tokens sign text that the client chose, which can be made to look like
+  a cookie.
 - Replacing a key takes three releases. Then nobody is logged out, not even while
   servers of two releases run side by side:
   1. Add the new key to `~previous`.
