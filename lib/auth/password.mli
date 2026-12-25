@@ -22,9 +22,9 @@
     ]}
 
     To serve from several domains, as [Kirin.start] does, run
-    {!Kirin.Server.serve} in each of them on one socket. The first two lines
-    keep log output and file access from blocking a domain; [Kirin.start] does
-    the same:
+    {!Kirin.Server.serve} in each of them on one socket. [Logger.start] and
+    [set_fs] keep log output and file access from blocking a domain;
+    [Kirin.start] calls them too:
 
     {[
       let () =
