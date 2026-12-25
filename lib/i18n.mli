@@ -1,40 +1,41 @@
-(** Internationalization (i18n) Support
+(** Translations, and the language of a request.
 
-    Multi-language support with locale detection and translation loading.
+    A catalogue holds the texts of all languages. It is built when the
+    program starts, and it does not change: a function that adds a text
+    returns a new catalogue. The language of a request is an argument, so
+    requests on all domains can read one catalogue at the same time.
+
+    {[
+      let catalogue =
+        I18n.create ()
+        |> I18n.add_translations "en" [ ("greeting", "Hello, {{name}}!") ]
+        |> I18n.add_translations "ko" [ ("greeting", "안녕하세요, {{name}}님!") ]
+        |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items"
+
+      let handler req =
+        let t = I18n.translator_for_header catalogue (Request.header "accept-language" req) in
+        Response.text (t "greeting" ~args:[ ("name", "Mina") ] ())
+    ]}
+
+    Texts and arguments are plain text. For a page, put the result into a
+    template with [{{name}}], or call {!Template.html_escape}.
 
     @since 1.0.0
-    @status stable
-
-    {b Features:}
-    - Mustache-style variable interpolation ([\{\{name\}\}])
-    - Plural rules (CLDR-based)
-    - Accept-Language header parsing
-    - JSON translation file loading *)
+    @status stable *)
 
 (** {1 Types} *)
 
-(** Locale identifier (e.g., "en", "en-US", "ko", "ko-KR"). *)
+(** A language tag (RFC 5646) such as ["ko"], ["en-US"] or ["zh-Hant-TW"].
+    Upper and lower case mean the same. Functions that build a catalogue
+    raise [Invalid_argument] for any other text, for example ["ko_KR"], which
+    no browser would ever ask for. *)
 type locale = string
 
-(** Translation key. *)
+(** The name of a text, such as ["cart.title"]. *)
 type key = string
 
-(** Translation value with optional pluralization. *)
-type translation =
-  | Simple of string
-  | Plural of {
-      zero : string option;
-      one : string;
-      few : string option;
-      many : string option;
-      other : string;
-    }
-
-(** i18n instance. Abstract to hide internal state. *)
+(** A catalogue. *)
 type t
-
-(** Translator function type. *)
-type translator = key -> ?args:(string * string) list -> ?count:int -> string
 
 (** {1 Plural Rules} *)
 
@@ -45,18 +46,19 @@ type plural_category = Zero | One | Few | Many | Other
     in a given locale (simplified CLDR rules). *)
 val plural_category : locale -> int -> plural_category
 
-(** {1 Creation} *)
+(** {1 Building a catalogue} *)
 
-(** [create ?default_locale ()] creates a new i18n instance.
-    @param default_locale Default locale (default: "en") *)
-val create : ?default_locale:string -> unit -> t
+(** [create ?default_locale ()] is a catalogue without texts. The default
+    locale (["en"]) answers when a request asks for no language that is
+    there, and when a text is missing in the language of the request. *)
+val create : ?default_locale:locale -> unit -> t
 
-(** [add_translations locale pairs t] adds string translations for a locale.
-    Returns [t] for chaining. *)
+(** [add_translations locale pairs t] is [t] with these texts. A text with
+    the same key is replaced. *)
 val add_translations : locale -> (key * string) list -> t -> t
 
-(** [add_plural locale ~key ~one ~other ?zero ?few ?many t] adds a plural translation.
-    Returns [t] for chaining. *)
+(** [add_plural locale ~key ~one ~other ?zero ?few ?many t] adds a plural
+    translation. *)
 val add_plural :
   locale ->
   key:key ->
@@ -67,13 +69,19 @@ val add_plural :
   ?many:string ->
   t -> t
 
-(** [set_fallback ~locale ~fallback t] sets a fallback locale.
-    Returns [t] for chaining.
+(** [set_fallback ~locale ~fallback t] makes [fallback] answer for the texts
+    that [locale] does not have, before the default locale does.
 
-    @raise Invalid_argument if [locale = fallback], or if the existing
-    fallback chain starting at [fallback] reaches [locale], so the new
-    link would close a cycle. On error [t] is left unchanged. *)
+    @raise Invalid_argument if [locale] and [fallback] are the same, or if
+    [fallback] already falls back to [locale], directly or through others. *)
 val set_fallback : locale:locale -> fallback:locale -> t -> t
+
+(** [available_locales t] are the locales that have been added, in
+    alphabetical order. *)
+val available_locales : t -> locale list
+
+(** [has_locale locale t] is whether [locale] has been added. *)
+val has_locale : locale -> t -> bool
 
 (** {1 Loading from Files} *)
 
@@ -88,17 +96,33 @@ val load_directory : path:string -> t -> t
 
 (** {1 Translation} *)
 
-(** [translate t ?locale ?args ?count key] translates a key.
-    Returns the key itself if no translation is found. *)
+(** [translate t ~locale ?args ?count key] is the text of [key] in [locale],
+    or else in its fallbacks, or else in the default locale, or else [key]
+    itself. [locale] can be any text: one that is not in the catalogue gets
+    the default locale.
+
+    Each [{{name}}] in the text is replaced by the value of [name] in [args],
+    as in {!Template.interpolate}: values are not read again, and a name
+    without a value stays as it is.
+
+    [count] picks the plural form, by the rule of the language that the text
+    was found in. It is also the value of [{{count}}], unless [args] has one,
+    such as a formatted number. Without [count], a text with plural forms
+    shows its form [other]. *)
 val translate :
   t ->
-  ?locale:locale ->
+  locale:locale ->
   ?args:(string * string) list ->
   ?count:int ->
   key ->
   string
 
-(** {1 Locale Detection} *)
+(** {!translate} for one language. *)
+type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
+
+val translator : t -> locale:locale -> translator
+
+(** {1 The language of a request} *)
 
 (** [parse_accept_language header] parses an Accept-Language header string.
     Returns a list of locales sorted by quality. *)
@@ -108,30 +132,9 @@ val parse_accept_language : string -> locale list
     an Accept-Language header value. *)
 val detect_locale : t -> string -> locale
 
-(** {1 Request Integration} *)
-
-(** [translator_for_header t accept_language_opt] returns a translator function
-    bound to the detected locale. *)
-val translator_for_header :
-  t ->
-  string option ->
-  (key -> ?args:(string * string) list -> ?count:int -> unit -> string)
-
-(** [set_locale_from_header t accept_language_opt] sets the current locale
-    from an Accept-Language header. Returns the detected locale. *)
-val set_locale_from_header : t -> string option -> locale
-
-(** [current_locale t] returns the current locale. *)
-val current_locale : t -> locale
-
-(** [set_locale locale t] sets the current locale. *)
-val set_locale : locale -> t -> unit
-
-(** [available_locales t] lists all available locales. *)
-val available_locales : t -> locale list
-
-(** [has_locale locale t] checks if a locale exists. *)
-val has_locale : locale -> t -> bool
+(** [translator_for_header t header] is the translator for the locale that
+    {!detect_locale} finds, or for the default locale without a header. *)
+val translator_for_header : t -> string option -> translator
 
 (** {1 Formatting Utilities} *)
 

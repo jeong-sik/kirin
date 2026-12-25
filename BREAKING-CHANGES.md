@@ -65,6 +65,46 @@ let load path =
   | Error e -> failwith (path ^ ": " ^ Kirin.Template.error_to_string e)
 ```
 
+### The locale is an argument, and an I18n catalogue does not change
+
+`I18n.set_locale`, `I18n.current_locale` and `I18n.set_locale_from_header` are
+removed (#PR). They kept the locale of a request in the catalogue, which all
+requests share. `I18n.translate` needs `~locale`, and `I18n.translator` makes a
+translator for one locale.
+
+`create`, `add_translations`, `add_plural`, `set_fallback`, `load_json` and
+`load_directory` return a new catalogue and leave the old one as it is. Code
+that ignores the result adds nothing.
+
+A locale name has to be a language tag: `ko-KR`, not `ko_KR`. Other names raise
+`Invalid_argument`. Upper and lower case mean the same.
+
+A text with plural forms shows its form `other` when `translate` gets no
+`~count`. It used to show the form for 1. A `count` in `~args` replaces the
+number of `~count` in the text.
+
+The type `I18n.translation` is removed; no function used it. The type
+`I18n.translator` now has the `unit` argument that `translator_for_header`
+always had.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let i18n = I18n.create ()
+let () = ignore (I18n.add_translations "ko" [ ("hi", "안녕") ] i18n)
+let handler req =
+  ignore (I18n.set_locale_from_header i18n (Request.header "accept-language" req));
+  Response.html (page ~lang:(I18n.current_locale i18n) (I18n.translate i18n "hi"))
+
+(* After *)
+let i18n = I18n.create () |> I18n.add_translations "ko" [ ("hi", "안녕") ]
+let handler req =
+  let header = Option.value (Request.header "accept-language" req) ~default:"" in
+  let locale = I18n.detect_locale i18n header in
+  Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

@@ -29,7 +29,7 @@
 
 (test
  (name test_i18n)
- (libraries kirin alcotest str))
+ (libraries kirin alcotest eio eio.mock))
 
 (test
  (name test_validation)

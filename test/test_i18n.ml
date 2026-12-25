@@ -1,16 +1,16 @@
-(** i18n Module Tests (Phase 15) *)
+(** I18n tests *)
 
 open Kirin
 
 let basic_tests = [
   "create", `Quick, (fun () ->
     let i18n = I18n.create () in
-    Alcotest.(check string) "default locale" "en" (I18n.current_locale i18n)
+    Alcotest.(check string) "default locale" "en" (I18n.detect_locale i18n "")
   );
 
   "create with default locale", `Quick, (fun () ->
     let i18n = I18n.create ~default_locale:"ko" () in
-    Alcotest.(check string) "default locale" "ko" (I18n.current_locale i18n)
+    Alcotest.(check string) "default locale" "ko" (I18n.detect_locale i18n "")
   );
 
   "add translations", `Quick, (fun () ->
@@ -26,8 +26,49 @@ let basic_tests = [
     let i18n = I18n.create ()
       |> I18n.add_translations "en" [("greeting", "Hello")]
       |> I18n.add_translations "ko" [("greeting", "안녕하세요")] in
-    let locales = I18n.available_locales i18n in
-    Alcotest.(check int) "locale count" 2 (List.length locales)
+    Alcotest.(check (list string)) "locales" ["en"; "ko"] (I18n.available_locales i18n)
+  );
+
+  "adding returns a new catalogue", `Quick, (fun () ->
+    let before = I18n.create () |> I18n.add_translations "en" [("greeting", "Hello")] in
+    let after =
+      before
+      |> I18n.add_translations "en" [("greeting", "Hi")]
+      |> I18n.add_translations "ko" [("greeting", "안녕")]
+      |> I18n.set_fallback ~locale:"en" ~fallback:"ko"
+    in
+    let greeting i18n locale = I18n.translate i18n ~locale "greeting" in
+    Alcotest.(check string) "after: replaced" "Hi" (greeting after "en");
+    Alcotest.(check string) "after: added" "안녕" (greeting after "ko");
+    Alcotest.(check string) "before: the same text" "Hello" (greeting before "en");
+    Alcotest.(check (list string)) "before: the same locales" ["en"] (I18n.available_locales before)
+  );
+
+  "case of a locale does not matter", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_translations "pt-BR" [("yes", "sim")]
+      |> I18n.add_translations "pt-br" [("no", "não")] in
+    Alcotest.(check int) "one locale" 1 (List.length (I18n.available_locales i18n));
+    Alcotest.(check string) "first text" "sim" (I18n.translate i18n ~locale:"PT-BR" "yes");
+    Alcotest.(check string) "second text" "não" (I18n.translate i18n ~locale:"pt-BR" "no")
+  );
+
+  "refuses a locale that no request can ask for", `Quick, (fun () ->
+    let i18n = I18n.create () in
+    let refused caller locale build =
+      Alcotest.check_raises (caller ^ " " ^ locale)
+        (Invalid_argument
+           (Printf.sprintf "I18n.%s: %S is not a language tag like \"ko\" or \"ko-KR\"" caller locale))
+        (fun () -> ignore (build locale))
+    in
+    List.iter
+      (fun locale ->
+        refused "create" locale (fun default_locale -> I18n.create ~default_locale ());
+        refused "add_translations" locale (fun locale -> I18n.add_translations locale [] i18n);
+        refused "add_plural" locale (fun locale -> I18n.add_plural locale ~key:"k" ~one:"" ~other:"" i18n);
+        refused "set_fallback" locale (fun locale -> I18n.set_fallback ~locale ~fallback:"en" i18n);
+        refused "set_fallback" locale (fun fallback -> I18n.set_fallback ~locale:"en" ~fallback i18n))
+      [""; "ko_KR"; "ko-"; "ko KR"; "kor/../en"; "1a"; "abcdefghi"; "en-abcdefghi"; "*"]
   );
 ]
 
@@ -81,7 +122,59 @@ let translation_tests = [
   );
 ]
 
+(* One text, in English. *)
+let translated ?args ?count text =
+  let i18n = I18n.create () |> I18n.add_translations "en" [("text", text)] in
+  I18n.translate i18n ~locale:"en" ?args ?count "text"
+
+let argument_tests = [
+  "a backslash is plain text", `Quick, (fun () ->
+    List.iter
+      (fun name ->
+        Alcotest.(check string) name ("Hello " ^ name ^ "!") (translated "Hello {{name}}!" ~args:[("name", name)]))
+      [{|C:\|}; {|\1|}; {|\0|}; {|a\\b|}; {|\|}; "$1 & $&"]
+  );
+
+  "a value is not read for placeholders", `Quick, (fun () ->
+    Alcotest.(check string) "a value that names another" "{{b}} {{a}}"
+      (translated "{{a}} {{b}}" ~args:[("a", "{{b}}"); ("b", "{{a}}")]);
+    Alcotest.(check string) "a value that names itself" "{{a}}" (translated "{{a}}" ~args:[("a", "{{a}}")]);
+    Alcotest.(check string) "a value that names the count" "{{count}}: 3"
+      (translated "{{name}}: {{count}}" ~args:[("name", "{{count}}")] ~count:3)
+  );
+
+  "a name without a value stays", `Quick, (fun () ->
+    Alcotest.(check string) "stays" "Hello {{name}}" (translated "Hello {{name}}" ~args:[("nme", "Ann")])
+  );
+
+  "count in a text without plural forms", `Quick, (fun () ->
+    Alcotest.(check string) "inserted" "3 of 5" (translated "{{count}} of {{all}}" ~args:[("all", "5")] ~count:3)
+  );
+
+  "a count that the caller has formatted", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items" in
+    Alcotest.(check string) "shown" "1,234 items"
+      (I18n.translate i18n ~locale:"en" ~count:1234 ~args:[("count", "1,234")] "items")
+  );
+]
+
 let plural_tests = [
+  "without a count", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items" in
+    Alcotest.(check string) "no invented number" "{{count}} items" (I18n.translate i18n ~locale:"en" "items")
+  );
+
+  "the language of the text picks the form", `Quick, (fun () ->
+    (* 0 is singular in French and plural in English. *)
+    let i18n = I18n.create ~default_locale:"fr" ()
+      |> I18n.add_translations "en" [("title", "Cart")]
+      |> I18n.add_plural "fr" ~key:"items" ~one:"{{count}} article" ~other:"{{count}} articles" in
+    Alcotest.(check string) "French text for an English page" "0 article"
+      (I18n.translate i18n ~locale:"en" ~count:0 "items")
+  );
+
   "english plural one", `Quick, (fun () ->
     let i18n = I18n.create ()
       |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items" in
@@ -246,25 +339,41 @@ let translator_tests = [
     Alcotest.(check string) "default locale" "Hello" msg
   );
 
-  "set locale from header", `Quick, (fun () ->
+  "translator", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_translations "en" [("greeting", "Hello"); ("bye", "Bye")]
+      |> I18n.add_translations "ko" [("greeting", "안녕하세요")] in
+    let t = I18n.translator i18n ~locale:"ko" in
+    Alcotest.(check string) "its language" "안녕하세요" (t "greeting" ());
+    Alcotest.(check string) "missing text" "Bye" (t "bye" ());
+    Alcotest.(check string) "unknown locale" "Hello" (I18n.translator i18n ~locale:"xx" "greeting" ());
+    Alcotest.(check string) "a locale that is no language tag" "Hello"
+      (I18n.translator i18n ~locale:"../ko" "greeting" ())
+  );
+
+  "requests do not share a language", `Quick, (fun () ->
     let i18n = I18n.create ()
       |> I18n.add_translations "en" [("greeting", "Hello")]
       |> I18n.add_translations "ko" [("greeting", "안녕하세요")] in
-    let locale = I18n.set_locale_from_header i18n (Some "ko-KR,en") in
-    Alcotest.(check string) "set locale" "ko" locale;
-    Alcotest.(check string) "current locale" "ko" (I18n.current_locale i18n)
+    (* Every request waits, after its language is known, until all have come
+       that far. *)
+    let languages = List.init 20 (fun i -> if i mod 2 = 0 then "en" else "ko") in
+    let all_here, open_gate = Eio.Promise.create () in
+    let arrived = ref 0 in
+    let request language =
+      let t = I18n.translator_for_header i18n (Some language) in
+      incr arrived;
+      if !arrived = List.length languages then Eio.Promise.resolve open_gate ();
+      Eio.Promise.await all_here;
+      t "greeting" ()
+    in
+    let answers = Eio_mock.Backend.run (fun () -> Eio.Fiber.List.map request languages) in
+    Alcotest.(check (list string)) "each its own"
+      (List.map (function "ko" -> "안녕하세요" | _ -> "Hello") languages) answers
   );
 ]
 
 let locale_management_tests = [
-  "set locale", `Quick, (fun () ->
-    let i18n = I18n.create ()
-      |> I18n.add_translations "en" []
-      |> I18n.add_translations "ko" [] in
-    I18n.set_locale "ko" i18n;
-    Alcotest.(check string) "current" "ko" (I18n.current_locale i18n)
-  );
-
   "set fallback", `Quick, (fun () ->
     let i18n = I18n.create ()
       |> I18n.add_translations "en" [("greeting", "Hello")]
@@ -281,6 +390,21 @@ let locale_management_tests = [
       (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"en" i18n))
   );
 
+  "set fallback rejects a self-loop in another case", `Quick, (fun () ->
+    Alcotest.check_raises "self loop"
+      (Invalid_argument "I18n.set_fallback: locale \"en\" cannot fall back to itself")
+      (fun () -> ignore (I18n.set_fallback ~locale:"en" ~fallback:"EN" (I18n.create ())))
+  );
+
+  "fallback comes before the default locale", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_translations "en" [("greeting", "Hello"); ("bye", "Bye")]
+      |> I18n.add_translations "pt" [("greeting", "Olá")]
+      |> I18n.set_fallback ~locale:"pt-BR" ~fallback:"pt" in
+    Alcotest.(check string) "fallback" "Olá" (I18n.translate i18n ~locale:"pt-BR" "greeting");
+    Alcotest.(check string) "default" "Bye" (I18n.translate i18n ~locale:"pt-BR" "bye")
+  );
+
   "set fallback rejects multi-step cycle", `Quick, (fun () ->
     let i18n = I18n.create ()
       |> I18n.add_translations "en" []
@@ -294,7 +418,7 @@ let locale_management_tests = [
 
   "set fallback rejects a 20-locale cycle", `Quick, (fun () ->
     let size = 20 in
-    let locale i = Printf.sprintf "c%02d" i in
+    let locale i = Printf.sprintf "x-c%02d" i in
     let i18n =
       List.fold_left
         (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
@@ -311,7 +435,7 @@ let locale_management_tests = [
 
   "18-step fallback chain translates", `Quick, (fun () ->
     let steps = 18 in
-    let locale i = Printf.sprintf "l%02d" i in
+    let locale i = Printf.sprintf "x-l%02d" i in
     let i18n =
       List.fold_left
         (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
@@ -369,6 +493,7 @@ let () =
   Alcotest.run "I18n" [
     ("Basic", basic_tests);
     ("Translation", translation_tests);
+    ("Arguments", argument_tests);
     ("Plural", plural_tests);
     ("Accept-Language", accept_language_tests);
     ("Translator", translator_tests);

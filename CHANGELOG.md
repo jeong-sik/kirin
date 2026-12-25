@@ -35,6 +35,7 @@ Source-incompatible changes and their migrations are listed in
 - **Multipart**: `extract_boundary` returns `None` for a boundary that is empty, longer than 70 characters, ends in a space or has characters outside RFC 2046, and unquotes a quoted boundary. `parse` and `from_request` take `?max_parts` (default `default_max_parts`, 1000) and return no parts when a body has more. (#127)
 - **Template**: `parse` reports a mistake with line, column and reason, and rendering takes a parsed template. Before, a section that was not closed with exactly `{{/if key}}` lost its condition and showed its content to everyone. (#PR)
 - **Template**: `interpolate` reads the text once and never looks into the values. Before, a value that held its own placeholder never returned and blocked the domain, and a value could print the value of another key. (#PR)
+- **I18n**: arguments of a translation are plain text. Before, a backslash in a value (a user name, a file path) raised an exception or changed the text, and one value could print another. (#PR)
 
 ### Fixed
 - **GraphQL**: `handler`, `middleware`, `introspection_handler` and `batched_handler` send a GraphQL error response as the body. Before, a resolver error on a non-null field, and any validation error, reached the client as the whole response turned into a string inside `errors[0].message`. `execute` returns every error as a GraphQL response object, including a parse error and over-deep variables, which used to be `` `String``. (#153)
@@ -73,6 +74,8 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: spaces inside the braces mean the same in every tag, the key in an end tag can be left out (`{{/if}}`), and a comment can hold a single `}`. (#PR)
 - **Template**: numbers print as in JSON: `10`, not `10.`, and large amounts with all digits. `0.0` counts as false, like `0`. (#PR)
 - **Template**: `each` walks the list once. Before, it counted the list twice for every row. (#PR)
+- **I18n**: the locale of a request is an argument of `translate` and `translator`, and a catalogue does not change after it is built. Before, `set_locale_from_header` wrote the locale into the catalogue that all requests share, so a request could be answered in the language of another. (#PR)
+- **I18n**: the plural form follows the language of the text that was found, and `~count` fills `{{count}}` in texts without plural forms too. (#PR)
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#PR)
 
 ### Added

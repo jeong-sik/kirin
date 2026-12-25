@@ -1,70 +1,101 @@
-(** Internationalization (i18n) Support (Phase 15)
-
-    Multi-language support with locale detection and translation loading.
-
-    {b Quick Start:}
-    {[
-      (* Load translations *)
-      let i18n = I18n.create ()
-        |> I18n.add_translations "en" [
-             ("greeting", "Hello, {{name}}!");
-             ("items", "{{count}} item(s)");
-           ]
-        |> I18n.add_translations "ko" [
-             ("greeting", "안녕하세요, {{name}}님!");
-             ("items", "{{count}}개의 항목");
-           ]
-
-      (* Translate directly *)
-      let msg = I18n.translate i18n ~locale:"ko" "greeting"
-        ~args:[("name", "World")] ()
-
-      (* Kirin integration *)
-      let handler req =
-        let accept_lang = Request.header req "Accept-Language" in
-        let t = I18n.translator_for_header i18n accept_lang in
-        let msg = t "greeting" ~args:[("name", "World")] () in
-        Response.text msg
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Locale identifier (e.g., "en", "en-US", "ko", "ko-KR") *)
 type locale = string
-
-(** Translation key *)
 type key = string
 
-(** Translation value with optional pluralization *)
-type translation =
-  | Simple of string
+(* {1 Language tags} *)
+
+(* RFC 4647 section 2.1: 1*8ALPHA *("-" 1*8alphanum) *)
+let is_language_tag text =
+  let is_letter = function 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false in
+  let is_digit = function '0' .. '9' -> true | _ -> false in
+  let is_part allowed part =
+    part <> "" && String.length part <= 8 && String.for_all allowed part
+  in
+  match String.split_on_char '-' text with
+  | language :: rest ->
+    is_part is_letter language
+    && List.for_all (is_part (fun c -> is_letter c || is_digit c)) rest
+  | [] -> false
+
+let check_locale caller locale =
+  if not (is_language_tag locale) then
+    invalid_arg
+      (Printf.sprintf "I18n.%s: %S is not a language tag like \"ko\" or \"ko-KR\"" caller locale)
+
+(* Tags that differ only in the case of letters are the same tag. *)
+let compare_locales a b = String.compare (String.lowercase_ascii a) (String.lowercase_ascii b)
+let same_locale a b = compare_locales a b = 0
+
+(* {1 The catalogue} *)
+
+module Locale_map = Map.Make (struct
+  type t = locale
+
+  let compare = compare_locales
+end)
+
+module Key_map = Map.Make (String)
+
+type message =
+  | Plain of string
   | Plural of {
+      locale : locale;  (* of the text, not of the request *)
       zero : string option;
       one : string;
-      few : string option;  (* for languages like Polish *)
-      many : string option; (* for languages like Russian *)
+      few : string option;
+      many : string option;
       other : string;
     }
 
-(** Translation store *)
-type translations = (key, translation) Hashtbl.t
+type entry = { messages : message Key_map.t; fallback : locale option }
+type t = { default_locale : locale; entries : entry Locale_map.t }
 
-(** Locale data *)
-type locale_data = {
-  translations : translations;
-  fallback : locale option;
-}
+let create ?(default_locale = "en") () =
+  check_locale "create" default_locale;
+  { default_locale; entries = Locale_map.empty }
 
-(** i18n instance *)
-type t = {
-  locales : (locale, locale_data) Hashtbl.t;
-  default_locale : locale;
-  mutable current_locale : locale;
-}
+let update locale change t =
+  let entry =
+    match Locale_map.find_opt locale t.entries with
+    | Some entry -> entry
+    | None -> { messages = Key_map.empty; fallback = None }
+  in
+  { t with entries = Locale_map.add locale (change entry) t.entries }
 
-(** Translator function type *)
-type translator = key -> ?args:(string * string) list -> ?count:int -> string
+let add_messages locale messages t =
+  let add all (key, message) = Key_map.add key message all in
+  update locale
+    (fun entry -> { entry with messages = List.fold_left add entry.messages messages })
+    t
+
+let add_translations locale pairs t =
+  check_locale "add_translations" locale;
+  add_messages locale (List.map (fun (key, text) -> (key, Plain text)) pairs) t
+
+let add_plural locale ~key ~one ~other ?zero ?few ?many t =
+  check_locale "add_plural" locale;
+  add_messages locale [ (key, Plural { locale; zero; one; few; many; other }) ] t
+
+let set_fallback ~locale ~fallback t =
+  check_locale "set_fallback" locale;
+  check_locale "set_fallback" fallback;
+  if same_locale locale fallback then
+    invalid_arg (Printf.sprintf "I18n.set_fallback: locale %S cannot fall back to itself" locale);
+  (* Only this function makes links, and it refuses one that closes a cycle.
+     So the walk ends, here and in [find_message]. *)
+  let rec reaches_locale from =
+    same_locale from locale
+    ||
+    match Locale_map.find_opt from t.entries with
+    | Some { fallback = Some next; messages = _ } -> reaches_locale next
+    | Some { fallback = None; messages = _ } | None -> false
+  in
+  if reaches_locale fallback then
+    invalid_arg
+      (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle" locale fallback);
+  update locale (fun entry -> { entry with fallback = Some fallback }) t
+
+let available_locales t = List.map fst (Locale_map.bindings t.entries)
+let has_locale locale t = Locale_map.mem locale t.entries
 
 (** {1 Plural Rules} *)
 
@@ -106,84 +137,6 @@ let plural_category locale count =
   | _ ->
     if count = 1 then One else Other
 
-(** {1 Creation} *)
-
-(** Create new i18n instance *)
-let create ?(default_locale = "en") () =
-  {
-    locales = Hashtbl.create 16;
-    default_locale;
-    current_locale = default_locale;
-  }
-
-(** Add translations for a locale *)
-let add_translations locale pairs t =
-  let locale_data =
-    match Hashtbl.find_opt t.locales locale with
-    | Some ld -> ld
-    | None -> { translations = Hashtbl.create 64; fallback = None }
-  in
-  List.iter (fun (key, value) ->
-    Hashtbl.replace locale_data.translations key (Simple value)
-  ) pairs;
-  Hashtbl.replace t.locales locale locale_data;
-  t
-
-(** Add plural translations *)
-let add_plural locale ~key ~one ~other ?zero ?few ?many t =
-  let locale_data =
-    match Hashtbl.find_opt t.locales locale with
-    | Some ld -> ld
-    | None -> { translations = Hashtbl.create 64; fallback = None }
-  in
-  Hashtbl.replace locale_data.translations key (Plural { zero; one; few; many; other });
-  Hashtbl.replace t.locales locale locale_data;
-  t
-
-(** [creates_cycle t ~origin ~fallback] is true when installing
-    [origin -> fallback] would close a cycle: the existing chain that
-    starts at [fallback] reaches [origin].
-
-    Invariant: the fallback links in [t] never form a cycle, because
-    [set_fallback] is the only place that installs a link and it
-    refuses any link this function reports. So the walk below always
-    ends, at [origin], at a locale without a fallback, or at a locale
-    missing from the table, and it needs no step limit. A fixed limit
-    would also reject or accept long chains by length instead of by
-    shape. *)
-let creates_cycle t ~origin ~fallback =
-  let rec walk loc =
-    loc = origin
-    || match Hashtbl.find_opt t.locales loc with
-       | None -> false
-       | Some { fallback = None; _ } -> false
-       | Some { fallback = Some next; _ } -> walk next
-  in
-  walk fallback
-
-(** Set fallback locale.
-
-    Raises [Invalid_argument] when installing this fallback would create
-    a cycle (e.g. setting en's fallback to ko on a config that already
-    has ko's fallback set to en). Catching the cycle at install time
-    means a misconfigured chain surfaces immediately instead of making
-    every lookup quietly fall through to the default locale. *)
-let set_fallback ~locale ~fallback t =
-  if locale = fallback then
-    invalid_arg
-      (Printf.sprintf "I18n.set_fallback: locale %S cannot fall back to itself" locale);
-  if creates_cycle t ~origin:locale ~fallback then
-    invalid_arg
-      (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle"
-         locale fallback);
-  match Hashtbl.find_opt t.locales locale with
-  | Some ld ->
-    Hashtbl.replace t.locales locale { ld with fallback = Some fallback };
-    t
-  | None ->
-    Hashtbl.replace t.locales locale { translations = Hashtbl.create 64; fallback = Some fallback };
-    t
-
 (** {1 Loading from Files} *)
 
 (** Load translations from JSON file *)
@@ -204,63 +157,49 @@ let load_json ~locale ~path t =
 (** Load from directory (one JSON file per locale) *)
 let load_directory ~path t =
   let files = Sys.readdir path in
-  Array.iter (fun filename ->
-    if Filename.check_suffix filename ".json" then begin
+  Array.fold_left (fun t filename ->
+    if Filename.check_suffix filename ".json" then
       let locale = Filename.chop_suffix filename ".json" in
-      let filepath = Filename.concat path filename in
-      ignore (load_json ~locale ~path:filepath t)
-    end
-  ) files;
-  t
+      load_json ~locale ~path:(Filename.concat path filename) t
+    else t
+  ) t files
 
-(** {1 Translation} *)
+(* {1 Translation} *)
 
-(** Interpolate variables in a string *)
-let interpolate template args =
-  List.fold_left (fun acc (key, value) ->
-    let pattern = "{{" ^ key ^ "}}" in
-    let re = Str.regexp_string pattern in
-    Str.global_replace re value acc
-  ) template args
-
-(** Get translation for a key in a locale, following fallback links.
-    The walk ends because [set_fallback] keeps the links acyclic. *)
-let get_translation t locale key =
-  let rec find_in_locale loc =
-    match Hashtbl.find_opt t.locales loc with
+let find_message t locale key =
+  let rec find locale =
+    match Locale_map.find_opt locale t.entries with
     | None -> None
-    | Some ld ->
-      match Hashtbl.find_opt ld.translations key with
-      | Some tr -> Some tr
-      | None ->
-        match ld.fallback with
-        | None -> None
-        | Some fb -> find_in_locale fb
+    | Some { messages; fallback } -> (
+      match Key_map.find_opt key messages with
+      | Some message -> Some message
+      | None -> Option.bind fallback find)
   in
-  match find_in_locale locale with
-  | Some tr -> Some tr
-  | None ->
-    if locale <> t.default_locale then
-      find_in_locale t.default_locale
-    else
-      None
+  match find locale with Some message -> Some message | None -> find t.default_locale
 
-(** Translate a key *)
-let translate t ?(locale = t.current_locale) ?(args = []) ?count key =
-  match get_translation t locale key with
-  | None -> key  (* Return key as fallback *)
-  | Some (Simple value) -> interpolate value args
-  | Some (Plural { zero; one; few; many; other }) ->
-    let c = Option.value count ~default:1 in
-    let template = match plural_category locale c with
-      | Zero -> Option.value zero ~default:other
-      | One -> one
-      | Few -> Option.value few ~default:other
-      | Many -> Option.value many ~default:other
-      | Other -> other
+let translate t ~locale ?(args = []) ?count key =
+  match find_message t locale key with
+  | None -> key
+  | Some message ->
+    let text =
+      match (message, count) with
+      | Plain text, _ -> text
+      | Plural { other; _ }, None -> other
+      | Plural { locale; zero; one; few; many; other }, Some count -> (
+        match plural_category locale count with
+        | Zero -> Option.value zero ~default:other
+        | One -> one
+        | Few -> Option.value few ~default:other
+        | Many -> Option.value many ~default:other
+        | Other -> other)
     in
-    let args = ("count", string_of_int c) :: args in
-    interpolate template args
+    (* The first value of a name counts, so the caller's own "count" does. *)
+    let count = Option.map (fun count -> ("count", string_of_int count)) count in
+    Template.interpolate text (args @ Option.to_list count)
+
+type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
+
+let translator t ~locale key ?args ?count () = translate t ~locale ?args ?count key
 
 (** {1 Locale Detection} *)
 
@@ -291,7 +230,7 @@ let parse_accept_language header =
 (** Detect best locale from Accept-Language header *)
 let detect_locale t accept_language =
   let requested = parse_accept_language accept_language in
-  let available = Hashtbl.fold (fun k _ acc -> k :: acc) t.locales [] in
+  let available = available_locales t in
   let normalize s =
     String.lowercase_ascii (String.sub s 0 (min 2 (String.length s)))
   in
@@ -307,40 +246,11 @@ let detect_locale t accept_language =
   | Some locale -> locale
   | None -> t.default_locale
 
-(** {1 Request Integration} *)
-
-(** Get translator for Accept-Language header value *)
-let translator_for_header t accept_language_opt =
-  let locale = match accept_language_opt with
-    | None -> t.default_locale
-    | Some header -> detect_locale t header
+let translator_for_header t header =
+  let locale =
+    match header with None -> t.default_locale | Some header -> detect_locale t header
   in
-  fun key ?(args = []) ?count () ->
-    translate t ~locale ~args ?count key
-
-(** Set locale from Accept-Language header *)
-let set_locale_from_header t accept_language_opt =
-  let locale = match accept_language_opt with
-    | None -> t.default_locale
-    | Some header -> detect_locale t header
-  in
-  t.current_locale <- locale;
-  locale
-
-(** Get current locale *)
-let current_locale t = t.current_locale
-
-(** Set current locale *)
-let set_locale locale t =
-  t.current_locale <- locale
-
-(** List available locales *)
-let available_locales t =
-  Hashtbl.fold (fun k _ acc -> k :: acc) t.locales []
-
-(** Check if locale exists *)
-let has_locale locale t =
-  Hashtbl.mem t.locales locale
+  translator t ~locale
 
 (** {1 Utilities} *)
 

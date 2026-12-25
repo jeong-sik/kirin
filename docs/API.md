@@ -13,6 +13,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Static Files](#static-files)
 - [Cookies](#cookies)
 - [Templates](#templates)
+- [Internationalization](#internationalization)
 - [WebSocket](#websocket)
 - [Server-Sent Events](#server-sent-events)
 - [Multipart Forms](#multipart-forms)
@@ -670,6 +671,85 @@ let handler _req =
        ]);
      ])
     page
+```
+
+---
+
+## Internationalization
+
+### Catalogue
+
+A catalogue holds the texts of all languages. It is built when the program
+starts and does not change: every function returns a new one. All requests can
+read it at the same time.
+
+```ocaml
+(* In Kirin.I18n *)
+type t
+type locale = string  (* a language tag: "ko", "en-US" *)
+type key = string
+
+val create : ?default_locale:locale -> unit -> t
+val add_translations : locale -> (key * string) list -> t -> t
+
+(** The texts of [fallback] stand in for those that [locale] does not have.
+    Raises [Invalid_argument] if that would make a cycle *)
+val set_fallback : locale:locale -> fallback:locale -> t -> t
+
+val available_locales : t -> locale list
+val has_locale : locale -> t -> bool
+```
+
+A locale name that is not a language tag, such as `ko_KR`, raises
+`Invalid_argument`.
+
+### Translation
+
+```ocaml
+val translate :
+  t -> locale:locale -> ?args:(string * string) list -> ?count:int -> key -> string
+
+type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
+
+val translator : t -> locale:locale -> translator
+
+(** For the value of the Accept-Language header *)
+val translator_for_header : t -> string option -> translator
+val detect_locale : t -> string -> locale
+```
+
+A text is looked up in the locale, then in its fallbacks, then in the default
+locale. If it is nowhere, the answer is the key.
+
+Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
+are plain text: they are not searched for placeholders, and not HTML-escaped. In
+a page, print a translation with `{{name}}` in a template or with
+`Kirin.html_escape`.
+
+**Example:**
+```ocaml
+module I18n = Kirin.I18n
+
+let catalogue =
+  I18n.create ()
+  |> I18n.add_translations "en" [ ("greeting", "Hello, {{name}}!") ]
+  |> I18n.add_translations "ko" [ ("greeting", "안녕하세요, {{name}}님!") ]
+
+let handler req =
+  let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
+  Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
+```
+
+A page that also needs the locale itself, for `<html lang>` or for dates:
+
+```ocaml
+let page req =
+  let header = Option.value (Kirin.header "accept-language" req) ~default:"" in
+  let locale = I18n.detect_locale catalogue header in
+  let t = I18n.translator catalogue ~locale in
+  Kirin.html
+    (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
+       (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
 ```
 
 ---
