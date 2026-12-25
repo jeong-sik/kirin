@@ -178,10 +178,12 @@ let only_response ?meths out =
   | [ r ] -> r
   | rs -> Alcotest.failf "expected one response, got %d" (List.length rs)
 
-(* A connection whose client takes as many bytes as the test says, on a clock
-   the test moves: how the server treats a slow client then depends on neither
-   the size of the socket buffers nor the speed of the machine. *)
-module Throttled = struct
+(* A connection whose client does what the test says, on a clock the test
+   moves: how the server treats a slow client then depends on neither the size
+   of the socket buffers nor the speed of the machine. When the server waits
+   for something that does not come, the mock backend raises
+   [Deadlock_detected] and the test fails at once. *)
+module Scripted = struct
   (* Eio's socket providers have these two since 1.4. Their types leave
      [Eio.Net.Sockopt] out, so that they compile with Eio 1.3 as well, which
      does not have it. *)
@@ -190,11 +192,18 @@ module Throttled = struct
     let getsockopt _ _ = Alcotest.fail "a scripted socket has no options to read"
   end
 
+  type from_client = Bytes of string | Left
+
   type t = {
-    mutable unread : string;  (* what the client sent and the server has not read *)
+    incoming : from_client Eio.Stream.t;
+    mutable unread : string;  (* what the server has not read of the last [Bytes] *)
+    mutable bytes_read : int;  (* by the server, since the connection opened *)
     allowance : int Eio.Stream.t;  (* how many bytes the client takes next *)
     received : Buffer.t;
     clock : Eio_mock.Clock.t;
+    sw : Eio.Switch.t;
+    closed : unit Eio.Promise.t;
+    close : unit Eio.Promise.u;
   }
 
   module Connection = struct
@@ -205,13 +214,23 @@ module Throttled = struct
 
     let read_methods = []
 
-    let single_read t dst =
-      (* The client stays, and sends nothing more. *)
-      if t.unread = "" then Eio.Fiber.await_cancel ();
-      let len = min (Cstruct.length dst) (String.length t.unread) in
-      Cstruct.blit_from_string t.unread 0 dst 0 len;
-      t.unread <- String.sub t.unread len (String.length t.unread - len);
-      len
+    let rec single_read t dst =
+      if t.unread <> "" then begin
+        let len = min (Cstruct.length dst) (String.length t.unread) in
+        Cstruct.blit_from_string t.unread 0 dst 0 len;
+        t.unread <- String.sub t.unread len (String.length t.unread - len);
+        t.bytes_read <- t.bytes_read + len;
+        len
+      end
+      else
+        match Eio.Stream.take t.incoming with
+        | Bytes bytes ->
+          t.unread <- bytes;
+          single_read t dst
+        | Left ->
+          (* Every later read says so too. *)
+          Eio.Stream.add t.incoming Left;
+          raise End_of_file
 
     let single_write t bufs =
       let data = Cstruct.concat bufs in
@@ -221,7 +240,7 @@ module Throttled = struct
 
     let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
     let shutdown _ _ = ()
-    let close _ = ()
+    let close t = ignore (Eio.Promise.try_resolve t.close () : bool)
   end
 
   let address port = `Tcp (Eio.Net.Ipaddr.V4.loopback, port)
@@ -246,31 +265,59 @@ module Throttled = struct
   end
 
   (* [with_client ?config routes request f] serves one client that has sent
-     [request], and returns [f client]. *)
+     [request], and returns [f client]. The client takes nothing yet. *)
   let with_client ?(config = Kirin.Server.default_config) routes request f =
+    let clock = Eio_mock.Clock.make () in
+    let env = object method clock = clock end in
+    Eio_mock.Backend.run @@ fun () ->
+    Eio.Switch.run @@ fun sw ->
+    let closed, close = Eio.Promise.create () in
     let t =
-      { unread = request; allowance = Eio.Stream.create 0; received = Buffer.create 1024;
-        clock = Eio_mock.Clock.make () }
+      { incoming = Eio.Stream.create max_int; unread = request; bytes_read = 0;
+        allowance = Eio.Stream.create 0; received = Buffer.create 1024; clock; sw;
+        closed; close }
     in
     let socket =
       Eio.Resource.T (ref (Some t), Eio.Net.Pi.listening_socket (module Listener))
     in
-    let env = object method clock = t.clock end in
-    Eio_mock.Backend.run @@ fun () ->
     Eio.Fiber.first
       (fun () ->
         Kirin.Server.serve ~config ~env ~socket routes;
         Alcotest.fail "the server stopped before the client finished")
       (fun () -> f t)
 
-  (* Takes at most [bytes] bytes, then lets [seconds] pass. When the server
-     has dropped the connection nothing ever takes the allowance, and the mock
-     backend raises [Deadlock_detected]. *)
+  (* More fiber switches than the server makes before it waits again. *)
+  let settling_yields = 200
+
+  (* Lets the server run until it waits for the client or for the clock. *)
+  let settle () = for _ = 1 to settling_yields do Eio.Fiber.yield () done
+
+  (* Lets [seconds] pass. *)
+  let wait t seconds =
+    settle ();
+    Eio_mock.Clock.set_time t.clock (Eio.Time.now t.clock +. seconds);
+    settle ()
+
+  (* Takes at most [bytes] bytes, then lets [seconds] pass. *)
   let take t ~bytes ~seconds =
     Eio.Stream.add t.allowance bytes;
     (* The server's writer runs, and accounts for what was taken. *)
     Eio.Fiber.yield ();
     Eio_mock.Clock.set_time t.clock (Eio.Time.now t.clock +. seconds)
 
+  (* From now on the client takes whatever the server writes. *)
+  let take_everything t =
+    Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+      while true do Eio.Stream.add t.allowance max_int done;
+      `Stop_daemon)
+
+  let send t bytes = Eio.Stream.add t.incoming (Bytes bytes)
+
+  (* The client closes its end of the connection. *)
+  let leave t = Eio.Stream.add t.incoming Left
+
   let received t = Buffer.contents t.received
+  let bytes_read t = t.bytes_read
+  let is_closed t = Eio.Promise.is_resolved t.closed
+  let await_closed t = Eio.Promise.await t.closed
 end

@@ -29,22 +29,27 @@ kept: `Connection: close` closes the connection after the response, and a
 Content-Length on an empty response to HEAD is sent as given. Code that sets
 the others can delete that line.
 
-Three behaviours are different for clients:
+Four behaviours are different for clients:
 
 - When a producer raises, the connection closes without the last chunk. The
   client reports a failed transfer. Before, it saw a complete, shorter body.
+  The same happens when a producer cancels a `send`, with a timeout around it
+  for example, even if it goes on afterwards.
 - When a client closes the connection while a body is streamed, the producer
   is cancelled at once. This includes a client that closes only its sending
   side, such as `nc -N`.
 - A client that takes none of the response for `write_timeout` seconds
   (default 60) loses the connection.
+- The connection closes after a request with a chunked body.
 
 Also removed: `stream_read_timeout` in `Server.config` and `Kirin.start`,
 `Stream.write_to_buffer`, `Stream.to_response`, `Kirin.stream_to_response`,
 `Stream.encode_chunk`, `Stream.final_chunk`,
 `Kirin_solid.Streaming.format_chunk` and `end_chunk`,
-`Kirin_vue.Streaming.encode_chunked` and `encode_chunked_end`.
-`Kirin_vue.Streaming.finish` returns `unit`.
+`Kirin_vue.Streaming.encode_chunked` and `encode_chunked_end`, and the type
+`Kirin_vue.Handler.streaming_response`. `Kirin_vue.finish_streaming` and
+`Kirin_vue.Streaming.finish` return `unit`. `Kirin_vue.Handler.auth_middleware`
+takes a `request_info` where it took a `streaming_response`.
 
 #### Migration
 

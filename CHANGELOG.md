@@ -60,9 +60,13 @@ Source-incompatible changes and their migrations are listed in
 - **Response framing**: the server derives Content-Length, Transfer-Encoding and Connection from the body it sends, and drops the values that handlers and middlewares set. Before, a length set earlier was sent as it was: `Kirin.static` behind `Kirin.compress` announced the uncompressed length, and the client waited for bytes that never came. (#155)
 - **Response framing**: a response to HEAD, a 204 and a 304 have no body bytes, and a 204 and a 304 have no `Content-Length: 0`. Before, a HEAD response carried the body, which the client took for the start of the next response. (#155)
 - **Response framing**: an HTTP/1.0 client gets a streamed body that ends with the connection, not chunks it cannot decode. (#155)
-- **Streaming**: when the code that produces a body raises, the connection closes without the last chunk, so the client sees a failed transfer. Before, a truncated body ended like a complete one. (#155)
+- **Streaming**: when the code that produces a body raises, the connection closes without the last chunk, so the client sees a failed transfer. Before, a truncated body ended like a complete one. An HTTP/1.0 client can tell only when the length is known. (#155)
 - **Streaming**: a producer waits until the client's connection took each chunk. Before, chunks were queued without a bound: a client that read nothing made the server buffer the whole body. (#155)
 - **Streaming**: a producer is cancelled as soon as the client closes the connection, also while it waits for its next chunk. Before, an event stream learned of it only when it wrote its next event. (#155)
+- **Streaming**: when a `send` is cancelled halfway, by a timeout around it for example, the body has failed: later sends raise and the connection closes, so no other response can land inside the cut chunk. (#155)
+- **Server**: a request without Content-Length and Transfer-Encoding has no body. Before, a DELETE, OPTIONS, POST, PUT or PATCH like that was answered after `request_timeout`, and the next request on the connection was lost. (#155)
+- **Server**: the connection closes after a request whose body may end elsewhere for the client than for the server: a chunked body, several lengths, a body on a GET. Before, the rest of such a body could be answered as a request of its own. (#155)
+- **Server**: `Eio.Cancel.Cancelled` that a handler or a body writer gets from other work, such as a job that someone stopped, is an error of that request. Before, it stopped the server. (#155)
 - **Stream**: `flow_response` runs its writer. Before, it sent an empty body. (#155)
 - **Stream**: `file_response` and `file_inline` send Content-Length, and answer 404 when there is no regular file at the path. Before, a missing file was a 200 with a cut body. (#155)
 - **Vue**: `Handler.auth_middleware` takes a `request_info`, so it can be used in `with_middleware`. `Handler.handle_streaming` sends one Content-Type. (#155)
@@ -76,7 +80,7 @@ Source-incompatible changes and their migrations are listed in
 - **Parallel**: `try_race` returns ``Error `Empty_task_list`` for an empty list. The docs now state that `race` waits for every task and returns the first result in list order. (#90)
 - **Response**: `Response.stream` and `Stream.response` take `?length`, sent as Content-Length. A body that turns out longer or shorter closes the connection. New `Response.body_to_string`. (#155)
 - **Server**: `write_timeout` (default 60 s) closes the connection of a client that takes none of the response for that long. (#155)
-- **Fs_compat**: `regular_file_size`. (#155)
+- **Fs_compat**: `regular_file_size`. A path that goes through a file, or a name that is too long, counts as no file. (#155)
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed

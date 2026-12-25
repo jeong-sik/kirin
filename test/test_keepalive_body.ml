@@ -120,6 +120,76 @@ let test_not_keep_alive_skips_drain () =
   in
   check_statuses "answered without waiting for the body" [ 404 ] out
 
+(* -- bodies whose end is not sure ----------------------------------------- *)
+
+(* Inside a body, so it must never be answered. *)
+let inner = "GET /ok HTTP/1.1\r\nHost: t\r\n\r\n"
+
+let chunked path body =
+  Printf.sprintf "POST %s HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n%s" path body
+
+(* [wire] is one request. Whatever its body holds, it gets one answer, and the
+   connection is not used again. *)
+let check_one_answer what expected wire =
+  let out = exchange wire in
+  check_statuses what [ expected ] out;
+  Alcotest.(check bool) (what ^ ": connection: close") true (has_close (only_response out))
+
+let test_get_with_a_body () =
+  check_one_answer "GET" 200
+    (Printf.sprintf "GET /ok HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\n\r\n%s"
+       (String.length inner) inner)
+
+let test_malformed_chunks () =
+  check_one_answer "not a chunk size" 404 (chunked "/missing" ("zz\r\n" ^ inner));
+  (* Valid, but cohttp reads at most 16 digits. *)
+  check_one_answer "a size of 17 digits" 404
+    (chunked "/missing"
+       (Printf.sprintf "%017x\r\n%s\r\n0\r\n\r\n" (String.length inner) inner))
+
+let test_two_lengths () =
+  check_one_answer "Content-Length twice" 404
+    (Printf.sprintf
+       "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\nContent-Length: 0\r\n\r\n%s"
+       (String.length inner) inner);
+  check_one_answer "Content-Length next to Transfer-Encoding" 404
+    (Printf.sprintf
+       "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\
+        Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n%s"
+       inner)
+
+let test_chunked_body_is_read () =
+  List.iter
+    (fun (path, expected) ->
+      let out = exchange (chunked path "5\r\nhello\r\n0\r\n\r\n") in
+      Alcotest.(check string) path expected (Test_socket.body (only_response out)))
+    [ ("/echo", "hello"); ("/stream-echo", "got:hello") ]
+
+(* The handler times out while it waits for the rest of a chunk. What arrives
+   later is still that body. *)
+let test_timeout_inside_a_chunk () =
+  let module S = Test_socket.Scripted in
+  S.with_client ~config routes (chunked "/echo" "5\r\nhello") @@ fun client ->
+  S.take_everything client;
+  S.wait client (1.1 *. server_request_timeout_s);
+  S.send client (Printf.sprintf "\r\n%x\r\n\r\n%s\r\n0\r\n\r\n" (2 + String.length inner) inner);
+  S.await_closed client;
+  check_statuses "the timeout alone" [ 504 ] (S.received client)
+
+(* RFC 9112 section 6.3: a request that announces no body has none. *)
+let test_no_length_means_no_body () =
+  List.iter
+    (fun meth ->
+      let out =
+        exchange (Printf.sprintf "%s /missing HTTP/1.1\r\nHost: t\r\n\r\n" meth ^ get_then_close "/ok")
+      in
+      check_statuses (meth ^ " is answered at once, and so is the next request") [ 404; 200 ] out)
+    [ "DELETE"; "OPTIONS"; "POST"; "PUT"; "PATCH" ];
+  let out =
+    exchange ("POST /echo HTTP/1.1\r\nHost: t\r\n\r\n" ^ get_then_close "/ok")
+  in
+  check_statuses "a handler that reads the body finds it empty" [ 200; 200 ] out
+
 let test_handler_exception_is_500_and_closes () =
   let out = exchange (post "/boom" {|{"a":1}|} ^ get_then_close "/ok") in
   check_statuses "one 500, nothing read from the unread body" [ 500 ] out;
@@ -149,4 +219,11 @@ let () =
           Alcotest.test_case "a request that closes the connection is not drained" `Quick
             test_not_keep_alive_skips_drain;
           Alcotest.test_case "a handler exception is a 500 that closes" `Quick
-            test_handler_exception_is_500_and_closes ] ) ]
+            test_handler_exception_is_500_and_closes;
+          Alcotest.test_case "no length means no body" `Quick test_no_length_means_no_body ] );
+      ( "uncertain end",
+        [ Alcotest.test_case "a GET with a body" `Quick test_get_with_a_body;
+          Alcotest.test_case "malformed chunks" `Quick test_malformed_chunks;
+          Alcotest.test_case "two lengths" `Quick test_two_lengths;
+          Alcotest.test_case "a chunked body is read" `Quick test_chunked_body_is_read;
+          Alcotest.test_case "a timeout inside a chunk" `Quick test_timeout_inside_a_chunk ] ) ]

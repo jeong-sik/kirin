@@ -10,9 +10,13 @@ type config = {
   backlog : int;
   request_timeout : float;
   write_timeout : float;
-      (** Seconds a client may go without taking any of the response before
-          its connection is closed. A streamed body whose next chunk is not
-          ready yet does not count: only waiting for the client does. *)
+      (** Seconds a connection may go without taking any more of the response
+          before it is closed. A streamed body whose next chunk is not ready
+          yet does not count: only waiting for the client does. The operating
+          system buffers a part of the response and takes more only after the
+          client has read a good part of that, up to some megabytes. So a
+          client that reads, but less than that within this time, is dropped
+          like one that reads nothing. *)
   max_body_size : int;
 }
 

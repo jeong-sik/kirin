@@ -30,6 +30,10 @@ val runs_writer : framing -> Response.t -> bool
 (** [asks_to_close resp] is [true] when the handler set [Connection: close]. *)
 val asks_to_close : Response.t -> bool
 
+(** [is_length s] is [true] when [s] is a Content-Length value: digits only
+    (RFC 9110 §8.6). *)
+val is_length : string -> bool
+
 (** [head ~meth ~version ~closes framing resp] is the status line and header
     section of [resp]. [closes] says that the server ends the connection
     after this response. *)
@@ -45,6 +49,12 @@ val head :
     [written] is what it sent, with the chunk that went too far counted. *)
 exception Length_mismatch of { declared : int; written : int }
 
+(** A [send] of a streamed body was cancelled, by a timeout around it for
+    example, after a part of its chunk may have left. Nothing can follow half
+    a chunk, so later calls of [send] raise this, and so does {!write_body}
+    when the writer returns as if nothing had happened. *)
+exception Send_interrupted
+
 (** [write_body ~flush oc framing resp] writes the body of [resp] after its
     header section, which the caller has written to [oc]. It calls [flush]
     after every {!slice_bytes} bytes and after every chunk of a streamed
@@ -52,9 +62,12 @@ exception Length_mismatch of { declared : int; written : int }
     into [oc] for a client that reads slowly. The header section leaves with
     the first of these calls.
 
-    @raise Length_mismatch as described there. Exceptions of the body's
-    writer pass through. In both cases the body is incomplete and the caller
-    has to close the connection: nothing that marks its end was written. *)
+    @raise Length_mismatch as described there.
+    @raise Send_interrupted as described there. Exceptions of the body's
+    writer pass through. After any of them the caller has to close the
+    connection: nothing that marks the end of the body was written, and [oc]
+    may hold bytes that [flush] has not handed over. The client takes the
+    body for complete only if all bytes of a declared length had been sent. *)
 val write_body :
   flush:(Eio.Buf_write.t -> unit) -> Eio.Buf_write.t -> framing -> Response.t -> unit
 

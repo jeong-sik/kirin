@@ -10,7 +10,7 @@
     connection took the chunk, so a writer never runs ahead of a slow client
     and holds one chunk at a time. Several fibers inside [write] may call
     [send]; the bytes of one call stay together. The body ends when [write]
-    returns, and [send] raises [Invalid_argument] after that.
+    ends, and [send] raises [Invalid_argument] after that.
 
     The status and headers leave with the first [send]. [send ""] adds
     nothing to the body and sends them at once; a writer that may wait long
@@ -18,13 +18,22 @@
 
     When [write] raises, the server logs the exception and closes the
     connection before the promised end of the body, so the client sees a
-    failed transfer instead of a short body that looks complete.
+    failed transfer instead of a short body that looks complete. An HTTP/1.0
+    client can tell only when [length] is given: without it, a complete body
+    ends with the connection too.
+
+    A [send] that is cancelled, by a timeout around it for example, may leave
+    a part of its chunk behind, and nothing can follow that. Every later
+    [send] raises, and the body counts as failed even when [write] returns.
+    To skip chunks for a slow client, choose before calling [send] what is
+    still worth sending.
 
     When the client closes the connection, or takes nothing for
     [Server.config.write_timeout] seconds, [write] is cancelled. Open files
     and subscriptions inside [write], in a switch or a [with_] function that
-    releases them. While part of the request body is still unread, a closed
-    connection is noticed only by the next [send].
+    releases them. A closed connection is noticed only by the next [send]
+    while part of the request body is still unread, and when the client has
+    sent more than 64 KiB after the request.
 
     [write] is not called when the response has no body: for a HEAD request
     and for the statuses 1xx, 204 and 304.
@@ -49,10 +58,11 @@ type t = {
 
     Content-Length, Transfer-Encoding and Connection describe the bytes on
     the connection, not the response. The server derives them from the body
-    it sends and drops the ones in [headers], with two exceptions:
-    [Connection: close] closes the connection after this response, and a
-    Content-Length on an empty response to HEAD is sent as given, since only
-    the handler knows the length GET would have.
+    it sends and drops the ones in [headers], with three exceptions:
+    [Connection: close] closes the connection after this response, the
+    Connection of a 101 is sent as given, since it belongs to the upgrade,
+    and so is a Content-Length on an empty response to HEAD, since only the
+    handler knows the length GET would have.
     @raise Invalid_argument if a header name or value contains CR, LF or NUL. *)
 val make :
   ?status:Http.Status.t ->

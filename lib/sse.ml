@@ -179,11 +179,10 @@ let handler broadcaster _req =
 
   let _id, stream = Broadcaster.subscribe broadcaster in
 
-  (* Note: We need a way to detect disconnect and unsubscribe.
-
-     Currently Response.stream doesn't provide a callback.
-
-     For now, we rely on GC or explicit heartbeat failure. *)
+  (* The subscription outlives the response: nothing unsubscribes the client
+     when it leaves, and its queue fills until [Broadcaster.broadcast] waits
+     for it. Unsubscribing here would need the lock that such a broadcast
+     holds, so the broadcaster has to change first (#147). *)
 
   response stream
 

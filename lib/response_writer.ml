@@ -127,22 +127,47 @@ let put_chunked ~flush oc s =
 
 let last_chunk = "0\r\n\r\n"
 
+exception Send_interrupted
+
+let () =
+  Printexc.register_printer (function
+    | Send_interrupted -> Some "a send was cancelled before the client had all of its chunk"
+    | _ -> None)
+
 (* Runs the writer of a streamed body, with [put] as its [send].
 
    Several fibers of the writer may send, such as one for events and one for
    heartbeats. [put] waits for the client between slices, so without the lock
    the bytes of one [send] could land inside another's.
 
+   A [put] that raises may have sent a part of its chunk, and whatever comes
+   next would land inside that chunk. So the first failure is final: every
+   later [send] raises it, and so does the end of the body, also when the
+   writer has caught it. A timeout around [send] is the common case.
+
    A fiber may outlive the writer and still hold [send]. Its bytes would land
    inside the next response, so [send] is refused once the body has ended. *)
 let run_writer write put =
   let lock = Eio.Mutex.create () in
-  let ended = ref false in
-  write (fun chunk ->
+  let failure = ref None and ended = ref false in
+  let check_whole () = Option.iter raise !failure in
+  let send chunk =
     Eio.Mutex.use_ro lock (fun () ->
       if !ended then invalid_arg "Response body: send called after the body ended";
-      put chunk));
-  Eio.Mutex.use_ro lock (fun () -> ended := true)
+      check_whole ();
+      try put chunk
+      with exn ->
+        failure :=
+          Some
+            (match exn with
+             (* Only the fiber that was cancelled may raise [Cancelled]. *)
+             | Eio.Cancel.Cancelled _ -> Send_interrupted
+             | exn -> exn);
+        raise exn)
+  in
+  Fun.protect ~finally:(fun () -> ended := true) (fun () -> write send);
+  (* A fiber that outlives the writer may still be inside its [send]. *)
+  Eio.Mutex.use_ro lock check_whole
 
 let write_body ~flush oc framing resp =
   match framing, Response.body resp with
@@ -154,7 +179,6 @@ let write_body ~flush oc framing resp =
       written := !written + String.length chunk;
       if !written > declared then raise (Length_mismatch { declared; written = !written });
       put ~flush oc chunk);
-    (* Also when the writer caught the exception above. *)
     if !written <> declared then raise (Length_mismatch { declared; written = !written });
     flush oc
   | Until_close, Response.Stream { write; length = _ } ->
