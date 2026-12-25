@@ -83,22 +83,83 @@ val set : t -> string -> Response.t -> Response.t
 (** [delete cookie resp] makes the browser forget the cookie. *)
 val delete : t -> Response.t -> Response.t
 
-(** {1 Signed Cookies} *)
+(** Cookies that the client can read but not change.
 
-(** [set_secret key] sets the HMAC signing key (min 32 characters).
-    @raise Failure if the key is too short. *)
-val set_secret : string -> unit
+    The browser gets the value, the time it expires and an HMAC-SHA256 over
+    both and the name of the cookie. A value is accepted only under the name
+    it was set for, and only until it expires, also from a client that keeps
+    it longer than it should.
 
-(** [sign value] produces an HMAC-SHA256 signature for the given value.
-    @raise Failure if the secret key is not set. *)
-val sign : string -> string
+    {[
+      let key = Cookie.Signed.key (Sys.getenv "COOKIE_KEY")
+      let login = Cookie.Signed.make ~key ~max_age:3600 "login"
 
-(** [verify signed_value] verifies and extracts the original value
-    from a signed cookie. Returns [None] if verification fails. *)
-val verify : string -> string option
+      let log_in user_id = Cookie.Signed.set login user_id (Response.redirect "/")
+      let log_out _req = Cookie.Signed.delete login (Response.redirect "/")
 
-(** [get_signed cookie req] retrieves and verifies a signed cookie. *)
-val get_signed : t -> Request.t -> string option
+      let page req =
+        match Cookie.Signed.get login req with
+        | Ok user_id -> show user_id
+        | Error (`Missing | `Invalid | `Expired) -> Response.redirect "/login"
+    ]}
 
-(** [set_signed cookie value resp] sets a signed cookie on the response. *)
-val set_signed : t -> string -> Response.t -> Response.t
+    The value is not encrypted: whoever holds the cookie can read it. A copy
+    of the cookie that was taken before {!delete} stays valid until it expires.
+    A login that must end at once needs a record on the server. *)
+module Signed : sig
+  (** The key that signs, and older ones that are still accepted. *)
+  type key
+
+  (** [key secret] signs with [secret], which is random and at least 32 bytes
+      long; [openssl rand -hex 32] prints one. Whoever knows it can sign any
+      value, so it stays out of the source code.
+
+      [previous] holds keys that verify but no longer sign. To replace a key
+      without logging everyone out, move it to [previous], and drop it when
+      the cookies that it signed have expired.
+      @raise Invalid_argument if a key is shorter than 32 bytes. *)
+  val key : ?previous:string list -> string -> key
+
+  (** A declared signed cookie. *)
+  type t
+
+  (** [make ~key ~max_age name] declares a cookie that is valid for [max_age]
+      seconds after it was set. The options are those of {!Cookie.make}.
+      @raise Invalid_argument where {!Cookie.make} does. *)
+  val make :
+    ?domain:string ->
+    ?path:string ->
+    ?secure:bool ->
+    ?http_only:bool ->
+    ?same_site:[ `Strict | `Lax | `None ] ->
+    key:key ->
+    max_age:int ->
+    string ->
+    t
+
+  (** [get cookie req] is the value that {!set} was given.
+      - [`Missing]: the request does not carry the cookie.
+      - [`Expired]: the signature is right, and the time is over.
+      - [`Invalid]: the text was changed, was set for another name, or is
+        signed with a key that [key] does not hold.
+
+      When the request carries the name more than once, the first valid one is
+      taken, so a cookie planted from another subdomain does not hide the real
+      one.
+
+      [clock] tells the time. The default is {!Time_compat}, which the server
+      sets. *)
+  val get :
+    ?clock:_ Eio.Time.clock ->
+    t ->
+    Request.t ->
+    (string, [ `Missing | `Invalid | `Expired ]) result
+
+  (** [set cookie value resp] makes the browser store [value], signed. The
+      limits of {!Cookie.set} apply; the signature and the time take 55 bytes
+      of the 4096. *)
+  val set : ?clock:_ Eio.Time.clock -> t -> string -> Response.t -> Response.t
+
+  (** [delete cookie resp] makes the browser forget the cookie. *)
+  val delete : t -> Response.t -> Response.t
+end

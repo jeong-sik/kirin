@@ -146,48 +146,70 @@ let set t value resp = send t ~lifetime:t.lifetime (encode value) resp
 let delete t resp =
   send t ~lifetime:"; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" "" resp
 
-(* ============================================================
-   Signed Cookies (HMAC-based)
-   ============================================================ *)
+module Signed = struct
+  type cookie = t
 
-(** Secret key for signing (should be set by application) *)
-let secret_key = ref ""
+  type key = { current : string; previous : string list }
 
-(** Set the secret key for cookie signing *)
-let set_secret key =
-  if String.length key < 32 then
-    failwith "Cookie secret key must be at least 32 characters"
-  else
-    secret_key := key
+  (* The output length of SHA-256. RFC 2104 section 3 discourages a shorter
+     HMAC key. *)
+  let min_key_length = 32
 
-(** Sign a value using HMAC-SHA256 *)
-let sign value =
-  if !secret_key = "" then
-    failwith "Cookie secret key not set. Call Kirin.Cookie.set_secret first."
-  else
-    let hmac = Digestif.SHA256.hmac_string ~key:!secret_key value in
-    Base64.encode_exn (Digestif.SHA256.to_raw_string hmac)
+  let key ?(previous = []) current =
+    if List.exists (fun k -> String.length k < min_key_length) (current :: previous) then
+      invalid_arg (Printf.sprintf "Cookie.Signed.key: a key needs %d bytes or more" min_key_length);
+    { current; previous }
 
-(** Verify and extract signed value *)
-let verify signed_value =
-  try
-    match String.rindex_opt signed_value '.' with
-    | Some idx ->
-      let value = String.sub signed_value 0 idx in
-      let signature = String.sub signed_value (idx + 1) (String.length signed_value - idx - 1) in
-      let expected_sig = sign value in
-      if Eqaf.equal signature expected_sig then
-        Some value
-      else
-        None
-    | None -> None
-  with Failure _ | Invalid_argument _ -> None
+  type t = { cookie : cookie; key : key; max_age : int }
 
-(** Get a signed cookie value *)
-let get_signed t req =
-  match get t req with
-  | Some signed_value -> verify signed_value
-  | None -> None
+  let make ?domain ?path ?secure ?http_only ?same_site ~key ~max_age name =
+    { cookie = make ?domain ?path ?secure ?http_only ?same_site ~max_age name; key; max_age }
 
-(** Set a signed cookie *)
-let set_signed t value resp = set t (value ^ "." ^ sign value) resp
+  (* Each field goes in after its length, so that no two different lists of
+     fields sign the same bytes. The first one keeps this use of the key apart
+     from any other. *)
+  let signature t ~secret ~expires value =
+    [ "kirin signed cookie 1"; t.cookie.name; expires; value ]
+    |> List.concat_map (fun field -> [ string_of_int (String.length field); ":"; field ])
+    |> Digestif.SHA256.hmacv_string ~key:secret
+    |> Digestif.SHA256.to_raw_string
+    |> Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet
+
+  let time = function
+    | Some clock -> Eio.Time.now clock
+    | None -> Time_compat.now ()
+
+  let set ?clock t value resp =
+    let expires = string_of_int (int_of_float (time clock) + t.max_age) in
+    let signature = signature t ~secret:t.key.current ~expires value in
+    set t.cookie (String.concat "." [ expires; signature; value ]) resp
+
+  let read t ~now text =
+    match String.split_on_char '.' text with
+    | expires :: given :: (_ :: _ as rest) -> (
+      let value = String.concat "." rest in
+      let signed_with secret = Eqaf.equal given (signature t ~secret ~expires value) in
+      match int_of_string_opt expires with
+      | Some until when List.exists signed_with (t.key.current :: t.key.previous) ->
+        if now < float_of_int until then Ok value else Error `Expired
+      | Some _ | None -> Error `Invalid)
+    | [] | [ _ ] | [ _; _ ] -> Error `Invalid
+
+  let get ?clock t req =
+    let now = time clock in
+    let answers =
+      List.filter_map
+        (fun (name, text) ->
+          if String.equal name t.cookie.name then Some (read t ~now text) else None)
+        (get_all req)
+    in
+    match List.find_opt Result.is_ok answers with
+    | Some answer -> answer
+    | None ->
+      Error
+        (if answers = [] then `Missing
+         else if List.mem (Error `Expired) answers then `Expired
+         else `Invalid)
+
+  let delete t resp = delete t.cookie resp
+end

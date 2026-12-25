@@ -268,6 +268,172 @@ let write_tests =
     test_case "delete repeats the attributes of set" `Quick test_delete_repeats_the_attributes;
   ]
 
+(* -- signed cookies -------------------------------------------------- *)
+
+module Signed = Cookie.Signed
+
+let secret = String.make 32 'k'
+let key = Signed.key secret
+
+(* 60 seconds, so that a cookie set at 1000 expires at 1060. *)
+let max_age = 60
+let login = Signed.make ~key ~max_age "login"
+
+let at time =
+  let clock = Eio_mock.Clock.make () in
+  Eio_mock.Clock.set_time clock time;
+  clock
+
+let answer = result string (testable (Fmt.of_to_string (function
+  | `Missing -> "Missing"
+  | `Invalid -> "Invalid"
+  | `Expired -> "Expired")) ( = ))
+
+let set_at time cookie value = pair_of (Signed.set ~clock:(at time) cookie value ok)
+let get_at time cookie cookies = Signed.get ~clock:(at time) cookie (request cookies)
+
+(* The parts of a signed cookie: expiry, signature, value. The values used
+   with it have no character that is escaped. *)
+let parts pair =
+  match String.split_on_char '.' (String.sub pair 6 (String.length pair - 6)) with
+  | [ expires; signature; value ] -> expires, signature, value
+  | _ -> failf "unexpected signed cookie %S" pair
+
+let test_signed_round_trip =
+  QCheck.Test.make ~count:500 ~name:"any signed value comes back unchanged" any_string
+    (fun value ->
+      let resp = Signed.set ~clock:(at 1000.) login value ok in
+      Signed.get ~clock:(at 1000.) login (request [ pair_of resp ]) = Ok value)
+
+(* The signature was computed with Python's hmac module. *)
+let test_signed_format () =
+  let login = Signed.make ~key ~max_age:3600 "login" in
+  let resp = Signed.set ~clock:(at 1_700_000_000.) login "user-42" ok in
+  check string "text" "login=1700003600.vVrxNNtzfV48ItXt20l6PPpCmW7XJiI2uC--1kcLMt8.user-42"
+    (pair_of resp);
+  check (list string) "attributes"
+    [ "Path=/"; "Max-Age=3600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
+    (attributes_of resp)
+
+let test_signed_missing () =
+  check answer "no cookie" (Error `Missing) (get_at 1000. login [ "other=1" ])
+
+let test_signed_for_one_name () =
+  let nickname = Signed.make ~key ~max_age "nickname" in
+  let _, text = Cookie_jar.cut (set_at 1000. nickname "1") in
+  check answer "as nickname" (Ok "1") (get_at 1000. nickname [ "nickname=" ^ text ]);
+  check answer "as login" (Error `Invalid) (get_at 1000. login [ "login=" ^ text ])
+
+(* The same bytes, cut into fields at another place: "login" and "11000"
+   against "login1" and "1000", "1060" and "5x" against "10605" and "x". *)
+let test_signed_field_boundaries () =
+  let login1 = Signed.make ~key ~max_age "login1" in
+  let expires, signature, value = parts (set_at 10_940. login "v") in
+  check string "expiry" "11000" expires;
+  check answer "name and expiry" (Error `Invalid)
+    (get_at 0. login1 [ Printf.sprintf "login1=1000.%s.%s" signature value ]);
+  let expires, signature, _ = parts (set_at 1000. login "5x") in
+  check string "expiry" "1060" expires;
+  check answer "expiry and value" (Error `Invalid)
+    (get_at 1000. login [ Printf.sprintf "login=10605.%s.x" signature ])
+
+let test_signed_any_change =
+  let sent = set_at 1000. login "user-42" in
+  let first = String.length "login=" in
+  QCheck.Test.make ~count:2000 ~name:"no changed byte is accepted"
+    (QCheck.make ~print:QCheck.Print.(pair int char)
+       QCheck.Gen.(pair (int_range first (String.length sent - 1)) char))
+    (fun (i, c) ->
+      QCheck.assume (c <> sent.[i] && c <> ';');
+      let changed = String.mapi (fun j old -> if i = j then c else old) sent in
+      get_at 1000. login [ changed ] = Error `Invalid)
+
+let test_signed_garbage () =
+  List.iter
+    (fun text -> check answer (Printf.sprintf "%S" text) (Error `Invalid)
+        (get_at 0. login [ "login=" ^ text ]))
+    [ ""; "x"; "."; ".."; "1060"; "1060.x"; "1060..x"; "x.y.z"; "-1.y.z";
+      "42.2jmj7l5rSw0yVb/vlWAYkK/YBwk=" ]
+
+let test_signed_expiry () =
+  let sent = set_at 1000.9 login "1" in
+  check answer "at once" (Ok "1") (get_at 1000.9 login [ sent ]);
+  check answer "just before" (Ok "1") (get_at 1059.9 login [ sent ]);
+  check answer "on time" (Error `Expired) (get_at 1060. login [ sent ]);
+  check answer "much later" (Error `Expired) (get_at 1e9 login [ sent ])
+
+let test_signed_default_clock () =
+  let clock = at 1000. in
+  Kirin.Time_compat.set_clock (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+  Fun.protect ~finally:Kirin.Time_compat.clear_clock (fun () ->
+    let sent = pair_of (Signed.set login "1" ok) in
+    let get () = Signed.get login (request [ sent ]) in
+    Eio_mock.Clock.set_time clock 1059.;
+    check answer "before" (Ok "1") (get ());
+    Eio_mock.Clock.set_time clock 1060.;
+    check answer "after" (Error `Expired) (get ()))
+
+let test_signed_key_change () =
+  let old = String.make 32 'o' and new_ = String.make 40 'n' in
+  let with_key key = Signed.make ~key ~max_age "login" in
+  let before = with_key (Signed.key old)
+  and during = with_key (Signed.key ~previous:[ secret; old ] new_)
+  and after = with_key (Signed.key new_) in
+  let sent_before = set_at 1000. before "1" and sent_during = set_at 1000. during "2" in
+  check answer "an old cookie while the old key is kept" (Ok "1")
+    (get_at 1000. during [ sent_before ]);
+  check answer "a new cookie" (Ok "2") (get_at 1000. during [ sent_during ]);
+  check answer "the new key signs" (Ok "2") (get_at 1000. after [ sent_during ]);
+  check answer "the old key is gone" (Error `Invalid) (get_at 1000. after [ sent_before ])
+
+let test_signed_key_length () =
+  let refused what make_key =
+    match make_key () with
+    | exception Invalid_argument message ->
+      check bool "the message keeps the key secret" false
+        (Test_helpers.string_contains message "kkk")
+    | (_ : Signed.key) -> failf "%s was accepted" what
+  in
+  let short = String.make 31 'k' in
+  refused "a short key" (fun () -> Signed.key short);
+  refused "a short previous key" (fun () -> Signed.key ~previous:[ secret; short ] secret)
+
+(* One name twice, as when another subdomain plants a cookie. *)
+let test_signed_first_valid_wins () =
+  let expired = set_at 0. login "old" and valid = set_at 1000. login "1" in
+  let planted = "login=planted" in
+  let get = get_at 1000. login in
+  check answer "after a planted one" (Ok "1") (get [ planted ^ "; " ^ valid ]);
+  check answer "after an expired one" (Ok "1") (get [ expired ^ "; " ^ valid ]);
+  check answer "none valid" (Error `Expired) (get [ planted ^ "; " ^ expired ]);
+  check answer "none signed" (Error `Invalid) (get [ planted ])
+
+let test_signed_delete () =
+  let login = Signed.make ~key ~max_age ~domain:"example.com" "login" in
+  let jar =
+    Cookie_jar.receive (Cookie_jar.empty ~https:true) (Signed.set ~clock:(at 1000.) login "1" ok)
+  in
+  check int "stored" 1 (List.length (Cookie_jar.headers jar "/"));
+  let jar = Cookie_jar.receive jar (Signed.delete login ok) in
+  check int "gone" 0 (List.length (Cookie_jar.headers jar "/"))
+
+let signed_tests =
+  [
+    QCheck_alcotest.to_alcotest test_signed_round_trip;
+    test_case "format" `Quick test_signed_format;
+    test_case "missing" `Quick test_signed_missing;
+    test_case "valid under its own name only" `Quick test_signed_for_one_name;
+    test_case "fields cannot be cut elsewhere" `Quick test_signed_field_boundaries;
+    QCheck_alcotest.to_alcotest test_signed_any_change;
+    test_case "garbage" `Quick test_signed_garbage;
+    test_case "expires" `Quick test_signed_expiry;
+    test_case "default clock" `Quick test_signed_default_clock;
+    test_case "a key can be replaced" `Quick test_signed_key_change;
+    test_case "a short key is refused" `Quick test_signed_key_length;
+    test_case "the first valid of two with one name wins" `Quick test_signed_first_valid_wins;
+    test_case "a deleted one is gone" `Quick test_signed_delete;
+  ]
+
 let () =
   Alcotest.run "Cookie"
     [
@@ -275,4 +441,5 @@ let () =
       "values", value_tests;
       "read", read_tests;
       "write", write_tests;
+      "signed", signed_tests;
     ]

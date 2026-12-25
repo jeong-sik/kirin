@@ -25,12 +25,16 @@ let test_delete () =
   let line = cookie_line (Kirin.html "ok" |> Kirin.delete_cookie theme) in
   check bool "Max-Age=0" true (string_contains line "; Max-Age=0")
 
+let login =
+  Kirin.Cookie.Signed.(make ~key:(key (String.make 32 'k')) ~max_age:3600 "login")
+
 let test_signed () =
-  Kirin.set_cookie_secret "this-is-a-very-secure-secret-key-at-least-32-chars";
-  let req = next_request (Kirin.html "ok" |> Kirin.set_cookie_signed theme "dark; blue") in
-  check (option string) "signed" (Some "dark; blue") (Kirin.cookie_signed theme req);
-  let forged = make_test_request ~headers:[ "cookie", "theme=dark.c2ln" ] "/" in
-  check (option string) "forged" None (Kirin.cookie_signed theme forged)
+  let req = next_request (Kirin.html "ok" |> Kirin.set_cookie_signed login "42") in
+  check bool "signed" true (Kirin.cookie_signed login req = Ok "42");
+  let forged = make_test_request ~headers:[ "cookie", "login=42" ] "/" in
+  check bool "forged" true (Kirin.cookie_signed login forged = Error `Invalid);
+  let line = cookie_line (Kirin.html "ok" |> Kirin.delete_cookie_signed login) in
+  check bool "deleted" true (string_contains line "login=; ")
 
 let tests = [
   test_case "set and read a cookie" `Quick test_set_and_read;
