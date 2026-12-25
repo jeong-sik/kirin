@@ -325,7 +325,7 @@ let session_make_request ?(headers=[]) path =
 let test_session_middleware_creates_cookie_when_missing () =
   let store = Kirin_auth.Session.create_memory_store () in
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request "/" in
   let resp = mw handler req in
   check bool "set-cookie issued for new session" true
@@ -335,7 +335,7 @@ let test_session_middleware_no_refresh_when_valid () =
   let store = Kirin_auth.Session.create_memory_store () in
   let id = Kirin_auth.Session.create store () in
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
     ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
@@ -352,7 +352,7 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
      middleware's perspective. *)
   Kirin_auth.Session.destroy store id;
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
     ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
@@ -376,6 +376,28 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
     check bool "new cookie value differs from evicted id" false echoes_old
   | None -> ()
 
+(* Logging out removes the cookie that logging in set, whatever its scope. *)
+let test_session_cookie_is_cleared () =
+  let module Session = Kirin_auth.Session in
+  let logs_out ~https ?cookie what =
+    let get_id jar =
+      Session.get_id ?cookie (session_make_request ~headers:(Cookie_jar.headers jar "/") "/")
+    in
+    let logged_in =
+      Cookie_jar.receive (Cookie_jar.empty ~https)
+        (Session.set_session_cookie ?cookie "id" (Kirin.html "ok"))
+    in
+    check (option string) (what ^ ": logged in") (Some "id") (get_id logged_in);
+    let logged_out =
+      Cookie_jar.receive logged_in (Session.clear_session_cookie ?cookie (Kirin.html "ok"))
+    in
+    check (option string) (what ^ ": logged out") None (get_id logged_out)
+  in
+  logs_out ~https:true "default";
+  logs_out ~https:true ~cookie:(Kirin.Cookie.make ~domain:"example.com" "sid") "domain";
+  logs_out ~https:true ~cookie:(Kirin.Cookie.make "__Host-sid") "__Host-";
+  logs_out ~https:false ~cookie:(Kirin.Cookie.make ~secure:false "sid") "plain HTTP"
+
 let session_tests = [
   test_case "create" `Quick (with_eio test_session_create);
   test_case "set/get" `Quick (with_eio test_session_set_get);
@@ -386,6 +408,7 @@ let session_tests = [
     (with_eio test_session_middleware_no_refresh_when_valid);
   test_case "middleware refreshes cookie after expiry" `Quick
     (with_eio test_session_middleware_refreshes_cookie_after_expiry);
+  test_case "the session cookie is cleared" `Quick test_session_cookie_is_cleared;
 ]
 
 (** {1 CSRF Tests} *)

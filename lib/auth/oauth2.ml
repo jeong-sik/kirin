@@ -291,18 +291,10 @@ let exchange_code_params_pkce provider code verifier =
            callers using plain HTTP can pass [~secure:false] but
            production must keep the default. *)
 let login_handler provider ?(scope = []) ?(secure = true) () =
+  let cookie = Kirin.Cookie.make ~secure ~max_age:600 "oauth_state" in
   fun _req ->
     let (url, state) = authorization_url ~scope provider in
-    (* Store state in session for verification *)
-    let attrs = Kirin.Cookie.{
-      default_attributes with
-      secure;
-      http_only = true;
-      same_site = Some `Lax;
-      max_age = Some 600;
-    } in
-    Kirin.Response.redirect url
-    |> Kirin.Cookie.set ~attrs "oauth_state" state
+    Kirin.Response.redirect url |> Kirin.Cookie.set cookie state
 
 (** Verify state parameter.
 
@@ -314,6 +306,6 @@ let login_handler provider ?(scope = []) ?(secure = true) () =
     length mismatch, which reveals only the state length, and that is
     fixed by [generate_state]. *)
 let verify_state req state =
-  match Kirin.Cookie.get "oauth_state" req with
+  match Kirin.Cookie.get (Kirin.Cookie.make "oauth_state") req with
   | Some stored -> Eqaf.equal stored state
   | None -> false

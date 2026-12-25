@@ -13,7 +13,14 @@ type store = {
 }
 val bytes_to_hex : string -> string
 val generate_id : unit -> string
-val default_cookie_name : string
+
+val default_cookie : Kirin.Cookie.t
+(** The cookie that holds the session id unless [?cookie] names another:
+    [kirin_session], with [SameSite=Strict] and the other defaults of
+    {!Kirin.Cookie.make}. It is [Secure], so development over plain HTTP needs
+    a cookie declared with [~secure:false]. An app that passes [?cookie]
+    passes the same one to every function below. *)
+
 val create_memory_store : ?max_age:float -> unit -> store
 val create : store -> ?expires_in:float -> unit -> string
 val get_entry : store -> string -> entry option
@@ -24,22 +31,15 @@ val remove : store -> string -> string -> bool
 val destroy : store -> string -> unit
 val regenerate : store -> string -> string option
 val get_id_from_request :
-  ?cookie_name:string -> Kirin.Request.t -> string option
+  ?cookie:Kirin.Cookie.t -> Kirin.Request.t -> string option
 val set_session_cookie :
-  ?cookie_name:string ->
-  ?path:string ->
-  ?http_only:bool ->
-  ?secure:bool ->
-  ?same_site:[ `Lax | `None | `Strict ] ->
-  ?max_age:int -> string -> Kirin.Response.t -> Kirin.Response.t
+  ?cookie:Kirin.Cookie.t -> string -> Kirin.Response.t -> Kirin.Response.t
 val clear_session_cookie :
-  ?cookie_name:string ->
-  ?path:string -> Kirin.Response.t -> Kirin.Response.t
+  ?cookie:Kirin.Cookie.t -> Kirin.Response.t -> Kirin.Response.t
 val middleware :
-  ?cookie_name:string ->
+  ?cookie:Kirin.Cookie.t ->
   ?create_if_missing:bool ->
-  ?secure:bool ->
   store ->
   (Kirin.Request.t -> Kirin.Response.t) ->
   Kirin.Request.t -> Kirin.Response.t
-val get_id : ?cookie_name:string -> Kirin.Request.t -> string option
+val get_id : ?cookie:Kirin.Cookie.t -> Kirin.Request.t -> string option

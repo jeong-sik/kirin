@@ -1,149 +1,150 @@
 (** Cookie handling module *)
 
-(** Cookie attributes for Set-Cookie header *)
-type attributes = {
-  max_age : int option;         (* Max age in seconds *)
-  expires : string option;      (* Expiry date string *)
-  domain : string option;       (* Domain scope *)
-  path : string option;         (* Path scope *)
-  secure : bool;                (* HTTPS only *)
-  http_only : bool;             (* No JS access *)
-  same_site : [`Strict | `Lax | `None] option;
+(* The attributes as they are sent. They are written once, when the cookie is
+   declared, so that setting and deleting it cannot disagree about them. *)
+type t = {
+  name : string;
+  scope : string;     (* Domain and Path *)
+  lifetime : string;  (* Max-Age *)
+  flags : string;     (* Secure, HttpOnly and SameSite *)
 }
 
-let default_attributes = {
-  max_age = None;
-  expires = None;
-  domain = None;
-  path = Some "/";
-  secure = false;
-  http_only = true;
-  same_site = Some `Lax;
-}
+(* RFC 9110 section 5.6.2. *)
+let is_token_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9'
+  | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' ->
+    true
+  | _ -> false
 
-(** Parse cookies from Cookie header value *)
-let parse_cookies header_value =
-  String.split_on_char ';' header_value
-  |> List.filter_map (fun pair ->
-    let pair = String.trim pair in
-    match String.index_opt pair '=' with
-    | Some idx ->
-      let name = String.sub pair 0 idx |> String.trim in
-      let value = String.sub pair (idx + 1) (String.length pair - idx - 1) |> String.trim in
-      (* URL decode the value *)
-      let value = Uri.pct_decode value in
-      Some (name, value)
-    | None -> None
-  )
+(* RFC 1123 has no underscore, but hosts that use one exist and browsers
+   accept their cookies. *)
+let is_host_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' -> true
+  | _ -> false
 
-(** Get a cookie value from request *)
-let get name req =
-  match Request.header "cookie" req with
-  | Some header_value ->
-    let cookies = parse_cookies header_value in
-    List.assoc_opt name cookies
-  | None -> None
+(* The av-octet of RFC 6265bis section 4.1.1. *)
+let is_path_char = function
+  | ';' -> false
+  | ' ' .. '~' -> true
+  | _ -> false
 
-(** Get all cookies from request *)
-let get_all req =
-  match Request.header "cookie" req with
-  | Some header_value -> parse_cookies header_value
-  | None -> []
+let make ?domain ?(path = "/") ?max_age ?(secure = true) ?(http_only = true) ?(same_site = `Lax)
+    name =
+  let refuse_if condition reason =
+    if condition then invalid_arg (Printf.sprintf "Cookie.make: %S: %s" name reason)
+  in
+  let all accepted s = s <> "" && String.for_all accepted s in
+  (* Browsers compare these prefixes without regard to case. *)
+  let has_prefix prefix = String.starts_with ~prefix (String.lowercase_ascii name) in
+  refuse_if (not (all is_token_char name)) "the name is not a token";
+  refuse_if
+    (Option.fold domain ~none:false ~some:(fun d -> not (all is_host_char d)))
+    "the domain is not a host name";
+  refuse_if (not (String.starts_with ~prefix:"/" path)) "the path does not start with /";
+  refuse_if (not (all is_path_char path)) "the path has a ;, a control character or a non-ASCII one";
+  refuse_if
+    (Option.fold max_age ~none:false ~some:(fun seconds -> seconds <= 0))
+    "max_age is not positive";
+  refuse_if (same_site = `None && not secure) "SameSite=None needs Secure";
+  refuse_if (has_prefix "__secure-" && not secure) "a __Secure- name needs Secure";
+  refuse_if
+    (has_prefix "__host-" && not (secure && path = "/" && Option.is_none domain))
+    "a __Host- name needs Secure, the path / and no domain";
+  {
+    name;
+    scope = Option.fold domain ~none:"" ~some:(fun d -> "; Domain=" ^ d) ^ "; Path=" ^ path;
+    lifetime = Option.fold max_age ~none:"" ~some:(Printf.sprintf "; Max-Age=%d");
+    flags =
+      String.concat ""
+        [
+          (if secure then "; Secure" else "");
+          (if http_only then "; HttpOnly" else "");
+          (match same_site with
+           | `Strict -> "; SameSite=Strict"
+           | `Lax -> "; SameSite=Lax"
+           | `None -> "; SameSite=None");
+        ];
+  }
 
-(* Reject CR / LF / NUL anywhere in a string that will be interpolated
-   raw into a Set-Cookie header. These three bytes are the wire-level
-   header terminators / separators; a caller that lands one of them in
-   [name], [path], [domain], or [expires] would otherwise emit a
-   response like
+(* The cookie-octet of RFC 6265 section 4.1.1, without the percent sign that
+   starts an escape. *)
+let is_plain_octet = function
+  | '!' | '#' .. '$' | '&' .. '+' | '-' .. ':' | '<' .. '[' | ']' .. '~' -> true
+  | _ -> false
 
-     Set-Cookie: name=value
-     Set-Cookie: evil=1; Path=...
-
-   — i.e. CRLF injection of a second arbitrary cookie. Other ASCII
-   control bytes are not as universally a separator (tab is legal OWS,
-   for example), so we limit the reject set to the three bytes that
-   are *always* unsafe in an HTTP header value.
-
-   Raising [Invalid_argument] is the right shape: the caller is the
-   server code constructing the cookie, not an end-user input parser,
-   so silently sanitizing would hide a programming bug rather than
-   surface it. The cookie [value] is left to [Uri.pct_encode] (CR / LF
-   / NUL all encode to percent-escape, so they cannot escape on the
-   wire), but [name] is *not* pct-encoded, so we must validate it
-   explicitly — a caller building dynamic cookie names from user input
-   (e.g. ["pref-" ^ user_id]) would be unsafe without this gate. *)
-let reject_header_injection ~field s =
-  String.iter (fun c ->
-    let code = Char.code c in
-    if code = 0x0A || code = 0x0D || code = 0x00 then
-      invalid_arg
-        (Printf.sprintf
-           "Cookie.%s contains illegal control character (0x%02X); \
-            refusing to emit Set-Cookie header"
-           field code)
-  ) s
-
-(** Build Set-Cookie header value *)
-let build_set_cookie name value attrs =
-  reject_header_injection ~field:"name" name;
-  Option.iter (reject_header_injection ~field:"expires") attrs.expires;
-  Option.iter (reject_header_injection ~field:"domain") attrs.domain;
-  Option.iter (reject_header_injection ~field:"path") attrs.path;
-  let buf = Buffer.create 128 in
-  (* Name=Value *)
-  Buffer.add_string buf name;
-  Buffer.add_char buf '=';
-  Buffer.add_string buf (Uri.pct_encode value);
-
-  (* Max-Age *)
-  (match attrs.max_age with
-  | Some age -> Buffer.add_string buf (Printf.sprintf "; Max-Age=%d" age)
-  | None -> ());
-
-  (* Expires *)
-  (match attrs.expires with
-  | Some exp -> Buffer.add_string buf (Printf.sprintf "; Expires=%s" exp)
-  | None -> ());
-
-  (* Domain *)
-  (match attrs.domain with
-  | Some d -> Buffer.add_string buf (Printf.sprintf "; Domain=%s" d)
-  | None -> ());
-
-  (* Path *)
-  (match attrs.path with
-  | Some p -> Buffer.add_string buf (Printf.sprintf "; Path=%s" p)
-  | None -> ());
-
-  (* Secure *)
-  if attrs.secure then Buffer.add_string buf "; Secure";
-
-  (* HttpOnly *)
-  if attrs.http_only then Buffer.add_string buf "; HttpOnly";
-
-  (* SameSite *)
-  (match attrs.same_site with
-  | Some `Strict -> Buffer.add_string buf "; SameSite=Strict"
-  | Some `Lax -> Buffer.add_string buf "; SameSite=Lax"
-  | Some `None -> Buffer.add_string buf "; SameSite=None"
-  | None -> ());
-
+let encode value =
+  let buf = Buffer.create (String.length value) in
+  String.iter
+    (fun c ->
+      if is_plain_octet c then Buffer.add_char buf c
+      else Printf.bprintf buf "%%%02X" (Char.code c))
+    value;
   Buffer.contents buf
 
-(** Set a cookie on response *)
-let set ?(attrs = default_attributes) name value resp =
-  let header_value = build_set_cookie name value attrs in
-  Response.with_header "set-cookie" header_value resp
+let hex_digit = function
+  | '0' .. '9' as c -> Some (Char.code c - Char.code '0')
+  | 'a' .. 'f' as c -> Some (Char.code c - Char.code 'a' + 10)
+  | 'A' .. 'F' as c -> Some (Char.code c - Char.code 'A' + 10)
+  | _ -> None
 
-(** Delete a cookie by setting it to expire *)
-let delete ?(path = "/") name resp =
-  let attrs = {
-    default_attributes with
-    max_age = Some 0;
-    expires = Some "Thu, 01 Jan 1970 00:00:00 GMT";
-    path = Some path;
-  } in
-  set ~attrs name "" resp
+(* The byte that an escape at [i] stands for. *)
+let escaped_at text i =
+  if text.[i] = '%' && i + 2 < String.length text then
+    match hex_digit text.[i + 1], hex_digit text.[i + 2] with
+    | Some high, Some low -> Some (Char.chr ((high * 16) + low))
+    | None, _ | _, None -> None
+  else None
+
+let decode text =
+  let buf = Buffer.create (String.length text) in
+  let rec from i =
+    if i < String.length text then
+      match escaped_at text i with
+      | Some byte -> Buffer.add_char buf byte; from (i + 3)
+      | None -> Buffer.add_char buf text.[i]; from (i + 1)
+  in
+  from 0;
+  Buffer.contents buf
+
+let parse_pair pair =
+  match String.index_opt pair '=' with
+  | None -> None
+  | Some i ->
+    let after = String.sub pair (i + 1) (String.length pair - i - 1) in
+    Some (String.trim (String.sub pair 0 i), decode (String.trim after))
+
+let get_all req =
+  Http.Header.get_multi (Request.headers req) "cookie"
+  |> List.concat_map (String.split_on_char ';')
+  |> List.filter_map parse_pair
+
+let get t req = List.assoc_opt t.name (get_all req)
+
+let set_cookie = "set-cookie"
+
+(* Whether [line], a Set-Cookie value, sets the cookie that [t] declares. A
+   browser tells stored cookies apart by name, domain and path. A value has no
+   semicolon, so the attributes start at the first one. *)
+let sets t line =
+  String.starts_with ~prefix:(t.name ^ "=") line
+  && match String.index_opt line ';' with
+     | None -> false
+     | Some i ->
+       let attributes = String.sub line i (String.length line - i) in
+       String.starts_with ~prefix:(t.scope ^ ";") (attributes ^ ";")
+
+let send t ~lifetime value resp =
+  let others = List.filter (fun line -> not (sets t line)) in
+  let headers = Http.Header.update_all (Response.headers resp) set_cookie others in
+  Response.with_header set_cookie
+    (String.concat "" [ t.name; "="; value; t.scope; lifetime; t.flags ])
+    { resp with Response.headers }
+
+let set t value resp = send t ~lifetime:t.lifetime (encode value) resp
+
+(* Expires is for clients that do not know Max-Age. *)
+let delete t resp =
+  send t ~lifetime:"; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" "" resp
 
 (* ============================================================
    Signed Cookies (HMAC-based)
@@ -183,12 +184,10 @@ let verify signed_value =
   with Failure _ | Invalid_argument _ -> None
 
 (** Get a signed cookie value *)
-let get_signed name req =
-  match get name req with
+let get_signed t req =
+  match get t req with
   | Some signed_value -> verify signed_value
   | None -> None
 
 (** Set a signed cookie *)
-let set_signed ?(attrs = default_attributes) name value resp =
-  let signed_value = value ^ "." ^ sign value in
-  set ~attrs name signed_value resp
+let set_signed t value resp = set t (value ^ "." ^ sign value) resp
