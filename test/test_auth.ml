@@ -779,13 +779,20 @@ let test_middleware_session () =
       Cookie_jar.receive (Cookie_jar.empty ~https)
         (Session.set_session_cookie ?cookie id (Kirin.html "ok"))
     in
-    let status jar =
-      Kirin.response_status
-        (Middleware.session ~store ?cookie who
-           (make_req ~headers:(Cookie_jar.headers jar "/me") "/me"))
+    let answer ?user_key ?on_error jar =
+      let resp =
+        Middleware.session ~store ?cookie ?user_key ?on_error who
+          (make_req ~headers:(Cookie_jar.headers jar "/me") "/me")
+      in
+      (Kirin.response_status resp, Kirin.Response.body_to_string resp)
     in
-    check int (what ^ ": logged in") 200 (status jar);
-    check int (what ^ ": not logged in") 302 (status (Cookie_jar.empty ~https))
+    let refuse _req = Kirin.Response.text ~status:`Unauthorized "log in first" in
+    let answers = check (pair int string) in
+    answers (what ^ ": logged in") (200, "alice") (answer jar);
+    answers (what ^ ": no cookie") (302, "") (answer (Cookie_jar.empty ~https));
+    answers (what ^ ": no value for this key") (302, "") (answer ~user_key:"admin_id" jar);
+    answers (what ^ ": on_error") (401, "log in first")
+      (answer ~user_key:"admin_id" ~on_error:refuse jar)
   in
   answers ~https:true "default";
   answers ~https:false ~cookie:plain_http_cookie "plain HTTP"
