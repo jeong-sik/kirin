@@ -588,9 +588,11 @@ val template_context_of : (string * Yojson.Safe.t) list -> template_context
 ### Rendering
 
 ```ocaml
-(** The template for a name in {{> name}}; None prints nothing *)
-type Template.partials = string -> Template.t option
+(* In Kirin.Template: the template for {{> name}}. None prints nothing *)
+type partials = string -> t option
+```
 
+```ocaml
 (** Render template with context *)
 val template_render : ?partials:Template.partials -> template_context -> template -> string
 
