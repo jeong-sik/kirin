@@ -5,7 +5,11 @@
     of the database pays for every guess. {!hash} and {!verify} do this work on
     a pool of other domains and wait for it, so the domain that calls them goes
     on serving its other requests. One pool is enough for an app, and all its
-    domains may share it:
+    domains may share it.
+
+    [Kirin.start] starts Eio itself and gives the app nothing to make a pool
+    with. An app with passwords starts Eio and serves with [Kirin.run], which
+    serves from one domain:
 
     {[
       let () =
@@ -15,6 +19,28 @@
           Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
         in
         Kirin.run ~sw ~env (routes ~pool)
+    ]}
+
+    To serve from several domains, as [Kirin.start] does, run
+    {!Kirin.Server.serve} in each of them on one socket. The first two lines
+    keep log output and file access from blocking a domain; [Kirin.start] does
+    the same:
+
+    {[
+      let () =
+        Eio_main.run @@ fun env ->
+        Eio.Switch.run @@ fun sw ->
+        Kirin.Logger.start sw;
+        Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+        let domains = Eio.Stdenv.domain_mgr env in
+        let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
+        let socket =
+          Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
+            (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
+        in
+        let serve () = Kirin.Server.serve ~env ~socket handler in
+        let elsewhere () = Eio.Domain_manager.run domains serve in
+        Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
     ]}
 
     A login checks the password, and replaces a stored hash that is out of
@@ -35,7 +61,11 @@
     A caller that is cancelled, for example by the request timeout, does not
     wait any longer. A computation that no worker has started yet is dropped.
     One that has started runs to its end on the pool, and its result is
-    dropped. *)
+    dropped.
+
+    A job on the pool must not call {!hash} or {!verify} with the same pool. It
+    would wait for a free worker while it keeps one busy, and with one worker it
+    never ends. *)
 
 val default_iterations : int
 (** 600,000, which OWASP recommends for PBKDF2-HMAC-SHA256. *)

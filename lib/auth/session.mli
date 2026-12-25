@@ -20,10 +20,10 @@ val default_cookie : Kirin.Cookie.t
     {!Kirin.Cookie.make}. Because its name starts with [__Host-], no other
     subdomain can plant a session in a browser.
 
-    Browsers take it over HTTPS only. Development over plain HTTP needs a cookie
-    of another name, declared with [~secure:false]. An app that passes [?cookie]
-    to one of the functions below, or to {!Auth_middleware.session}, passes the
-    same cookie to all of them. *)
+    It is [Secure]. Development over plain HTTP needs a cookie of another name,
+    declared with [~secure:false]. An app that passes [?cookie] to one of the
+    functions below, or to {!Auth_middleware.session}, passes the same cookie to
+    all of them. *)
 
 val create_memory_store : ?max_age:float -> unit -> store
 val create : store -> ?expires_in:float -> unit -> string

@@ -130,9 +130,9 @@ val exchange_code_params_pkce :
 val state_cookie : Kirin.Cookie.t
 (** The cookie that holds the state between {!login_handler} and
     {!verify_state} unless [?state_cookie] names another:
-    [__Host-oauth_state], kept for 10 minutes. Browsers take it over HTTPS
-    only. Development over plain HTTP needs a cookie of another name, declared
-    with [~secure:false] and passed to both functions. *)
+    [__Host-oauth_state], kept for 10 minutes. It is [Secure]. Development over
+    plain HTTP needs a cookie of another name, declared with [~secure:false]
+    and passed to both functions. *)
 
 val login_handler :
   provider ->
