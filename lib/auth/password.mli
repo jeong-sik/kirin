@@ -32,9 +32,10 @@
         | Error (`Malformed_hash | `Too_many_iterations _) -> ask_for_a_new_password user
     ]}
 
-    A caller that is cancelled, for example by the request timeout, returns at
-    once. A computation that no worker has started yet is dropped. One that has
-    started runs to its end on the pool, and its result is dropped. *)
+    A caller that is cancelled, for example by the request timeout, does not
+    wait any longer. A computation that no worker has started yet is dropped.
+    One that has started runs to its end on the pool, and its result is
+    dropped. *)
 
 val default_iterations : int
 (** 600,000, which OWASP recommends for PBKDF2-HMAC-SHA256. *)
@@ -56,9 +57,8 @@ val verify :
   string ->
   (bool, [ `Malformed_hash | `Too_many_iterations of int ]) result
 (** [verify ~pool password stored] tells whether [stored] is a hash of
-    [password].
-    The iterations that [stored] names decide what the check costs. The length
-    of the password does not change it.
+    [password]. What that costs depends on the iterations that [stored] names,
+    not on the length of the password.
     - [Error `Malformed_hash]: [stored] is no hash in a format that this module
       reads, for example because the database column cut it.
     - [Error (`Too_many_iterations n)]: [stored] asks for more than

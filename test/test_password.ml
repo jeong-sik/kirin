@@ -280,9 +280,7 @@ let while_busy pool f =
   let free, let_go = Promise.create () in
   Fiber.both
     (fun () -> Eio.Executor_pool.submit_exn pool ~weight:1.0 (fun () -> Promise.await free))
-    (fun () ->
-      f ();
-      Promise.resolve let_go ())
+    (fun () -> Fun.protect f ~finally:(Promise.resolve let_go))
 
 let test_waits_for_a_worker pool =
   let finished = ref 0 in
@@ -317,11 +315,17 @@ let test_other_fibers_run pool =
 (* If the job stayed in the queue, the one after it would wait until 10 million
    iterations are done, which is seconds of CPU time. *)
 let test_cancelled_while_waiting pool =
+  Switch.run @@ fun sw ->
   while_busy pool (fun () ->
-    Fiber.first
-      (fun () ->
-        ignore (Password.hash ~pool ~iterations:Password.max_iterations "secret" : string))
-      (fun () -> yields 100));
+    let back = ref false in
+    Fiber.fork ~sw (fun () ->
+      Fiber.first
+        (fun () ->
+          ignore (Password.hash ~pool ~iterations:Password.max_iterations "secret" : string))
+        (fun () -> yields 10);
+      back := true);
+    yields 100;
+    check bool "the caller is back" true !back);
   let start = Sys.time () in
   Eio.Executor_pool.submit_exn pool ~weight:1.0 ignore;
   let waited = Sys.time () -. start in
