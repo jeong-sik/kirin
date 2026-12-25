@@ -20,9 +20,16 @@ image=crossbario/autobahn-testsuite:25.10.1
 cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=('1.*' '2.*' '3.*' '4.*' '5.*' '6.*' '7.*' '9.*' '10.*')
 
-# These get the right answer, but not as early as possible: text is checked when
-# the message is complete, not after each of its bytes.
-known='["6.4.2", "6.4.3", "6.4.4"]'
+# RFC 6455 allows what Kirin does in these cases, but the suite wants more.
+# 2.10 sends ten pings at once and waits for ten answers. Kirin answers the last
+# one of those that came while an answer was on its way (section 5.5.3): so there
+# is nothing that could pile up for a client that sends pings and never reads.
+# 6.4.2 to 6.4.4 want the end after the first wrong byte of a text. Kirin looks at
+# the text when the message is complete.
+known='{
+  "2.10": "FAILED",
+  "6.4.2": "NON-STRICT", "6.4.3": "NON-STRICT", "6.4.4": "NON-STRICT"
+}'
 
 # On Linux the container shares the network of the host. Elsewhere Docker runs
 # in a virtual machine.
@@ -62,8 +69,7 @@ failures=$(jq -r --argjson known "$known" '
   .kirin | to_entries[]
   | select((.value.behavior | IN("OK", "INFORMATIONAL") | not)
            or (.value.behaviorClose | IN("OK", "INFORMATIONAL") | not))
-  | select(.value.behavior == "NON-STRICT" and .value.behaviorClose == "OK"
-           and (.key | IN($known[])) | not)
+  | select((.value.behavior == $known[.key] and .value.behaviorClose == "OK") | not)
   | "\(.key): \(.value.behavior), close: \(.value.behaviorClose)"' "$reports/index.json")
 if [ -n "$failures" ]; then
   echo "$failures"
