@@ -476,18 +476,22 @@ let test_signed_default_clock () =
     Eio_mock.Clock.set_time clock 1060.;
     check answer "after" (Error `Expired) (get ()))
 
+(* The three releases of the documentation. Servers of a release and of the next
+   one run side by side for a while, and a browser may meet either of them. *)
 let test_signed_key_change () =
   let old = String.make 32 'o' and new_ = String.make 40 'n' in
   let with_key key = Signed.make ~key ~valid_for "login" in
   let before = with_key (Signed.key old)
-  and during = with_key (Signed.key ~previous:[ secret; old ] new_)
-  and after = with_key (Signed.key new_) in
-  let sent_before = set_at 1000. before "1" and sent_during = set_at 1000. during "2" in
-  check answer "an old cookie while the old key is kept" (Ok "1")
-    (get_at 1000. during [ sent_before ]);
-  check answer "a new cookie" (Ok "2") (get_at 1000. during [ sent_during ]);
-  check answer "the new key signs" (Ok "2") (get_at 1000. after [ sent_during ]);
-  check answer "the old key is gone" (Error `Invalid) (get_at 1000. after [ sent_before ])
+  and first = with_key (Signed.key ~previous:[ new_ ] old)
+  and second = with_key (Signed.key ~previous:[ secret; old ] new_)
+  and third = with_key (Signed.key new_) in
+  let read_by reader setter = get_at 1000. reader [ set_at 1000. setter "1" ] in
+  List.iter
+    (fun (what, earlier, later) ->
+      check answer (what ^ ": set by the earlier release") (Ok "1") (read_by later earlier);
+      check answer (what ^ ": set by the later release") (Ok "1") (read_by earlier later))
+    [ "before and 1", before, first; "1 and 2", first, second; "2 and 3", second, third ];
+  check answer "the old key is dropped" (Error `Invalid) (read_by third before)
 
 let test_signed_key_length () =
   let refused what make_key =
