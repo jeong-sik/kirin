@@ -242,6 +242,9 @@ let test_template_numbers () =
       (`Float 12345678901234.0, "12345678901234"); (`Float 1234567890123.45, "1234567890123.45");
       (`Float 1e15, "1000000000000000"); (`Float 1e22, "10000000000000000000000");
       (`Float 0.000001, "0.000001"); (`Float 1.5e-7, "0.00000015"); (`Float 100.0, "100");
+      (* The smallest and the largest one. *)
+      (`Float 5e-324, "0." ^ String.make 323 '0' ^ "5");
+      (`Float Float.max_float, "17976931348623157" ^ String.make 292 '0');
       (`Float Float.nan, "nan"); (`Float Float.neg_infinity, "-inf");
       (`Int (-3), "-3"); (`Intlit "12345678901234567890", "12345678901234567890") ]
 
