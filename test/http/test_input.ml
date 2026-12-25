@@ -101,6 +101,50 @@ let a_read_outlives_its_fiber () =
   Alcotest.check event "the end arrives in the same way" `End (Input.read_ahead ~sw r);
   Alcotest.(check int) "again one read" 3 connection.reads
 
+(* One fiber listens for the end of the connection while another reads a body. *)
+let waiting_together () =
+  let check name ~first ~second =
+    with_switch @@ fun sw ->
+    let connection, r = scripted () in
+    let done_ = ref [] in
+    let fiber (who, wait) () =
+      wait ~sw r;
+      done_ := who :: !done_
+    in
+    Eio.Fiber.fork ~sw (fiber first);
+    Eio.Fiber.fork ~sw (fiber second);
+    Wire.settle ();
+    Alcotest.(check int) (name ^ ": one read") 1 connection.reads;
+    Wire.arrives connection "abc";
+    Wire.settle ();
+    Alcotest.(check (list string)) (name ^ ": both know") [ "body"; "watcher" ]
+      (List.sort compare !done_);
+    check_contents name "abc" r;
+    Alcotest.(check int) (name ^ ": nobody reads on") 1 connection.reads
+  in
+  let watcher = ("watcher", fun ~sw r -> ignore (Input.read_ahead ~sw r)) in
+  let body = ("body", fun ~sw:_ r -> Input.ensure r 2) in
+  check "the watcher first" ~first:watcher ~second:body;
+  check "the body first" ~first:body ~second:watcher
+
+(* The read ran in a fiber that is cancelled. Whoever waited with it reads on. *)
+let the_reading_fiber_is_cancelled () =
+  with_switch @@ fun sw ->
+  let connection, r = scripted () in
+  let seen = ref None in
+  Eio.Fiber.first
+    (fun () -> Input.ensure r 1)
+    (fun () ->
+      Eio.Fiber.fork ~sw (fun () -> seen := Some (Input.read_ahead ~sw r));
+      Wire.settle ());
+  Wire.settle ();
+  Alcotest.(check int) "the read was cancelled" 1 connection.cancelled;
+  Alcotest.(check (option event)) "nothing has arrived" None !seen;
+  Wire.arrives connection "ab";
+  Wire.settle ();
+  Alcotest.(check (option event)) "it goes on" (Some `More) !seen;
+  check_contents "the bytes" "ab" r
+
 let where_reads_run () =
   let cancelled_reads ~detached =
     let connection = Wire.scripted () in
@@ -188,6 +232,8 @@ let tests =
     Alcotest.test_case "limited" `Quick limited;
     Alcotest.test_case "grows with the data" `Quick grows_with_the_data;
     Alcotest.test_case "a read outlives its fiber" `Quick a_read_outlives_its_fiber;
+    Alcotest.test_case "waiting together" `Quick waiting_together;
+    Alcotest.test_case "the reading fiber is cancelled" `Quick the_reading_fiber_is_cancelled;
     Alcotest.test_case "where reads run" `Quick where_reads_run;
     QCheck_alcotest.to_alcotest any_steps;
   ]

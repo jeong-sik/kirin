@@ -11,9 +11,12 @@ type t = {
   (* The last read filled the buffer: there is probably more to come. *)
   mutable crowded : bool;
   mutable ended : bool;
-  (* The read that runs in a fiber of its own. It writes behind the bytes that
-     have arrived, and that place stays where it is: [consume] moves [start]
-     and [length] together, and [make_room] only runs before a read. *)
+  mutable received : int;  (* bytes that have arrived since the beginning *)
+  (* Resolved when the running read is over. Everybody who needs more waits
+     for that one: two reads at a time would write to the same place. A read
+     writes behind the bytes that have arrived, and that place stays where it
+     is: [consume] moves [start] and [length] together, and [make_room] only
+     runs before a read. *)
   mutable reading : unit Eio.Promise.t option;
 }
 
@@ -30,6 +33,7 @@ let create ?(initial_size = default_initial_size) ?reads_in ~max_size source =
     length = 0;
     crowded = false;
     ended = false;
+    received = 0;
     reading = None;
   }
 
@@ -57,33 +61,46 @@ let make_room t =
     move_to t (Cstruct.create (min t.max_size (2 * capacity)))
   else if t.start + t.length = capacity then move_to t t.buffer
 
-(* Only one read runs at a time: the caller has seen that [t.reading] is
-   [None], or runs as [t.reading]. *)
-let read_once t =
+(* Announces a read. The caller has seen that none is running, and calls the
+   function in the result when its read is over. *)
+let begin_read t =
+  let over, set_over = Eio.Promise.create () in
+  t.reading <- Some over;
+  let finish () =
+    t.reading <- None;
+    Eio.Promise.resolve set_over ()
+  in
+  over, finish
+
+let read_once t ~finish =
   make_room t;
   let room = Cstruct.shift t.buffer (t.start + t.length) in
   match Eio.Flow.single_read t.source room with
   | got ->
     t.length <- t.length + got;
-    t.crowded <- got = Cstruct.length room
-  | exception (End_of_file | Eio.Io _) -> t.ended <- true
+    t.received <- t.received + got;
+    t.crowded <- got = Cstruct.length room;
+    finish ()
+  | exception (End_of_file | Eio.Io _) ->
+    t.ended <- true;
+    finish ()
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    finish ();
+    Printexc.raise_with_backtrace exn backtrace
 
-let start_reading ~sw t =
-  let finished, finish = Eio.Promise.create () in
-  t.reading <- Some finished;
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    read_once t;
-    t.reading <- None;
-    Eio.Promise.resolve finish ();
-    `Stop_daemon);
-  finished
-
-(* Waits until one read has ended: the one that runs, or a new one. *)
+(* Waits until one read is over: the one that runs, or a new one. Nothing may
+   have arrived then, when the fiber that read was cancelled. *)
 let await_read t ~reads_in =
   match t.reading, reads_in with
-  | Some finished, _ -> Eio.Promise.await finished
-  | None, Some sw -> Eio.Promise.await (start_reading ~sw t)
-  | None, None -> read_once t
+  | Some over, _ -> Eio.Promise.await over
+  | None, None ->
+    let _, finish = begin_read t in
+    read_once t ~finish
+  | None, Some sw ->
+    let over, finish = begin_read t in
+    Eio.Fiber.fork_daemon ~sw (fun () -> read_once t ~finish; `Stop_daemon);
+    Eio.Promise.await over
 
 let rec ensure t n =
   if t.length < n then begin
@@ -94,9 +111,14 @@ let rec ensure t n =
   end
 
 let read_ahead ~sw t =
-  if t.ended then `End
-  else if t.length = t.max_size then `Full
-  else begin
-    await_read t ~reads_in:(Some sw);
-    if t.ended then `End else `More
-  end
+  let before = t.received in
+  let rec wait () =
+    if t.received > before then `More
+    else if t.ended then `End
+    else if t.length = t.max_size then `Full
+    else begin
+      await_read t ~reads_in:(Some sw);
+      wait ()
+    end
+  in
+  wait ()

@@ -312,6 +312,7 @@ let left t =
   | Open | Broken _ -> Option.map (fun length -> length - t.taken) t.length
 
 let discard t ~at_most =
+  let too_long = match left t with Some n -> n > at_most | None -> false in
   let rec go allowed =
     match t.progress with
     | Ended -> true
@@ -324,4 +325,5 @@ let discard t ~at_most =
         go (allowed - n)
       end
   in
-  Eio.Mutex.use_ro t.lock (fun () -> try go at_most with Failed _ -> false)
+  (not too_long)
+  && Eio.Mutex.use_ro t.lock (fun () -> try go at_most with Failed _ -> false)

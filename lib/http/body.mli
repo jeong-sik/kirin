@@ -68,7 +68,8 @@ val max_chunk_extras : int
     the length. *)
 val left : t -> int option
 
-(** [discard t ~at_most] reads and drops the rest of the body, if it has
-    [at_most] bytes. It is [true] when the end of the body was reached, and
-    the next request can be read. *)
+(** [discard t ~at_most] reads and drops the rest of the body, if that is no
+    more than [at_most] bytes. It is [true] when the end of the body was
+    reached, and the next request can be read. It does not wait for a rest
+    that is known to be longer. *)
 val discard : t -> at_most:int -> bool

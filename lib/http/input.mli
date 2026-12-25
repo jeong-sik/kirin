@@ -5,7 +5,9 @@
     handler runs; when the handler is done, nobody waits for that read any
     more, and it becomes the first read of the next request. With TLS every
     read has to be like that: cancelling one inside a record makes the
-    connection unusable. *)
+    connection unusable.
+
+    Several fibers may wait at the same time; they share one read. *)
 
 type t
 
@@ -40,8 +42,8 @@ exception Full
     @raise Full if [n] is more than {!max_size}. *)
 val ensure : t -> int -> unit
 
-(** [read_ahead ~sw t] waits until something arrives, whatever {!length} is. It
-    reads in a fiber of [sw], which goes on when the caller is cancelled. The
-    result is [`End] when the connection has ended, and [`Full] when there is
-    no room for more. *)
+(** [read_ahead ~sw t] waits until something arrives that was not there
+    before, whatever {!length} is. A read that it starts runs in a fiber of
+    [sw] and goes on when the caller is cancelled. The result is [`End] when
+    the connection has ended, and [`Full] when there is no room for more. *)
 val read_ahead : sw:Eio.Switch.t -> t -> [ `More | `End | `Full ]

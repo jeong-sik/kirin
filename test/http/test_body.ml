@@ -199,6 +199,10 @@ let discards () =
   check "chunked" true chunked hello_chunks ~at_most:5 ~rest:next;
   check "chunked, too much" false chunked hello_chunks ~at_most:4 ~rest:"";
   check "malformed" false chunked "x" ~at_most:max_int ~rest:"";
+  (* None of it has arrived. Waiting for it would not end. *)
+  let r, _ = scripted () in
+  let b = body (Length 5) r in
+  Alcotest.(check bool) "too much is known at once" false (Body.discard b ~at_most:4);
   let b, _ = of_wire (Length 5) "hello" in
   Alcotest.(check (option int)) "all is left" (Some 5) (Body.left b);
   ignore (read_some (Body.source b) 2);
