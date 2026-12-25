@@ -105,6 +105,42 @@ let handler req =
   Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
 ```
 
+### Plural forms: `Two`, and no English rule for unknown languages
+
+`I18n.plural_category` returns an option, and the type has a new constructor
+`Two` (#PR). `None` means that kirin has no rule for the language; such
+languages used to get the English rule. `I18n.add_plural` raises
+`Invalid_argument` for them. The languages are listed in `docs/API.md`.
+
+`add_plural` takes `?two`, and `one` is optional: Korean and Japanese need only
+`~other`. Calls that pass `~one` and `~other` compile as before.
+
+Some numbers have another form now:
+
+| Language | Number | Before | Now |
+|---|---|---|---|
+| Polish | 0, 5-21, 25-31, ... | other | many |
+| Czech, Slovak | 22-24, 32-34, ... | few | other |
+| Arabic | 2 | few | two |
+| Portuguese, not `pt-PT` | 0 | other | one |
+| Spanish, French, Italian, Portuguese | whole millions | other | many |
+
+A form that a text does not have falls back to `other`, so a Polish text without
+`~many` reads the same.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let form = match I18n.plural_category "ru" n with
+  | One -> "файл" | Few -> "файла" | Zero | Many | Other -> "файлов"
+
+(* After *)
+let form = match I18n.plural_category "ru" n with
+  | Some One -> "файл" | Some Few -> "файла"
+  | Some (Zero | Two | Many | Other) | None -> "файлов"
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

@@ -237,8 +237,8 @@ let plural_tests = [
   );
 
   "polish plural (west slavic)", `Quick, (fun () ->
-    (* Polish: exactly 1 -> One, 2-4/22-24/32-34 -> Few, rest -> Other.
-       Unlike Russian where 21 -> One, Polish 21 -> Other. *)
+    (* Polish: exactly 1 -> One, 2-4/22-24/32-34 -> Few, rest -> Many, for
+       which ~other stands in here. Unlike Russian, where 21 -> One. *)
     let i18n = I18n.create ()
       |> I18n.add_plural "pl" ~key:"items"
            ~one:"{{count}} plik"
@@ -252,7 +252,6 @@ let plural_tests = [
     Alcotest.(check string) "one" "1 plik" msg1;
     Alcotest.(check string) "few" "2 pliki" msg2;
     Alcotest.(check string) "other" "5 plików" msg5;
-    (* 21 in Polish is Other, not One (unlike Russian) *)
     Alcotest.(check string) "21 other" "21 plików" msg21;
     Alcotest.(check string) "22 few" "22 pliki" msg22
   );
@@ -271,6 +270,27 @@ let plural_tests = [
     Alcotest.(check string) "21 one" "21 элемент" msg21;
     Alcotest.(check string) "22 few" "22 элемента" msg22;
     Alcotest.(check string) "11 many" "11 элементов" msg11
+  );
+
+  "arabic plural two", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_plural "ar" ~key:"items" ~one:"عنصر" ~two:"عنصران" ~few:"عناصر" ~other:"عنصر" in
+    Alcotest.(check string) "two" "عنصران" (I18n.translate i18n ~locale:"ar" ~count:2 "items");
+    Alcotest.(check string) "few" "عناصر" (I18n.translate i18n ~locale:"ar" ~count:3 "items")
+  );
+
+  "a form that is left out", `Quick, (fun () ->
+    let i18n = I18n.create ()
+      |> I18n.add_plural "ko" ~key:"items" ~other:"{{count}}개"
+      |> I18n.add_plural "ru" ~key:"items" ~one:"{{count}} файл" ~other:"{{count}} файла" in
+    Alcotest.(check string) "only other" "1개" (I18n.translate i18n ~locale:"ko" ~count:1 "items");
+    Alcotest.(check string) "many is missing" "5 файла" (I18n.translate i18n ~locale:"ru" ~count:5 "items")
+  );
+
+  "refuses a language without a rule", `Quick, (fun () ->
+    Alcotest.check_raises "Klingon"
+      (Invalid_argument "I18n.add_plural: no plural rule for the language of \"tlh\"")
+      (fun () -> ignore (I18n.add_plural "tlh" ~key:"items" ~one:"wa'" ~other:"law'" (I18n.create ())))
   );
 
   "arabic plural zero", `Quick, (fun () ->

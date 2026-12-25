@@ -35,14 +35,16 @@ end)
 
 module Key_map = Map.Make (String)
 
+type plural_category = Plural_rules.category = Zero | One | Two | Few | Many | Other
+
+let plural_category locale count =
+  Option.map (fun rule -> rule count) (Plural_rules.for_locale locale)
+
 type message =
   | Plain of string
   | Plural of {
-      locale : locale;  (* of the text, not of the request *)
-      zero : string option;
-      one : string;
-      few : string option;
-      many : string option;
+      rule : int -> plural_category;  (* of the language of the text *)
+      forms : (plural_category * string) list;
       other : string;
     }
 
@@ -71,9 +73,16 @@ let add_translations locale pairs t =
   check_locale "add_translations" locale;
   add_messages locale (List.map (fun (key, text) -> (key, Plain text)) pairs) t
 
-let add_plural locale ~key ~one ~other ?zero ?few ?many t =
+let add_plural locale ~key ?zero ?one ?two ?few ?many ~other t =
   check_locale "add_plural" locale;
-  add_messages locale [ (key, Plural { locale; zero; one; few; many; other }) ] t
+  match Plural_rules.for_locale locale with
+  | None -> invalid_arg (Printf.sprintf "I18n.add_plural: no plural rule for the language of %S" locale)
+  | Some rule ->
+    let given (category, text) = Option.map (fun text -> (category, text)) text in
+    let forms =
+      List.filter_map given [ (Zero, zero); (One, one); (Two, two); (Few, few); (Many, many) ]
+    in
+    add_messages locale [ (key, Plural { rule; forms; other }) ] t
 
 let set_fallback ~locale ~fallback t =
   check_locale "set_fallback" locale;
@@ -96,46 +105,6 @@ let set_fallback ~locale ~fallback t =
 
 let available_locales t = List.map fst (Locale_map.bindings t.entries)
 let has_locale locale t = Locale_map.mem locale t.entries
-
-(** {1 Plural Rules} *)
-
-(** Plural category *)
-type plural_category = Zero | One | Few | Many | Other
-
-(** Get plural category for a count in a given locale *)
-let plural_category locale count =
-  (* Simplified CLDR plural rules *)
-  let lang = String.sub locale 0 (min 2 (String.length locale)) in
-  match lang with
-  | "en" | "de" | "es" | "it" | "pt" | "nl" ->
-    if count = 1 then One else Other
-  | "fr" ->
-    if count = 0 || count = 1 then One else Other
-  | "ko" | "ja" | "zh" | "vi" | "th" ->
-    Other  (* No plural distinction *)
-  | "ru" | "uk" ->
-    (* East Slavic: 1,21,31.. -> One; 2-4,22-24.. -> Few; rest -> Many *)
-    let mod10 = count mod 10 in
-    let mod100 = count mod 100 in
-    if mod10 = 1 && mod100 <> 11 then One
-    else if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) then Few
-    else Many
-  | "pl" | "cs" | "sk" ->
-    (* West Slavic: exactly 1 -> One; 2-4,22-24.. -> Few; rest -> Other *)
-    let mod10 = count mod 10 in
-    let mod100 = count mod 100 in
-    if count = 1 then One
-    else if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) then Few
-    else Other
-  | "ar" ->
-    if count = 0 then Zero
-    else if count = 1 then One
-    else if count = 2 then Few  (* Arabic dual *)
-    else if count mod 100 >= 3 && count mod 100 <= 10 then Few
-    else if count mod 100 >= 11 then Many
-    else Other
-  | _ ->
-    if count = 1 then One else Other
 
 (** {1 Loading from Files} *)
 
@@ -185,13 +154,8 @@ let translate t ~locale ?(args = []) ?count key =
       match (message, count) with
       | Plain text, _ -> text
       | Plural { other; _ }, None -> other
-      | Plural { locale; zero; one; few; many; other }, Some count -> (
-        match plural_category locale count with
-        | Zero -> Option.value zero ~default:other
-        | One -> one
-        | Few -> Option.value few ~default:other
-        | Many -> Option.value many ~default:other
-        | Other -> other)
+      | Plural { rule; forms; other }, Some count ->
+        Option.value (List.assoc_opt (rule count) forms) ~default:other
     in
     (* The first value of a name counts, so the caller's own "count" does. *)
     let count = Option.map (fun count -> ("count", string_of_int count)) count in

@@ -75,6 +75,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: numbers print as in JSON: `10`, not `10.`, and large amounts with all digits. `0.0` counts as false, like `0`. (#PR)
 - **Template**: `each` walks the list once. Before, it counted the list twice for every row. (#PR)
 - **I18n**: the locale of a request is an argument of `translate` and `translator`, and a catalogue does not change after it is built. Before, `set_locale_from_header` wrote the locale into the catalogue that all requests share, so a request could be answered in the language of another. (#PR)
+- **I18n**: plural rules are those of CLDR 48, checked against `Intl.PluralRules` for 101 languages from 0 to 1000. Before, 730 of these numbers had the wrong form in Polish and 267 in Czech and Slovak, Arabic had no form for 2, and Portuguese used the plural for 0. A language without a rule is an error; it used to get the English rule. (#PR)
 - **I18n**: the plural form follows the language of the text that was found, and `~count` fills `{{count}}` in texts without plural forms too. (#PR)
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#PR)
 

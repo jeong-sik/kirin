@@ -37,15 +37,6 @@ type key = string
 (** A catalogue. *)
 type t
 
-(** {1 Plural Rules} *)
-
-(** Plural category. *)
-type plural_category = Zero | One | Few | Many | Other
-
-(** [plural_category locale count] returns the plural category for a count
-    in a given locale (simplified CLDR rules). *)
-val plural_category : locale -> int -> plural_category
-
 (** {1 Building a catalogue} *)
 
 (** [create ?default_locale ()] is a catalogue without texts. The default
@@ -57,16 +48,37 @@ val create : ?default_locale:locale -> unit -> t
     the same key is replaced. *)
 val add_translations : locale -> (key * string) list -> t -> t
 
-(** [add_plural locale ~key ~one ~other ?zero ?few ?many t] adds a plural
-    translation. *)
+(** The plural forms that languages have, with the names of CLDR. *)
+type plural_category = Zero | One | Two | Few | Many | Other
+
+(** [plural_category locale count] is the form that the language of [locale]
+    uses for [count] things, by the cardinal rules of CLDR 48. A negative
+    count has the form of its absolute value.
+
+    [None] means that kirin has no rule for the language. It has one for: af
+    an ar az be bg bm bo ca ce cs da de dv dz ee el en eo es et eu fi fo fr fy
+    gl ha hu ia id ig ii io it ja jv ka kk kl km ko ks ku ky lb lg lo ml mn mr
+    ms my nb nd ne nl nn no nr ny om or os pl ps pt rm ru sc sd sg sk sn so sq
+    ss st su sv sw ta te th tk tn to tr ts ug uk ur uz ve vi vo wo xh yi yo
+    zh. *)
+val plural_category : locale -> int -> plural_category option
+
+(** [add_plural locale ~key ?zero ?one ?two ?few ?many ~other t] is [t] with
+    a text that depends on a number. Every language needs [other]. It also
+    stands in for a form that is left out, so [~other] alone is enough for a
+    language without plural forms, such as Korean.
+
+    @raise Invalid_argument if {!plural_category} has no rule for the
+    language. *)
 val add_plural :
   locale ->
   key:key ->
-  one:string ->
-  other:string ->
   ?zero:string ->
+  ?one:string ->
+  ?two:string ->
   ?few:string ->
   ?many:string ->
+  other:string ->
   t -> t
 
 (** [set_fallback ~locale ~fallback t] makes [fallback] answer for the texts

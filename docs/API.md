@@ -740,6 +740,51 @@ let handler req =
   Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
 ```
 
+### Plural Forms
+
+```ocaml
+type plural_category = Zero | One | Two | Few | Many | Other
+
+(** A text that depends on a number *)
+val add_plural :
+  locale -> key:key ->
+  ?zero:string -> ?one:string -> ?two:string -> ?few:string -> ?many:string ->
+  other:string -> t -> t
+
+(** The form for a number; None for a language without a rule *)
+val plural_category : locale -> int -> plural_category option
+```
+
+`~count` picks the form by the rule of the language that the text is written in,
+and is the value of `{{count}}`. A `count` in `~args` replaces that value, for
+example by a formatted number. `other` stands in for a form that is left out,
+and is used when there is no `~count`.
+
+```ocaml
+let cart =
+  I18n.create ()
+  |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items"
+  |> I18n.add_plural "ko" ~key:"items" ~other:"상품 {{count}}개"
+
+let cart_line locale count = I18n.translate cart ~locale ~count "items"
+```
+
+`add_plural` raises `Invalid_argument` for a language that is not in this table.
+The rules are those of CLDR 48:
+
+| Languages | Forms |
+|---|---|
+| bm bo dz id ig ii ja jv km ko lo ms my sg su th to vi wo yo zh | other |
+| af an az bg ce da de dv ee el en eo et eu fi fo fy gl ha hu ia io ka kk kl ks ku ky lb lg ml mn mr nb nd ne nl nn no nr ny om or os ps rm sc sd sn so sq ss st sv sw ta te tk tn tr ts ug ur uz ve vo xh yi | one (1), other |
+| ca es it pt-PT | one (1), many (whole millions), other |
+| fr pt | one (0, 1), many (whole millions), other |
+| be ru uk | one (1, 21, 31, ...), few (2-4, 22-24, ...), many (0, 5-20, 25-30, ...) |
+| pl | one (1), few (2-4, 22-24, ...), many (0, 5-21, 25-31, ...) |
+| cs sk | one (1), few (2-4), other |
+| ar | zero (0), one (1), two (2), few (3-10, 103-110, ...), many (11-99, 111-199, ...), other (100-102, ...) |
+
+### The Locale of a Request
+
 A page that also needs the locale itself, for `<html lang>` or for dates:
 
 ```ocaml

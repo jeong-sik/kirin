@@ -32,6 +32,11 @@
  (libraries kirin alcotest eio eio.mock))
 
 (test
+ (name test_i18n_intl)
+ (modules test_i18n_intl intl_tables)
+ (libraries kirin alcotest))
+
+(test
  (name test_validation)
  (libraries kirin alcotest str))
 
@@ -164,6 +169,7 @@
 
 (test
  (name test_template_qcheck)
+ (modules test_template_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest yojson))
 
 (test

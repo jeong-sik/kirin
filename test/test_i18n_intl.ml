@@ -1,0 +1,70 @@
+(** I18n against the tables that Intl printed (see [Intl_tables]). *)
+
+module I18n = Kirin.I18n
+open Alcotest
+
+let words = String.split_on_char ' '
+
+(* {1 Plural rules} *)
+
+let letter : I18n.plural_category -> char = function
+  | Zero -> 'z'
+  | One -> 'o'
+  | Two -> 't'
+  | Few -> 'f'
+  | Many -> 'm'
+  | Other -> 'x'
+
+let categories language counts =
+  let letter_of count =
+    match I18n.plural_category language count with
+    | Some category -> letter category
+    | None -> failf "no rule for %s" language
+  in
+  String.of_seq (Seq.map letter_of (List.to_seq counts))
+
+let test_plural_rules () =
+  let small_counts = List.init 1001 Fun.id in
+  List.iter
+    (fun (languages, first_200, large) ->
+      let small =
+        String.init 1001 (fun n -> first_200.[if n < 200 then n else 100 + (n mod 100)])
+      in
+      List.iter
+        (fun language ->
+          check string (language ^ ", 0 to 1000") small (categories language small_counts);
+          check string (language ^ ", large") large (categories language Intl_tables.large_counts);
+          check string (language ^ ", negative") small
+            (categories language (List.map Int.neg small_counts)))
+        (words languages))
+    Intl_tables.plurals
+
+(* Every language with a rule is in the table. *)
+let test_no_unchecked_rule () =
+  let checked = List.concat_map (fun (languages, _, _) -> words languages) Intl_tables.plurals in
+  let letters = List.init 26 (fun i -> Char.chr (Char.code 'a' + i)) in
+  let codes = List.concat_map (fun a -> List.map (fun b -> Printf.sprintf "%c%c" a b) letters) letters in
+  check (list string) "two-letter codes"
+    (List.filter (fun code -> List.mem code checked) codes)
+    (List.filter (fun code -> I18n.plural_category code 1 <> None) codes);
+  List.iter
+    (fun locale -> check bool locale true (I18n.plural_category locale 1 = None))
+    [ ""; "e"; "eng"; "tlh"; "x-en"; "*"; "en_US" ]
+
+let test_plural_rule_of_a_tag () =
+  let category locale count = Option.map letter (I18n.plural_category locale count) in
+  List.iter
+    (fun (locale, count, expected) ->
+      check (option char) (Printf.sprintf "%s %d" locale count) (Some expected) (category locale count))
+    [ ("EN-us", 1, 'o'); ("zh-Hant-TW", 1, 'x'); ("pt-pt", 0, 'x'); ("PT-BR", 0, 'o'); ("ar-EG", 2, 't') ]
+
+let () =
+  run "I18n and Intl"
+    [
+      ( "plural rules",
+        [
+          test_case "0 to 1000 and large numbers" `Quick test_plural_rules;
+          test_case "no rule without a reference" `Quick test_no_unchecked_rule;
+          test_case "region, script and case" `Quick test_plural_rule_of_a_tag;
+        ] );
+    ]
