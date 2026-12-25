@@ -1,36 +1,19 @@
 type locale = string
 type key = string
 
-(* {1 Language tags} *)
-
-(* RFC 4647 section 2.1: 1*8ALPHA *("-" 1*8alphanum) *)
-let is_language_tag text =
-  let is_letter = function 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false in
-  let is_digit = function '0' .. '9' -> true | _ -> false in
-  let is_part allowed part =
-    part <> "" && String.length part <= 8 && String.for_all allowed part
-  in
-  match String.split_on_char '-' text with
-  | language :: rest ->
-    is_part is_letter language
-    && List.for_all (is_part (fun c -> is_letter c || is_digit c)) rest
-  | [] -> false
-
 let check_locale caller locale =
-  if not (is_language_tag locale) then
+  if not (Language_tag.is_valid locale) then
     invalid_arg
       (Printf.sprintf "I18n.%s: %S is not a language tag like \"ko\" or \"ko-KR\"" caller locale)
 
-(* Tags that differ only in the case of letters are the same tag. *)
-let compare_locales a b = String.compare (String.lowercase_ascii a) (String.lowercase_ascii b)
-let same_locale a b = compare_locales a b = 0
+let same_locale a b = Language_tag.compare a b = 0
 
 (* {1 The catalogue} *)
 
 module Locale_map = Map.Make (struct
   type t = locale
 
-  let compare = compare_locales
+  let compare = Language_tag.compare
 end)
 
 module Key_map = Map.Make (String)
@@ -206,7 +189,7 @@ let reading read path =
 
 let load_json ~locale ~path t =
   let messages =
-    let* () = if is_language_tag locale then Ok () else Error (Not_a_language_tag locale) in
+    let* () = if Language_tag.is_valid locale then Ok () else Error (Not_a_language_tag locale) in
     let* text = reading Fs_compat.load path in
     let* json = parse_json text in
     match json with
@@ -264,50 +247,12 @@ type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> s
 
 let translator t ~locale key ?args ?count () = translate t ~locale ?args ?count key
 
-(** {1 Locale Detection} *)
+(* {1 The language of a request} *)
 
-(** Parse Accept-Language header *)
-let parse_accept_language header =
-  (* Parse "en-US,en;q=0.9,ko;q=0.8" format *)
-  let parts = String.split_on_char ',' header in
-  let parse_part part =
-    let part = String.trim part in
-    match String.split_on_char ';' part with
-    | [] -> None
-    | locale :: rest ->
-      let quality = match rest with
-        | [] -> 1.0
-        | q :: _ ->
-          let q = String.trim q in
-          if String.length q > 2 && String.sub q 0 2 = "q=" then
-            try float_of_string (String.sub q 2 (String.length q - 2))
-            with Failure _ -> 1.0
-          else 1.0
-      in
-      Some (String.trim locale, quality)
-  in
-  let parsed = List.filter_map parse_part parts in
-  let sorted = List.sort (fun (_, q1) (_, q2) -> compare q2 q1) parsed in
-  List.map fst sorted
+let parse_accept_language = Language_tag.ranges
 
-(** Detect best locale from Accept-Language header *)
-let detect_locale t accept_language =
-  let requested = parse_accept_language accept_language in
-  let available = available_locales t in
-  let normalize s =
-    String.lowercase_ascii (String.sub s 0 (min 2 (String.length s)))
-  in
-  let find_match req =
-    (* Try exact match first *)
-    if List.mem req available then Some req
-    else
-      (* Try language-only match *)
-      let lang = normalize req in
-      List.find_opt (fun a -> normalize a = lang) available
-  in
-  match List.find_map find_match requested with
-  | Some locale -> locale
-  | None -> t.default_locale
+let detect_locale t header =
+  Language_tag.choose ~available:(available_locales t) ~default:t.default_locale header
 
 let translator_for_header t header =
   let locale =

@@ -715,7 +715,6 @@ val translator : t -> locale:locale -> translator
 
 (** For the value of the Accept-Language header *)
 val translator_for_header : t -> string option -> translator
-val detect_locale : t -> string -> locale
 ```
 
 A text is looked up in the locale, then in its fallbacks, then in the default
@@ -829,6 +828,30 @@ let texts () =
 ```
 
 ### The Locale of a Request
+
+```ocaml
+(** The locale for an Accept-Language header, or the default locale *)
+val detect_locale : t -> string -> locale
+
+(** The languages of the header, the preferred ones first *)
+val parse_accept_language : string -> locale list
+```
+
+`detect_locale` is the lookup of RFC 4647, section 3.4. The languages in the
+header are tried by their weight, and each is shortened from the end until there
+is a locale with this name.
+
+| Header | Locales | Answer | Why |
+|---|---|---|---|
+| `ko-KR` | `en`, `ko` | `ko` | shortened |
+| `zh-TW` | `en`, `zh-CN` | `en` | no other region |
+| `pt` | `en`, `pt-BR` | `pt-BR` | a language stands for its variants |
+| `en;q=0.5, ko;q=0.9` | `en`, `ko` | `ko` | weight |
+| `fr, ko;q=0` | `en`, `ko` | `en` | `q=0` refuses |
+
+`en` is the default locale here. `*` and malformed parts of the header are
+ignored. Name a locale after the language alone (`ko`), unless there are several
+variants of it: a request for `ko-US` finds `ko`, but not `ko-KR`.
 
 A page that also needs the locale itself, for `<html lang>` or for dates:
 

@@ -176,13 +176,29 @@ val translator : t -> locale:locale -> translator
 
 (** {1 The language of a request} *)
 
-(** [parse_accept_language header] parses an Accept-Language header string.
-    Returns a list of locales sorted by quality. *)
-val parse_accept_language : string -> locale list
+(** [detect_locale t header] is the locale of [t] for an [Accept-Language]
+    header (RFC 9110, section 12.5.4), or the default locale.
 
-(** [detect_locale t accept_language] detects the best locale from
-    an Accept-Language header value. *)
+    This is the lookup of RFC 4647, section 3.4. The languages in the header
+    are tried by their weight, and each is shortened from the end until there
+    is a locale with this name: [ko-KR] finds [ko], and [zh-TW] does not find
+    [zh-CN]. So name a locale after the language alone, unless there are
+    several variants of it.
+
+    If that finds nothing, a language that has not been shortened stands for
+    all its variants: [pt] finds [pt-BR], but [pt-PT] does not. If there are
+    several, the answer is the one that the header prefers, or else the default
+    locale if it is one of them, or else the first in alphabetical order.
+
+    A locale is refused if the weight of the longest matching name in the
+    header is 0. The default locale is the answer when nothing else is left,
+    even if it is refused. [*] and malformed parts of the header are ignored. *)
 val detect_locale : t -> string -> locale
+
+(** [parse_accept_language header] are the languages in the header, the
+    preferred ones first, without those that have the weight 0, [*] and
+    malformed parts. *)
+val parse_accept_language : string -> locale list
 
 (** [translator_for_header t header] is the translator for the locale that
     {!detect_locale} finds, or for the default locale without a header. *)

@@ -169,6 +169,32 @@ let i18n =
   | Error error -> failwith (I18n.load_error_to_string error)
 ```
 
+### `Accept-Language` is matched by RFC 4647
+
+`I18n.detect_locale` and `I18n.translator_for_header` compare whole parts of a
+language tag, not the first two letters (#PR). A request for a region finds the
+language: `ko-KR` finds `ko`. A request for a language finds a region: `pt`
+finds `pt-BR`. A request for one region does not find another: `en-US` alone does
+not find `en-GB`, and `zh-TW` does not find `zh-CN`.
+
+Weights are read by RFC 9110. A language with `q=0` is refused, and one with a
+malformed weight is ignored. `I18n.parse_accept_language` leaves both out, and
+`*` too.
+
+#### Migration
+
+Browsers send the language after the region (`en-US,en;q=0.9`), but other
+clients may send the region alone. If there is one translation per language,
+name it after the language alone:
+
+```ocaml
+(* Before: "ko-US" found this one *)
+I18n.add_translations "ko-KR" texts
+
+(* After: "ko-US", "ko-KR" and "ko" find this one *)
+I18n.add_translations "ko" texts
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |

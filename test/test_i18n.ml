@@ -339,6 +339,105 @@ let accept_language_tests = [
     let locale = I18n.detect_locale i18n "ja,zh" in
     Alcotest.(check string) "fallback to default" "en" locale
   );
+
+  "parse leaves out what accepts nothing", `Quick, (fun () ->
+    List.iter
+      (fun (header, expected) ->
+        Alcotest.(check (list string)) header expected (I18n.parse_accept_language header))
+      [ ("", []); (" , ,", []); ("*", []); ("en, *;q=0.5", ["en"]); ("en, ko;q=0", ["en"]);
+        ("en;q=0.001, ko;q=0.000", ["en"]);
+        ("en ; q=0.5 , ko\t;Q=0.8", ["ko"; "en"]);
+        ("fr;q=0.5, ko;q=0.5, en;q=0.5", ["fr"; "ko"; "en"]);
+        ("ko;q=2, en;q=0.1", ["en"]); ("ko;q=0.1234, en;q=0.1", ["en"]);
+        ("ko;q=, en;q=0.1", ["en"]); ("ko;q=-1, en;q=0.1", ["en"]); ("ko;q=nan, en", ["en"]);
+        ("ko;level=1, en", ["en"]); ("ko;q=1;q=1, en", ["en"]);
+        ("ko_KR, <b>, en-, -en, en", ["en"]); ("verylonglanguage, en", ["en"]) ]
+  );
+]
+
+let locale_for ?default_locale locales header =
+  let add t locale = I18n.add_translations locale [("locale", locale)] t in
+  I18n.detect_locale (List.fold_left add (I18n.create ?default_locale ()) locales) header
+
+(* Each case: the locales, the header, the answer. *)
+let check_locales ?default_locale cases =
+  List.iter
+    (fun (locales, header, expected) ->
+      Alcotest.(check string)
+        (Printf.sprintf "%s for %S" (String.concat " " locales) header)
+        expected (locale_for ?default_locale locales header))
+    cases
+
+let negotiation_tests = [
+  "weights", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "ko"], "en;q=0.5, ko;q=0.9", "ko");
+        (["en"; "ko"], "fr, ko;q=0.1", "ko");
+        (["en"; "ko"], "ko;q=0.5, en;q=0.5", "ko");
+        (["en"; "ko"], "ko;q=0.09, en;q=0.1", "en") ]
+  );
+
+  "a region finds the language", `Quick, (fun () ->
+    (* The example of RFC 4647, section 3.4. *)
+    let range = "zh-Hant-CN-x-private1-private2" in
+    check_locales
+      [ (["en"; "ko"], "ko-KR", "ko");
+        (["en"; "ko"; "ko-KR"], "ko-KR", "ko-KR");
+        (["en"; "zh"; "zh-Hant"; "zh-Hant-CN"], range, "zh-Hant-CN");
+        (["en"; "zh"; "zh-Hant"], range, "zh-Hant");
+        (["en"; "zh"], range, "zh");
+        (["en"; "zh-Hans"], range, "en");
+        (["en"; "de-CH-1996"], "de-CH, en;q=0.5", "de-CH-1996");
+        (["en"; "ko"], "ko-KR, en;q=0.9", "ko") ]
+  );
+
+  "whole parts are compared", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "ko"], "kok", "en");
+        (["en"; "kok"], "ko", "en");
+        (["en"; "zh-CN"], "zh-TW", "en");
+        (["en"; "pt-BR"], "pt-PT", "en");
+        (["en"; "de"], "d", "en");
+        (["en"; "sr-Latn"], "sr-Lat", "en") ]
+  );
+
+  "a language finds its variants", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "pt-BR"], "pt", "pt-BR");
+        (["en"; "pt-BR"], "pt-PT, pt;q=0.9", "pt-BR");
+        (["en"; "zh-Hant-TW"], "zh-Hant", "zh-Hant-TW");
+        (* The header names one of them later. *)
+        (["en"; "zh-HK"; "zh-TW"], "zh-CN,zh;q=0.8,zh-TW;q=0.7,zh-HK;q=0.5,en;q=0.3", "zh-TW");
+        (* The first in the alphabet. *)
+        (["ko"; "en-US"; "en-GB"], "en", "en-GB") ];
+    check_locales ~default_locale:"en-US" [ (["ko"; "en-GB"; "en-US"], "en", "en-US") ]
+  );
+
+  "a weight of 0 refuses", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "ko"], "fr, ko;q=0", "en");
+        (["en"; "ko"], "ko-KR, ko;q=0", "en");
+        (["ko"; "en-US"; "en-GB"], "en, en-GB;q=0", "en-US");
+        (["ko"; "en-US"; "en-GB"], "en-GB, en;q=0", "en-GB");
+        (["ko"; "en-US"], "en-GB, en;q=0", "en") ];
+    (* There is nothing else to answer with. *)
+    check_locales [ (["en"; "ko"], "en;q=0", "en"); (["en"; "ko"], "*;q=0", "en") ]
+  );
+
+  "any language", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "ko"], "*", "en"); (["en"; "ko"], "*, ko;q=0.5", "ko"); (["en"; "ko"], "fr, *;q=0.5", "en") ]
+  );
+
+  "case", `Quick, (fun () ->
+    check_locales [ (["en"; "ko-KR"], "KO-kr", "ko-KR"); (["en"; "ZH-hant"], "zh-HANT-tw", "ZH-hant") ]
+  );
+
+  "malformed header", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "ko"], "", "en"); (["en"; "ko"], ";;,;q=1", "en"); (["en"; "ko"], "ko;q=x", "en");
+        (["en"; "ko"], "ko;q=x, ko-KR;q=0.1", "ko") ]
+  );
 ]
 
 let translator_tests = [
@@ -516,6 +615,7 @@ let () =
     ("Arguments", argument_tests);
     ("Plural", plural_tests);
     ("Accept-Language", accept_language_tests);
+    ("Negotiation", negotiation_tests);
     ("Translator", translator_tests);
     ("Locale Management", locale_management_tests);
     ("Formatting", formatting_tests);
