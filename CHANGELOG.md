@@ -49,11 +49,12 @@ Source-incompatible changes and their migrations are listed in
 - **Backpressure**: a `Drop_newest` push on a full buffer discards the item instead of spinning. `Buffer.create` and `Channel.create` raise `Invalid_argument` when `capacity <= 0`. `Channel.close` wakes waiting `send` and `recv` calls, which raise `Channel_closed`. A `Buffer_overflow` no longer poisons the buffer mutex. (#123)
 - **Compress**: `parse_accept_encoding` reads coding names case-insensitively and honours RFC 9110 weights, `*` and `x-gzip`. It picks the acceptable coding with the highest weight, gzip on a tie. (#124)
 - **Shutdown**: `initiate` waits at most `timeout` seconds for active connections and returns as soon as the last one ends. It raises `Clock_not_set` when it has connections to drain and no `Time_compat` clock is set. (#128)
-- **Pool**: `acquire` waits at most `max_wait_time` seconds and wakes when a connection is released. It raises `Pool_error Clock_not_set` when it must wait and no `Time_compat` clock is set. `Kirin.run` and `Server.serve` now set the clock, as `Kirin.start` already did. (#129)
+- **Server**: `Kirin.run` and `Server.serve` set the `Time_compat` clock, as `Kirin.start` already did. (#129)
+- **Pool**: a connection whose borrower raised or was cancelled is closed. Before, it went back to the pool, and the next borrower could read the answer to someone else's request. (#PR)
 - **Backpressure**: `Window.create`, `reserve`, `release` and `update_size` raise `Invalid_argument` on sizes that would hang or corrupt the window. A window of size 0 is allowed, and `reserve` waits for `update_size`. `with_window` releases its reservation when the yield raises. (#130)
 - **Server**: when a handler answers without reading the request body, the server reads and drops the rest, up to `max_body_size` bytes within `request_timeout`, so the next keep-alive request is parsed from the right bytes. A larger or slower body, a 413 response and an unread `Expect: 100-continue` body close the connection after the response. (#131)
 - **Server**: `Response.Producer` responses (`Sse.response`, `Stream.response`, `Stream.file_response`) stream while the response is written. Before, they stalled once 16 chunks were queued. The producer is cancelled when the client disconnects. New `Server.serve` serves on a socket the caller already listens on. (#146)
-- **Pool**: `create`, `destroy` and `validate` run outside the pool lock, so a raising callback no longer poisons the pool. A failing `destroy` is counted in `total_errors` and logged. `use` combines the exceptions of `f` and `release` with `Eio.Exn.combine`. (#148)
+- **Pool**: `min_size` and `idle_timeout` work, and a closed pool lends nothing. Before, connections were opened and closed only when the program called `init` and `cleanup_idle`, and after `shutdown` the pool went on lending. (#PR)
 - **Shutdown**: the SIGTERM and SIGINT handlers only record the signal. `Shutdown.run` reacts in a fiber: it drains, runs the hooks, cancels `server_fn` and returns. A program that calls `setup_signals` without `run` no longer stops on those signals. (#149)
 - **Server**: an exception raised by a route handler, other than `Eio.Cancel.Cancelled`, becomes a 500 with the body `{"error":"Internal server error"}`, and the connection closes after it. The exception text goes to the server log only. Before, the exception reached cohttp-eio, which wrote no response and dropped the connection. (#91)
 
@@ -82,6 +83,7 @@ Source-incompatible changes and their migrations are listed in
 ### Changed
 - **Tests**: test code waits with `Eio.Time.sleep` instead of `Unix.sleepf`. (#83)
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
+- **Pool**: the pool lives in a switch, opens and closes its connections by itself, and serves callers on every domain. `use` returns a `result` with a typed error. (#PR)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.1 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133)

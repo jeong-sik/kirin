@@ -42,7 +42,7 @@ let () = Kirin.start ~port:8000
 
 ### Components
 - **Streaming I/O** - Large file handling without memory overflow
-- **Connection Pool** - Generic resource pooling with health checks
+- **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Backpressure** - Flow control to prevent producer overwhelming consumer
 - **LRU Cache** - In-memory caching with TTL support
 - **Background Jobs** - Priority job queue with retry support

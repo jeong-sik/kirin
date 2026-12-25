@@ -185,44 +185,63 @@ let run q task =
 let q = Kirin.Jobs.create ~sw ~clock ~retry_delay:0.0 ()
 ```
 
-### `Pool.error` has a new constructor, and `Pool.acquire` needs a clock to wait
+### `Pool` lives in a switch, and `use` returns a `result`
 
-`Pool.error` has a new constructor, `Clock_not_set` (#129). A `match`
-on `Pool.error` that lists every constructor is no longer exhaustive.
+`Pool.create` takes the switch in which the pool lives, a clock, and one
+function that opens a connection (#PR). `Pool.use` returns a `result` with a
+typed error instead of raising `Pool_error`.
 
-`Pool.acquire` now waits at most `max_wait_time` seconds on the
-`Time_compat` clock. When the pool is exhausted and no clock is set, it
-raises `Pool_error Clock_not_set` at once. Before, it waited without a
-clock until a connection was released. A call that does not have to wait
-needs no clock.
+- There is no `~destroy`. `connect ~sw` ties the connection to the switch it
+  gets, and the pool ends that switch to close the connection.
+- When the function given to `use` raises, or its fiber is cancelled, the
+  connection is closed. Before, it went back to the pool, and the next
+  borrower could read the answer to someone else's request.
+- `min_size` connections are opened at once and `idle_timeout` closes idle
+  ones, without a call. When the switch ends the pool closes, and `use`
+  returns `Error Closed`.
+- `~validate` is now `~check`, and `~max_wait_time` is now `~acquire_timeout`.
+  `min_size` is 0 by default instead of 1.
 
-`Kirin.start`, `Kirin.run` and `Server.serve` set the clock. Code that
-uses a pool outside them, such as a CLI tool, a worker process or a
-test, must set it first.
+Removed: `acquire`, `release`, `use_pooled` and the `pooled` record (borrow
+with `use`); `init`, `ensure_minimum`, `cleanup_idle`, `validate_all` and
+`shutdown` (the pool does this by itself); `health_check_interval`, which
+nothing read; `config` and `default_config`; `size`, `idle_count`,
+`active_count` and `has_available` (use `stats`); `connection_info`;
+`Pool_error` and `error_to_string` (use `error` and `pp_error`).
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let describe = Kirin.Pool.(function
-  | Timeout -> "timeout"
-  | Pool_exhausted -> "exhausted"
-  | Connection_failed msg -> msg
-  | Validation_failed -> "validation failed")
+let pool =
+  Kirin.Pool.create ~max_size:20 ~max_wait_time:5.0
+    ~create:(fun () -> Client.connect address)
+    ~destroy:Client.close
+    ~validate:Client.is_alive
+    ()
 
-(* After *)
-let describe = Kirin.Pool.(function
-  | Timeout -> "timeout"
-  | Pool_exhausted -> "exhausted"
-  | Connection_failed msg -> msg
-  | Validation_failed -> "validation failed"
-  | Clock_not_set -> "Time_compat clock not set")
+let handler _req =
+  match Kirin.Pool.use pool Client.fetch_status with
+  | status -> Kirin.text status
+  | exception Kirin.Pool.Pool_error error ->
+    Kirin.Response.make ~status:`Service_unavailable
+      (`String (Kirin.Pool.error_to_string error))
 
-(* After: outside Kirin.start and Kirin.run, set the clock before the pool waits *)
-let () =
-  Eio_main.run @@ fun env ->
-  Kirin.Time_compat.set_clock (Eio.Stdenv.clock env);
-  run_batch env
+(* After: create the pool in the main function and pass it to the handler *)
+let connect address ~sw =
+  match Client.connect address with
+  | client -> Eio.Switch.on_release sw (fun () -> Client.close client); Ok client
+  | exception (Eio.Io _ as error) -> Error error
+
+let handler pool _req =
+  match Kirin.Pool.use pool Client.fetch_status with
+  | Ok status -> Kirin.text status
+  | Error (Kirin.Pool.Timeout | Kirin.Pool.Closed | Kirin.Pool.Connect _) ->
+    Kirin.Response.make ~status:`Service_unavailable (`String "Try again later")
+
+let pool =
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.clock env) ~max_size:20 ~acquire_timeout:5.0
+    ~check:Client.is_alive (connect address)
 ```
 
 ### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program

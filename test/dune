@@ -5,7 +5,7 @@
           test_etag_suite test_multipart_suite test_compress_suite
           test_ratelimit_suite test_websocket_suite test_sse_suite
           test_template_suite test_tls_suite test_grpc_suite
-          test_graphql_suite test_pool_suite test_backpressure_suite
+          test_graphql_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
           test_health_suite test_metrics_suite test_shutdown_suite
           test_webrtc_suite test_query_suite test_secure_random_suite)
@@ -136,7 +136,7 @@
 
 (test
  (name test_pool)
- (libraries kirin alcotest eio_main unix))
+ (libraries kirin alcotest eio eio.mock eio_main))
 
 (test
  (name test_websocket)
@@ -164,7 +164,7 @@
 
 (test
  (name test_pool_qcheck)
- (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
+ (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test
  (name test_keepalive_body)

@@ -1069,73 +1069,63 @@ let stream_handler _req =
 
 ### Pool
 
-Generic connection pooling with health checks and automatic resource management.
+A pool of connections that several fibers and domains share. It opens
+connections when they are needed, up to a limit, and lends each one to one
+caller at a time.
 
 ```ocaml
-(** Pool configuration *)
-type config = {
-  min_size : int;           (** Minimum connections to keep (default: 1) *)
-  max_size : int;           (** Maximum connections allowed (default: 10) *)
-  idle_timeout : float;     (** Seconds before idle connection is closed (default: 300.0) *)
-  max_wait_time : float;    (** Max seconds to wait for connection (default: 30.0) *)
-  health_check_interval : float;  (** Seconds between health checks (default: 60.0) *)
-}
+(** A pool of ['conn]. ['err] is what [connect] returns when it fails. *)
+type ('conn, 'err) t
 
-(** Pool statistics *)
-type stats = {
-  total_connections : int;
-  active_connections : int;
-  idle_connections : int;
-  waiting_requests : int;
-  total_acquisitions : int;
-  total_timeouts : int;
-  total_errors : int;
-}
+type 'err error =
+  | Timeout          (** No connection came free within acquire_timeout *)
+  | Closed           (** The switch of the pool has ended *)
+  | Connect of 'err  (** Opening a connection for this caller failed *)
 
-(** Pool type *)
-type 'a t
-```
-
-#### Pool Operations
-
-```ocaml
-(** Create pool with labeled arguments *)
+(** Times are seconds *)
 val create :
-  ?min_size:int ->
-  ?max_size:int ->
-  ?idle_timeout:float ->
-  ?max_wait_time:float ->
-  ?health_check_interval:float ->
-  ~create:(unit -> 'a) ->
-  ~destroy:('a -> unit) ->
-  ?validate:('a -> bool) ->
-  unit -> 'a t
+  sw:Eio.Switch.t ->
+  clock:_ Eio.Time.clock ->
+  ?min_size:int ->             (** Stay open without a caller (default: 0) *)
+  ?max_size:int ->             (** Most connections at one time (default: 10) *)
+  ?idle_timeout:float ->       (** Close after this long without a caller (default: 300.0) *)
+  ?max_age:float ->            (** Close this long after opening (default: infinity) *)
+  ?acquire_timeout:float ->    (** Longest wait for a connection (default: 30.0) *)
+  ?check:('conn -> bool) ->    (** Does an idle connection still work? (default: yes) *)
+  (sw:Eio.Switch.t -> ('conn, 'err) result) ->
+  ('conn, 'err) t
 
-(** Use resource with automatic release *)
-val use : 'a t -> ('a -> 'b) -> 'b
+(** Borrow a connection for the length of the call *)
+val use : ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
 
-(** Get pool statistics *)
-val stats : 'a t -> stats
-
-(** Drain and shutdown pool *)
-val drain : 'a t -> unit
+(** Connections that are idle, lent and being opened, and callers that wait *)
+val stats : ('conn, 'err) t -> stats
 ```
+
+- The pool lives as long as `sw`. When `sw` ends, idle connections are closed,
+  lent ones are closed when they come back, and callers get `Closed`.
+- Callers that have to wait are served in the order in which they came.
+- When the function given to `use` raises, or its fiber is cancelled, the
+  connection is closed: nobody knows where the exchange stopped.
+- `connect ~sw` ties the connection to the switch it gets. The pool ends that
+  switch to close the connection.
 
 **Example:**
 ```ocaml
-(* Database connection pool *)
-let db_pool = Kirin.Pool.create
-  ~max_size:10
-  ~create:(fun () -> Db.connect ~host:"localhost" ~db:"myapp")
-  ~destroy:Db.close
-  ~validate:Db.ping
-  ()
+let connect_to net address ~sw =
+  match Eio.Net.connect ~sw net address with
+  | socket -> Ok socket
+  | exception (Eio.Io _ as error) -> Error error
 
-let query_handler req =
-  Kirin.Pool.use db_pool (fun conn ->
-    let results = Db.query conn "SELECT * FROM users" in
-    Kirin.json (users_to_json results)
-  )
+let ask_upstream sockets question =
+  Kirin.Pool.use sockets (fun socket ->
+    Eio.Flow.copy_string (question ^ "\n") socket;
+    Eio.Buf_read.(line (of_flow socket ~max_size:4096)))
+
+(* In the main function of the server *)
+let sockets =
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.clock env) ~max_size:20
+    (connect_to (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 9000)))
 ```
 
 ---
@@ -1460,11 +1450,9 @@ let handler req =
   Db.close conn;
   result
 
-(* GOOD: Use connection pool *)
-let handler req =
-  Kirin.Pool.with_resource db_pool (fun conn ->
-    Db.query conn "..."
-  )
+(* GOOD: Borrow one of the open connections *)
+let handler pool req =
+  Kirin.Pool.use pool (fun conn -> Db.query conn "...")
 ```
 
 ### Caching Hot Data
