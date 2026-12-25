@@ -67,12 +67,13 @@ Source-incompatible changes and their migrations are listed in
 - **Stream**: `file_response` and `file_inline` send Content-Length, and answer 404 when there is no regular file at the path. Before, a missing file was a 200 with a cut body. (#155)
 - **Vue**: `Handler.auth_middleware` takes a `request_info`, so it can be used in `with_middleware`. `Handler.handle_streaming` sends one Content-Type. (#155)
 - **Forms**: `Request.form_body` and `Kirin.form_body` read a form as the URL standard says: pairs in order, no split at commas, a repeated name once per value, at most 1000 fields. Before, a comment `hello, world` was read as `hello` with the pattern that the docs showed. (#PR)
+- **Request**: `query_all` returns every value of a repeated name, and `query` and `query_all` read the query string as `query_fields` does. Before, `query_all "tag"` on `?tag=a,b&tag=c` returned `a` and `b`. (#PR)
 - **Schema**: `min_length` and `max_length` count characters, not bytes: before, a Korean name of four syllables was longer than 10. `multiple_of` works for steps such as `0.01`, which refused almost every amount. A UUID may be in upper case. Whole numbers are compared exactly. (#PR)
 - **Multipart**: a file name may contain `;` and quotation marks, `filename*` is read (RFC 8187), the names of parameters ignore case, and a file input that was left empty is not a file. Before, `a;b.txt` became `"a`. (#143, #PR)
 
 ### Added
 - **Schema**: one typed declaration reads JSON, a form with or without files, or a query string into an OCaml value and returns all errors with their paths and a closed variant of codes. It has optional fields, lists, unions with and without a tag, recursive schemas, own checks with `map`, and it writes itself down as JSON Schema 2020-12. `Kirin.Input` reads requests with it; `Kirin.validated_query` and `Kirin.validated_form` join `Kirin.validated`. (#PR)
-- **Forms**: `Kirin.Urlencoded.parse`, and `Request.query_fields` for every parameter of the query string in order. (#PR)
+- **Forms**: `Kirin.Urlencoded.parse` reads the fields of a form as a list, `Kirin.Urlencoded.fields` as a sequence. `Request.query_fields` returns every parameter of the query string in order. (#PR)
 - **Multipart**: `Multipart.iter` gives each part to a function while it arrives, so an uploaded file need not fit into memory. (#PR)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
 - **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)

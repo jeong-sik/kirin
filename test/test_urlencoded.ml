@@ -47,9 +47,46 @@ let test_request () =
     (Kirin.Request.query_fields (request ~target:"/search?tag=a,b&tag=c+d" ""));
   check fields "no query string" (Ok []) (Kirin.Request.query_fields (request ~target:"/search" ""))
 
+(* One request has one reading of its query string, whichever function asks. *)
+let test_query () =
+  let same target expected =
+    let request = request ~target "" in
+    let of_a = List.filter_map (fun (name, value) -> if name = "a" then Some value else None) in
+    check (list string) (target ^ ", every value") expected (Kirin.Request.query_all "a" request);
+    check (option string) (target ^ ", the first value") (List.nth_opt expected 0) (Kirin.Request.query "a" request);
+    check (result (list string) error) (target ^ ", as query_fields") (Ok expected)
+      (Result.map of_a (Kirin.Request.query_fields request))
+  in
+  List.iter
+    (fun (target, expected) -> same target expected)
+    [ ("/?a=1&b=3&a=2", [ "1"; "2" ]);
+      ("/?a=x,y", [ "x,y" ]);
+      ("/?a=x%2Cy&a=z", [ "x,y"; "z" ]);
+      ("/?a", [ "" ]);
+      ("/?a=", [ "" ]);
+      ("/?b=1", []);
+      ("/?A=1", []);
+      ("/?", []);
+      ("/", []);
+      ("/?ab=1&%61=2", [ "2" ]);
+      ("/?a=1;b=2", [ "1;b=2" ]);
+      ("/?a=c+d%2B", [ "c d+" ]);
+      ("/?a=100%&a=%zz", [ "100%"; "%zz" ]);
+      ("/?a=%FF", [ "\u{FFFD}" ]) ]
+
+(* A name behind the limit of [query_fields] must not look as if it were missing. *)
+let test_query_beyond_the_limit () =
+  let request = request ~target:("/?" ^ repeat 1000 "a=1" ^ "&last=2") "" in
+  check fields "all fields" (Error (Too_many_fields { max_fields = 1000 })) (Kirin.Request.query_fields request);
+  check (option string) "the last one" (Some "2") (Kirin.Request.query "last" request);
+  check int "every value" 1000 (List.length (Kirin.Request.query_all "a" request))
+
 let () =
   run "Urlencoded"
     [ ( "parse",
         [ test_case "fields" `Quick test_fields;
           test_case "field limit" `Quick test_field_limit ] );
-      ("Request", [ test_case "form_body and query_fields" `Quick test_request ]) ]
+      ( "Request",
+        [ test_case "form_body and query_fields" `Quick test_request;
+          test_case "query and query_all" `Quick test_query;
+          test_case "query and query_all beyond the limit" `Quick test_query_beyond_the_limit ] ) ]

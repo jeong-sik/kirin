@@ -60,6 +60,36 @@ match Kirin.form_body req with
   ...
 ```
 
+### `query_all` returns a list of every value
+
+`Request.query_all` returns `string list` instead of `string list option`
+(#PR).
+
+The old function stopped at the first field with the name and split its value
+at commas: `?tag=a,b&tag=c` gave `Some ["a"; "b"]`. Now each field with the
+name is one value, in the order sent, and a name that was not sent gives `[]`.
+
+`Request.query`, `Kirin.query` and `Kirin.query_opt` still return the first
+value, unsplit. In all of them, bytes that are not UTF-8 now arrive as U+FFFD,
+as they do in a form.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.Request.query_all "tag" req with
+| None -> all_items ()
+| Some tags -> items_with tags
+
+(* After *)
+match Kirin.Request.query_all "tag" req with
+| [] -> all_items ()
+| tags -> items_with tags
+
+(* After: clients that send [?tag=a,b] and mean two tags *)
+List.concat_map (String.split_on_char ',') (Kirin.Request.query_all "tag" req)
+```
+
 ### `Schema` replaces `Validation`
 
 `Kirin.Validation` described JSON with an untyped schema and needed a decoder

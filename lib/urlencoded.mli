@@ -14,13 +14,16 @@ val error_message : error -> string
 (** 1000 *)
 val default_max_fields : int
 
-(** [parse text] is the fields of [text], in its order. A name that the text
-    repeats, as a group of checkboxes does, is in the list once per value.
+(** [fields text] is the fields of [text], in its order. A name that the text
+    repeats, as a group of checkboxes does, comes once per value. A field is
+    read when the sequence reaches it, and again each time that it is reached.
 
-    As the standard says, nothing but the number of fields is an error: [+] is
-    a space, [%] without two hexadecimal digits after it stays as it is, a
-    field without [=] has the value [""], [a&&b] has two fields, and bytes that
-    are not UTF-8 become U+FFFD.
+    As the standard says, every text is valid: [+] is a space, [%] without two
+    hexadecimal digits after it stays as it is, a field without [=] has the
+    value [""], [a&&b] has two fields, and bytes that are not UTF-8 become
+    U+FFFD. *)
+val fields : string -> (string * string) Seq.t
 
-    [max_fields] is {!default_max_fields} unless given. *)
+(** [parse text] is the list of {!fields}, or an error if there are more than
+    [max_fields], which is {!default_max_fields} unless given. *)
 val parse : ?max_fields:int -> string -> ((string * string) list, error) result

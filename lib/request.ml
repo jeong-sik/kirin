@@ -70,13 +70,21 @@ let param_exn name t =
   | Some v -> v
   | None -> failwith ("Missing path parameter: " ^ name)
 
+let query_string t = Option.value (Uri.verbatim_query t.uri) ~default:""
+
+let query_values name t =
+  Seq.filter_map
+    (fun (sent, value) -> if String.equal sent name then Some value else None)
+    (Urlencoded.fields (query_string t))
+
 (** Get query parameter by name *)
-let query name t =
-  Uri.get_query_param t.uri name
+let query name t = Option.map fst (Seq.uncons (query_values name t))
 
 (** Get all query parameters for a key *)
-let query_all name t =
-  Uri.get_query_param' t.uri name
+let query_all name t = List.of_seq (query_values name t)
+
+(** Get all query parameters in order *)
+let query_fields t = Urlencoded.parse (query_string t)
 
 (** Internal: set path parameters after route matching *)
 let with_params params t = { t with params }
@@ -92,10 +100,6 @@ let json_body t = Json.parse (body t)
 
 (** Parse body as form data (application/x-www-form-urlencoded) *)
 let form_body t = Urlencoded.parse (body t)
-
-(** Parse the query string, the same format *)
-let query_fields t =
-  Urlencoded.parse (Option.value (Uri.verbatim_query t.uri) ~default:"")
 
 (** Get content-type header *)
 let content_type t = header "content-type" t

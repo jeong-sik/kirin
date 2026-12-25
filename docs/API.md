@@ -120,18 +120,22 @@ Kirin.get "/users/:id" (fun req ->
 ### Query Parameters
 
 ```ocaml
-(** Get query parameter, raises if not found *)
+(** Get the first value of a query parameter, raises if not found *)
 val query : string -> Request.t -> string
 
-(** Get optional query parameter *)
+(** Get the first value of an optional query parameter *)
 val query_opt : string -> Request.t -> string option
+
+(** Get every value of a query parameter in the order sent, [] if not found *)
+val Kirin.Request.query_all : string -> Request.t -> string list
 ```
 
 **Example:**
 ```ocaml
-(* GET /search?q=hello&limit=10 *)
+(* GET /search?q=hello&limit=10&tag=a,b&tag=c *)
 let q = Kirin.query "q" req         (* "hello" *)
 let limit = Kirin.query_opt "limit" req  (* Some "10" *)
+let tags = Kirin.Request.query_all "tag" req  (* ["a,b"; "c"] *)
 ```
 
 ### Headers

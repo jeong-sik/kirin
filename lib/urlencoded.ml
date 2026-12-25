@@ -28,15 +28,22 @@ let pair field =
     ( decode (String.sub field 0 i),
       decode (String.sub field (i + 1) (String.length field - i - 1)) )
 
-let parse ?(max_fields = default_max_fields) text =
+let fields text =
   let length = String.length text in
-  let rec from start count pairs =
-    if start >= length then Ok (List.rev pairs)
+  let rec from start () =
+    if start >= length then Seq.Nil
     else
       let stop = Option.value (String.index_from_opt text start '&') ~default:length in
-      if stop = start then from (stop + 1) count pairs
-      else if count >= max_fields then Error (Too_many_fields { max_fields })
-      else
-        from (stop + 1) (count + 1) (pair (String.sub text start (stop - start)) :: pairs)
+      if stop = start then from (stop + 1) ()
+      else Seq.Cons (pair (String.sub text start (stop - start)), from (stop + 1))
   in
-  from 0 0 []
+  from 0
+
+let parse ?(max_fields = default_max_fields) text =
+  let rec collect count pairs rest =
+    match rest () with
+    | Seq.Nil -> Ok (List.rev pairs)
+    | Seq.Cons _ when count >= max_fields -> Error (Too_many_fields { max_fields })
+    | Seq.Cons (pair, rest) -> collect (count + 1) (pair :: pairs) rest
+  in
+  collect 0 [] (fields text)
