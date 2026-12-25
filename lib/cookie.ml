@@ -16,11 +16,19 @@ let is_token_char = function
     true
   | _ -> false
 
-(* RFC 1123 has no underscore, but hosts that use one exist and browsers
-   accept their cookies. *)
-let is_host_char = function
-  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' -> true
-  | _ -> false
+(* RFC 1034 section 3.5, with the digit in front that RFC 1123 section 2.1
+   allows. *)
+let is_label label =
+  let length = String.length label in
+  length >= 1 && length <= 63
+  && label.[0] <> '-'
+  && label.[length - 1] <> '-'
+  && String.for_all
+       (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' -> true | _ -> false)
+       label
+
+let is_host_name name =
+  String.length name <= 253 && List.for_all is_label (String.split_on_char '.' name)
 
 (* The av-octet of RFC 6265bis section 4.1.1. *)
 let is_path_char = function
@@ -38,7 +46,7 @@ let make ?domain ?(path = "/") ?max_age ?(secure = true) ?(http_only = true) ?(s
   let has_prefix prefix = String.starts_with ~prefix (String.lowercase_ascii name) in
   refuse_if (not (all is_token_char name)) "the name is not a token";
   refuse_if
-    (Option.fold domain ~none:false ~some:(fun d -> not (all is_host_char d)))
+    (Option.fold domain ~none:false ~some:(fun d -> not (is_host_name d)))
     "the domain is not a host name";
   refuse_if (not (String.starts_with ~prefix:"/" path)) "the path does not start with /";
   refuse_if (not (all is_path_char path)) "the path has a ;, a control character or a non-ASCII one";

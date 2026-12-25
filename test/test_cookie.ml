@@ -63,11 +63,20 @@ let test_refused_names () =
     (pair_of (Cookie.set (Cookie.make name) "1" ok))
 
 let test_refused_attributes () =
+  let label length = String.make length 'a' in
+  let long_name last = String.concat "." [ label 63; label 63; label 63; label last ] in
   List.iter
     (fun domain ->
       refused (Printf.sprintf "the domain %S" domain) (fun () -> Cookie.make ~domain "a"))
-    [ ""; "example.com; Path=/x"; "example.com\r\nX: 1"; "ex\xc3\xa4mple.com"; "example.com:8080";
-      "https://example.com"; "example.com " ];
+    [ ""; "."; ".."; "a..b"; ".example.com"; "example.com."; "-"; "-a.com"; "a-.com"; "a_b.com";
+      "example.com; Path=/x"; "example.com\r\nX: 1"; "ex\xc3\xa4mple.com"; "example.com:8080";
+      "https://example.com"; "example.com "; label 64 ^ ".com"; long_name 62 ];
+  List.iter
+    (fun domain ->
+      let line = only_line (Cookie.set (Cookie.make ~domain "a") "1" ok) in
+      check string domain ("a=1; Domain=" ^ domain ^ "; Path=/; Secure; HttpOnly; SameSite=Lax") line)
+    [ "localhost"; "Example.COM"; "xn--9n2bp8q.example"; "a.b-1.example.com"; label 63 ^ ".com";
+      long_name 61 ];
   List.iter
     (fun path -> refused (Printf.sprintf "the path %S" path) (fun () -> Cookie.make ~path "a"))
     [ ""; "app"; "/;Domain=.example.com"; "/a\r\nX: 1"; "/a\x7f"; "/\xc3\xa9" ];

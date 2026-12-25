@@ -42,8 +42,9 @@ type t
     @raise Invalid_argument for a declaration that no browser would honour:
     a [name] that is empty or has characters outside the token set of RFC 9110
     (letters, digits and [!#$%&'*+-.^_`|~]); a [domain] that is not a host
-    name; a [path] that does not start with [/] or has a [;], a control
-    character or a non-ASCII one; a [max_age] of zero or less;
+    name as RFC 1123 defines it, which has no leading dot and no underscore; a
+    [path] that does not start with [/] or has a [;], a control character or a
+    non-ASCII one; a [max_age] of zero or less;
     [same_site:`None] or a [__Secure-] name with [secure:false]; a [__Host-]
     name with [secure:false], a [domain] or a [path] other than [/]; an
     [__Http-] or [__Host-Http-] name with [secure:false] or
