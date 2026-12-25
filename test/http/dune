@@ -1,0 +1,4 @@
+; The wire level: no server and no socket, only bytes in and values out.
+(test
+ (name test_http)
+ (libraries kirin_http http alcotest qcheck-core qcheck-alcotest str eio eio.mock cstruct))

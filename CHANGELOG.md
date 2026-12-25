@@ -72,6 +72,7 @@ Source-incompatible changes and their migrations are listed in
 - **Vue**: `Handler.auth_middleware` takes a `request_info`, so it can be used in `with_middleware`. `Handler.handle_streaming` sends one Content-Type. (#155)
 
 ### Added
+- **HTTP**: new library `kirin.http`, which reads HTTP/1.1 requests from a connection: `Target`, `Head`, `Framing`, `Body`. It refuses what two servers could read differently, such as Content-Length next to Transfer-Encoding. The server does not use it yet. (#157)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
 - **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)
 - **Parallel**: `Pool.try_map`, `try_iter` and `try_reduce` return ``Error `Pool_shutdown`` instead of raising `Failure`. Each call reads the pool's active flag once. (#87)
