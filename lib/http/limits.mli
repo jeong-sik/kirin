@@ -1,0 +1,41 @@
+(** How long a connection waits, and how much it takes. Times are in seconds
+    and may be [infinity]; sizes are in bytes. *)
+
+type t = {
+  idle : float;
+      (** Until the first byte of the next request. A load balancer that keeps
+          its connections for 60 seconds must not find them closed: keep it
+          above that. *)
+  head : float;  (** From the first byte of a request to the end of its head. *)
+  head_size : int;
+      (** The head of a request. As much is read ahead while a handler runs. *)
+  body : float;
+      (** Waiting for the body of a request, all waits together. The time a
+          handler takes between two reads does not count. *)
+  body_rate : int;
+      (** Every [body_rate] bytes that arrive add a second to [body]. So a long
+          upload may take as long as it needs, but not slower than that. *)
+  body_size : int;  (** The body of a request, unless its handler changes it. *)
+  handler : float;
+      (** From the call of the handler to its response, without the time it
+          waits for the body of the request. Writing a streamed response does
+          not count. *)
+  write : float;
+      (** Until the operating system has taken the next 64 KiB of a response.
+          It takes more after the client has read a part of what is
+          buffered. *)
+  unread : int;
+      (** What a handler left of the request body is read and dropped up to this
+          size. If more is left, the connection closes after the response. *)
+  close : float;
+      (** Reading what a client still sends when the server is done with it. To
+          close at once would make the operating system discard the
+          response. *)
+}
+
+(** 75 s idle; the head: 10 s, 64 KiB; the body: 20 s, 500 bytes per second,
+    10 MiB; 30 s for a handler; 60 s for a write; 256 KiB unread; 2 s to
+    close. *)
+val default : t
+
+val shortest_time : t -> float

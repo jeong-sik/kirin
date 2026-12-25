@@ -73,6 +73,7 @@ Source-incompatible changes and their migrations are listed in
 
 ### Added
 - **HTTP**: new library `kirin.http`, which reads HTTP/1.1 requests from a connection: `Target`, `Head`, `Framing`, `Body`. It refuses what two servers could read differently, such as Content-Length next to Transfer-Encoding. The server does not use it yet. (#157)
+- **HTTP**: `kirin.http` serves connections: `Listener`, `Connection`, `Response`, `Limits`. Every wait for a client has a limit. What a handler sends goes to the client from its own fiber, so nothing queues for a client that reads slowly. A client that leaves cancels its request. When the process has no descriptor left for a new connection, the listener waits and tries again. A 101 response gets the connection. The server does not use it yet. (#158)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
 - **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)
 - **Parallel**: `Pool.try_map`, `try_iter` and `try_reduce` return ``Error `Pool_shutdown`` instead of raising `Failure`. Each call reads the pool's active flag once. (#87)
