@@ -117,3 +117,56 @@ let sessions_named =
 
 (* Wait until the server says so. It ends a session shortly after it was told. *)
 let rec wait_until condition = if not (condition ()) then (Eio.Fiber.yield (); wait_until condition)
+
+(* Call [f uri cut], where [uri] leads to the server through a relay. [cut ()]
+   does what a firewall does that forgets connections: those that are open stay
+   open at both ends, but nothing passes any more. Later ones work. The relay has
+   a domain of its own, because libpq connects with a blocking call. *)
+let with_relay env uri f =
+  let net = Eio.Stdenv.net env in
+  let server =
+    let connection = new Postgresql.connection ~conninfo:uri () in
+    Fun.protect ~finally:(fun () -> connection#finish) @@ fun () ->
+    let host = connection#host and port = connection#port in
+    if String.starts_with ~prefix:"/" host then `Unix (Printf.sprintf "%s/.s.PGSQL.%s" host port)
+    else List.hd (Eio.Net.getaddrinfo_stream net host ~service:port)
+  in
+  let folder = Filename.temp_dir "kirin_test" "" in
+  let socket = Filename.concat folder ".s.PGSQL.5432" in
+  (* Whether the connections that are accepted now still pass data. *)
+  let wire = Atomic.make (Atomic.make true) in
+  let cut () = Atomic.set (Atomic.exchange wire (Atomic.make true)) false in
+  let rec pass intact source target =
+    let buffer = Cstruct.create 4096 in
+    match Eio.Flow.single_read source buffer with
+    | length when Atomic.get intact ->
+      Eio.Flow.write target [ Cstruct.sub buffer 0 length ];
+      pass intact source target
+    | exception End_of_file when Atomic.get intact -> Eio.Flow.shutdown target `Send
+    | (_ : int) | exception (End_of_file | Eio.Io _) -> ()
+  in
+  let is_open, set_open = Eio.Promise.create () in
+  let relay () =
+    Eio.Switch.run @@ fun sw ->
+    let listener = Eio.Net.listen ~sw ~backlog:8 net (`Unix socket) in
+    Eio.Promise.resolve set_open ();
+    while true do
+      let client, _ = Eio.Net.accept ~sw listener in
+      let server = Eio.Net.connect ~sw net server and intact = Atomic.get wire in
+      Eio.Fiber.fork ~sw (fun () -> pass intact client server);
+      Eio.Fiber.fork ~sw (fun () -> pass intact server client)
+    done
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      if Sys.file_exists socket then Sys.remove socket;
+      Sys.rmdir folder)
+    (fun () ->
+      Eio.Fiber.first
+        (fun () -> Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) relay)
+        (fun () ->
+          Eio.Promise.await is_open;
+          let uri = List.fold_left Uri.remove_query_param (Uri.of_string uri) [ "host"; "port" ] in
+          (* An empty host. Without any, Caqti drops the name of the database. *)
+          let uri = Uri.with_port (Uri.with_host uri (Some "")) None in
+          f Uri.(to_string (add_query_params' uri [ ("host", folder); ("port", "5432") ])) cut))

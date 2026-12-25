@@ -131,7 +131,7 @@ let test_unique_violation =
   | Error error -> fail (Db.error_to_string error)
 
 let expect_violation = function
-  | Ok () -> fail "stored twice"
+  | Ok () -> fail "reported as stored"
   | Error #Db.error -> ()
 
 (* PostgreSQL answers COMMIT with success and rolls back. *)
@@ -145,6 +145,38 @@ let test_ignored_error_in_a_transaction =
       Ok ())
   in
   stored_as_reported db result ~if_ok:[ "new"; "taken" ] ~if_error:[ "taken" ]
+
+(* A deferred constraint is checked by COMMIT. If it is violated, PostgreSQL ends
+   the transaction and SQLite does not. *)
+let test_commit_fails backend =
+  with_items
+    (fun _ db ->
+      let run (module C : Db.CONNECTION) sql = C.exec (command sql) () in
+      ok
+        (Db.use db (fun c ->
+           let* () =
+             match backend with
+             | Sqlite_memory | Sqlite_file -> run c "PRAGMA foreign_keys = ON"
+             | Postgres | Postgres_unprepared -> Ok ()
+           in
+           run c
+             "CREATE TABLE notes (item TEXT REFERENCES items (name) DEFERRABLE INITIALLY DEFERRED)"));
+      let violate c = run c "INSERT INTO notes VALUES ('missing')" in
+      expect_violation (Db.transaction db (fun c -> let* () = add c "a" in violate c));
+      stored db "nothing" [];
+      ok
+        (Db.use db (fun ((module C) as c) ->
+           let* () = C.start () in
+           let* () = add c "a" in
+           let* () = violate c in
+           expect_violation (C.commit ());
+           ignore (add c "b" : (unit, Db.error) result);
+           expect_violation (C.commit ());
+           C.rollback ()));
+      stored db "nothing after two attempts either" [];
+      ok (Db.transaction db (fun c -> add c "c"));
+      stored db "the next transaction is stored" [ "c" ])
+    backend
 
 let test_savepoint =
   with_items @@ fun _ db ->
@@ -343,6 +375,7 @@ let common backend =
     case "cancelled between statements" test_cancelled_between_statements;
     case "unique violation" test_unique_violation;
     case "ignored error in a transaction" test_ignored_error_in_a_transaction;
+    case "commit fails" test_commit_fails;
     case "savepoint" test_savepoint;
     case "caught exception in a transaction" test_exception_caught_in_a_transaction;
     case "transaction left open" test_transaction_left_open;
@@ -561,6 +594,43 @@ let test_server_that_does_not_answer =
     (fun () -> Eio.Promise.await started; yield (); pass t.clock 25.0);
   check bool "a new session serves the next caller" true (session db <> first)
 
+(* The server falls silent, and nothing tells the client. *)
+let with_silent_server f () =
+  with_uri Postgres @@ fun uri ->
+  in_event_loop @@ fun full_env env ->
+  with_relay full_env uri @@ fun uri cut ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio_mock.Clock.make () in
+  let db = ok (Db.connect ~sw ~env:(with_clock clock env) uri) in
+  f db ~cut ~pass:(pass clock)
+
+let test_silent_while_idle =
+  with_silent_server @@ fun db ~cut ~pass ->
+  let first = session db in
+  cut ();
+  pass 2.0;
+  Eio.Fiber.both
+    (fun () -> check bool "a new session serves the caller" true (session db <> first))
+    (fun () -> yield (); pass 5.0)
+
+let test_silent_in_a_transaction =
+  with_silent_server @@ fun db ~cut ~pass ->
+  let first = session db in
+  let is_silent, set_silent = Eio.Promise.create () in
+  Eio.Fiber.both
+    (fun () ->
+      match
+        Db.transaction db (fun (module C) ->
+          let* () = C.set_statement_timeout None in
+          cut ();
+          Eio.Promise.resolve set_silent ();
+          Error `Stop)
+      with
+      | Error `Stop -> ()
+      | Ok () | Error #Db.error -> fail "the error is lost")
+    (fun () -> Eio.Promise.await is_silent; yield (); pass 20.0);
+  check bool "a new session serves the next caller" true (session db <> first)
+
 let test_idle_connections_are_closed =
   on_postgres @@ fun t ->
   let db = t.connect { Db.default_config with idle_timeout = 60.0 } in
@@ -666,15 +736,36 @@ let test_memory_database_stays =
       stored db "after an exception, a cancellation and a day without a caller" [ "a" ])
     Sqlite_memory
 
+(* INSERT OR ROLLBACK, like a full disk, ends the whole transaction. *)
 let test_transaction_ended_by_sqlite =
   with_items
     (fun _ db ->
       ok (Db.use db (fun c -> add c "taken"));
-      expect_violation
-        (Db.transaction db (fun ((module C) as c) ->
-           let* () = add c "new" in
-           C.exec (command "INSERT OR ROLLBACK INTO items (name) VALUES ('taken')") ()));
-      stored db "the database is still there" [ "taken" ])
+      let end_transaction (module C : Db.CONNECTION) =
+        C.exec (command "INSERT OR ROLLBACK INTO items (name) VALUES ('taken')") ()
+      in
+      expect_violation (Db.transaction db (fun c -> let* () = add c "new" in end_transaction c));
+      stored db "the database is still there" [ "taken" ];
+      let result =
+        Db.transaction db (fun c ->
+          let* () = add c "new" in
+          expect_violation (end_transaction c);
+          add c "later")
+      in
+      stored_as_reported db result ~if_ok:[ "later"; "new"; "taken" ] ~if_error:[ "taken" ];
+      check_raises "an exception after it" Handler_bug (fun () ->
+        ok (Db.transaction db (fun c -> expect_violation (end_transaction c); raise Handler_bug)));
+      ok
+        (Db.use db (fun ((module C) as c) ->
+           let* () = C.start () in
+           expect_violation (end_transaction c);
+           expect_statement_failed (add c "later");
+           expect_statement_failed (C.commit ());
+           let* () = C.rollback () in
+           let* () = C.start () in
+           let* () = add c "next" in
+           C.commit ()));
+      stored db "the next transaction is stored" [ "next"; "taken" ])
     Sqlite_memory
 
 (* Two databases on one file stand for two programs. *)
@@ -857,6 +948,8 @@ let () =
           case "statement_timeout" test_statement_timeout;
           case "no statement_timeout" test_no_statement_timeout;
           case "a server that does not answer" test_server_that_does_not_answer;
+          case "silent while idle" test_silent_while_idle;
+          case "silent in a transaction" test_silent_in_a_transaction;
           case "idle_timeout" test_idle_connections_are_closed;
           case "max_size" test_max_size;
           case "prepared statements" (test_prepared_statements Postgres true);

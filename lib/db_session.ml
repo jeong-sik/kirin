@@ -4,10 +4,22 @@ type server = Postgresql | Sqlite | Other
 
 type isolation = Read_committed | Repeatable_read | Serializable
 
-type transaction =
-  | No_transaction
-  | Manual  (* between [start] and [commit] or [rollback] of the connection *)
-  | Scoped  (* [in_transaction] ends it *)
+(* Who ends a transaction. *)
+type owner =
+  | Caller  (* with [commit] or [rollback] of the connection *)
+  | Kirin  (* [in_transaction], when its function returns *)
+
+(* What errors did to a transaction. *)
+type damage =
+  | Undamaged
+  | Statement_failed
+  | Undone  (* the database has ended it by itself, or nobody knows *)
+
+type transaction = {
+  owner : owner;
+  mutable timeout : float option;  (* of its statements, if it has its own *)
+  mutable damage : damage;
+}
 
 type t = {
   raw : (module CONNECTION);  (* Caqti's. Every call goes through [exchange]. *)
@@ -20,9 +32,7 @@ type t = {
   mutable statement_timeout : float;
   mutable usable : bool;  (* it takes statements *)
   mutable reusable : bool;  (* [disconnect] was not called *)
-  mutable transaction : transaction;
-  mutable transaction_timeout : float option;  (* of a statement in this transaction *)
-  mutable statement_failed : bool;  (* in this transaction *)
+  mutable transaction : transaction option;  (* the one that is open *)
   mutable answered_at : float;  (* [neg_infinity] if the last call failed *)
 }
 
@@ -43,7 +53,7 @@ let server_of_uri uri =
   | Some _ | None -> Other
 
 let reusable session = session.usable && session.reusable
-let transaction_is_open session = session.transaction <> No_transaction
+let transaction_is_open session = Option.is_some session.transaction
 
 (* {1 Requests} *)
 
@@ -110,12 +120,36 @@ let exchange session ~query ~within:seconds call =
       Printexc.raise_with_backtrace exn bt
   end
 
+(* Run a command of kirin itself, whatever became of the transaction. *)
+let run session sql =
+  let (module C) = session.raw in
+  exchange session
+    ~query:(fun () -> sql)
+    ~within:(session.default_timeout +. reply_grace)
+    (fun () -> C.exec (command sql) ())
+
+(* PostgreSQL keeps a transaction in which a statement failed, and refuses
+   further statements itself. SQLite keeps it too and goes on. But after some
+   errors, such as a full disk, SQLite has ended the transaction, and the next
+   statement would be stored at once. BEGIN tells: in a transaction it is an
+   error. If it succeeds, it leaves an empty transaction for ROLLBACK. *)
+let damage_by_error session =
+  match session.server with
+  | Postgresql -> Statement_failed
+  | Sqlite -> if Result.is_ok (run session "BEGIN") then Undone else Statement_failed
+  | Other -> Undone
+
 let statement session ~query call =
   Eio.Fiber.check ();
-  let seconds = Option.value session.transaction_timeout ~default:session.statement_timeout in
-  let result = exchange session ~query ~within:(seconds +. reply_grace) call in
-  if Result.is_error result then session.statement_failed <- true;
-  result
+  let send seconds = exchange session ~query ~within:(seconds +. reply_grace) call in
+  match session.transaction with
+  | None -> send session.statement_timeout
+  | Some { damage = Undone; _ } ->
+    failed session ~query "the transaction has ended because of an earlier error"
+  | Some ({ damage = Undamaged | Statement_failed; _ } as transaction) ->
+    let result = send (Option.value transaction.timeout ~default:session.statement_timeout) in
+    if Result.is_error result then transaction.damage <- damage_by_error session;
+    result
 
 let execute session sql =
   let (module C) = session.raw in
@@ -140,7 +174,7 @@ let still_works session =
 
 (* {1 Transactions} *)
 
-let begin_transaction session ?isolation kind =
+let begin_transaction session ?isolation owner =
   if transaction_is_open session then
     invalid_arg "Kirin.Db: the connection is in a transaction already";
   let (module C) = session.raw in
@@ -158,61 +192,48 @@ let begin_transaction session ?isolation kind =
         ~query:(fun () -> "BEGIN")
         "kirin does not know how to set the isolation level of this database"
   in
-  session.transaction <- kind;
-  session.statement_failed <- false;
-  Ok ()
+  let transaction = { owner; timeout = None; damage = Undamaged } in
+  session.transaction <- Some transaction;
+  Ok transaction
 
-let transaction_has_ended session =
-  session.transaction <- No_transaction;
-  session.transaction_timeout <- None
-
-let commit_transaction session =
+let commit_transaction session transaction =
   let (module C) = session.raw in
   (* PostgreSQL rolls back a transaction in which a statement failed, and
      reports success to COMMIT. Any other statement gets the error. *)
   let* () =
-    if session.statement_failed then
+    match transaction.damage with
+    | Undamaged -> Ok ()
+    | Statement_failed | Undone ->
       statement session ~query:(fun () -> "COMMIT") (fun () -> answer session)
-    else Ok ()
   in
-  let* () =
+  let result =
     match session.server with
     | Postgresql | Sqlite -> execute session "COMMIT"
     | Other -> statement session ~query:(fun () -> "COMMIT") C.commit
   in
-  transaction_has_ended session;
-  Ok ()
+  (match result, session.server with
+   | Ok (), (Postgresql | Sqlite | Other) -> session.transaction <- None
+   | Error _, Postgresql -> transaction.damage <- Undone  (* A COMMIT that fails ends it too. *)
+   | Error _, (Sqlite | Other) -> ());
+  result
 
 (* Leave no transaction open. If ROLLBACK fails, closing the connection does the
    same. *)
 let roll_back session =
-  let (module C) = session.raw in
-  let send () =
-    match session.server with
-    | Postgresql -> execute session "ROLLBACK"
-    | Other -> statement session ~query:(fun () -> "ROLLBACK") C.rollback
-    | Sqlite ->
-      (match execute session "ROLLBACK" with
-       | Ok () -> Ok ()
-       | Error _ as error ->
-         (* After some errors SQLite ends the transaction by itself, and then
-            ROLLBACK is an error. If so, a new one can be started. *)
-         if Result.is_ok (execute session "BEGIN") then execute session "ROLLBACK" else error)
-  in
   if transaction_is_open session && session.usable then begin
-    match Eio.Cancel.protect send with
+    match run session "ROLLBACK" with
     | Ok () -> ()
     | Error (#Caqti_error.call_or_retrieve as error) ->
       session.usable <- false;
       Logger.warn "Db: ROLLBACK failed, closing the connection: %s" (Db_error.to_string error)
   end;
-  transaction_has_ended session
+  session.transaction <- None
 
 let in_transaction session ?isolation f =
   match
-    let* () = begin_transaction session ?isolation Scoped in
+    let* transaction = begin_transaction session ?isolation Kirin in
     let* result = f () in
-    let* () = commit_transaction session in
+    let* () = commit_transaction session transaction in
     Ok result
   with
   | Ok _ as ok -> ok
@@ -238,25 +259,22 @@ let limit_statements session seconds =
       (Printf.sprintf "SET %s statement_timeout = %d" scope
          (whole seconds ~per_second:1000.0 ~no_limit:0))
   in
-  if session.server = Postgresql && transaction_is_open session then
-    let* () = set "LOCAL" in
-    session.transaction_timeout <- Some seconds;
-    Ok ()
-  else
-    let* () =
-      match session.server with
-      | Postgresql ->
-        (* Behind a proxy that shares server connections, the setting would stay
-           on one of them and reach other clients. *)
-        if session.prepared_statements then set "SESSION" else Ok ()
-      | Sqlite -> Ok ()
-      | Other ->
-        statement session
-          ~query:(fun () -> "SET statement timeout")
-          (fun () -> C.set_statement_timeout (if seconds = infinity then None else Some seconds))
-    in
-    session.statement_timeout <- seconds;
-    Ok ()
+  let for_session result =
+    Result.map (fun () -> session.statement_timeout <- seconds) result
+  in
+  match session.server, session.transaction with
+  | Postgresql, Some transaction ->
+    Result.map (fun () -> transaction.timeout <- Some seconds) (set "LOCAL")
+  | Postgresql, None ->
+    (* Behind a proxy that shares server connections, the setting would stay on
+       one of them and reach other clients. *)
+    for_session (if session.prepared_statements then set "SESSION" else Ok ())
+  | Sqlite, (None | Some _) -> for_session (Ok ())
+  | Other, (None | Some _) ->
+    for_session
+      (statement session
+         ~query:(fun () -> "SET statement timeout")
+         (fun () -> C.set_statement_timeout (if seconds = infinity then None else Some seconds)))
 
 let settle session =
   Eio.Cancel.protect @@ fun () ->
@@ -332,18 +350,20 @@ let connection session : (module CONNECTION) =
            out here. *)
         failed session ~query:(fun () -> "SET statement_timeout") (Db_error.to_string error)
 
-    let start () = begin_transaction session Manual
+    let start () = Result.map ignore (begin_transaction session Caller)
 
-    let end_transaction how =
+    let to_end () =
       match session.transaction with
-      | Manual -> how session
-      | Scoped -> invalid_arg "Kirin.Db: kirin ends this transaction when its function returns"
-      | No_transaction -> invalid_arg "Kirin.Db: no transaction was started"
+      | Some ({ owner = Caller; _ } as transaction) -> transaction
+      | Some { owner = Kirin; _ } ->
+        invalid_arg "Kirin.Db: kirin ends this transaction when its function returns"
+      | None -> invalid_arg "Kirin.Db: no transaction was started"
 
-    let commit () = end_transaction commit_transaction
+    let commit () = commit_transaction session (to_end ())
 
     let rollback () =
-      end_transaction roll_back;
+      ignore (to_end () : transaction);
+      roll_back session;
       Ok ()
 
     let with_transaction f = in_transaction session f
@@ -419,8 +439,7 @@ let connect ~sw ~env ~connect_timeout ~statement_timeout ~prepared_statements ur
         {
           raw; server; uri; clock = env#clock; connect_timeout; prepared_statements;
           default_timeout = statement_timeout; statement_timeout; usable = true; reusable = true;
-          transaction = No_transaction; transaction_timeout = None; statement_failed = false;
-          answered_at = neg_infinity;
+          transaction = None; answered_at = neg_infinity;
         }
       in
       (match set_up session with

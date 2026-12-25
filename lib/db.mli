@@ -126,9 +126,15 @@ val clock : t -> float Eio.Time.clock_ty Eio.Resource.t
 
     - Between [start] and [commit] or [rollback], and in {!transaction}, another
       [start] raises [Invalid_argument].
+    - A transaction that is started with [BEGIN] as a statement goes unnoticed.
+      If it stays open, the next caller gets the connection with it.
     - [commit] returns the error of the server if a statement of the
       transaction failed and the server therefore stored nothing. PostgreSQL
       itself reports success in that case.
+    - Some errors end the transaction in the database: on PostgreSQL an error of
+      [commit], on SQLite for example a full disk. Until [rollback], further
+      statements and [commit] then return an error. The databases themselves
+      would store the statements without a transaction.
     - On SQLite a transaction takes the write lock when it starts, so another
       process cannot make it fail halfway.
     - [set_statement_timeout] lasts until the end of the transaction, or of

@@ -58,6 +58,7 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: an exception or a cancellation inside `transaction` rolls the transaction back. Before, the connection went back to the pool with the transaction open, and what later callers wrote through it was reported as stored and then lost. (#PR)
 - **Db**: a request that is cancelled while it waits for a connection gives up its place. Before, it left the pool locked, and every later query waited forever. (#PR)
 - **Db**: a transaction returns an error when its connection breaks before the commit, or when a statement of it failed and the function ignored that. Before, both could be reported as stored although nothing was. (#PR)
+- **Db**: when the database ends a transaction because of an error, as SQLite does when the disk is full, the rest of the transaction gets an error. Before, those statements were stored without it. (#PR)
 - **Db**: `idle_timeout` and `connect_timeout` work, waiting for a connection and running a statement have a limit, and a connection that died with a restarted server is replaced before it is lent. (#PR)
 - **Db**: one database can be used from several domains. Before, a statement from another domain ran and then raised, and its connection was lost to the pool. (#PR)
 - **Db_events**: `notify` returns `Ok` after it sent the notification. Before, it always returned an error. (#PR)
