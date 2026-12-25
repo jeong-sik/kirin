@@ -93,6 +93,7 @@ Source-incompatible changes and their migrations are listed in
 ### Changed
 - **Tests**: test code waits with `Eio.Time.sleep` instead of `Unix.sleepf`. (#83)
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
+- **Tests**: the test build needs `alcotest` 1.7.0 or later, for `Alcotest.skip`. (#PR)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.1 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133)
