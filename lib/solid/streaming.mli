@@ -19,8 +19,6 @@ val replacement_script : suspense_id:string -> content:string -> string
 val runtime_script : string
 val parse_stream_line : string -> Protocol.stream_chunk
 val response_start : content_type:string -> (string * string) list
-val format_chunk : string -> string
-val end_chunk : string
 val sse_event : event_type:string -> data:string -> string
 val sse_stream :
   engine:Ssr.t ->

@@ -196,7 +196,6 @@ let streaming_response stream ~title ~entry_script =
 let sse_headers = [
   ("Content-Type", "text/event-stream");
   ("Cache-Control", "no-cache");
-  ("Connection", "keep-alive");
 ]
 
 (** {1 Error Recovery} *)

@@ -5,12 +5,9 @@
 let max_body_size = 64
 
 (* The server gives up on a request after this long; well past
-   [client_timeout_s], so a server that waits on the client fails the test
-   instead of answering late. *)
+   [Test_socket.client_timeout_s], so a server that waits on the client fails
+   the test instead of answering late. *)
 let server_request_timeout_s = 30.0
-
-(* How long the client waits for the server to close the connection. *)
-let client_timeout_s = 5.0
 
 (* What the /boom handler fails with; it must never reach the client. *)
 let secret = "secret-db-password"
@@ -45,144 +42,57 @@ let post_announcing ?(extra_headers = "") path ~length sent =
 let expect_continue = "Expect: 100-continue\r\n"
 let connection_close = "Connection: close\r\n"
 
-(* Writes [wire] on one connection and returns everything the server sends
-   until it closes the connection. *)
-let exchange wire =
-  let config =
-    { Kirin.Server.default_config with
-      max_body_size; request_timeout = server_request_timeout_s }
-  in
-  Test_socket.with_connection ~config routes @@ fun ~clock flow ->
-  Eio.Flow.copy_string wire flow;
-  Eio.Time.with_timeout_exn clock client_timeout_s (fun () ->
-    Eio.Buf_read.(parse_exn ~max_size:1_000_000 take_all) flow)
+let config =
+  { Kirin.Server.default_config with
+    max_body_size; request_timeout = server_request_timeout_s }
 
-type response = { status : string; headers : (string * string) list; body : string }
-
-let find_from s needle from =
-  let n = String.length needle in
-  let rec at i =
-    if i + n > String.length s then None
-    else if String.sub s i n = needle then Some i
-    else at (i + 1)
-  in
-  at from
-
-(* The chunk payloads of a chunked body that starts at [pos], and the
-   position after its last chunk; [None] if the body is cut short. *)
-let dechunk out pos =
-  let buf = Buffer.create 64 in
-  let rec chunk pos =
-    match find_from out "\r\n" pos with
-    | None -> None
-    | Some line_end -> (
-        match int_of_string_opt ("0x" ^ String.sub out pos (line_end - pos)) with
-        | None -> None
-        | Some 0 when line_end + 4 <= String.length out ->
-            Some (Buffer.contents buf, line_end + 4)
-        | Some n when n > 0 && line_end + 2 + n + 2 <= String.length out ->
-            Buffer.add_string buf (String.sub out (line_end + 2) n);
-            chunk (line_end + 2 + n + 2)
-        | Some _ -> None)
-  in
-  chunk pos
-
-(* The responses in [out], one after another, each body as long as its
-   Content-Length or its chunked encoding says. Bytes that do not make a
-   response end the list as one response whose status is
-   "unparsed: <bytes>". *)
-let responses out =
-  let header line =
-    match String.index_opt line ':' with
-    | Some i ->
-        Some
-          ( String.lowercase_ascii (String.sub line 0 i),
-            String.trim (String.sub line (i + 1) (String.length line - i - 1)) )
-    | None -> None
-  in
-  let unparsed pos = { status = "unparsed: " ^ String.sub out pos (String.length out - pos); headers = []; body = "" } in
-  let rec go pos acc =
-    if pos >= String.length out then List.rev acc
-    else
-      match find_from out "\r\n\r\n" pos with
-      | None -> List.rev (unparsed pos :: acc)
-      | Some head_end -> (
-          match String.split_on_char '\n' (String.sub out pos (head_end - pos)) |> List.map String.trim with
-          | status :: lines -> (
-              let headers = List.filter_map header lines in
-              let body_start = head_end + 4 in
-              let body =
-                match List.assoc_opt "transfer-encoding" headers with
-                | Some "chunked" -> dechunk out body_start
-                | Some _ | None -> (
-                    match Option.bind (List.assoc_opt "content-length" headers) int_of_string_opt with
-                    | Some len when body_start + len <= String.length out ->
-                        Some (String.sub out body_start len, body_start + len)
-                    | Some _ | None -> None)
-              in
-              match body with
-              | Some (body, next) -> go next ({ status; headers; body } :: acc)
-              | None -> List.rev (unparsed pos :: acc))
-          | [] -> List.rev (unparsed pos :: acc))
-  in
-  go 0 []
-
-let status_lines out = List.map (fun r -> r.status) (responses out)
-let has_close r = List.assoc_opt "connection" r.headers = Some "close"
-let statuses = Alcotest.(list string)
-
-let only_response out =
-  match responses out with
-  | [ r ] -> r
-  | rs -> Alcotest.failf "expected one response, got %d" (List.length rs)
+let exchange wire = Test_socket.exchange ~config routes wire
+let only_response out = Test_socket.only_response out
+let statuses out = List.map (fun r -> r.Test_socket.status) (Test_socket.responses out)
+let has_close r = Test_socket.header "connection" r = Some "close"
+let check_statuses what expected out = Alcotest.(check (list int)) what expected (statuses out)
 
 let test_unread_body_is_skipped () =
   let out = exchange (post "/missing" {|{"a":1}|} ^ get_then_close "/ok") in
-  Alcotest.check statuses "404, then the next request on the same connection"
-    [ "HTTP/1.1 404 Not Found"; "HTTP/1.1 200 OK" ]
-    (status_lines out)
+  check_statuses "404, then the next request on the same connection" [ 404; 200 ] out
 
 let test_read_body_keeps_connection () =
   let out = exchange (post "/echo" "hello" ^ get_then_close "/ok") in
-  Alcotest.check statuses "both answered" [ "HTTP/1.1 200 OK"; "HTTP/1.1 200 OK" ]
-    (status_lines out);
-  match responses out with
+  check_statuses "both answered" [ 200; 200 ] out;
+  match Test_socket.responses out with
   | first :: _ ->
-      Alcotest.(check string) "the echo comes back" "hello" first.body;
+      Alcotest.(check string) "the echo comes back" "hello" (Test_socket.body first);
       Alcotest.(check bool) "the first response keeps the connection" false (has_close first)
   | [] -> Alcotest.fail "no response"
 
 let test_unread_body_over_limit_closes () =
   let out = exchange (post "/missing" (String.make (2 * max_body_size) 'x')) in
-  Alcotest.check statuses "one response, nothing read from the rest of the body"
-    [ "HTTP/1.1 404 Not Found" ] (status_lines out);
+  check_statuses "one response, nothing read from the rest of the body" [ 404 ] out;
   Alcotest.(check bool) "connection: close" true (has_close (only_response out))
 
 let test_too_large_closes () =
   let out = exchange (post "/echo" (String.make (2 * max_body_size) 'x')) in
-  Alcotest.check statuses "one 413, nothing read from the rest of the body"
-    [ "HTTP/1.1 413 Request Entity Too Large" ] (status_lines out);
+  check_statuses "one 413, nothing read from the rest of the body" [ 413 ] out;
   Alcotest.(check bool) "connection: close" true (has_close (only_response out))
 
 let test_streamed_response_reads_body () =
   let out = exchange (post "/stream-echo" "hello" ^ get_then_close "/ok") in
-  Alcotest.check statuses "both answered" [ "HTTP/1.1 200 OK"; "HTTP/1.1 200 OK" ]
-    (status_lines out);
-  match responses out with
-  | first :: _ -> Alcotest.(check string) "the streamed response saw the body" "got:hello" first.body
+  check_statuses "both answered" [ 200; 200 ] out;
+  match Test_socket.responses out with
+  | first :: _ ->
+      Alcotest.(check string) "the streamed response saw the body" "got:hello"
+        (Test_socket.body first)
   | [] -> Alcotest.fail "no response"
 
 let test_streamed_response_unread_body_is_skipped () =
   let out = exchange (post "/stream-ignore" "hello" ^ get_then_close "/ok") in
-  Alcotest.check statuses "the next request is read after the dropped body"
-    [ "HTTP/1.1 200 OK"; "HTTP/1.1 200 OK" ] (status_lines out)
+  check_statuses "the next request is read after the dropped body" [ 200; 200 ] out
 
 let test_streamed_response_unread_body_over_limit_closes () =
   let out =
     exchange (post "/stream-ignore" (String.make (2 * max_body_size) 'x') ^ get_then_close "/ok")
   in
-  Alcotest.check statuses "one response, nothing read from the rest of the body"
-    [ "HTTP/1.1 200 OK" ] (status_lines out)
+  check_statuses "one response, nothing read from the rest of the body" [ 200 ] out
 
 let test_expect_continue_unsent_body_closes () =
   (* The client waits for "100 Continue" before it sends the body, and the
@@ -190,8 +100,7 @@ let test_expect_continue_unsent_body_closes () =
   let out =
     exchange (post_announcing ~extra_headers:expect_continue "/missing" ~length:5 "")
   in
-  Alcotest.check statuses "answered without waiting for the body"
-    [ "HTTP/1.1 404 Not Found" ] (status_lines out);
+  check_statuses "answered without waiting for the body" [ 404 ] out;
   Alcotest.(check bool) "connection: close" true (has_close (only_response out))
 
 let test_expect_continue_read_body_keeps_connection () =
@@ -201,8 +110,7 @@ let test_expect_continue_read_body_keeps_connection () =
       (post_announcing ~extra_headers:expect_continue "/echo" ~length:5 "hello"
        ^ get_then_close "/ok")
   in
-  Alcotest.check statuses "both answered" [ "HTTP/1.1 200 OK"; "HTTP/1.1 200 OK" ]
-    (status_lines out)
+  check_statuses "both answered" [ 200; 200 ] out
 
 let test_not_keep_alive_skips_drain () =
   (* Only part of the announced body arrives; the connection ends after this
@@ -210,19 +118,92 @@ let test_not_keep_alive_skips_drain () =
   let out =
     exchange (post_announcing ~extra_headers:connection_close "/missing" ~length:1000 "abc")
   in
-  Alcotest.check statuses "answered without waiting for the body"
-    [ "HTTP/1.1 404 Not Found" ] (status_lines out)
+  check_statuses "answered without waiting for the body" [ 404 ] out
 
-let contains s needle =
-  let n = String.length needle in
-  let rec at i = i + n <= String.length s && (String.sub s i n = needle || at (i + 1)) in
-  at 0
+(* -- bodies whose end is not sure ----------------------------------------- *)
+
+(* Inside a body, so it must never be answered. *)
+let inner = "GET /ok HTTP/1.1\r\nHost: t\r\n\r\n"
+
+let chunked path body =
+  Printf.sprintf "POST %s HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n%s" path body
+
+(* [wire] is one request. Whatever its body holds, it gets one answer, and the
+   connection is not used again. *)
+let check_one_answer what expected wire =
+  let out = exchange wire in
+  check_statuses what [ expected ] out;
+  Alcotest.(check bool) (what ^ ": connection: close") true (has_close (only_response out))
+
+let test_get_with_a_body () =
+  check_one_answer "GET" 200
+    (Printf.sprintf "GET /ok HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\n\r\n%s"
+       (String.length inner) inner)
+
+let test_malformed_chunks () =
+  check_one_answer "not a chunk size" 404 (chunked "/missing" ("zz\r\n" ^ inner));
+  (* Valid, but cohttp reads at most 16 digits. *)
+  check_one_answer "a size of 17 digits" 404
+    (chunked "/missing"
+       (Printf.sprintf "%017x\r\n%s\r\n0\r\n\r\n" (String.length inner) inner))
+
+let test_two_lengths () =
+  (* Whoever believes the shorter length finds a request behind the body. *)
+  let short = "hello" in
+  let whole = short ^ inner in
+  let lengths = (String.length short, String.length whole) in
+  List.iter
+    (fun (first, second) ->
+      check_one_answer (Printf.sprintf "Content-Length %d, then %d" first second) 404
+        (Printf.sprintf
+           "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: %d\r\nContent-Length: %d\r\n\r\n%s"
+           first second whole))
+    [ lengths; (snd lengths, fst lengths) ];
+  check_one_answer "Content-Length next to Transfer-Encoding" 404
+    (Printf.sprintf
+       "POST /missing HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\
+        Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n%s"
+       inner)
+
+let test_chunked_body_is_read () =
+  List.iter
+    (fun (path, expected) ->
+      let out = exchange (chunked path "5\r\nhello\r\n0\r\n\r\n") in
+      let answer = only_response out in
+      Alcotest.(check string) path expected (Test_socket.body answer);
+      Alcotest.(check bool) (path ^ ": connection: close") true (has_close answer))
+    [ ("/echo", "hello"); ("/stream-echo", "got:hello") ]
+
+(* The handler times out while it waits for the rest of a chunk. What arrives
+   later is still that body. *)
+let test_timeout_inside_a_chunk () =
+  let module S = Test_socket.Scripted in
+  S.with_client ~config routes (chunked "/echo" "5\r\nhello") @@ fun client ->
+  S.take_everything client;
+  S.wait client (1.1 *. server_request_timeout_s);
+  S.send client (Printf.sprintf "\r\n%x\r\n\r\n%s\r\n0\r\n\r\n" (2 + String.length inner) inner);
+  S.await_closed client;
+  check_statuses "the timeout alone" [ 504 ] (S.received client)
+
+(* RFC 9112 section 6.3: a request that announces no body has none. *)
+let test_no_length_means_no_body () =
+  List.iter
+    (fun meth ->
+      let out =
+        exchange (Printf.sprintf "%s /missing HTTP/1.1\r\nHost: t\r\n\r\n" meth ^ get_then_close "/ok")
+      in
+      check_statuses (meth ^ " is answered at once, and so is the next request") [ 404; 200 ] out)
+    [ "DELETE"; "OPTIONS"; "POST"; "PUT"; "PATCH" ];
+  let out =
+    exchange ("POST /echo HTTP/1.1\r\nHost: t\r\n\r\n" ^ get_then_close "/ok")
+  in
+  check_statuses "a handler that reads the body finds it empty" [ 200; 200 ] out
 
 let test_handler_exception_is_500_and_closes () =
   let out = exchange (post "/boom" {|{"a":1}|} ^ get_then_close "/ok") in
-  Alcotest.check statuses "one 500, nothing read from the unread body"
-    [ "HTTP/1.1 500 Internal Server Error" ] (status_lines out);
-  Alcotest.(check bool) "the exception text stays on the server" false (contains out secret);
+  check_statuses "one 500, nothing read from the unread body" [ 500 ] out;
+  Alcotest.(check bool) "the exception text stays on the server" false
+    (Test_socket.contains out secret);
   Alcotest.(check bool) "connection: close" true (has_close (only_response out))
 
 let () =
@@ -247,4 +228,11 @@ let () =
           Alcotest.test_case "a request that closes the connection is not drained" `Quick
             test_not_keep_alive_skips_drain;
           Alcotest.test_case "a handler exception is a 500 that closes" `Quick
-            test_handler_exception_is_500_and_closes ] ) ]
+            test_handler_exception_is_500_and_closes;
+          Alcotest.test_case "no length means no body" `Quick test_no_length_means_no_body ] );
+      ( "uncertain end",
+        [ Alcotest.test_case "a GET with a body" `Quick test_get_with_a_body;
+          Alcotest.test_case "malformed chunks" `Quick test_malformed_chunks;
+          Alcotest.test_case "two lengths" `Quick test_two_lengths;
+          Alcotest.test_case "a chunked body is read" `Quick test_chunked_body_is_read;
+          Alcotest.test_case "a timeout inside a chunk" `Quick test_timeout_inside_a_chunk ] ) ]

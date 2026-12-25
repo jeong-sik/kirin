@@ -38,11 +38,6 @@ val handle_ssr : engine:Ssr.t -> url:string -> unit -> response
 val handle_ssr_with_fallback :
   engine:Ssr.t ->
   url:string -> fallback:string -> unit -> response
-type streaming_response = {
-  headers : (string * string) list;
-  write_chunk : string -> unit;
-  finish : unit -> unit;
-}
 val handle_streaming :
   ctx:Streaming.context ->
   shell:string -> chunks:Streaming.chunk list -> unit -> response
@@ -60,7 +55,7 @@ val catch_all_handler : config -> request_info -> response
 type middleware = request_info -> response option
 val auth_middleware :
   check_auth:((string * string) list -> bool) ->
-  streaming_response -> response option
+  request_info -> response option
 val logging_middleware : log:(string -> unit) -> request_info -> 'a option
 val with_middleware : ('a -> 'b option) list -> ('a -> 'b) -> 'a -> 'b
 val mode_to_string : mode -> string

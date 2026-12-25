@@ -2,228 +2,75 @@
 
 open Alcotest
 
-let test_stream_response () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let producer yield =
-    yield "chunk1";
-    yield "chunk2";
-    yield "chunk3"
+(* What a body sends, by running its writer. How the server frames it and what
+   happens when the client is slow or gone is in test_response_framing.ml. *)
+let check_body what expected resp =
+  check string what expected (Kirin.Response.body_to_string resp)
+
+let is_streamed resp = Kirin.Stream.is_streaming resp
+
+let test_response () =
+  let resp =
+    Kirin.Stream.response (fun send -> send "before"; send ""; send "after")
   in
-  let resp = Kirin.Stream.response producer in
-  
-  match Kirin.Response.body resp with
-  | Kirin.Response.Producer p ->
-    let stream = Eio.Stream.create 10 in
-    let buf = Buffer.create 64 in
-    
-    (* Consumer fiber *)
-    let consumer = Eio.Fiber.fork_promise ~sw (fun () ->
-      let rec loop () =
-        match Eio.Stream.take stream with
-        | None -> Buffer.contents buf
-        | Some chunk -> Buffer.add_string buf chunk; loop ()
-      in
-      loop ()
-    ) in
-    
-    (* Producer execution *)
-    p stream;
-    
-    let result = Eio.Promise.await consumer in
-    (match result with
-    | Ok s -> check string "body" "chunk1chunk2chunk3" s
-    | Error e -> fail (Printexc.to_string e))
-    
-  | Kirin.Response.String _ -> fail "Expected Producer body, got String"
-  | Kirin.Response.Stream _ -> fail "Expected Producer body, got Stream"
+  check bool "streamed" true (is_streamed resp);
+  check_body "the chunks, in order" "beforeafter" resp;
+  check_body "each run produces the body again" "beforeafter" resp
 
-let test_stream_eos_none () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let producer yield =
-    yield "data1";
-    yield "data2"
-  in
-  let resp = Kirin.Stream.response producer in
-  match Kirin.Response.body resp with
-  | Kirin.Response.Producer p ->
-    let stream = Eio.Stream.create 10 in
-    let buf = Buffer.create 64 in
-    let consumer = Eio.Fiber.fork_promise ~sw (fun () ->
-      let rec loop () =
-        match Eio.Stream.take stream with
-        | None -> Buffer.contents buf
-        | Some chunk -> Buffer.add_string buf chunk; loop ()
-      in
-      loop ()
-    ) in
-    p stream;
-    let result = Eio.Promise.await consumer in
-    (match result with
-    | Ok s -> check string "eos none" "data1data2" s
-    | Error e -> fail (Printexc.to_string e))
-  | _ -> fail "Expected Producer body"
+let test_response_keeps_headers () =
+  let headers = Http.Header.of_list [ ("x-one", "1"); ("x-two", "2"); ("x-one", "3") ] in
+  let resp = Kirin.Stream.response ~status:`Created ~headers (fun _ -> ()) in
+  check int "status" 201 (Kirin.Response.status_code resp);
+  check (list (pair string string)) "headers, in order"
+    [ ("x-one", "1"); ("x-two", "2"); ("x-one", "3") ]
+    (Http.Header.to_list (Kirin.Response.headers resp))
 
-let test_empty_string_not_eos () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let producer yield =
-    yield "before";
-    yield "";  (* Empty string should NOT be EOS *)
-    yield "after"
-  in
-  let resp = Kirin.Stream.response producer in
-  match Kirin.Response.body resp with
-  | Kirin.Response.Producer p ->
-    let stream = Eio.Stream.create 10 in
-    let buf = Buffer.create 64 in
-    let consumer = Eio.Fiber.fork_promise ~sw (fun () ->
-      let rec loop () =
-        match Eio.Stream.take stream with
-        | None -> Buffer.contents buf
-        | Some chunk -> Buffer.add_string buf chunk; loop ()
-      in
-      loop ()
-    ) in
-    p stream;
-    let result = Eio.Promise.await consumer in
-    (match result with
-    | Ok s -> check string "empty string passes through" "beforeafter" s
-    | Error e -> fail (Printexc.to_string e))
-  | _ -> fail "Expected Producer body"
+let test_negative_length () =
+  check_raises "refused" (Invalid_argument "Response.stream: negative length -1") (fun () ->
+    ignore (Kirin.Stream.response ~length:(-1) (fun _ -> ())))
 
-let streaming_tests = [
-  test_case "stream response" `Quick test_stream_response;
-  test_case "EOS via None" `Quick test_stream_eos_none;
-  test_case "empty string is not EOS" `Quick test_empty_string_not_eos;
-]
+let test_flow_response () =
+  check_body "what is written to the flow" "abcd"
+    (Kirin.Stream.flow_response (fun sink ->
+       Eio.Flow.copy_string "ab" sink;
+       Eio.Flow.write sink [ Cstruct.of_string "c"; Cstruct.of_string "d" ]))
 
-(** {1 Producer Fiber Cancellation Tests (#42)}
-
-    Verify that when a per-request switch ends (simulating client disconnect),
-    the producer fiber is cancelled and does not outlive the request. *)
-
-let test_producer_cancelled_on_switch_exit () =
-  Eio_main.run @@ fun _env ->
-  let cancelled = ref false in
-  let producer_started = Eio.Promise.create () in
-
-  let producer stream =
-    Eio.Promise.resolve (snd producer_started) ();
-    (* Simulate a slow/infinite producer *)
-    (try
-      for i = 0 to 1000 do
-        Eio.Stream.add stream (Some (string_of_int i));
-        (* Yield to allow cancellation to propagate *)
-        Eio.Fiber.yield ()
-      done
-    with Eio.Cancel.Cancelled _ ->
-      cancelled := true;
-      raise (Eio.Cancel.Cancelled (Failure "test")));
-    Eio.Stream.add stream None
-  in
-
-  (* Create a per-request sub-switch (same pattern as server.ml Producer case) *)
-  (try
-    Eio.Switch.run @@ fun request_sw ->
-    let stream = Eio.Stream.create 16 in
-    Eio.Fiber.fork ~sw:request_sw (fun () ->
-      (try producer stream with
-       | Eio.Cancel.Cancelled _ as exn -> raise exn
-       | _ -> Eio.Stream.add stream None)
-    );
-    (* Wait for producer to start *)
-    Eio.Promise.await (fst producer_started);
-    (* Consume a few items *)
-    let _ = Eio.Stream.take stream in
-    let _ = Eio.Stream.take stream in
-    (* Simulate client disconnect by failing the switch *)
-    Eio.Switch.fail request_sw (Failure "client disconnected")
-  with Failure msg when msg = "client disconnected" -> ());
-
-  (* After the switch exits, the producer fiber should have been cancelled *)
-  check bool "producer was cancelled" true !cancelled
-
-let test_producer_normal_completion () =
-  Eio_main.run @@ fun _env ->
-  let completed = ref false in
-
-  Eio.Switch.run @@ fun request_sw ->
-  let stream = Eio.Stream.create 16 in
-  Eio.Fiber.fork ~sw:request_sw (fun () ->
-    (try
-      Eio.Stream.add stream (Some "a");
-      Eio.Stream.add stream (Some "b");
-      Eio.Stream.add stream None;
-      completed := true
-    with
-    | Eio.Cancel.Cancelled _ as exn -> raise exn
-    | _ -> Eio.Stream.add stream None)
-  );
-  (* Consume all items *)
-  let buf = Buffer.create 16 in
-  let rec consume () =
-    match Eio.Stream.take stream with
-    | None -> ()
-    | Some s -> Buffer.add_string buf s; consume ()
-  in
-  consume ();
-  check string "all data received" "ab" (Buffer.contents buf);
-  check bool "producer completed normally" true !completed
-
-(* What a producer fiber ended with. *)
-type outcome = Not_finished | Returned | Cancelled | Raised of string
-
-let outcome_to_string = function
-  | Not_finished -> "not finished"
-  | Returned -> "returned"
-  | Cancelled -> "Eio.Cancel.Cancelled"
-  | Raised s -> "raised " ^ s
-
-(* Runs [p] on a one-slot queue that nobody reads, so its second chunk blocks,
-   then cancels it the way the server does when the client goes away. *)
-let outcome_when_cancelled_while_blocked p =
-  Eio_main.run @@ fun _env ->
-  let outcome = ref Not_finished in
-  (try
-     Eio.Switch.run @@ fun sw ->
-     let stream = Eio.Stream.create 1 in
-     Eio.Fiber.fork ~sw (fun () ->
-       match p stream with
-       | () -> outcome := Returned
-       | exception (Eio.Cancel.Cancelled _ as e) -> outcome := Cancelled; raise e
-       | exception e -> outcome := Raised (Printexc.to_string e); raise e);
-     Eio.Switch.fail sw (Failure "client disconnected")
-   with Failure _ | Eio.Exn.Multiple _ -> ());
-  outcome_to_string !outcome
-
-let producer_of resp =
-  match Kirin.Response.body resp with
-  | Kirin.Response.Producer p -> p
-  | Kirin.Response.String _ | Kirin.Response.Stream _ -> fail "Expected Producer body"
-
-let test_cancelled_response_producer_raises_cancelled () =
-  let p = producer_of (Kirin.Stream.response (fun yield -> yield "a"; yield "b")) in
-  check string "cancellation is not wrapped in Fun.Finally_raised"
-    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
-
-let test_cancelled_file_producer_raises_cancelled () =
+let with_file content f =
   let path = Filename.temp_file "kirin_stream" ".txt" in
   Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
-  Out_channel.with_open_bin path (fun oc -> output_string oc "ab");
-  (* One byte per chunk: "a" fills the queue, "b" blocks. *)
-  let p = producer_of (Kirin.Stream.file_response ~chunk_size:1 path) in
-  check string "cancellation is not wrapped in Fun.Finally_raised"
-    (outcome_to_string Cancelled) (outcome_when_cancelled_while_blocked p)
+  Out_channel.with_open_bin path (fun oc -> output_string oc content);
+  f path
 
-let cancellation_tests = [
-  test_case "producer cancelled on switch exit" `Quick test_producer_cancelled_on_switch_exit;
-  test_case "producer normal completion" `Quick test_producer_normal_completion;
-  test_case "cancelled Stream.response producer raises Cancelled" `Quick
-    test_cancelled_response_producer_raises_cancelled;
-  test_case "cancelled Stream.file_response producer raises Cancelled" `Quick
-    test_cancelled_file_producer_raises_cancelled;
+let test_file_response () =
+  with_file "abcdefg" @@ fun path ->
+  let resp = Kirin.Stream.file_response ~chunk_size:3 path in
+  check_body "the file" "abcdefg" resp;
+  match Kirin.Response.body resp with
+  | Kirin.Response.Stream { length; write = _ } ->
+    check (option int) "its size is declared" (Some 7) length
+  | Kirin.Response.String _ -> fail "a file is read while it is sent"
+
+let test_file_grown_since () =
+  with_file "abc" @@ fun path ->
+  let resp = Kirin.Stream.file_response path in
+  Out_channel.with_open_gen [ Open_append ] 0o600 path (fun oc -> output_string oc "def");
+  check_body "only what was declared" "abc" resp
+
+let test_missing_file () =
+  let status path = Kirin.Response.status_code (Kirin.Stream.file_response path) in
+  with_file "" @@ fun path ->
+  check int "an empty file is a file" 200 (status path);
+  check int "no file" 404 (status (path ^ ".missing"));
+  check int "a directory" 404 (status (Filename.dirname path))
+
+let streaming_tests = [
+  test_case "response" `Quick test_response;
+  test_case "response keeps headers" `Quick test_response_keeps_headers;
+  test_case "a negative length is refused" `Quick test_negative_length;
+  test_case "flow_response" `Quick test_flow_response;
+  test_case "file_response" `Quick test_file_response;
+  test_case "a file that grew" `Quick test_file_grown_since;
+  test_case "a file that is not there" `Quick test_missing_file;
 ]
 
 (* Header-injection regression tests.
@@ -253,7 +100,8 @@ let test_file_response_rejects_filename_crlf () =
     (fun () -> Kirin.Stream.file_response ~filename:"a\x00b" "/tmp/test")
 
 let content_disposition_for filename =
-  Kirin.Stream.file_response ~filename "/tmp/test"
+  with_file "x" @@ fun path ->
+  Kirin.Stream.file_response ~filename path
   |> Kirin.Response.header "content-disposition"
 
 let test_file_response_escapes_filename_quote () =
@@ -290,18 +138,8 @@ let test_file_inline_rejects_content_type_crlf () =
 let test_file_response_accepts_safe_filename () =
   (* The validator must not be over-eager: an ordinary name with spaces,
      dots and parens must still pass. *)
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun _sw ->
-  let resp =
-    Kirin.Stream.file_response
-      ~filename:"report (2026).pdf"
-      ~content_type:"application/pdf"
-      "/tmp/test"
-  in
-  (* Just observing that construction did not raise is the assertion;
-     the producer body is not executed because we never read it. *)
-  ignore resp;
-  check bool "constructed" true true
+  check (option string) "unchanged" (Some {|attachment; filename="report (2026).pdf"|})
+    (content_disposition_for "report (2026).pdf")
 
 let header_injection_tests = [
   test_case "file_response rejects CRLF/NUL in filename" `Quick
@@ -320,7 +158,6 @@ let header_injection_tests = [
 
 let () =
   run "Streaming" [
-    "Eio Stream", streaming_tests;
-    "Cancellation", cancellation_tests;
+    "Stream", streaming_tests;
     "Header Injection", header_injection_tests;
   ]

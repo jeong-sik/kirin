@@ -1,6 +1,6 @@
 (** Kirin Streaming Example
 
-    Demonstrates high-performance streaming I/O for large data handling.
+    Responses produced while they are sent.
 
     Features shown:
     - Chunked response generation
@@ -33,10 +33,7 @@ let csv_handler _req =
         let row = Printf.sprintf "%d,Item_%d,%.2f,%d\n"
           i i (Random.float 1000.0) (int_of_float (Unix.time ()) + i)
         in
-        yield row;
-
-        (* Optional: flush every 1000 rows for real-time streaming *)
-        if i mod 1000 = 0 then ()
+        yield row
       done
     )
   |> fun resp -> Stream.with_content_type "text/csv" resp
@@ -133,7 +130,7 @@ let index_handler _req =
 </head>
 <body>
   <h1>🦒 Kirin Streaming Demo</h1>
-  <p>High-performance streaming I/O examples using Eio direct-style async.</p>
+  <p>Responses produced while they are sent, in Eio direct style.</p>
 
   <h2>Endpoints</h2>
 
@@ -173,7 +170,7 @@ let index_handler _req =
     <li>✅ <strong>Memory Efficient</strong> - Files never fully loaded into memory</li>
     <li>✅ <strong>Chunked Transfer</strong> - Data streams as it's generated</li>
     <li>✅ <strong>Progress Tracking</strong> - Callbacks for upload/download progress</li>
-    <li>✅ <strong>Backpressure</strong> - Eio flow-based automatic rate control</li>
+    <li>✅ <strong>Backpressure</strong> - <code>yield</code> returns once the client's connection took the chunk</li>
   </ul>
 
   <h2>Test with curl</h2>
@@ -189,23 +186,16 @@ curl -X POST --data-binary @yourfile.txt http://localhost:8080/upload</code></pr
 </html>
   |}
 
-(** Convert Stream.t to Response.t for the current server.
-    Note: This collects chunks into memory. For true streaming,
-    the server would need to support chunked transfer encoding natively. *)
-let streaming_handler handler req =
-  let stream_resp = handler req in
-  Stream.to_response stream_resp
-
 let () =
   (* Initialize random for demo data *)
   Random.self_init ();
 
   let routes = router [
     get "/" index_handler;
-    get "/stream" (fun req -> streaming_handler stream_handler req);
-    get "/large-csv" (fun req -> streaming_handler csv_handler req);
-    get "/json-stream" (fun req -> streaming_handler json_stream_handler req);
-    get "/download" (fun req -> streaming_handler download_handler req);
+    get "/stream" stream_handler;
+    get "/large-csv" csv_handler;
+    get "/json-stream" json_stream_handler;
+    get "/download" download_handler;
     post "/upload" upload_handler;
   ] in
 

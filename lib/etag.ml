@@ -90,7 +90,7 @@ let middleware : (Request.t -> Response.t) -> (Request.t -> Response.t) =
     let resp = handler req in
     
     match Response.body resp with
-    | Response.Stream _ | Response.Producer _ -> resp (* ETag not supported for streams yet *)
+    | Response.Stream _ -> resp (* ETag not supported for streams yet *)
     | Response.String body ->
       (* Only add ETag for successful responses with body *)
       if Response.status_code resp = 200 && String.length body > 0 then
