@@ -411,10 +411,10 @@ and deletes it.
 let theme = Kirin.Cookie.make ~max_age:(365 * 24 * 3600) "theme"
 
 (* The user can read a signed cookie, but not change it, use its value under
-   another name or keep it longer than [max_age]. *)
+   another name or use it longer than [valid_for]. *)
 let login =
   let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_KEY") in  (* openssl rand -hex 32 *)
-  Kirin.Cookie.Signed.make ~key ~max_age:3600 "login"
+  Kirin.Cookie.Signed.make ~key ~valid_for:3600 "__Host-login"
 
 let login_handler req =
   let user_id = authenticate req in
@@ -430,7 +430,8 @@ let protected_handler req =
 ```
 
 Cookies are `Secure`, `HttpOnly` and `SameSite=Lax` unless the declaration says
-otherwise. For development over plain HTTP, declare them with `~secure:false`.
+otherwise. For development over plain HTTP, declare them with `~secure:false` and
+a name that does not start with `__Host-`.
 
 A logout deletes the cookie in the browser. A copy that someone else made works
 until it expires. To end a login everywhere, keep it on the server, for example

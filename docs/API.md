@@ -484,10 +484,24 @@ val Cookie.make :
 `make` raises `Invalid_argument` for a declaration that no browser would honour,
 such as a `__Host-` name with a domain.
 
+A browser tells cookies apart by name, domain and path. When a release changes
+the domain or the path of a declaration, browsers keep the cookie of before and
+send both. Give the cookie a new name as well, or delete it with the old
+declaration too, wherever the new one is set or deleted:
+
+```ocaml
+let old_theme = Kirin.Cookie.make "theme"
+let theme = Kirin.Cookie.make ~domain:"example.com" "theme"
+
+let dark_handler _req =
+  Kirin.redirect "/" |> Kirin.delete_cookie old_theme |> Kirin.set_cookie theme "dark"
+```
+
 ### Reading, Setting and Deleting
 
 ```ocaml
-(** The value, if the request carries the cookie *)
+(** The value, if the request carries the cookie. When it carries the name more
+    than once, this is the first one; browsers define no order *)
 val cookie : Cookie.t -> Request.t -> string option
 
 (** Name and value of every cookie in the request *)
@@ -516,17 +530,19 @@ let home_handler req =
 ### Signed Cookies
 
 The client can read a signed cookie but not change it. The signature
-(HMAC-SHA256) covers the name, the time the cookie expires and the value.
+(HMAC-SHA256) covers the name, the time the value was set, how long it is valid,
+and the value.
 
 ```ocaml
 (** The key signs. Cookies signed with a previous one are still accepted *)
 val Cookie.Signed.key : ?previous:string list -> string -> Cookie.Signed.key
 
-(** The options are those of [Cookie.make]; [max_age] is required *)
+(** The server accepts a value for [valid_for] seconds after it was set. The
+    options are those of [Cookie.make] *)
 val Cookie.Signed.make :
-  ?domain:string -> ?path:string -> ?secure:bool -> ?http_only:bool ->
-  ?same_site:[ `Strict | `Lax | `None ] ->
-  key:Cookie.Signed.key -> max_age:int -> string -> Cookie.Signed.t
+  ?domain:string -> ?path:string -> ?max_age:int -> ?secure:bool ->
+  ?http_only:bool -> ?same_site:[ `Strict | `Lax | `None ] ->
+  key:Cookie.Signed.key -> valid_for:int -> string -> Cookie.Signed.t
 
 val cookie_signed :
   ?clock:_ Eio.Time.clock -> Cookie.Signed.t -> Request.t ->
@@ -542,7 +558,7 @@ val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
 ```ocaml
 let login =
   let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_KEY") in
-  Kirin.Cookie.Signed.make ~key ~max_age:3600 "login"
+  Kirin.Cookie.Signed.make ~key ~valid_for:3600 "__Host-login"
 
 let login_handler req =
   let user_id = authenticate req in
@@ -557,10 +573,25 @@ let protected_handler req =
   | Error (`Missing | `Invalid | `Expired) -> Kirin.redirect "/login"
 ```
 
+- `valid_for` ends the value on the server. `max_age` is how long the browser
+  keeps the cookie; without it, the browser forgets it when it closes.
+- When a release changes `valid_for`, the shorter time counts for the values that
+  browsers hold already.
 - A key is random and at least 32 bytes long: `openssl rand -hex 32` prints one.
-  Whoever knows it can sign any value, so keep it out of the source code.
-- To replace a key, pass the old one as `~previous`. Drop it when the cookies
-  that it signed have expired.
+  Whoever knows it can sign any value, so keep it out of the source code, and use
+  it for nothing but cookies.
+- Replacing a key takes three releases. Then nobody is logged out, not even while
+  servers of two releases run side by side:
+  1. Add the new key to `~previous`.
+  2. Sign with the new key, and put the old one into `~previous`.
+  3. Drop the old key, once the values that it signed are no longer valid.
+- When the request carries the name more than once, the valid value that was set
+  last is taken. A planted cookie without a valid signature does not hide the real
+  one, but somebody who has an account can plant their own cookie from another
+  subdomain. A name that starts with `__Host-` prevents it: browsers accept such a
+  cookie from this host only.
+- The clocks of the servers may differ by five minutes. A value from a server
+  whose clock was further ahead is `` `Expired ``.
 - The value is not encrypted.
 - A logout deletes the cookie in the browser. A copy that someone else made
   works until it expires. To end a login everywhere, keep it on the server, for
@@ -588,7 +619,9 @@ val needs_rehash : ?iterations:int -> string -> bool
 
 A hash is slow to compute on purpose. `hash` and `verify` compute on a pool of
 other domains, so the server goes on with its other requests. Create one pool
-when the app starts:
+when the app starts. `Kirin.start` starts Eio itself and gives the app nothing to
+make a pool with, so an app with passwords starts Eio and serves with
+`Kirin.run`, which serves from one domain:
 
 ```ocaml
 let () =
@@ -599,6 +632,30 @@ let () =
   in
   Kirin.run ~sw ~env (routes ~pool)
 ```
+
+To serve from several domains, as `Kirin.start` does, run `Kirin.Server.serve` in
+each of them on one socket. The first two lines keep log output and file access
+from blocking a domain; `Kirin.start` does the same:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  Kirin.Logger.start sw;
+  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+  let domains = Eio.Stdenv.domain_mgr env in
+  let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
+  let socket =
+    Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
+      (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
+  in
+  let serve () = Kirin.Server.serve ~env ~socket handler in
+  let elsewhere () = Eio.Domain_manager.run domains serve in
+  Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
+```
+
+A job on the pool must not call `hash` or `verify` with the same pool. It would
+wait for a free worker while it keeps one busy.
 
 `needs_rehash` is `true` for a hash that Kirin stored before 3.0 and for one with
 fewer iterations than the default. A login is the only time when the password is

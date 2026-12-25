@@ -93,7 +93,16 @@ What is different besides the arguments:
   domain and those with a `__Host-` name.
 - `make` raises `Invalid_argument` for a declaration that no browser would
   honour, such as ``~same_site:`None`` with `~secure:false`.
-- When a request carries a name twice, `get` returns the first one.
+- The same goes for a name with a character that RFC 6265 does not allow, such
+  as a blank, `@` or a Korean letter. An app that puts text of its users into a
+  name encodes it, as in
+  ``Cookie.make ("pref-" ^ Uri.pct_encode ~component:`Generic user)``.
+- When a request carries a name twice, `get` returns the first one. Which of
+  two cookies a browser sends first is not defined.
+- When a release changes the domain or the path of a declaration, browsers keep
+  the cookie of before and send both. Give the cookie a new name as well, or
+  delete it with the old declaration too, wherever the new one is set or
+  deleted.
 
 There is no `expires` attribute; `~max_age` takes seconds.
 `Cookie.attributes`, `default_attributes`, `build_set_cookie` and
@@ -123,17 +132,32 @@ let reset _req = Kirin.redirect "/" |> Kirin.delete_cookie theme
 ### A signed cookie has a key, a name and an expiry
 
 Signed cookies have their own declaration, `Cookie.Signed.make`. It takes the
-key and a `max_age`, and there is no global secret any more:
-`Kirin.set_cookie_secret` and `Cookie.set_secret` are gone (#PR).
-`Kirin.cookie_signed` returns a result that tells a missing cookie, an
-expired one and an invalid one apart. A signed cookie is deleted with
-`Kirin.delete_cookie_signed`.
+key and `valid_for`, the number of seconds for which the server accepts a value
+(#PR). How long the browser keeps the cookie is another matter. As before, it
+forgets the cookie when it closes, unless the declaration has a `~max_age`.
+
+- There is no global secret any more: `Kirin.set_cookie_secret` and
+  `Cookie.set_secret` are gone.
+- `Kirin.cookie_signed` returns a result that tells a missing cookie, an expired
+  one and an invalid one apart.
+- `Kirin.delete_cookie_signed` deletes a signed cookie.
+- `Cookie.Signed.get` and `Cookie.Signed.set` replace `Cookie.get_signed` and
+  `Cookie.set_signed`.
+- `Cookie.sign` and `Cookie.verify` are gone. For other signed text, such as a
+  link in a mail, there is `Kirin_auth.Jwt`; see the second example. An app that
+  still has to accept the links it has sent before needs a copy of the old
+  `verify` for them.
 
 **Signed cookies that browsers hold from before are ``Error `Invalid``.** Where
-they carry a login, every user has to log in once more after the update.
+they carry a login, every user has to log in once more after the update. So a new
+name costs nothing now. One that starts with `__Host-` keeps other subdomains from
+setting the cookie.
 
-A key needs 32 bytes or more; `Cookie.Signed.key` raises `Invalid_argument`
-for a shorter one.
+**Take a new key.** Kirin 2 signed a text without saying what the signature was
+for. Where users chose such a text, for example a preference, one of them may have
+got a signature that Kirin 3 accepts for a login if the key is the same. A key
+needs 32 bytes or more; `Cookie.Signed.key` raises `Invalid_argument` for a
+shorter one.
 
 #### Migration
 
@@ -147,8 +171,8 @@ let log_out _req = Kirin.redirect "/" |> Kirin.delete_cookie "login"
 
 (* After *)
 let login =
-  let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_SECRET") in
-  Kirin.Cookie.Signed.make ~key ~max_age:(7 * 24 * 3600) "login"
+  let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_KEY") in  (* a new one *)
+  Kirin.Cookie.Signed.make ~key ~valid_for:(7 * 24 * 3600) "__Host-login"
 
 let log_in id = Kirin.redirect "/" |> Kirin.set_cookie_signed login id
 let who req =
@@ -156,6 +180,27 @@ let who req =
   | Ok id -> Some id
   | Error (`Missing | `Invalid | `Expired) -> None
 let log_out _req = Kirin.redirect "/" |> Kirin.delete_cookie_signed login
+```
+
+A link in a mail says what it is for in `aud`, so that a token for something else
+does not pass:
+
+```ocaml
+(* Before *)
+let link user = user ^ "." ^ Kirin.Cookie.sign user
+let user_of_link text = Kirin.Cookie.verify text
+
+(* After *)
+let secret = Sys.getenv "LINK_SECRET"
+
+let link user =
+  let exp = Unix.time () +. (30. *. 86400.) in
+  Kirin_auth.Jwt.encode ~secret ~aud:"unsubscribe" ~sub:user ~exp ~payload:(`Assoc []) ()
+
+let user_of_link text =
+  match Kirin_auth.Jwt.decode ~secret text with
+  | Ok { claims = { aud = Some "unsubscribe"; sub; _ }; _ } -> sub
+  | Ok _ | Error _ -> None
 ```
 
 ### `Oauth2.verify_state` answers the callback
@@ -166,10 +211,13 @@ the response that this function returns for a valid state (#136, #PR). The
 function gets `Ok ()`, ``Error `Missing`` or ``Error `Mismatch``.
 `login_handler` takes a `Request.t`, not a value of any type.
 
-The `oauth_state` cookie is `Secure` (#115). A browser drops it when it
-arrives over plain HTTP, and every login ends with ``Error `Missing``. For
-development over plain HTTP, pass a cookie that is declared with
-`~secure:false` to both functions.
+The state cookie is named `__Host-oauth_state` instead of `oauth_state`, so that
+other subdomains cannot set it (#PR). A login that is under way during the update
+ends with ``Error `Missing`` and has to be started again.
+
+The cookie is `Secure` (#115). A browser drops it when it arrives over plain
+HTTP, and every login ends with ``Error `Missing``. For development over plain
+HTTP, pass a cookie that is declared with `~secure:false` to both functions.
 
 #### Migration
 
@@ -198,9 +246,15 @@ let callback req =
 
 `Session.middleware`, `get_id`, `get_id_from_request`, `set_session_cookie`
 and `clear_session_cookie` take `?cookie` instead of `?cookie_name`, `?path`,
-`?secure`, `?http_only`, `?same_site` and `?max_age` (#PR). The default,
-`Session.default_cookie`, has the name and the attributes of before.
-`Session.default_cookie_name` is gone.
+`?secure`, `?http_only`, `?same_site` and `?max_age` (#PR).
+`Session.default_cookie_name` is gone. `Middleware.session`, which read
+`kirin_session` only, takes `?cookie` too. An app that passes a cookie to one of
+these functions passes it to all of them.
+
+The default, `Session.default_cookie`, has the attributes of before and a new name:
+`__Host-kirin_session` instead of `kirin_session`, so that other subdomains cannot
+set it. **Sessions of the old name end with the update.** An app whose store keeps
+sessions over a restart can go on with them by passing a cookie of the old name.
 
 #### Migration
 
@@ -211,6 +265,7 @@ let sessions = Session.middleware ~cookie_name:"sid" ~secure:false store
 (* After *)
 let cookie = Kirin.Cookie.make ~secure:false ~same_site:`Strict "sid"
 let sessions = Session.middleware ~cookie store
+let members_only handler = Middleware.session ~store ~cookie handler
 ```
 
 ### Password hashes are computed on a pool
@@ -239,11 +294,14 @@ bytes there is `Kirin.Secure_random`, for the comparison `Eqaf.equal` from the
 #### Migration
 
 An app that uses `Kirin.start` has no pool to pass. It starts Eio itself and
-serves with `Kirin.run`, which serves on one domain:
+serves with `Kirin.run`, which serves from one domain.
+[docs/API.md](./docs/API.md#passwords) shows how to serve from several, as
+`Kirin.start` does. `Kirin.run` listens on port 8000; another port goes into
+`~config`:
 
 ```ocaml
 (* Before *)
-let () = Kirin.start ~port:8000 routes
+let () = Kirin.start ~port:3000 routes
 
 let log_in user password =
   if Password.verify password user.password_hash then welcome user
@@ -256,7 +314,7 @@ let () =
   let pool =
     Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
   in
-  Kirin.run ~sw ~env (routes ~pool)
+  Kirin.run ~config:{ Kirin.default_config with port = 3000 } ~sw ~env (routes ~pool)
 
 let log_in ~pool user password =
   match Password.verify ~pool password user.password_hash with
