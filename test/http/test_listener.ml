@@ -111,10 +111,11 @@ let io_error : Unix.error -> exn = function
 
 let check_events name expected t = Alcotest.(check (list string)) name expected (t.events ())
 
-(* [arrivals] and then a client, who is answered after [at] seconds. *)
+(* [arrivals] and then a client, who is answered after [at] seconds. There are
+   two places: one that is lost would be missing. *)
 let check_goes_on name ~at ~events arrivals =
   let served = ref None in
-  with_listener ok
+  with_listener ~slots:2 ok
     ~arrivals:(fun client ->
       let c = sending last_request client in
       served := Some c;
@@ -157,6 +158,7 @@ let broken_socket () =
   check "EINVAL" (io_error EINVAL);
   check "no error of the operating system" (Failure "oops")
 
+let full n = Printf.sprintf "%d connections are open, new ones have to wait" n
 let busy seconds ~sleep _ = sleep seconds; C.text "ok"
 
 let limited_connections () =
@@ -169,11 +171,11 @@ let limited_connections () =
       let third = List.nth !clients 2 in
       t.sleep 9.;
       Alcotest.(check int) "the third one waits" 0 third.bytes_read;
-      check_events "it is reported once" [ "2 connections are open, new ones have to wait" ] t;
+      check_events "it is reported once" [ full 2 ] t;
       let closed = List.map C.await_closed !clients in
       Alcotest.(check (list (float 0.))) "it takes the place of another" [ 10.; 10.; 20. ] closed;
       List.iter (fun c -> Alcotest.(check (list int)) "answered" [ 200 ] (statuses c)) !clients;
-      check_events "and not again" [ "2 connections are open, new ones have to wait" ] t)
+      check_events "and not again" [ full 2 ] t)
 
 let full_again () =
   with_listener ~slots:2 (busy 10.)
@@ -182,10 +184,19 @@ let full_again () =
       [ next (); next (); next (); At (30., next ()); next () ])
     (fun t ->
       t.sleep 100.;
-      let full = "2 connections are open, new ones have to wait" in
-      check_events "once for each time" [ full; full ] t)
+      check_events "once for each time" [ full 2; full 2 ] t);
+  (* One place is taken for the whole time, and three share the other. *)
+  with_listener ~slots:2
+    (fun ~sleep r -> sleep (if r.target.path = "/long" then 50. else 10.); C.text "ok")
+    ~arrivals:(fun client ->
+      let next target = Client (sending (C.request ~headers:C.close target) client) in
+      [ next "/long"; next "/"; next "/"; next "/" ])
+    (fun t ->
+      t.sleep 100.;
+      check_events "once while it stays full" [ full 2 ] t)
 
-(* A defect in one connection is no reason to end the others. *)
+(* A defect in one connection is no reason to end the others. The second one
+   needs the place of the first. *)
 let defects () =
   let check name raised =
     let first = ref None and second = ref None in
@@ -205,7 +216,7 @@ let defects () =
         ignore (C.await_closed (Option.get !second));
         Alcotest.(check (list int)) (name ^ ": the next client") [ 200 ]
           (statuses (Option.get !second));
-        check_events name [ "a connection failed: " ^ Printexc.to_string raised ] t)
+        check_events name [ full 1; "a connection failed: " ^ Printexc.to_string raised ] t)
   in
   check "it raises" (Failure "oops");
   check "a cancellation from elsewhere" (Eio.Cancel.Cancelled (Failure "oops"))

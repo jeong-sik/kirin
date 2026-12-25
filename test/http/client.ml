@@ -76,6 +76,8 @@ module Flow = struct
         raise (Eio.Net.err (Connection_reset Eio_mock.Simulated_failure))
 
   let rec single_write t buffers =
+    (* As on a real connection, the others get their turn first. *)
+    Eio.Fiber.yield ();
     Option.iter raise t.write_error;
     if Option.is_some t.shut_down_at then failwith "the server writes after it has ended its side";
     if t.room = 0 then begin
