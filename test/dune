@@ -119,7 +119,7 @@
 
 (test
  (name test_fs_compat)
- (libraries kirin alcotest unix))
+ (libraries kirin alcotest eio eio_main))
 
 (test
  (name test_trace)

@@ -65,6 +65,7 @@ Source-incompatible changes and their migrations are listed in
 - **Migrate**: a migration and its record are one transaction. Before, a script that failed or a process that stopped halfway left changes that no record knew about, and the next `up` failed on them. (#PR)
 - **Migrate**: two processes that start together apply each migration once. Before, both ran the same scripts. (#PR)
 - **Migrate**: a script that changed after it was applied, an applied version that is not in the list and a version that appears twice are errors. Before, `up` reported success. (#PR)
+- **Fs_compat**: `save ~append:true` appends in a running server too. Before, it emptied the file first, and only the last text was left. (#PR)
 - **Shutdown**: the SIGTERM and SIGINT handlers only record the signal. `Shutdown.run` reacts in a fiber: it drains, runs the hooks, cancels `server_fn` and returns. A program that calls `setup_signals` without `run` no longer stops on those signals. (#149)
 - **Server**: an exception raised by a route handler, other than `Eio.Cancel.Cancelled`, becomes a 500 with the body `{"error":"Internal server error"}`, and the connection closes after it. The exception text goes to the server log only. Before, the exception reached cohttp-eio, which wrote no response and dropped the connection. (#91)
 
