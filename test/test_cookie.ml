@@ -236,6 +236,27 @@ let test_other_headers_are_kept () =
     (List.length (set_cookie_lines resp));
   check (option string) "x-a" (Some "1") (Response.header "x-a" resp)
 
+(* Lines that other code wrote. A browser reads the attributes in any order and
+   case, and takes the last one of two. *)
+let test_other_code_sets_the_cookie () =
+  let here = Cookie.make "sid" and shared = Cookie.make ~domain:"example.com" "sid" in
+  let kept cookie line =
+    ok |> Response.with_header "set-cookie" line |> Cookie.set cookie "2" |> set_cookie_lines
+    |> List.mem line
+  in
+  List.iter
+    (fun (line, by_here, by_shared) ->
+      check bool (line ^ ", set for this host") by_here (kept here line);
+      check bool (line ^ ", set for the domain") by_shared (kept shared line))
+    [ "sid=1; Path=/; Domain=example.com", true, false;
+      "sid=1; Path=/", false, true;
+      "sid=1; HttpOnly; path=/", false, true;
+      "sid=1; domain=example.com; Secure; path=/", true, false;
+      "sid=1; Path=/; Domain=example.org", true, true;
+      "sid=1; Path=/; Path=/app", true, true;
+      "sid=1; Path=/app", true, true;
+      "side=1; Path=/", true, true ]
+
 let declarations () =
   [
     "plain", Cookie.make "sid";
@@ -279,6 +300,7 @@ let write_tests =
     test_case "the last set or delete wins" `Quick test_last_set_wins;
     test_case "another path or domain is another cookie" `Quick test_other_scope_is_kept;
     test_case "other headers are kept" `Quick test_other_headers_are_kept;
+    test_case "lines of other code" `Quick test_other_code_sets_the_cookie;
     test_case "a deleted cookie is gone" `Quick test_deleted_is_gone;
     test_case "delete repeats the attributes of set" `Quick test_delete_repeats_the_attributes;
   ]

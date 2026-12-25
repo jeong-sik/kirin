@@ -1,10 +1,12 @@
 (** Cookie handling module *)
 
-(* The attributes as they are sent. They are written once, when the cookie is
-   declared, so that setting and deleting it cannot disagree about them. *)
+(* [lifetime] and [flags] are attributes as they are sent. They are written once,
+   when the cookie is declared, so that setting and deleting it cannot disagree
+   about them. *)
 type t = {
   name : string;
-  scope : string;     (* Domain and Path *)
+  domain : string option;
+  path : string;
   lifetime : string;  (* Max-Age *)
   flags : string;     (* Secure, HttpOnly and SameSite *)
 }
@@ -63,7 +65,8 @@ let make ?domain ?(path = "/") ?max_age ?(secure = true) ?(http_only = true) ?(s
     "an __Http- or __Host-Http- name needs Secure and HttpOnly";
   {
     name;
-    scope = Option.fold domain ~none:"" ~some:(fun d -> "; Domain=" ^ d) ^ "; Path=" ^ path;
+    domain;
+    path;
     lifetime = Option.fold max_age ~none:"" ~some:(Printf.sprintf "; Max-Age=%d");
     flags =
       String.concat ""
@@ -117,38 +120,44 @@ let decode text =
   from 0;
   Buffer.contents buf
 
-let parse_pair pair =
-  match String.index_opt pair '=' with
-  | None -> None
-  | Some i ->
-    let after = String.sub pair (i + 1) (String.length pair - i - 1) in
-    Some (String.trim (String.sub pair 0 i), decode (String.trim after))
+(* The two sides of the first "=". *)
+let cut text =
+  Option.map
+    (fun i ->
+      ( String.trim (String.sub text 0 i),
+        String.trim (String.sub text (i + 1) (String.length text - i - 1)) ))
+    (String.index_opt text '=')
 
 let get_all req =
   Http.Header.get_multi (Request.headers req) "cookie"
   |> List.concat_map (String.split_on_char ';')
-  |> List.filter_map parse_pair
+  |> List.filter_map cut
+  |> List.map (fun (name, value) -> name, decode value)
 
 let get t req = List.assoc_opt t.name (get_all req)
 
 let set_cookie = "set-cookie"
 
 (* Whether [line], a Set-Cookie value, sets the cookie that [t] declares. A
-   browser tells stored cookies apart by name, domain and path. A value has no
-   semicolon, so the attributes start at the first one. *)
+   browser tells its cookies apart by name, domain and path. When a line has an
+   attribute twice, the last one counts. *)
 let sets t line =
-  String.starts_with ~prefix:(t.name ^ "=") line
-  && match String.index_opt line ';' with
-     | None -> false
-     | Some i ->
-       let attributes = String.sub line i (String.length line - i) in
-       String.starts_with ~prefix:(t.scope ^ ";") (attributes ^ ";")
+  match List.map cut (String.split_on_char ';' line) with
+  | Some (name, _) :: attributes when String.equal name t.name ->
+    let last_first =
+      List.filter_map Fun.id attributes
+      |> List.rev_map (fun (key, value) -> String.lowercase_ascii key, value)
+    in
+    List.assoc_opt "domain" last_first = t.domain
+    && List.assoc_opt "path" last_first = Some t.path
+  | [] | (Some _ | None) :: _ -> false
 
 let send t ~lifetime value resp =
   let others = List.filter (fun line -> not (sets t line)) in
   let headers = Http.Header.update_all (Response.headers resp) set_cookie others in
+  let domain = Option.fold t.domain ~none:"" ~some:(fun d -> "; Domain=" ^ d) in
   Response.with_header set_cookie
-    (String.concat "" [ t.name; "="; value; t.scope; lifetime; t.flags ])
+    (String.concat "" [ t.name; "="; value; domain; "; Path="; t.path; lifetime; t.flags ])
     { resp with Response.headers }
 
 let set t value resp = send t ~lifetime:t.lifetime (encode value) resp
