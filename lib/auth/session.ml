@@ -55,7 +55,7 @@ let generate_id () =
   bytes_to_hex (Kirin.Secure_random.random_string 32)
 
 (** Default session cookie *)
-let default_cookie = Kirin.Cookie.make ~same_site:`Strict "kirin_session"
+let default_cookie = Kirin.Cookie.make ~same_site:`Strict "__Host-kirin_session"
 
 (** {1 Memory Store} *)
 

@@ -299,7 +299,7 @@ let test_session_middleware_no_refresh_when_valid () =
   let handler _req = Kirin.html "ok" in
   let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
-    ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
+    ~headers:[("cookie", "__Host-kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
   check bool "no set-cookie for valid existing session" true
     (Option.is_none (Kirin.Response.header "set-cookie" resp))
@@ -316,7 +316,7 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
   let handler _req = Kirin.html "ok" in
   let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
-    ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
+    ~headers:[("cookie", "__Host-kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
   let set_cookie = Kirin.Response.header "set-cookie" resp in
   check bool "set-cookie issued after expiry" true (Option.is_some set_cookie);
@@ -324,7 +324,7 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
      client would still be pinned to a session that no longer exists. *)
   match set_cookie with
   | Some v ->
-    let needle = "kirin_session=" ^ id in
+    let needle = "__Host-kirin_session=" ^ id in
     let len_v = String.length v in
     let len_n = String.length needle in
     let echoes_old =
@@ -360,6 +360,50 @@ let test_session_cookie_is_cleared () =
   logs_out ~https:true ~cookie:(Kirin.Cookie.make "__Host-sid") "__Host-";
   logs_out ~https:false ~cookie:(Kirin.Cookie.make ~secure:false "sid") "plain HTTP"
 
+let session_request jar = session_make_request ~headers:(Cookie_jar.headers jar "/") "/"
+
+(* The declaration that development over plain HTTP needs. *)
+let plain_http_cookie = Kirin.Cookie.make ~secure:false ~same_site:`Strict "sid"
+
+(* The first request gets a session, and the second one is in the same. *)
+let test_session_middleware_round_trip () =
+  let module Session = Kirin_auth.Session in
+  let round_trip ~https ?cookie what =
+    let app =
+      Session.middleware ?cookie (Session.create_memory_store ()) (fun _ -> Kirin.html "ok")
+    in
+    let jar =
+      Cookie_jar.receive (Cookie_jar.empty ~https) (app (session_request (Cookie_jar.empty ~https)))
+    in
+    check bool (what ^ ": the browser has the id") true
+      (Option.is_some (Session.get_id ?cookie (session_request jar)));
+    check (option string) (what ^ ": no new session") None
+      (Kirin.Response.header "set-cookie" (app (session_request jar)))
+  in
+  round_trip ~https:true "default";
+  round_trip ~https:false ~cookie:plain_http_cookie "plain HTTP"
+
+let test_session_default_cookie () =
+  check (option string) "line"
+    (Some "__Host-kirin_session=id; Path=/; Secure; HttpOnly; SameSite=Strict")
+    (Kirin.Response.header "set-cookie"
+       (Kirin_auth.Session.set_session_cookie "id" (Kirin.html "ok")))
+
+(* The "name=value" of the only cookie that [resp] sets, sent as the cookie of
+   all subdomains by another host than the one of the app. *)
+let planted_elsewhere resp =
+  let line = Option.get (Kirin.Response.header "set-cookie" resp) in
+  let pair = List.hd (String.split_on_char ';' line) in
+  Cookie_jar.receive_line ~host:"evil.example.com" (Cookie_jar.empty ~https:true)
+    (pair ^ "; Domain=example.com; Path=/; Secure")
+
+(* Whoever knows the session id of somebody else shares the session. *)
+let test_session_cannot_be_planted () =
+  let victim =
+    planted_elsewhere (Kirin_auth.Session.set_session_cookie "attacker" (Kirin.html "ok"))
+  in
+  check (option string) "id" None (Kirin_auth.Session.get_id (session_request victim))
+
 let session_tests = [
   test_case "create" `Quick (with_eio test_session_create);
   test_case "set/get" `Quick (with_eio test_session_set_get);
@@ -371,6 +415,9 @@ let session_tests = [
   test_case "middleware refreshes cookie after expiry" `Quick
     (with_eio test_session_middleware_refreshes_cookie_after_expiry);
   test_case "the session cookie is cleared" `Quick test_session_cookie_is_cleared;
+  test_case "middleware round trip" `Quick (with_eio test_session_middleware_round_trip);
+  test_case "the default cookie" `Quick test_session_default_cookie;
+  test_case "a session cannot be planted" `Quick test_session_cannot_be_planted;
 ]
 
 (** {1 CSRF Tests} *)
