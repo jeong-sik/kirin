@@ -42,10 +42,13 @@ let with_clock clock (env : Caqti_eio.stdenv) : Caqti_eio.stdenv =
 let with_schema uri settings f =
   let schema = Printf.sprintf "kirin_test_%d_%.0f" (Unix.getpid ()) (Unix.gettimeofday () *. 1e6) in
   let execute sql =
-    let connection = new Postgresql.connection ~conninfo:uri () in
-    Fun.protect
-      ~finally:(fun () -> connection#finish)
-      (fun () -> ignore (connection#exec ~expect:[ Postgresql.Command_ok ] sql))
+    match new Postgresql.connection ~conninfo:uri () with
+    | connection ->
+      Fun.protect
+        ~finally:(fun () -> connection#finish)
+        (fun () -> ignore (connection#exec ~expect:[ Postgresql.Command_ok ] sql))
+    | exception Postgresql.Error error ->
+      Alcotest.failf "%s: %s" postgres_variable (Postgresql.string_of_error error)
   in
   let options =
     (* "%20-c" separates the settings, and "%3D" is "=". *)

@@ -102,7 +102,7 @@ Source-incompatible changes and their migrations are listed in
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #PR)
-- **Tests**: the database tests run on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#PR)
+- **Tests**: the database tests run on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#PR)
 
 ## [2.1.0] - 2026-03-22
 

@@ -139,6 +139,8 @@
 (tests
  (names test_db test_migrate)
  (modules test_db test_migrate db_support)
+ (deps
+  (env_var KIRIN_TEST_POSTGRES))
  (libraries kirin alcotest caqti caqti-eio caqti-driver-sqlite3
   caqti-driver-postgresql postgresql eio eio.mock eio_main unix uri))
 
