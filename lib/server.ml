@@ -216,7 +216,6 @@ let after_cancelling = 1.
 let run_until await_stop ~config ~on_ready ~sw ~env handler =
   Fs_compat.set_fs (Eio.Stdenv.fs env);
   set_clock env;
-  Logger.start sw;
   let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
   let counts = counts config in
   let leaving, leave = Eio.Promise.create () in
@@ -225,6 +224,9 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
     while_open counts config @@ fun () ->
     Eio.Switch.run ~name:"server" @@ fun server ->
     let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
+    (* Before the next lines, which close it at once when somebody has stopped the server
+       while it was looking for its address. *)
+    let address = Eio.Net.listening_addr socket in
     (* A client that comes later is refused, and does not wait in the queue of a
        socket that nobody looks at. *)
     Eio.Fiber.fork_daemon ~sw:server (fun () ->
@@ -232,7 +234,7 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
       Eio.Net.close socket;
       `Stop_daemon);
     Eio.Fiber.fork_daemon ~sw:server (fun () ->
-      on_ready (Eio.Net.listening_addr socket);
+      on_ready address;
       `Stop_daemon);
     let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
     let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
@@ -293,6 +295,10 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
   let run_until await_stop =
     exporting config ~env (fun () -> run_until await_stop ~config ~on_ready ~sw ~env handler)
   in
+  (* A program may call this again and again. Its own switch would keep the threads of the
+     log of each time. *)
+  Eio.Switch.run ~name:"log" @@ fun log ->
+  Logger.start log;
   match stop with
   | Some stop -> run_until (fun () -> Eio.Promise.await stop)
   | None ->

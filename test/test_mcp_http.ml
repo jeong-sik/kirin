@@ -4,6 +4,7 @@
 module M = Mcp_messages
 module C = Test_client
 module T = Test_responses
+module S = Test_served
 module Mcp = Kirin_mcp
 module Schema = Kirin.Schema
 
@@ -533,7 +534,7 @@ let reports_at_the_same_moment () =
 
 (* Who may not call is told so, whether the body comes or not. *)
 let before_the_body () =
-  let down = Kirin.problem `Service_unavailable |> Kirin.with_header "Retry-After" "30" in
+  let down = Kirin.problem `Service_unavailable |> Kirin.set_header "Retry-After" "30" in
   let principal req =
     let has_token = Option.is_some (Kirin.Request.header "authorization" req) in
     Error (if has_token then Mcp.Answer down else Mcp.Unauthenticated)
@@ -567,6 +568,36 @@ let a_long_body () =
     (T.header "access-control-allow-origin" (response refused));
   Alcotest.(check int) "the tool has run once" 1 !runs
 
+(* -- the log ---------------------------------------------------------------- *)
+
+(* What a tool says belongs to the request that has called it, also when the handler
+   has returned long ago, because the answer has become a stream. *)
+let in_the_log () =
+  let says ~sleep =
+    Mcp.tool "says" ~description:"" (Schema.return ()) (fun _ () ->
+      Kirin.Logger.info "it begins";
+      sleep 20.;
+      Kirin.Logger.info "it ends";
+      Ok [])
+  in
+  let entries =
+    S.entries_of ~min_level:Info (fun () ->
+      S.with_server
+        (fun ~sleep -> serve [ says ~sleep ])
+        (fun { connect; _ } ->
+          let c = send connect (call "says" []) in
+          c.sleep 30.;
+          Alcotest.(check (option string)) "a stream" (Some "text/event-stream") (content_type c)))
+  in
+  let id_of beginning =
+    let is_it (entry : Kirin.Logger.entry) = String.starts_with ~prefix:beginning entry.message in
+    match List.filter is_it entries with
+    | [ { request_id = Some id; _ } ] -> id
+    | found -> Alcotest.failf "%S: %d lines, or no id" beginning (List.length found)
+  in
+  let id = id_of "POST /mcp" in
+  Alcotest.(check (list string)) "the lines of the tool" [ id; id ] [ id_of "it begins"; id_of "it ends" ]
+
 let () =
   let case name fn = Alcotest.test_case name `Quick fn in
   Alcotest.run "mcp over http"
@@ -585,4 +616,5 @@ let () =
         [ case "two at a time" two_clients; case "on several domains" on_several_domains;
           case "reports from other domains" reports_from_other_domains;
           case "reports at the same moment" reports_at_the_same_moment ] );
-      ("limits", [ case "before the body" before_the_body; case "a long body" a_long_body ]) ]
+      ("limits", [ case "before the body" before_the_body; case "a long body" a_long_body ]);
+      ("the log", [ case "the lines of a tool" in_the_log ]) ]

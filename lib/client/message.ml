@@ -25,10 +25,12 @@ let written_by_the_client = [ "connection"; "content-length"; "host"; "transfer-
 let is_allowed ((name, _) as field) =
   Field.is_valid field && not (List.mem (String.lowercase_ascii name) written_by_the_client)
 
+(* [`Other "HEAD"] would go out as a HEAD, and its response would be read as one with a
+   body. *)
 let is_method (meth : Http.Method.t) =
   match meth with
   | `CONNECT -> false
-  | `Other name -> Field.is_token name && name <> "CONNECT"
+  | `Other name -> Field.is_token name && Http.Method.of_string name = meth
   | `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE -> true
 
 let make meth url ~headers content =

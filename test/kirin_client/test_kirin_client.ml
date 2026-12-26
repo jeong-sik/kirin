@@ -5,8 +5,10 @@ let () =
       "Address", Test_address.tests;
       "Requests", Test_requests.tests;
       "Responses", Test_responses.tests;
+      "Errors", Test_errors.tests;
       "Dial", Test_dial.tests;
       "Connections", Test_connections.tests;
+      "Cancellation", Test_cancellation.tests;
       "Time", Test_time.tests;
       "Retry", Test_retry.tests;
       "Redirect", Test_redirect.tests;
@@ -14,5 +16,6 @@ let () =
       "Events", Test_events.tests;
       "Https", Test_https.tests;
       "Sockets", Test_sockets.tests;
+      "Authorities", Test_authorities.tests;
       "Documents", Test_documents.tests;
     ]

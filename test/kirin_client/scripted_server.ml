@@ -112,6 +112,27 @@ let refuse () = raise (Eio.Net.err (Connection_failure (Refused Eio_mock.Simulat
 (* A packet that nobody answers. *)
 let ignore_it () = Eio.Fiber.await_cancel ()
 
+(* The end of the client, when the connection breaks in the moment in which a write is
+   cancelled that waits. The [posix] backend of Eio raises only that then. *)
+module Breaking = struct
+  type t = Client.Network.flow
+
+  let read_methods = []
+  let single_read = Eio.Flow.single_read
+
+  let single_write t buffers =
+    try Eio.Flow.single_write t buffers
+    with Eio.Cancel.Cancelled _ ->
+      raise (Eio.Net.err (Connection_reset Eio_mock.Simulated_failure))
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+  let shutdown = Eio.Flow.shutdown
+end
+
+let breaking =
+  let ops = Eio.Flow.Pi.two_way (module Breaking) in
+  fun client_end -> Eio.Resource.T (client_end, ops)
+
 let default_names = [ "server.test", [ "192.0.2.1" ] ]
 
 (* On the real clock, for a test that never waits and never ends. The first alarm raises
@@ -137,9 +158,9 @@ let in_a_minute fn =
    it; a script ends quietly when the client closes the connection. [look_up] and
    [reach] are called for each name and for each attempt to connect. They may wait or
    raise; if they return, the addresses of [names] are the result, and the connection is
-   there. [today] is the time of the day. *)
-let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ -> ()) ?limits
-    ?trust ?allow ?(today = 0.) script fn =
+   there. The client gets [client_end] of its end. [today] is the time of the day. *)
+let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ -> ())
+    ?(client_end = Fun.id) ?limits ?trust ?allow ?(today = 0.) script fn =
   in_a_minute @@ fun () ->
   Kirin_testing.run ~now:today @@ fun net ->
   let sw = Kirin_testing.switch net and env = Kirin_testing.env net in
@@ -174,7 +195,7 @@ let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ ->
     Eio.Fiber.fork_daemon ~sw (fun () ->
       (try script c with End_of_file | Eio.Io _ -> ());
       `Stop_daemon);
-    (client :> Client.Network.flow)
+    client_end (client :> Client.Network.flow)
   in
   fn (t.new_client ~sw) t
 
@@ -193,8 +214,29 @@ let count_requests c =
 
 let count_open t = List.length (List.filter (fun c -> not (is_closed c)) t.connections)
 
+(* More than a fiber needs for anything that these tests do without a pause. *)
+let many_turns = 100
+
+let wait_turns turns = for _ = 1 to turns do Eio.Fiber.yield () done
+
 (* Lets every other fiber run until it waits for something. *)
-let settle () = for _ = 1 to 20 do Eio.Fiber.yield () done
+let settle () = wait_turns many_turns
+
+(* [fn turns] for every number of turns after which something else can happen. The result
+   has each outcome once. *)
+let after_any_turns fn = List.sort_uniq compare (List.init many_turns fn)
+
+(* What becomes of [call client] when the client ends [after] so many seconds. *)
+let when_the_client_ends t ~after call =
+  Eio.Switch.run @@ fun sw ->
+  let running =
+    Eio.Switch.run @@ fun client_sw ->
+    let client = t.new_client ~sw:client_sw in
+    let running = Eio.Fiber.fork_promise ~sw (fun () -> call client) in
+    t.sleep after;
+    running
+  in
+  Eio.Promise.await_exn running
 
 let error = Alcotest.testable (Fmt.of_to_string Client.Error.to_string) ( = )
 let outcome body = Alcotest.(result (pair int body) error)

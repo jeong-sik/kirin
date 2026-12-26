@@ -102,7 +102,7 @@ let the_request () =
   let said = ref [] in
   let handler req =
     match Kirin.Request.path req with
-    | "/login" -> Kirin.with_header "Set-Cookie" "id=ann" (Kirin.text "hello")
+    | "/login" -> Kirin.add_header "Set-Cookie" "id=ann" (Kirin.text "hello")
     | _ ->
       let field name = Option.value (Kirin.header name req) ~default:"-" in
       said := [ field "origin"; field "cookie"; field "x-page"; field "host" ];

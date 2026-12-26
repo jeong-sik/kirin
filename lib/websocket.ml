@@ -495,7 +495,9 @@ let refuse req refusal =
     Option.fold (Request.header "origin" req) ~none:"" ~some:(Printf.sprintf " (origin %s)")
   in
   Exchange.refused (Exchange.current ()) (why ^ origin);
-  Response.problem status ~detail:why |> Response.with_headers headers
+  List.fold_left
+    (fun response (name, value) -> Response.set_header name value response)
+    (Response.problem status ~detail:why) headers
 
 let default_max_message = 1024 * 1024
 let default_ping_every = 30.

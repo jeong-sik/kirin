@@ -157,9 +157,14 @@ let emit ?(says_all = false) entry =
   | None -> write settings ~says_all entry
   | Some fn -> (
       try fn entry with
-      | Eio.Cancel.Cancelled _ as exn -> raise exn
-      (* Nothing fails because somebody cannot write about it. *)
-      | _ -> Log_writer.lose_one ())
+      | exn ->
+        let backtrace = Printexc.get_raw_backtrace () in
+        Log_writer.lose_one ();
+        match exn with
+        | Eio.Cancel.Cancelled _ when With_or_without_eio.is_cancelled () ->
+          Printexc.raise_with_backtrace exn backtrace
+        (* Nothing fails because somebody cannot write about it. *)
+        | _ -> ())
 
 let is_written level = level >= (Atomic.get settings).min_level
 
@@ -217,4 +222,7 @@ let reporter () =
 
 let start sw =
   if Logs.reporter () == Logs.nop_reporter then Logs.set_reporter (reporter ());
-  Eio.Switch.on_release sw (Log_writer.start ())
+  let stop = Log_writer.start () in
+  Eio.Switch.on_release sw (fun () ->
+    (* In a thread, so that other fibers go on while this one waits for the reader. *)
+    Fun.protect ~finally:stop (fun () -> With_or_without_eio.in_thread Log_writer.flush))

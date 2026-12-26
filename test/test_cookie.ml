@@ -240,8 +240,8 @@ let test_cookie_moves () =
 let test_other_headers_are_kept () =
   let resp =
     ok
-    |> Response.with_header "set-cookie" "sid=1"
-    |> Response.with_header "x-a" "1"
+    |> Response.add_header "set-cookie" "sid=1"
+    |> Response.set_header "x-a" "1"
     |> Cookie.set (Cookie.make "sid") "2"
   in
   check int "a line without attributes is another cookie" 2
@@ -253,7 +253,7 @@ let test_other_headers_are_kept () =
 let test_other_code_sets_the_cookie () =
   let here = Cookie.make "sid" and shared = Cookie.make ~domain:"example.com" "sid" in
   let kept cookie line =
-    ok |> Response.with_header "set-cookie" line |> Cookie.set cookie "2" |> set_cookie_lines
+    ok |> Response.add_header "set-cookie" line |> Cookie.set cookie "2" |> set_cookie_lines
     |> List.mem line
   in
   List.iter

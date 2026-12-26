@@ -170,7 +170,7 @@ let run_action ~to_json action ctx =
   | Success data ->
     Kirin.Response.json (to_json data)
   | Redirect (url, status) ->
-    Kirin.Response.redirect ~status:(Http.Status.of_int status) url
+    Kirin.Response.redirect ?status:(Kirin.Response.redirection_of_int status) url
   | ValidationError errors ->
     let json = `Assoc [
       ("ok", `Bool false);

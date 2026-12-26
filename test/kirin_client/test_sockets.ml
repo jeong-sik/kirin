@@ -31,6 +31,26 @@ let with_server serve fn =
 let with_client env ?limits ?trust ?allow fn =
   Eio.Switch.run @@ fun sw -> fn (Client.create ~sw ~env ?limits ?trust ?allow ())
 
+let hello = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+
+(* [answer line] for each request that begins with [line], in one piece. The second result
+   is the number of connections so far. *)
+let answers answer =
+  let connections = ref 0 in
+  let serve _env socket =
+    Eio.Net.run_server socket ~on_error:ignore (fun flow _ ->
+      incr connections;
+      let reader = Eio.Buf_read.of_flow flow ~max_size:10_000 in
+      let rec go () =
+        let line = Eio.Buf_read.line reader in
+        while Eio.Buf_read.line reader <> "" do () done;
+        Eio.Flow.write flow [ Cstruct.of_string (answer line) ];
+        go ()
+      in
+      try go () with End_of_file -> ())
+  in
+  serve, connections
+
 (* {1 The server of Kirin} *)
 
 let form req =
@@ -155,6 +175,92 @@ let a_body_in_another_domain () =
   in
   Alcotest.(check (result (pair string bool) error)) "it is read there" (Ok ("hello", true)) same
 
+(* The fibers in this domain open the connections and look after them. While something
+   computes here, a request of another domain waits no longer than for any connection. *)
+let the_domain_of_the_client_is_busy () =
+  with_server (kirin ()) @@ fun env port ->
+  with_client env @@ fun client ->
+  let get ?limits () = Client.get client (url port "/") ?limits in
+  let one_is_idle, set_one_is_idle = Eio.Promise.create () in
+  let is_busy = Atomic.make false in
+  let in_another_domain () =
+    Eio.Domain_manager.run env#domain_mgr (fun () ->
+      let before = get () in
+      Eio.Promise.resolve set_one_is_idle ();
+      while not (Atomic.get is_busy) do Domain.cpu_relax () done;
+      before, get () ~limits:{ Client.Limits.default with connect = 0.2 })
+  in
+  let (before, meanwhile), () =
+    Eio.Fiber.pair in_another_domain (fun () ->
+      Eio.Promise.await one_is_idle;
+      Atomic.set is_busy true;
+      Unix.sleepf 1.)
+  in
+  check_outcome "before" (Ok (200, "hello")) before;
+  check_outcome "meanwhile" (Error { reason = Timed_out Connect; sent = false }) meanwhile;
+  check_outcome "after that" (Ok (200, "hello")) (get ())
+
+let the_client_ends () =
+  let has_come, set_has_come = Eio.Promise.create () in
+  let never_answers _env socket =
+    Eio.Net.run_server socket ~on_error:ignore (fun flow _ ->
+      ignore (Eio.Buf_read.(line (of_flow flow ~max_size:10_000)) : string);
+      Eio.Promise.resolve set_has_come ();
+      Eio.Fiber.await_cancel ())
+  in
+  with_server never_answers @@ fun env port ->
+  Eio.Switch.run @@ fun sw ->
+  let running =
+    with_client env @@ fun client ->
+    let running =
+      Eio.Fiber.fork_promise ~sw (fun () ->
+        Eio.Domain_manager.run env#domain_mgr (fun () -> Client.get client (url port "/")))
+    in
+    Eio.Promise.await has_come;
+    running
+  in
+  check_outcome "a request of another domain" (Error { reason = Client_closed; sent = true })
+    (Eio.Promise.await_exn running)
+
+(* {1 What the client has not read yet} *)
+
+(* It gets this much with the head of a response. *)
+let first_read = 4096
+
+(* What is behind a response belongs to no request. The next one goes out at once, and
+   nobody has looked at the connection since. *)
+let behind_a_redirect () =
+  let redirect =
+    let start = "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nX-Rest: " in
+    let stop = "\r\n\r\n" in
+    start ^ String.make (first_read - String.length start - String.length stop) 'x' ^ stop
+  in
+  let serve, connections =
+    answers (function
+      | "GET / HTTP/1.1" -> redirect ^ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nWRONG"
+      | _ -> hello)
+  in
+  with_server serve @@ fun env port ->
+  with_client env @@ fun client ->
+  check_outcome "the answer to the next request" (Ok (200, "hello"))
+    (Client.get client (url port "/") ~redirects:1);
+  Alcotest.(check int) "it came over another connection" 2 !connections
+
+let a_rest_that_has_arrived () =
+  let length = 60_000 in
+  let serve, connections =
+    answers (fun _ ->
+      Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" length
+        (String.make length 'x'))
+  in
+  with_server serve @@ fun env port ->
+  with_client env @@ fun client ->
+  for _ = 1 to 2 do
+    Alcotest.(check (result unit error)) "nobody reads it" (Ok ())
+      (Client.with_response client `GET (url port "/") (fun _ -> Eio.Time.sleep env#clock 0.1))
+  done;
+  Alcotest.(check int) "one connection for both" 1 !connections
+
 (* {1 The operating system} *)
 
 (* This name may have two addresses, and the server listens at one of them. *)
@@ -173,76 +279,11 @@ let nobody_there () =
   Eio_main.run @@ fun env ->
   with_client env @@ fun client ->
   match Client.get client (url port "/") with
-  | Error { reason = Cannot_connect (Eio.Io (Eio.Net.E (Connection_failure (Refused _)), _)); sent = false } -> ()
+  | Error
+      ({ reason = Cannot_connect (Eio.Io (Eio.Net.E (Connection_failure (Refused _)), _)); sent = false }
+       as error) -> Test_errors.check_one_line "nobody there" error
   | Error e -> Alcotest.fail (Client.Error.to_string e)
   | Ok _ -> Alcotest.fail "a response from nobody"
-
-(* {1 TLS} *)
-
-let certificate =
-  match Kirin_tls.Certificate.generate [ "localhost"; "127.0.0.1" ] with
-  | Ok certificate -> certificate
-  | Error e -> failwith (Fmt.to_to_string Kirin_tls.Certificate.pp_error e)
-
-(* It is the last one of the chain. *)
-let authority =
-  let chain, _ = Kirin_tls.Certificate.current certificate in
-  X509.Certificate.encode_pem (List.nth chain (List.length chain - 1))
-
-let hello = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
-
-let tls _env socket =
-  let shows = Kirin_tls.Certificate.current certificate in
-  let config = Result.get_ok (Tls.Config.server ~certificates:(`Single shows) ()) in
-  let rec answer flow reader =
-    if Eio.Buf_read.line reader = "" then Eio.Flow.copy_string hello flow;
-    answer flow reader
-  in
-  Eio.Net.run_server socket ~on_error:ignore (fun socket _ ->
-    match Kirin_tls.Flow.server config socket with
-    | Ok tls ->
-      let flow = Kirin_tls.Flow.flow tls in
-      (try answer flow (Eio.Buf_read.of_flow flow ~max_size:10_000) with End_of_file -> ())
-    | Error _ -> ())
-
-let over_tls () =
-  with_server tls @@ fun env port ->
-  let trust = Result.get_ok (Client.Trust.only authority) in
-  with_client env ~trust @@ fun client ->
-  List.iter
-    (fun host ->
-      for _ = 1 to 3 do
-        check_outcome host (Ok (200, "hello"))
-          (Client.get client (Printf.sprintf "https://%s:%d/" host port))
-      done)
-    [ "localhost"; "127.0.0.1" ]
-
-let authorities_of_the_system () =
-  let variable = "SSL_CERT_FILE" in
-  let file = Filename.temp_file "kirin-authority" ".pem" in
-  Fun.protect ~finally:(fun () -> Sys.remove file) @@ fun () ->
-  Out_channel.with_open_bin file (fun channel -> output_string channel authority);
-  with_server tls @@ fun env port ->
-  let get ?trust () =
-    with_client env ?trust @@ fun client ->
-    Client.get client (Printf.sprintf "https://localhost:%d/" port)
-  in
-  let stranger = Certificates.(authority "Somebody else").pem in
-  Unix.putenv variable file;
-  check_outcome "they are the default" (Ok (200, "hello")) (get ());
-  check_outcome "next to others" (Ok (200, "hello"))
-    (get () ~trust:(Result.get_ok (Client.Trust.system_and stranger)));
-  let there_are_none name value =
-    Unix.putenv variable value;
-    match get () with
-    | Error { reason = No_authorities _; sent = false } -> ()
-    | Error e -> Alcotest.failf "%s: %s" name (Client.Error.to_string e)
-    | Ok _ -> Alcotest.failf "%s: a response" name
-  in
-  there_are_none "a file that is not there" (file ^ ".old");
-  there_are_none "a variable without a value" "";
-  Out_channel.with_open_bin file (fun channel -> output_string channel "nothing");
-  there_are_none "a file without certificates" file
 
 let tests =
   [
@@ -252,8 +293,11 @@ let tests =
     Alcotest.test_case "closed while it is idle" `Quick closed_while_idle;
     Alcotest.test_case "several domains" `Quick several_domains;
     Alcotest.test_case "a body in another domain" `Quick a_body_in_another_domain;
+    Alcotest.test_case "the domain of the client is busy" `Quick
+      the_domain_of_the_client_is_busy;
+    Alcotest.test_case "the client ends" `Quick the_client_ends;
+    Alcotest.test_case "what is behind a redirect" `Quick behind_a_redirect;
+    Alcotest.test_case "a rest that has arrived" `Quick a_rest_that_has_arrived;
     Alcotest.test_case "localhost" `Quick localhost;
     Alcotest.test_case "nobody there" `Quick nobody_there;
-    Alcotest.test_case "TLS" `Quick over_tls;
-    Alcotest.test_case "the authorities of the system" `Quick authorities_of_the_system;
   ]

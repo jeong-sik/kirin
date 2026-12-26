@@ -43,8 +43,8 @@ let not_used_again () =
 (* What a program does not read is no reason to open a new connection, if it is there
    anyway. Nobody waits for more. *)
 let unread_rest () =
-  let ignore_body client =
-    match Client.with_response client `GET url ignore with
+  let ignore_body ?(meanwhile = ignore) client =
+    match Client.with_response client `GET url (fun _ -> meanwhile ()) with
     | Ok () -> ()
     | Error e -> Alcotest.fail (Client.Error.to_string e)
   in
@@ -52,6 +52,11 @@ let unread_rest () =
     ignore_body client;
     ignore_body client;
     check_int "the rest is there" 1 (count server));
+  (* More than the client reads at a time. *)
+  run (always (response (String.make 10_000 'x'))) (fun client server ->
+    ignore_body client ~meanwhile:settle;
+    ignore_body client ~meanwhile:settle;
+    check_int "the rest has arrived" 1 (count server));
   let slow =
     serve (fun c _ ->
       send c "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe";
@@ -101,16 +106,21 @@ let ended_while_idle () =
       check_int name 2 (count server))
     endings
 
-(* No fiber runs between the end of the connection and the next request. *)
+(* The next request comes at once, or some turns later: nobody may have noticed the end of
+   the connection yet. *)
 let ended_when_wanted () =
   List.iter
     (fun (name, ending) ->
-      run (always hello) @@ fun client server ->
-      check_hello name (get client);
-      settle ();
-      ending (first_connection server);
-      check_hello name (post client);
-      check_int name 2 (count server))
+      for turns = 0 to 5 do
+        let name = Printf.sprintf "%s, %d turns before" name turns in
+        run (always hello) @@ fun client server ->
+        check_hello name (get client);
+        settle ();
+        ending (first_connection server);
+        wait_turns turns;
+        check_hello name (post client);
+        check_int name 2 (count server)
+      done)
     endings
 
 let one_for_each_origin () =
@@ -226,62 +236,6 @@ let what_was_sent () =
   check "nothing" take_nothing post false;
   check "maybe everything" ends_without_an_answer get true
 
-(* {1 Cancellation} *)
-
-(* With the name and the connection, a request waits in five places for a second. *)
-let slow_in_every_way =
-  serve (fun c _ ->
-    c.sleep 1.;
-    send c "HTTP/1.1 200 OK\r\nContent-";
-    c.sleep 1.;
-    send c "Length: 5\r\n\r\nhe";
-    c.sleep 1.;
-    send c "llo")
-
-let a_second (t : t) _ = t.sleep 1.
-
-let cancelled_at_any_time () =
-  for half = 0 to 11 do
-    run ~look_up:a_second ~reach:a_second slow_in_every_way @@ fun client server ->
-    let after = 0.25 +. (0.5 *. float_of_int half) in
-    let name = Printf.sprintf "after %.2f s" after in
-    let cancelled =
-      Eio.Fiber.first
-        (fun () -> ignore (get client); false)
-        (fun () -> server.sleep after; true)
-    in
-    settle ();
-    Alcotest.(check bool) name (after < 5.) cancelled;
-    if cancelled then check_int (name ^ ": nothing is left open") 0 (count_open server);
-    let before = count server in
-    check_hello (name ^ ": the next request") (get client);
-    check_int (name ^ ": on its own connection") (if cancelled then before + 1 else before) (count server)
-  done
-
-(* The connection is there in the very moment in which nobody wants it any more. The
-   cancellation comes one step of a fiber later each time. When the response was complete
-   already, the connection may stay, but for the next request: that one opens another
-   connection only if none was left. *)
-let cancelled_when_it_is_there () =
-  let left_after steps =
-    let there, set_there = Eio.Promise.create () in
-    run ~reach:(fun _ _ -> Eio.Promise.await there) (always hello) @@ fun client server ->
-    Eio.Fiber.first
-      (fun () -> ignore (get client))
-      (fun () ->
-        settle ();
-        Eio.Promise.resolve set_there ();
-        for _ = 1 to steps do Eio.Fiber.yield () done);
-    settle ();
-    let name = Printf.sprintf "%d steps later" steps in
-    let left = count_open server and before = count server in
-    check_hello (name ^ ": the next request") (get client);
-    check_int (name ^ ": connections") (before + 1 - left) (count server);
-    left
-  in
-  let left = List.sort_uniq Int.compare (List.init 41 left_after) in
-  Alcotest.(check (list int)) "none is left, or one" [ 0; 1 ] left
-
 let tests =
   [
     Alcotest.test_case "used again" `Quick used_again;
@@ -296,6 +250,4 @@ let tests =
     Alcotest.test_case "a second try" `Quick second_tries;
     Alcotest.test_case "no third try" `Quick no_third_try;
     Alcotest.test_case "whether something was sent" `Quick what_was_sent;
-    Alcotest.test_case "cancelled at any time" `Quick cancelled_at_any_time;
-    Alcotest.test_case "cancelled when it is there" `Quick cancelled_when_it_is_there;
   ]

@@ -10,7 +10,7 @@ let page req =
   let shown = List.fold_left add shown (Kirin.Request.query_all "set" req) in
   match Kirin.query "go" req with
   | None -> shown
-  | Some place -> Kirin.with_header "Location" place (Kirin.with_status `See_other shown)
+  | Some place -> Kirin.set_header "Location" place (Kirin.with_status `See_other shown)
 
 let hosts =
   [

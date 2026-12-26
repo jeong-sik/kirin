@@ -152,7 +152,7 @@ type bridge_context = {
 let make_interceptor name f =
   Interceptor.make ~name f
 
-(** Writes a line about each call to the log, when it is over *)
+(** Writes a line about each unary call to the log, when it is over *)
 let logging_interceptor () =
   make_interceptor "kirin-logger" (fun ctx next ->
     let start = Unix.gettimeofday () in

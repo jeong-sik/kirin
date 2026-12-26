@@ -59,12 +59,17 @@
     - [kirin_background_tasks]: what {!Request.background} is doing.
     - [kirin_log_lines_lost_total], [kirin_spans_lost_total]: see {!Logger.lost} and
       {!Trace.lost}.
-    - [process_cpu_seconds_total], [process_start_time_seconds], [process_open_fds],
-      [process_resident_memory_bytes] (on Linux), [ocaml_gc_heap_bytes],
+    - [process_cpu_seconds_total], [process_start_time_seconds] (when it began to serve),
+      [process_open_fds], [process_resident_memory_bytes] (on Linux), [ocaml_gc_heap_bytes],
       [ocaml_gc_minor_collections_total], [ocaml_gc_major_collections_total].
 
     The names of the first two are those of OpenTelemetry, and the names of the process are
     those that the libraries of Prometheus have.
+
+    These are the numbers of one process. All [domains] of a server count together, but each
+    worker of a {!Cluster} counts for itself, and on the port that they share, any of them
+    answers. So each one has to answer on a port of its own, as docs/API.md shows, or there
+    is one process with several [domains].
 
     @since 1.0.0
     @status stable *)

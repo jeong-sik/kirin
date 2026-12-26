@@ -192,6 +192,25 @@ let failures_inside () =
     check_result Alcotest.string "the function makes the best of it" (Ok "nothing")
       (with_body client (fun body ->
          try Client.Body.to_string body with Client.Error.Failed _ -> "nothing")));
+  run (answers short) (fun client _ ->
+    check_result Alcotest.string "the first failure, after another read" (failed Connection_lost)
+      (with_body client (fun body ->
+         try Client.Body.to_string body
+         with Client.Error.Failed _ as first ->
+           (try ignore (Client.Body.to_string body) with Client.Error.Failed _ -> ());
+           raise first)));
+  run (answers short) (fun client _ ->
+    check_result Alcotest.string "nothing comes after a failure" (Ok "")
+      (with_body client (fun body ->
+         let rest = Buffer.create 10 in
+         (try ignore (Client.Body.to_string body) with Client.Error.Failed _ -> ());
+         (try Eio.Flow.copy (Client.Body.source body) (Eio.Flow.buffer_sink rest)
+          with Client.Error.Failed _ -> ());
+         Buffer.contents rest)));
+  run (answers short) (fun client _ ->
+    let read body () = ignore (Client.Body.to_string body) in
+    check_result Alcotest.unit "two fibers that fail together" (failed Connection_lost)
+      (with_body client (fun body -> Eio.Fiber.both (read body) (read body))));
   run (answers short) (fun client server ->
     Alcotest.check_raises "an exception of its own" Exit (fun () ->
       ignore (with_body client (fun _ -> raise Exit)));
@@ -231,24 +250,49 @@ let after_the_function () =
   check "all of it was there" (always (response "hello"));
   check "a part was there" (serve (fun c _ -> send c "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe"))
 
-(* The server says no before it has read everything, and never reads the rest. *)
+(* Another fiber waits for more when the function returns. The server is still there, and
+   would let it wait for ever. *)
+let still_reading () =
+  let script = serve (fun c _ -> send c "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe") in
+  run script @@ fun client server ->
+  Eio.Switch.run @@ fun sw ->
+  let start body =
+    let reading = Eio.Fiber.fork_promise ~sw (fun () -> Client.Body.to_string body) in
+    settle ();
+    reading
+  in
+  (match Result.map Eio.Promise.await (with_body client start) with
+   | Ok (Error (Invalid_argument _)) -> ()
+   | Ok (Error exn) -> raise exn
+   | Ok (Ok (_ : string)) -> Alcotest.fail "it reads what is not its own"
+   | Error e -> Alcotest.fail (Client.Error.to_string e));
+  check_seconds "it ends at once" 0. (server.now ());
+  settle ();
+  check_int "the connection is closed" 0 (count_open server)
+
+(* The server says no before it has read everything, and never reads the rest. The client
+   stops sending, and the connection may break in the same moment. *)
 let early_response () =
   let early c =
     take_only c 1000;
     ignore (Eio.Buf_read.line c.reader : string);
     respond c ~status:"413 Too Large" "no"
   in
-  run (in_turn [ early; always (response "hello") ]) @@ fun client server ->
-  let bytes = String.make 1_000_000 'x' in
-  check_outcome "the answer is there" (Ok (413, "no"))
-    (Client.post client url ~body:{ content_type = "a/b"; bytes });
-  check_seconds "at once" 0. (server.now ());
-  let first = first_connection server in
-  check_seconds "the connection is closed" 0. (await_closed first);
-  Alcotest.(check (option (float 0.))) "without a goodbye inside of a request" None
-    (goodbye_at first);
-  check_outcome "the next request" (Ok (200, "hello")) (Client.get client url);
-  check_int "uses another one" 2 (count server)
+  List.iter
+    (fun (name, client_end) ->
+      run ~client_end (in_turn [ early; always hello ]) @@ fun client server ->
+      let bytes = String.make 1_000_000 'x' in
+      check_outcome name (Ok (413, "no"))
+        (Client.post client url ~body:{ content_type = "a/b"; bytes });
+      check_seconds (name ^ ": at once") 0. (server.now ());
+      let first = first_connection server in
+      check_seconds (name ^ ": the connection is closed") 0. (await_closed first);
+      Alcotest.(check (option (float 0.)))
+        (name ^ ": without a goodbye inside of a request")
+        None (goodbye_at first);
+      check_hello (name ^ ": the next request") (Client.get client url);
+      check_int (name ^ ": uses another one") 2 (count server))
+    [ "the answer is there", Fun.id; "also when the connection breaks", breaking ]
 
 let tests =
   [
@@ -263,5 +307,6 @@ let tests =
     Alcotest.test_case "failures inside of the function" `Quick failures_inside;
     Alcotest.test_case "the failure of another response" `Quick failure_of_another_response;
     Alcotest.test_case "a body after the function" `Quick after_the_function;
+    Alcotest.test_case "a read that still waits" `Quick still_reading;
     Alcotest.test_case "a response before the request is complete" `Quick early_response;
   ]

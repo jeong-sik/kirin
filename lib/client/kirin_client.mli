@@ -15,10 +15,12 @@
 
     A program needs one client. It may be used by many fibers at the same time, in every
     domain. Connections stay open for the requests that follow: up to 8 idle ones for each
-    server and 64 in all, for 30 seconds. How many are in use has no limit.
+    server and 64 in all, for 30 seconds. How many are in use has no limit. Fibers in the
+    domain of the client open them and look after them, so a request of another domain
+    waits while something computes there.
 
-    Every wait has an end, see {!Limits}. A request that is cancelled closes its
-    connection, unless the response was complete already. *)
+    Every wait of a request has an end, see {!Limits}. A request that is cancelled closes
+    its connection, unless the response was complete already. *)
 
 module Url = Url
 module Limits = Limits
@@ -33,6 +35,10 @@ type t
 
 (** [create ~sw ~env ()] is a client whose connections live in [sw]. When [sw] ends,
     requests that are still running return the error [Client_closed].
+
+    The operating system looks up the names of hosts. Each look-up takes a thread, also
+    when several requests ask for one name at the same time, and nothing can stop it. A
+    request does not wait longer for it than its limits say, but the end of [sw] does.
 
     @param limits for every request that does not bring its own.
     @param trust who may vouch for [https] servers (default: {!Trust.system}).
@@ -71,7 +77,7 @@ type content = Message.content = {
 
 val json : Yojson.Safe.t -> content
 
-(** [form fields] is what a browser sends for a form without files. *)
+(** [form fields] is what a form without files sends, written by {!Url.encode_fields}. *)
 val form : (string * string) list -> content
 
 (** [request client meth url] sends a request, and is the response with its whole body.
@@ -98,10 +104,10 @@ val form : (string * string) list -> content
 
     @param retries how many more times to try (default: 0). By giving it the program says
     that the request may arrive more than once, whatever its method. Another try follows
-    the statuses 429, 502, 503 and 504, and an error with which no response has begun:
-    the host was not found, there was no connection, or it was lost. The pauses in between
-    are half a second at first and twice as long each time, up to 30 seconds, less a part
-    by chance; [Retry-After] makes them longer. A pause that does not fit into
+    the statuses 429, 502, 503 and 504, and an error before the head of a response was
+    complete: the host was not found, there was no connection, or it was lost. The pauses
+    in between are half a second at first and twice as long each time, up to 30 seconds,
+    less a part by chance; [Retry-After] makes them longer. A pause that does not fit into
     {!Limits.t.whole} is not made: the last response or error is returned at once.
 
     Without [retries] a request is sent again in one case only. A server closes an idle
@@ -153,7 +159,8 @@ module Body : sig
 
   (** [source t] is what arrives, once: another source of [t] goes on where this one
       has stopped. Reading raises {!Error.Failed} when the body ends too early, or when
-      nothing comes for {!Limits.t.silence} seconds. *)
+      nothing comes for {!Limits.t.silence} seconds. After that, every read of [t] raises
+      the same. *)
   val source : t -> Eio.Flow.source_ty Eio.Resource.t
 
   (** [to_string t] is all of it, if that is no more than {!Limits.t.body_size} bytes.
@@ -173,8 +180,12 @@ module Events = Events
 
     {[
       Client.with_response client `GET url (fun response ->
-        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) file (fun file ->
-          Eio.Flow.copy (Client.Body.source response.body) file))
+        match response.status with
+        | `OK ->
+          Eio.Path.with_open_out ~create:(`Or_truncate 0o600) file (fun file ->
+            Eio.Flow.copy (Client.Body.source response.body) file);
+          Ok ()
+        | status -> Error status)
     ]}
 
     [Ok] has the result of [fn]. An {!Error.Failed} from the body of this response is
@@ -182,8 +193,11 @@ module Events = Events
 
     {!Limits.t.whole} ends when [fn] is called: from then on only {!Limits.t.silence}
     counts. [fn] is called at most once, for the response that counts after redirects and
-    further tries, and in the domain of the caller. The body ends with it: to read it
-    later raises [Invalid_argument]. *)
+    further tries.
+
+    [fn] runs in the domain of the caller, and only there can the body be read. The body
+    ends with [fn]: to read it later raises [Invalid_argument], and a read of another fiber
+    that still waits then does so, too. *)
 val with_response :
   ?limits:Limits.t ->
   ?redirects:int ->

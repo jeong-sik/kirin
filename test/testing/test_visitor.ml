@@ -19,10 +19,9 @@ let site () =
            { name }))
       "login"
   in
-  let to_page path = redirect ~status:`See_other path in
   let log_in req =
     match form_body req with
-    | Ok [ ("name", name) ] -> Session.start logins req { name } (to_page "/")
+    | Ok [ ("name", name) ] -> Session.start logins req { name } (redirect "/")
     | Ok _ | Error _ -> bad_request ()
   in
   let home = Auth.require (Session.check logins) (fun { name } _req -> text ("Hello, " ^ name)) in
@@ -31,7 +30,7 @@ let site () =
        [
          get "/" home;
          post "/login" log_in;
-         post "/logout" (fun req -> Session.stop logins req (to_page "/bye"));
+         post "/logout" (fun req -> Session.stop logins req (redirect "/bye"));
          get "/bye" (fun _req -> text "Goodbye");
        ])
 

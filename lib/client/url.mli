@@ -27,7 +27,8 @@ type error =
       (** There is no host, or something that is neither a name nor an IP address: a
           name with letters that are not ASCII, which has to be written as
           [xn--...], or a number such as [127.1], which some programs take for an
-          address. *)
+          address. For [https] also a name with an underscore: no certificate can be for
+          one. *)
   | Bad_port
   | Bad_character of { at : int }
       (** A space, a control character, a backslash in the path, or a ["%"] there
@@ -48,11 +49,14 @@ val of_string : string -> (t, error) result
 val to_string : t -> string
 
 (** [encode text] is [text] as one part of a URL, whatever is in it:
-    [encode "a b/c"] is ["a%20b%2Fc"]. *)
+    [encode "a b/c"] is ["a%20b%2Fc"]. Of [""] it is [""], and ["/users/" ^ encode id]
+    leads to another resource then. *)
 val encode : string -> string
 
 (** [encode_fields fields] is a query string, or the body of an HTML form:
-    [encode_fields [ "q", "a b"; "page", "2" ]] is ["q=a%20b&page=2"]. *)
+    [encode_fields [ "q", "a b"; "page", "2" ]] is ["q=a%20b&page=2"]. A server reads
+    this like what a browser sends, but the bytes are others, for a signature of them: a
+    browser writes a space as ["+"], and the end of a line always as ["%0D%0A"]. *)
 val encode_fields : (string * string) list -> string
 
 (** [add_query fields url] is [url] with [fields] at the end of its query. *)

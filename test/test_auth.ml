@@ -204,7 +204,7 @@ let cache_control = header_lines "cache-control"
 
 let test_caches () =
   let with_cache_control value _user _req =
-    Kirin.text "" |> Kirin.Response.with_header "cache-control" value
+    Kirin.text "" |> Kirin.Response.set_header "cache-control" value
   in
   let ask handler = Auth.require by_token handler (request (bearer "ann-token")) in
   check (list string) "nothing said" [ "private, no-store" ] (cache_control (ask greet));
@@ -223,14 +223,14 @@ let test_caches () =
   check (list string) "two lines" [ "private, no-store" ]
     (cache_control
        (ask (fun user req ->
-          with_cache_control "max-age=60" user req |> Response.with_header "cache-control" "public")));
+          with_cache_control "max-age=60" user req |> Response.add_header "cache-control" "public")));
   let refused = Auth.require (Auth.only is_admin by_token) greet in
   check bool "a 401" true (is_private (refused (request [])));
   check bool "a 403" true (is_private (refused (request (bearer "bob-token"))));
   check bool "the way to the login page" true (is_private (to_login (request navigate)));
   let either = Auth.require (Auth.first [ by_token; by_key ]) in
   check (list string) "Vary" [ "authorization"; "x-api-key" ] (names "vary" (either greet (request [])));
-  let with_vary _user _req = Kirin.text "" |> Response.with_header "vary" "Accept, X-API-Key" in
+  let with_vary _user _req = Kirin.text "" |> Response.add_header "vary" "Accept, X-API-Key" in
   check (list string) "Vary of the handler too" [ "Accept, X-API-Key"; "Authorization" ]
     (header_lines "vary" (either with_vary (request (bearer "ann-token"))))
 
@@ -238,7 +238,7 @@ let test_optional () =
   let page user _req =
     Kirin.text (Option.fold user ~none:"hello" ~some:(fun user -> "hello " ^ user.name))
   in
-  let for_all user req = page user req |> Response.with_header "cache-control" "public, max-age=60" in
+  let for_all user req = page user req |> Response.set_header "cache-control" "public, max-age=60" in
   let ask ?(check = by_token) handler headers = Auth.optional check handler (request headers) in
   check_answer "nobody" (200, "hello", []) (ask page []);
   check_answer "somebody" (hello "ann") (ask page (bearer "ann-token"));

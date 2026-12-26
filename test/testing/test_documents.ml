@@ -28,14 +28,14 @@ module Login = struct
       let log_in { name } req =
         match ask name with
         | Ok { status = `OK; body; _ } ->
-          Session.start logins req { name = body } (redirect ~status:`See_other "/")
+          Session.start logins req { name = body } (redirect "/")
         | Ok { status = `Not_found; _ } -> problem `Unauthorized
         | Ok _ | Error _ -> problem `Bad_gateway
       in
       let home user _req =
         match user with
         | Some { name } -> text ("Hello, " ^ name)
-        | None -> redirect ~status:`See_other "/login"
+        | None -> redirect "/login"
       in
       router
         [
@@ -138,7 +138,7 @@ let app =
 
 let a_page () =
   let answer = Kirin.Server.answer app (Kirin.Request.make `GET "/users/7") in
-  assert (Kirin.response_status answer = 200);
+  assert (Kirin.Response.status_code answer = 200);
   assert (Kirin.Response.body_to_string answer = "user 7")
 
 let a_mail () =

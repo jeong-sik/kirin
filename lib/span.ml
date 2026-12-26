@@ -102,13 +102,14 @@ let take tracer ~most =
   Mutex.protect tracer.lock (fun () ->
     List.init (Int.min most (Queue.length tracer.waiting)) (fun _ -> Queue.take tracer.waiting))
 
-let export tracer =
+let export tracer ~limit =
   Eio.Mutex.use_ro tracer.turn @@ fun () ->
   let spans = take tracer ~most:batch in
   let count = List.length spans in
+  (* Without a place: a span about this one would have to be exported too. *)
+  let export () = Eio.Fiber.without_binding key (fun () -> tracer.export spans) in
   try
-    (* Without a place: a span about this one would have to be exported too. *)
-    if count > 0 then Eio.Fiber.without_binding key (fun () -> tracer.export spans);
+    if count > 0 then Eio.Time.Timeout.run_exn limit export;
     count
   with exn ->
     let backtrace = Printexc.get_raw_backtrace () in
