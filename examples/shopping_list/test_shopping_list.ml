@@ -73,7 +73,12 @@ let test_list sender () =
   shows "changed" [ "3 × Oat milk"; "1 × " ^ nasty ] (load `POST "/items/1" (typed "Oat milk" "3"));
   shows "deleted" [ "1 × " ^ nasty ] (load `POST "/items/1/delete" []);
   shows "and deleted again" [ "1 × " ^ nasty ] (load `POST "/items/1/delete" []);
-  shows "the last one counts" [] (load `POST "/items/2/delete" [])
+  shows "another one after that" [ "1 × " ^ nasty; "1 × Bread" ]
+    (load `POST "/items" (typed "Bread" "1"));
+  shows "has an address of its own" [ "1 × " ^ nasty; "2 × Bread" ]
+    (load `POST "/items/3" (typed "Bread" "2"));
+  shows "the older one is deleted" [ "2 × Bread" ] (load `POST "/items/2/delete" []);
+  shows "and the last one" [] (load `POST "/items/3/delete" [])
 
 let test_mistakes sender () =
   let load = load (Shopping_list.app ()) sender in

@@ -64,14 +64,15 @@ let test_choices () =
 
 (* htmx runs these two as programs when they begin with [js:]. *)
 let test_values () =
-  let value : Yojson.Safe.t = `Assoc [ ("js:", `String nasty); ("n", `List [ `Int 2; `Null ]) ] in
-  let name, text = read (Hx.vals [ ("js:", `String nasty); ("n", `List [ `Int 2; `Null ]) ]) in
+  let typed = nasty ^ "\\가\n" in
+  let fields = [ ("js:", `String typed); ("n", `List [ `Int 2; `Null ]) ] in
+  let name, text = read (Hx.vals fields) in
   check string "name" "hx-vals" name;
-  check json "fields" value (parse "hx-vals" text);
+  check json "fields" (`Assoc fields) (parse "hx-vals" text);
   check char "an object" '{' text.[0];
-  let name, text = read (Hx.headers [ ("js:x", nasty) ]) in
+  let name, text = read (Hx.headers [ ("js:x", typed) ]) in
   check string "name" "hx-headers" name;
-  check json "header fields" (`Assoc [ ("js:x", `String nasty) ]) (parse "hx-headers" text);
+  check json "header fields" (`Assoc [ ("js:x", `String typed) ]) (parse "hx-headers" text);
   check char "an object" '{' text.[0]
 
 (* {1 What a page for htmx 2 says first} *)
