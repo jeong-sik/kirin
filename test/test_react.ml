@@ -342,7 +342,8 @@ let data_tests = [
 
 (* ========== Texts inside of pages ========== *)
 
-let nasty = "\"</script><script>alert(1)</script><!--'가\u{2028}\\"
+(* It ends a value, a script and a title, and has a reference to a character. *)
+let nasty = "\"</script></title><script>alert(1)</script><!--'&lt;가\u{2028}\\"
 
 (* The text of the only script that a browser finds in [html]. *)
 let script_in html =
