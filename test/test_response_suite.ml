@@ -72,6 +72,34 @@ let test_make_rejects_line_break () =
         Kirin.Response.make ~headers:(Http.Header.of_list [ ("x-note", v) ]) (`String "")))
     line_breaking_values
 
+(* Whether a browser stays on the site, by https://url.spec.whatwg.org/#url-parsing: it
+   reads a backslash as a slash, and drops tabs and line breaks before anything else. *)
+let test_is_local () =
+  let check_all wanted =
+    List.iter (fun target ->
+      check bool (Printf.sprintf "%S" target) wanted (Kirin.Response.is_local target))
+  in
+  check_all true [ "/"; "/a/b"; "/a//b"; "/a?next=//b"; "/a#b"; "/.//a"; "/가"; "/a b" ];
+  check_all false
+    [
+      ""; "a"; "?a"; "#a"; "//a"; "///a"; "/\\a"; "\\\\a"; "\\/a"; "/a\\b";
+      "/\t/a"; "/\n/a"; "/\r/a"; "\t//a"; " //a"; "/a\000"; "/a\127";
+      "https://a"; "https:a"; "javascript:alert(1)";
+    ]
+
+let test_redirect_local () =
+  let check_redirect what wanted resp =
+    check (pair int (option string)) what wanted
+      (Kirin.Response.status_code resp, Kirin.Response.header "location" resp)
+  in
+  let redirect target = Kirin.redirect_local ~default:"/home" target in
+  check_redirect "a page" (302, Some "/a?b=c") (redirect (Some "/a?b=c"));
+  check_redirect "nothing" (302, Some "/home") (redirect None);
+  check_redirect "another site" (302, Some "/home") (redirect (Some "//evil.example"));
+  check_redirect "a line break" (302, Some "/home") (redirect (Some "/a\r\nb: c"));
+  check_redirect "a status" (303, Some "/a")
+    (Kirin.redirect_local ~status:`See_other ~default:"/home" (Some "/a"))
+
 let tests = [
   test_case "html response" `Quick test_response_html;
   test_case "json response" `Quick test_response_json;
@@ -83,4 +111,6 @@ let tests = [
   test_case "with_header rejects CR, LF, NUL" `Quick test_with_header_rejects_line_break;
   test_case "with_headers rejects CR, LF, NUL" `Quick test_with_headers_rejects_line_break;
   test_case "make rejects CR, LF, NUL in headers" `Quick test_make_rejects_line_break;
+  test_case "is_local" `Quick test_is_local;
+  test_case "redirect_local" `Quick test_redirect_local;
 ]

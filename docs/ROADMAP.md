@@ -331,15 +331,13 @@ lib/
 ### Phase 13: Authentication ✅ Complete
 **Goal**: 인증 및 보안 모듈
 
-- [x] JWT (encode/decode, HMAC-SHA256, claims validation)
+- [x] Sessions with typed data, in memory or in a database
+- [x] Checks in front of handlers (session, bearer token, API key), roles of the application's own type
+- [x] Requests from other sites (`Kirin.Cross_origin`)
+- [x] JWT (HS256/384/512; RS256 and ES256 with a JWKS)
+- [x] OAuth2 and OpenID Connect (Google, Microsoft, GitHub, Discord, others), PKCE, refresh
 - [x] Password hashing (PBKDF2-SHA256, salt, strength checker)
-- [x] Session management (in-memory store, TTL)
-- [x] CSRF protection (token generation/validation)
-- [x] OAuth2 providers (Google, GitHub, Apple, Discord)
-- [x] PKCE support (code_challenge, code_verifier)
-- [x] Auth middleware (Bearer, Session, API Key)
 - [x] Rate limiting (per-IP, per-user)
-- [x] 20 authentication tests (5 JWT, 4 Password, 3 Session, 4 CSRF, 4 OAuth2)
 
 ---
 

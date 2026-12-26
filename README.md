@@ -39,6 +39,7 @@ let () = Kirin.start ~port:8000
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
+- **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
 - **Static files** - With MIME type detection and caching
 - **Rate limiting** - So many requests in so many seconds for each client
@@ -580,8 +581,48 @@ otherwise. For development over plain HTTP, declare them with `~secure:false` an
 a name that does not start with `__Host-`.
 
 A logout deletes the cookie in the browser. A copy that someone else made works
-until it expires. To end a login everywhere, keep it on the server, for example
-with `Kirin_auth.Session`.
+until it expires. To end a login everywhere, keep it on the server, in a session.
+
+## Sessions and Access
+
+The library `kirin.auth` keeps a login on the server. What a session stores has a type
+of your own, and a handler gets it as an argument. So the handler cannot run without the
+check:
+
+```ocaml
+open Kirin_auth
+
+type login = { user_id : int }
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())  (* or [Session_store.database db] *)
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (int ()) in
+         { user_id }))
+    "login"
+
+let log_in user_id req = Session.start logins req { user_id } (Kirin.redirect "/account")
+let log_out req = Session.stop logins req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text (Printf.sprintf "You are user %d" user_id)
+
+let app =
+  Kirin.Cross_origin.protect
+    (Kirin.router
+       [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check logins) account);
+         Kirin.post "/logout" log_out ])
+```
+
+`Cross_origin.protect` refuses what a page of another site makes the browser of a user
+send, so forms need no token.
+
+The library also has hashes for passwords, checks for API keys and JSON Web Tokens, and
+logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connect. See the
+[API reference](docs/API.md#sessions).
 
 ## Philosophy
 
