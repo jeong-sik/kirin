@@ -992,14 +992,16 @@ let () = Kirin.start
 | `~expose` | Header fields of a response that a page may read, such as `[ "x-total" ]` |
 | `~max_age` | How many seconds a browser keeps the permission to send something, 7200 unless given |
 
-Before a page sends something that no form can send, such as a `DELETE` or JSON, its
-browser asks the server. `cors` answers this question itself, and the handlers inside do
-not see it. It comes without cookies, so put `cors` around the middleware that wants to
-know who is there. The page may use the method and the header fields that it asks for;
-what a route does not have, the router answers with a 405.
+Before a page sends something that no form can send, such as a `DELETE` or a body with the
+type `application/json`, its browser asks the server. `cors` answers this question itself,
+and the handlers inside do not see it. It comes without cookies, so put `cors` around the
+middleware that wants to know who is there. The page may use the method and the header
+fields that it asks for; what a route does not have, the router answers with a 405.
 
 `cors` keeps no request away. A page that is not named can still send what a form can
 send, and only the response is kept from it. The log has a line for each such response.
+A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
+takes JSON is safe from the pages of others when it looks at the `Content-Type`.
 
 To let other pages read but change nothing, put `cors` around the `GET` routes only.
 
@@ -1013,7 +1015,9 @@ let () = Kirin.start
   @@ Kirin.router routes
 ```
 
-All responses get these fields, also errors. A field that a handler has set stays.
+All responses get these fields, also errors. A field that a handler has set stays. When it
+has set `X-Frame-Options`, there is no `frame-ancestors`, because browsers would ignore the
+other field then.
 
 | Field | What a browser does |
 |---|---|
