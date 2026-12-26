@@ -88,7 +88,9 @@ val daily :
         Kirin.Schedule.run ~env schedule)
     ]}
 
-    @param stop ends it instead of the signals. The server can have the same one. *)
+    @param stop ends it instead of the signals. The server can have the same one. In the
+    event loop of [Eio_mock] it has to be there, because nothing can wait for a signal in
+    that one. *)
 val run :
   ?stop:unit Eio.Promise.t ->
   ?grace:float ->

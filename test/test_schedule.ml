@@ -255,12 +255,21 @@ let stopping () =
   check_seconds "less patience" 2.
     (after_the_stop ~grace:2. world (fun () -> sleep world 100.))
 
-(* When it ends without a signal, as here, SIGTERM does again what it did before. *)
+(* Without [stop] it waits for a signal, which the event loop of the mocks cannot do. When
+   it ends for another reason, as here, SIGTERM does again what it did before. *)
 let the_signals () =
-  in_a_world @@ fun world ->
-  Eio.Fiber.first (fun () -> Schedule.run ~env:world.env []) (fun () -> sleep world 1.);
-  let handler = Sys.signal Sys.sigterm Sys.Signal_default in
-  Alcotest.(check bool) "given back" true (handler = Sys.Signal_default)
+  Eio_main.run @@ fun env ->
+  let ends_the_program () =
+    let behaviour = Sys.signal Sys.sigterm Sys.Signal_default in
+    Sys.set_signal Sys.sigterm behaviour;
+    behaviour = Sys.Signal_default
+  in
+  Eio.Fiber.first
+    (fun () -> Schedule.run ~env [])
+    (fun () ->
+      Eio.Fiber.yield ();
+      Alcotest.(check bool) "taken" false (ends_the_program ()));
+  Alcotest.(check bool) "given back" true (ends_the_program ())
 
 (* The work never hears of a stop here. *)
 let cancelled_at_work world fn =
