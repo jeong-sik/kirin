@@ -6,12 +6,13 @@ module Response = Kirin.Response
 let names = [ "x-content-type-options"; "content-security-policy"; "strict-transport-security" ]
 
 (* The three fields, in the order of [names]. *)
-let sent ?scheme app =
-  let response = app (Request.sent_by ?scheme (Request.make `GET "/")) in
+let ours headers =
   List.concat_map
-    (fun name ->
-      List.map (fun value -> (name, value)) (Http.Header.get_multi (Response.headers response) name))
+    (fun name -> List.map (fun value -> (name, value)) (Http.Header.get_multi headers name))
     names
+
+let sent ?scheme app =
+  ours (Response.headers (app (Request.sent_by ?scheme (Request.make `GET "/"))))
 
 let check name expected got =
   Alcotest.(check (list (pair string string))) name expected got
@@ -67,10 +68,44 @@ let what_is_there_stays () =
   in
   check "of the one inside" [ nosniff; own_frames ] (sent nested)
 
+(* Browsers ignore it beside a [frame-ancestors]: DENY would become SAMEORIGIN. *)
+let x_frame_options () =
+  let deny _ = Kirin.text "hello" |> Response.set_header "X-Frame-Options" "DENY" in
+  let csp = "default-src 'self'" in
+  check "alone" [ nosniff ] (sent (Kirin.security_headers deny));
+  check "with a policy for the rest" [ nosniff; policy csp ] (sent (Kirin.security_headers ~csp deny))
+
+(* A browser that asks whether its page is still the same takes the fields of the 304 over
+   into the page that it has stored (RFC 9111, section 3.2). *)
+let a_second_visit () =
+  let own = "default-src 'self'; script-src 'self'" in
+  let app =
+    Kirin.security_headers ~csp:"img-src *"
+      (Kirin.etag (fun _ -> Kirin.text "hello" |> Response.set_header "Content-Security-Policy" own))
+  in
+  let first = app (Request.make `GET "/") in
+  let etag = Option.get (Response.header "etag" first) in
+  let second = app (Request.make `GET "/" ~headers:[ ("If-None-Match", etag) ]) in
+  Alcotest.(check int) "nothing has changed" 304 (Response.status_code second);
+  let news = Http.Header.to_list (Response.headers second) in
+  let without_old_ones =
+    List.fold_left
+      (fun stored (name, _) -> Http.Header.remove stored name)
+      (Response.headers first) news
+  in
+  check "the policy of the page" [ nosniff; policy own ]
+    (ours (Http.Header.add_list without_old_ones news))
+
 (* The example of the standard, https://www.w3.org/TR/CSP3/#framework-directive-source-list *)
 let a_script () =
+  let hash = Kirin.Security_headers.script_hash in
   Alcotest.(check string) "its hash" "'sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng='"
-    (Kirin.Security_headers.script_hash "alert('Hello, world.');")
+    (hash "alert('Hello, world.');");
+  List.iter
+    (fun (written, as_a_browser_has_it) ->
+      Alcotest.(check string) (String.escaped written) (hash as_a_browser_has_it) (hash written))
+    [ ("a\r\nb", "a\nb"); ("a\rb", "a\nb"); ("\r\n\r\na\r\r\n\n\r", "\n\na\n\n\n\n") ];
+  Alcotest.(check bool) "a line break is not nothing" false (hash "a\r\nb" = hash "ab")
 
 let settings_that_make_no_sense () =
   let refused what fn =
@@ -94,7 +129,9 @@ let () =
           test_case "frames" frames;
           test_case "a policy" a_policy;
           test_case "HTTPS" https;
-          test_case "what is there stays" what_is_there_stays ] );
+          test_case "what is there stays" what_is_there_stays;
+          test_case "X-Frame-Options" x_frame_options;
+          test_case "a second visit" a_second_visit ] );
       ( "for the programmer",
         [ test_case "the hash of a script" a_script;
           test_case "settings that make no sense" settings_that_make_no_sense ] ) ]
