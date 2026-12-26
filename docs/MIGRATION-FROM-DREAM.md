@@ -340,6 +340,32 @@ let show_user db _req =
   ...
 ```
 
+## 다른 서버 부르기
+
+Dream 에는 HTTP 클라이언트가 없어서 보통 `cohttp-lwt-unix` 를 같이 씁니다.
+Kirin 에는 `kirin.client` 가 있습니다.
+
+### Dream
+```ocaml
+let%lwt response, body = Cohttp_lwt_unix.Client.get (Uri.of_string url) in
+let%lwt body = Cohttp_lwt.Body.to_string body in
+...
+```
+
+### Kirin
+```ocaml
+(* 프로그램에 하나. `sw` 가 끝나면 연결도 닫힙니다. *)
+let client = Kirin_client.create ~sw ~env () in
+...
+match Kirin_client.get client url with
+| Ok { status = `OK; body; _ } -> ...
+| Ok { status; _ } -> ...      (* 404, 500 도 응답입니다 *)
+| Error error -> ...           (* 응답이 없습니다 *)
+```
+
+**차이점:** 시간 제한이 처음부터 있습니다. 응답을 다 받기까지 20초이고, `~limits` 로 바꿉니다.
+리다이렉트는 `~redirects:5` 라고 적어야 따라갑니다.
+
 ## 마이그레이션 체크리스트
 
 - [ ] `dream` → `kirin` 의존성 변경
@@ -352,6 +378,7 @@ let show_user db _req =
 - [ ] 쿠키 API 변경
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
+- [ ] `cohttp-lwt-unix` 클라이언트 → `kirin.client`
 
 ## 점진적 마이그레이션
 

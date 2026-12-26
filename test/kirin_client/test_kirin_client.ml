@@ -11,4 +11,5 @@ let () =
       "Events", Test_events.tests;
       "Https", Test_https.tests;
       "Sockets", Test_sockets.tests;
+      "Documents", Test_documents.tests;
     ]
