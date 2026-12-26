@@ -36,7 +36,7 @@ let resident_memory () =
 let open_descriptors () =
   match Sys.readdir "/dev/fd" with
   (* One of them is there to read the directory. *)
-  | names -> Some (float_of_int (Array.length names))
+  | names -> Some (float_of_int (Array.length names - 1))
   | exception Sys_error _ -> None
 
 let add_process metrics =
