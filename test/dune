@@ -190,6 +190,11 @@
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
 
 (test
+ (name test_template_qcheck)
+ (modules test_template_qcheck)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest str yojson))
+
+(test
  (name test_pool_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
 

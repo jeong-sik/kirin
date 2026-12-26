@@ -1,403 +1,418 @@
-(** Simple HTML Template Engine (Mustache-like syntax)
-
-    Supports:
-    - {{variable}} - Value interpolation (HTML escaped)
-    - {{{variable}}} - Raw interpolation (no escaping)
-    - {{#if key}}...{{/if}} - Conditional sections
-    - {{#unless key}}...{{/unless}} - Inverted conditionals
-    - {{#each key}}...{{/each}} - Iteration
-    - {{> partial}} - Partial includes
-    - {{! comment }} - Comments (ignored)
-*)
-
-(** Template context (using Yojson for flexibility) *)
 type context = Yojson.Safe.t
 
-(** Empty context *)
 let empty_context = `Assoc []
+let context pairs = `Assoc (List.map (fun (name, value) -> (name, `String value)) pairs)
+let context_of pairs = `Assoc pairs
 
-(** Create context from key-value pairs *)
-let context pairs =
-  `Assoc (List.map (fun (k, v) -> (k, `String v)) pairs)
+(* {1 Parsed templates} *)
 
-(** Create context with various value types *)
-let context_of pairs =
-  `Assoc pairs
+(* What a name in a tag refers to. The list holds the parts after the first
+   dot. *)
+type name =
+  | Item of string list  (* this, this.a.b *)
+  | Field of string * string list  (* a, a.b.c *)
+  | Index
+  | First
+  | Last
 
-(** Lookup value in context *)
-let rec lookup ctx key =
-  match ctx with
-  | `Assoc pairs ->
-    (* Support dot notation: "user.name" *)
-    (match String.split_on_char '.' key with
-     | [single] -> List.assoc_opt single pairs
-     | first :: rest ->
-       (match List.assoc_opt first pairs with
-        | Some nested -> lookup nested (String.concat "." rest)
-        | None -> None)
-     | [] -> None)
-  | _ -> None
-
-(** Convert JSON value to string *)
-let value_to_string = function
-  | `String s -> s
-  | `Int i -> string_of_int i
-  | `Float f -> string_of_float f
-  | `Bool b -> string_of_bool b
-  | `Null -> ""
-  | `List _ -> "[array]"
-  | `Assoc _ -> "[object]"
-
-(** Check if value is truthy *)
-let is_truthy = function
-  | `Null -> false
-  | `Bool false -> false
-  | `String "" -> false
-  | `List [] -> false
-  | `Int 0 -> false
-  | _ -> true
-
-(** HTML escape special characters *)
-let html_escape s =
-  let buf = Buffer.create (String.length s) in
-  String.iter (function
-    | '&' -> Buffer.add_string buf "&amp;"
-    | '<' -> Buffer.add_string buf "&lt;"
-    | '>' -> Buffer.add_string buf "&gt;"
-    | '"' -> Buffer.add_string buf "&quot;"
-    | '\'' -> Buffer.add_string buf "&#x27;"
-    | c -> Buffer.add_char buf c
-  ) s;
-  Buffer.contents buf
-
-(** Template AST *)
 type node =
   | Text of string
-  | Var of string * bool  (* bool = escape? *)
-  | If of string * node list * node list option  (* condition, then, else *)
-  | Unless of string * node list
-  | Each of string * node list
-  | Partial of string
+  | Value of { name : name; escape : bool }
+  | Branch of { condition : name; yes : node list; no : node list }
+  | Loop of { list : name; row : node list; empty : node list }
+  | Include of string
+
+type t = node list
+
+type reason =
+  | Unterminated_tag
+  | Unterminated_comment
+  | Tag_in_comment
+  | Invisible_character of Uchar.t
+  | Unknown_tag of string
+  | Section_without_end of string
+  | End_without_section of string
+  | Wrong_end of { expected : string; found : string }
+  | Else_without_section
+  | Second_else of string
+
+type error = { line : int; column : int; reason : reason }
+
+let reason_to_string = function
+  | Unterminated_tag -> "this tag has no closing braces"
+  | Unterminated_comment -> "this comment has no closing --}}"
+  | Tag_in_comment ->
+    "another tag starts before the end of this comment; only {{!-- and --}} can enclose tags"
+  | Invisible_character c ->
+    Printf.sprintf "this tag has the invisible character U+%04X" (Uchar.to_int c)
+  | Unknown_tag tag -> Printf.sprintf "{{%s}} is not a template tag" tag
+  | Section_without_end section -> Printf.sprintf "{{#%s}} has no {{/%s}}" section section
+  | End_without_section section -> Printf.sprintf "{{/%s}} ends no open section" section
+  | Wrong_end { expected; found } ->
+    Printf.sprintf "{{/%s}} stands where the open section needs its {{/%s}}" found expected
+  | Else_without_section -> "{{else}} is outside of a section"
+  | Second_else section -> Printf.sprintf "{{#%s}} has a second {{else}}" section
+
+let error_to_string { line; column; reason } =
+  Printf.sprintf "line %d, column %d: %s" line column (reason_to_string reason)
+
+(* {1 Reading one tag} *)
+
+let is_blank = function ' ' | '\t' | '\n' | '\r' | '\012' -> true | _ -> false
+
+let words text =
+  String.map (fun c -> if is_blank c then ' ' else c) text
+  |> String.split_on_char ' '
+  |> List.filter (fun word -> word <> "")
+
+(* The characters that Handlebars allows in an identifier. *)
+let is_name_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' | '$' | ':' | '?' | '\x80' .. '\xff' -> true
+  | _ -> false
+
+let name_of_string text =
+  let is_field part = part <> "" && String.for_all is_name_char part in
+  match String.split_on_char '.' text with
+  | [ "@index" ] -> Some Index
+  | [ "@first" ] -> Some First
+  | [ "@last" ] -> Some Last
+  | "this" :: below when List.for_all is_field below -> Some (Item below)
+  | first :: below when List.for_all is_field (first :: below) -> Some (Field (first, below))
+  | _ -> None
+
+type kind = If | Unless | Each
+
+let kind_of_string = function
+  | "if" -> Some If
+  | "unless" -> Some Unless
+  | "each" -> Some Each
+  | _ -> None
+
+(* [label] is the tag as an error message shows it: "if user". *)
+type section = { kind : kind; name : name; label : string }
+type section_end = { kind : kind; name : name option; label : string }
+
+type tag =
   | Comment
+  | Leaf of node
+  | Open of section
+  | Else
+  | End of section_end
 
-(** Find closing tag position *)
-let find_closing tag content start =
-  let open_tag = "{{#" ^ tag in
-  let close_tag = "{{/" ^ tag ^ "}}" in
-  let close_len = String.length close_tag in
-  let content_len = String.length content in
-
-  let rec find depth pos =
-    if pos >= content_len then None
-    else if pos + close_len <= content_len &&
-            String.sub content pos close_len = close_tag then
-      if depth = 0 then Some pos
-      else find (depth - 1) (pos + close_len)
-    else if pos + String.length open_tag <= content_len &&
-            String.sub content pos (String.length open_tag) = open_tag then
-      find (depth + 1) (pos + 1)
-    else
-      find depth (pos + 1)
+(* The tag with this text between "{{" and "}}", if there is one. *)
+let tag_of_text text =
+  let label = String.concat " " in
+  let sigil, words =
+    match String.trim text with
+    | "" -> (None, [])
+    | text -> (
+      match text.[0] with
+      | ('#' | '/' | '>') as sigil ->
+        (Some sigil, words (String.sub text 1 (String.length text - 1)))
+      | _ -> (None, words text))
   in
-  find 0 start
+  match (sigil, words) with
+  | Some '#', [ kind; name ] -> (
+    match (kind_of_string kind, name_of_string name) with
+    | Some kind, Some name -> Some (Open { kind; name; label = label words })
+    | None, _ | _, None -> None)
+  | Some '/', [ kind ] ->
+    Option.map (fun kind -> End { kind; name = None; label = label words }) (kind_of_string kind)
+  | Some '/', [ kind; name ] -> (
+    match (kind_of_string kind, name_of_string name) with
+    | Some kind, Some name -> Some (End { kind; name = Some name; label = label words })
+    | None, _ | _, None -> None)
+  | Some '>', [ partial ] -> Some (Leaf (Include partial))
+  | None, [ "else" ] -> Some Else
+  | None, [ name ] ->
+    Option.map (fun name -> Leaf (Value { name; escape = true })) (name_of_string name)
+  | _ -> None
 
-(** Parse template string into AST *)
-let rec parse template =
-  let len = String.length template in
-  let nodes = ref [] in
-  let pos = ref 0 in
+let stands_at part text i =
+  i + String.length part <= String.length text && String.sub text i (String.length part) = part
 
-  while !pos < len do
-    (* Look for {{ *)
-    match String.index_from_opt template !pos '{' with
-    | None ->
-      (* No more tags, rest is text *)
-      nodes := Text (String.sub template !pos (len - !pos)) :: !nodes;
-      pos := len
-    | Some i when i + 1 < len && template.[i + 1] = '{' ->
-      (* Found {{ *)
-      if i > !pos then
-        nodes := Text (String.sub template !pos (i - !pos)) :: !nodes;
+(* The first place at or after [from] where [part] stands. *)
+let rec find part text from =
+  match String.index_from_opt text from part.[0] with
+  | Some i when stands_at part text i -> Some i
+  | Some i -> find part text (i + 1)
+  | None -> None
 
-      let tag_start = i + 2 in
+let ( let* ) = Result.bind
 
-      (* Check for {{{ (raw) *)
-      if tag_start < len && template.[tag_start] = '{' then begin
-        match String.index_from_opt template (tag_start + 1) '}' with
-        | Some j when j + 2 < len && template.[j + 1] = '}' && template.[j + 2] = '}' ->
-          let var_name = String.trim (String.sub template (tag_start + 1) (j - tag_start - 1)) in
-          nodes := Var (var_name, false) :: !nodes;
-          pos := j + 3
-        | _ ->
-          nodes := Text "{{" :: !nodes;
-          pos := i + 2
-      end
-      (* Check for {{! (comment) *)
-      else if tag_start < len && template.[tag_start] = '!' then begin
-        match String.index_from_opt template tag_start '}' with
-        | Some j when j + 1 < len && template.[j + 1] = '}' ->
-          nodes := Comment :: !nodes;
-          pos := j + 2
-        | _ ->
-          nodes := Text "{{" :: !nodes;
-          pos := i + 2
-      end
-      (* Check for {{# (section) *)
-      else if tag_start < len && template.[tag_start] = '#' then begin
-        match String.index_from_opt template tag_start '}' with
-        | Some j when j + 1 < len && template.[j + 1] = '}' ->
-          let section = String.trim (String.sub template (tag_start + 1) (j - tag_start - 1)) in
-          (* Parse section type and key *)
-          let section_type, key =
-            match String.split_on_char ' ' section with
-            | ["if"; k] -> (`If, k)
-            | ["unless"; k] -> (`Unless, k)
-            | ["each"; k] -> (`Each, k)
-            | [k] -> (`Section, k)  (* Plain section = if *)
-            | _ -> (`Section, section)
-          in
-          let tag_name = match section_type with
-            | `If -> "if " ^ key
-            | `Unless -> "unless " ^ key
-            | `Each -> "each " ^ key
-            | `Section -> key
-          in
-          let content_start = j + 2 in
-          (match find_closing tag_name template content_start with
-           | Some close_pos ->
-             let inner = String.sub template content_start (close_pos - content_start) in
-             let close_tag_len = 5 + String.length tag_name in
-             (match section_type with
-              | `If | `Section ->
-                (* Check for {{else}} - find the actual tag *)
-                let else_tag = "{{else}}" in
-                let else_len = String.length else_tag in
-                let rec find_else i =
-                  if i + else_len > String.length inner then None
-                  else if String.sub inner i else_len = else_tag then Some i
-                  else find_else (i + 1)
-                in
-                (match find_else 0 with
-                 | Some ep ->
-                   let then_part = String.sub inner 0 ep in
-                   let else_part = String.sub inner (ep + else_len) (String.length inner - ep - else_len) in
-                   nodes := If (key, parse then_part, Some (parse else_part)) :: !nodes
-                 | None ->
-                   nodes := If (key, parse inner, None) :: !nodes)
-              | `Unless ->
-                nodes := Unless (key, parse inner) :: !nodes
-              | `Each ->
-                nodes := Each (key, parse inner) :: !nodes);
-             pos := close_pos + close_tag_len
-           | None ->
-             nodes := Text ("{{#" ^ section ^ "}}") :: !nodes;
-             pos := j + 2)
-        | _ ->
-          nodes := Text "{{" :: !nodes;
-          pos := i + 2
-      end
-      (* Check for {{> (partial) *)
-      else if tag_start < len && template.[tag_start] = '>' then begin
-        match String.index_from_opt template tag_start '}' with
-        | Some j when j + 1 < len && template.[j + 1] = '}' ->
-          let partial_name = String.trim (String.sub template (tag_start + 1) (j - tag_start - 1)) in
-          nodes := Partial partial_name :: !nodes;
-          pos := j + 2
-        | _ ->
-          nodes := Text "{{" :: !nodes;
-          pos := i + 2
-      end
-      (* Regular variable *)
-      else begin
-        match String.index_from_opt template tag_start '}' with
-        | Some j when j + 1 < len && template.[j + 1] = '}' ->
-          let var_name = String.trim (String.sub template tag_start (j - tag_start)) in
-          nodes := Var (var_name, true) :: !nodes;
-          pos := j + 2
-        | _ ->
-          nodes := Text "{{" :: !nodes;
-          pos := i + 2
-      end
-    | Some i ->
-      (* Single { is just text *)
-      nodes := Text (String.sub template !pos (i - !pos + 1)) :: !nodes;
-      pos := i + 1
+(* The inside of a tag from [from] up to [closing], and the position after it. The first
+   brace has to be [closing], so the search never runs into another tag. *)
+let read_inside text from ~closing =
+  let rec first_brace i =
+    if i < String.length text && text.[i] <> '{' && text.[i] <> '}' then first_brace (i + 1) else i
+  in
+  let until = first_brace from in
+  if not (stands_at closing text until) then Error Unterminated_tag
+  else
+    let inside = String.sub text from (until - from) in
+    match Invisible_space.find inside with
+    | Some c -> Error (Invisible_character c)
+    | None -> Ok (inside, until + String.length closing)
+
+(* The position after the comment that has its "!" before [from]. *)
+let skip_comment text from =
+  let is_long = stands_at "--" text from in
+  let closing = if is_long then "--}}" else "}}" in
+  match (find closing text from, find "{{" text from) with
+  | None, _ -> Error (if is_long then Unterminated_comment else Unterminated_tag)
+  | Some close, Some tag when tag < close && not is_long -> Error Tag_in_comment
+  | Some close, (Some _ | None) -> Ok (close + String.length closing)
+
+(* The tag whose "{{" is at [at], and the position after it. *)
+let read_tag text at =
+  let rec first_visible i =
+    if i < String.length text && is_blank text.[i] then first_visible (i + 1) else i
+  in
+  let from = at + 2 in
+  let first = first_visible from in
+  if stands_at "{" text from then
+    let* raw, next = read_inside text (from + 1) ~closing:"}}}" in
+    match name_of_string (String.trim raw) with
+    | Some name -> Ok (Leaf (Value { name; escape = false }), next)
+    | None -> Error (Unknown_tag (Printf.sprintf "{%s}" (String.trim raw)))
+  else if stands_at "!" text first then
+    let* next = skip_comment text (first + 1) in
+    Ok (Comment, next)
+  else
+    let* tag, next = read_inside text from ~closing:"}}" in
+    match tag_of_text tag with
+    | Some known -> Ok (known, next)
+    | None -> Error (Unknown_tag (String.trim tag))
+
+(* {1 Parsing} *)
+
+(* What ended a run of nodes; [next] is the position after it. *)
+type stop =
+  | End_of_text
+  | At_else of { at : int; next : int }
+  | At_end of { at : int; next : int; tag : section_end }
+
+let node_of_section ({ kind; name; label = _ } : section) ~body ~otherwise =
+  match kind with
+  | If -> Branch { condition = name; yes = body; no = otherwise }
+  | Unless -> Branch { condition = name; yes = otherwise; no = body }
+  | Each -> Loop { list = name; row = body; empty = otherwise }
+
+(* Errors carry the position of the tag that they are about. *)
+let rec parse_nodes text nodes from =
+  let with_text until =
+    if until > from then Text (String.sub text from (until - from)) :: nodes else nodes
+  in
+  match find "{{" text from with
+  | None -> Ok (List.rev (with_text (String.length text)), End_of_text)
+  | Some at -> (
+    let nodes = with_text at in
+    let* tag, next = Result.map_error (fun reason -> (at, reason)) (read_tag text at) in
+    match tag with
+    | Comment -> parse_nodes text nodes next
+    | Leaf node -> parse_nodes text (node :: nodes) next
+    | Open section ->
+      let* node, next = parse_section text ~opened_at:at section next in
+      parse_nodes text (node :: nodes) next
+    | Else -> Ok (List.rev nodes, At_else { at; next })
+    | End tag -> Ok (List.rev nodes, At_end { at; next; tag }))
+
+and parse_section text ~opened_at section from =
+  let* body, stop = parse_nodes text [] from in
+  let* otherwise, stop =
+    match stop with
+    | At_else { at = _; next } -> parse_nodes text [] next
+    | At_end _ | End_of_text -> Ok ([], stop)
+  in
+  match stop with
+  | At_end { at; next; tag } ->
+    let same_name = match tag.name with None -> true | Some name -> name = section.name in
+    if tag.kind = section.kind && same_name then
+      Ok (node_of_section section ~body ~otherwise, next)
+    else Error (at, Wrong_end { expected = section.label; found = tag.label })
+  | At_else { at; next = _ } -> Error (at, Second_else section.label)
+  | End_of_text -> Error (opened_at, Section_without_end section.label)
+
+(* Line and column from 1. A column is a character, not a byte. *)
+let error_at text (at, reason) =
+  let line = ref 1 and column = ref 1 in
+  for i = 0 to at - 1 do
+    match text.[i] with
+    | '\n' ->
+      incr line;
+      column := 1
+    | '\x80' .. '\xbf' -> ()  (* the rest of a UTF-8 character *)
+    | _ -> incr column
   done;
+  { line = !line; column = !column; reason }
 
-  List.rev !nodes
+let parse text =
+  let text = Byte_order_mark.strip text in
+  let parsed =
+    let* nodes, stop = parse_nodes text [] 0 in
+    match stop with
+    | End_of_text -> Ok nodes
+    | At_else { at; next = _ } -> Error (at, Else_without_section)
+    | At_end { at; next = _; tag } -> Error (at, End_without_section tag.label)
+  in
+  Result.map_error (error_at text) parsed
 
-(** Partial resolver type *)
-type partials = string -> string option
+let parse_exn text =
+  match parse text with
+  | Ok t -> t
+  | Error error -> invalid_arg ("Template.parse_exn: " ^ error_to_string error)
 
-(** No partials *)
+(* {1 Looking names up} *)
+
+type scope =
+  | Whole of context
+  | Row of { item : context; index : int; is_last : bool; outer : scope }
+
+let field name = function `Assoc pairs -> List.assoc_opt name pairs | _ -> None
+
+let rec below path value =
+  match path with
+  | [] -> Some value
+  | name :: path -> Option.bind (field name value) (below path)
+
+(* The innermost scope that has the field decides, also when it holds null. *)
+let rec find_field name = function
+  | Whole context -> field name context
+  | Row { item; outer; index = _; is_last = _ } -> (
+    match field name item with
+    | Some value -> Some value
+    | None -> find_field name outer)
+
+let resolve scope name : context option =
+  match (name, scope) with
+  | Item path, (Whole item | Row { item; _ }) -> below path item
+  | Field (first, path), _ -> Option.bind (find_field first scope) (below path)
+  | Index, Row { index; _ } -> Some (`Int index)
+  | First, Row { index; _ } -> Some (`Bool (index = 0))
+  | Last, Row { is_last; _ } -> Some (`Bool is_last)
+  | (Index | First | Last), Whole _ -> None
+
+let text_of_value : context -> string = function
+  | `String text -> text
+  | `Int i -> string_of_int i
+  | `Intlit digits -> digits
+  | `Float f -> (
+    match Decimal.of_float f with
+    | Some decimal -> Decimal.to_string decimal
+    | None -> string_of_float f)
+  | `Bool b -> string_of_bool b
+  | `Null -> ""
+  | `Assoc _ -> "[object]"
+  | _ -> "[array]"  (* `List, and `Tuple and `Variant of yojson 2 *)
+
+let is_true : context option -> bool = function
+  | None | Some (`Null | `Bool false | `String "" | `Int 0 | `List []) -> false
+  | Some (`Float f) -> f <> 0.0
+  | Some _ -> true
+
+(* {1 Rendering} *)
+
+type partials = string -> t option
+
 let no_partials _ = None
 
-(** Maximum partial-include nesting depth.
+let add_escaped out text =
+  String.iter
+    (function
+      | '&' -> Buffer.add_string out "&amp;"
+      | '<' -> Buffer.add_string out "&lt;"
+      | '>' -> Buffer.add_string out "&gt;"
+      | '"' -> Buffer.add_string out "&quot;"
+      | '\'' -> Buffer.add_string out "&#x27;"
+      | c -> Buffer.add_char out c)
+    text
 
-    Partials are resolved by a caller-supplied [partials] function, so
-    a cyclic resolver — [fun "a" -> Some "{{> b}}" | "b" -> Some
-    "{{> a}}"] — recurses unboundedly through [render -> Partial ->
-    render -> Partial -> ...] and blows the OCaml call stack, taking
-    the process down even though the template author and the resolver
-    author each thought their piece was fine in isolation.
+let html_escape text =
+  let out = Buffer.create (String.length text) in
+  add_escaped out text;
+  Buffer.contents out
 
-    The cap is on *partial* nesting only; ordinary section nesting
-    (if / unless / each) is bounded by the static template's own size
-    and is not influenced by the resolver, so charging those would
-    slow normal renders without buying any safety. 32 levels is well
-    past anything a hand-authored layout needs (typical stacks: page
-    -> layout -> sidebar -> snippet, ~4 deep) but stops cycles cold.
-    Hitting the cap emits the empty string for the offending
-    expansion site and logs one warning per render — the surrounding
-    template still renders, so the caller sees a visible gap rather
-    than a 500. *)
+(* Partials are looked up while rendering, because a partial that includes
+   itself for the children of an item is a normal way to print a tree. A cycle
+   that never ends has to be stopped here. 32 levels are far more than a page
+   with layout, sidebar and snippet needs. *)
 let max_partial_depth = 32
 
-(** Maximum number of partial expansions in one render call.
-
-    The depth cap does not bound the work. A partial that includes
-    itself twice, [{{> a}}{{> a}}], stays within depth 32 while
-    expanding 2^32 - 1 times. Counting every expansion against a
-    per-render budget stops that. Every include that renders counts
-    once, including each iteration of an [each]: a 10_000-row loop with
-    10 includes per row uses the whole budget. Even when the budget is
-    spent by a fan-out cycle, the render finishes in milliseconds. *)
+(* The depth alone does not bound the work: a partial that includes itself
+   twice expands 2^32 - 1 times within 32 levels. *)
 let max_partial_expansions = 100_000
 
-(* Per-render state, created by each public entry point and shared by
-   the whole render, including partials and [each] iterations. The two
-   flags keep a runaway include to one warning per limit per render. *)
-type render_budget = {
+(* The state of one render. The flags keep a runaway include to one warning
+   per limit. *)
+type rendering = {
+  out : Buffer.t;
+  partials : partials;
   mutable expansions_left : int;
   mutable depth_reported : bool;
   mutable budget_reported : bool;
 }
 
-let new_budget () =
-  { expansions_left = max_partial_expansions;
-    depth_reported = false;
-    budget_reported = false }
+let rec add_nodes r ~depth scope nodes = List.iter (add_node r ~depth scope) nodes
 
-(* The render trio is mutually recursive and threads a [depth] counter
-   that increments only when crossing a partial boundary, plus the
-   render's [budget]. The public-facing entries below start at depth 0
-   with a fresh budget. *)
-let rec render_nodes_d ~partials ~budget ~depth ctx nodes =
-  let buf = Buffer.create 256 in
-  List.iter (fun node ->
-    Buffer.add_string buf (render_node_d ~partials ~budget ~depth ctx node)
-  ) nodes;
-  Buffer.contents buf
+and add_node r ~depth scope = function
+  | Text text -> Buffer.add_string r.out text
+  | Value { name; escape } -> (
+    match resolve scope name with
+    | None -> ()
+    | Some value ->
+      let text = text_of_value value in
+      if escape then add_escaped r.out text else Buffer.add_string r.out text)
+  | Branch { condition; yes; no } ->
+    add_nodes r ~depth scope (if is_true (resolve scope condition) then yes else no)
+  | Loop { list; row; empty } -> (
+    match resolve scope list with
+    | Some (`List (_ :: _ as items)) -> add_rows r ~depth ~outer:scope ~row 0 items
+    | Some _ | None -> add_nodes r ~depth scope empty)
+  | Include partial -> add_partial r ~depth scope partial
 
-and render_node_d ~partials ~budget ~depth ctx = function
-  | Text s -> s
-  | Comment -> ""
-  | Var (key, escape) ->
-    let value = match lookup ctx key with
-      | Some v -> value_to_string v
-      | None -> ""
-    in
-    if escape then html_escape value else value
-  | If (key, then_nodes, else_nodes) ->
-    let value = lookup ctx key in
-    if Option.map is_truthy value = Some true then
-      render_nodes_d ~partials ~budget ~depth ctx then_nodes
-    else
-      (match else_nodes with
-       | Some nodes -> render_nodes_d ~partials ~budget ~depth ctx nodes
-       | None -> "")
-  | Unless (key, nodes) ->
-    let value = lookup ctx key in
-    if Option.map is_truthy value <> Some true then
-      render_nodes_d ~partials ~budget ~depth ctx nodes
-    else
-      ""
-  | Each (key, nodes) ->
-    (match lookup ctx key with
-     | Some (`List items) ->
-       let results = List.mapi (fun i item ->
-         (* Add @index, @first, @last to context *)
-         let item_ctx = match item with
-           | `Assoc pairs ->
-             `Assoc (("@index", `Int i) ::
-                     ("@first", `Bool (i = 0)) ::
-                     ("@last", `Bool (i = List.length items - 1)) ::
-                     pairs)
-           | _ ->
-             `Assoc [("this", item);
-                     ("@index", `Int i);
-                     ("@first", `Bool (i = 0));
-                     ("@last", `Bool (i = List.length items - 1))]
-         in
-         render_nodes_d ~partials ~budget ~depth item_ctx nodes
-       ) items in
-       String.concat "" results
-     | _ -> "")
-  | Partial name ->
-    if depth >= max_partial_depth then begin
-      if not budget.depth_reported then begin
-        budget.depth_reported <- true;
-        Logger.warn
-          "[template] partial %S nested deeper than %d (cyclic include?); \
-           rendering it as empty"
-          name max_partial_depth
-      end;
-      ""
-    end else if budget.expansions_left <= 0 then begin
-      if not budget.budget_reported then begin
-        budget.budget_reported <- true;
-        Logger.warn
-          "[template] more than %d partial expansions in one render \
-           (cyclic include?); rendering %S and later partials as empty"
-          max_partial_expansions name
-      end;
-      ""
-    end else
-      (match partials name with
-       | Some partial_template ->
-         budget.expansions_left <- budget.expansions_left - 1;
-         let inner = parse partial_template in
-         render_nodes_d ~partials ~budget ~depth:(depth + 1) ctx inner
-       | None -> "")
+and add_rows r ~depth ~outer ~row index = function
+  | [] -> ()
+  | item :: rest ->
+    let is_last = match rest with [] -> true | _ :: _ -> false in
+    add_nodes r ~depth (Row { item; index; is_last; outer }) row;
+    add_rows r ~depth ~outer ~row (index + 1) rest
 
-(** Render AST to string *)
-let render_nodes ?(partials = no_partials) ctx nodes =
-  render_nodes_d ~partials ~budget:(new_budget ()) ~depth:0 ctx nodes
+and add_partial r ~depth scope partial =
+  if depth >= max_partial_depth then begin
+    if not r.depth_reported then begin
+      r.depth_reported <- true;
+      Logger.warn
+        "[template] partial %S nested deeper than %d (cyclic include?); rendering it as empty"
+        partial max_partial_depth
+    end
+  end
+  else if r.expansions_left <= 0 then begin
+    if not r.budget_reported then begin
+      r.budget_reported <- true;
+      Logger.warn
+        "[template] more than %d partial expansions in one render (cyclic include?); \
+         rendering %S and later partials as empty"
+        max_partial_expansions partial
+    end
+  end
+  else
+    match r.partials partial with
+    | None -> ()
+    | Some nodes ->
+      r.expansions_left <- r.expansions_left - 1;
+      add_nodes r ~depth:(depth + 1) scope nodes
 
-let render_node ?(partials = no_partials) ctx node =
-  render_node_d ~partials ~budget:(new_budget ()) ~depth:0 ctx node
+let render ?(partials = no_partials) context t =
+  let r =
+    { out = Buffer.create 1024;
+      partials;
+      expansions_left = max_partial_expansions;
+      depth_reported = false;
+      budget_reported = false }
+  in
+  add_nodes r ~depth:0 (Whole context) t;
+  Buffer.contents r.out
 
-(** Main render function *)
-let render ?(partials = no_partials) ctx template =
-  let nodes = parse template in
-  render_nodes_d ~partials ~budget:(new_budget ()) ~depth:0 ctx nodes
+let html ?partials context t = Response.html (render ?partials context t)
 
-(** Render template to response *)
-let html ?(partials = no_partials) ctx template =
-  let body = render ~partials ctx template in
-  Response.html body
-
-(** Load template from string *)
-let from_string s = s
-
-(** Simple string interpolation (no parsing, just replace) *)
-let interpolate template pairs =
-  List.fold_left (fun acc (key, value) ->
-    let pattern = "{{" ^ key ^ "}}" in
-    let rec replace s =
-      match String.index_from_opt s 0 '{' with
-      | None -> s
-      | Some i ->
-        let plen = String.length pattern in
-        if i + plen <= String.length s &&
-           String.sub s i plen = pattern then
-          let before = String.sub s 0 i in
-          let after = String.sub s (i + plen) (String.length s - i - plen) in
-          replace (before ^ value ^ after)
-        else
-          let before = String.sub s 0 (i + 1) in
-          let after = String.sub s (i + 1) (String.length s - i - 1) in
-          before ^ replace after
-    in
-    replace acc
-  ) template pairs
+let interpolate = Phrase.interpolate
