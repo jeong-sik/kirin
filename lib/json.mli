@@ -1,4 +1,5 @@
-(** JSON text to values, strictly as RFC 8259 defines it.
+(** JSON text to values, strictly as RFC 8259 defines it, and values to text for places
+    where JSON alone is not enough.
 
     One function for every place that reads JSON from outside. It refuses what
     Yojson's own parser lets through: [NaN], [Infinity], comments, numbers such
@@ -44,3 +45,19 @@ val default_max_depth : int
     its digits when it does not fit into an [int]. A name that an object
     repeats is in the result as often as in the text. *)
 val parse : ?max_depth:int -> string -> (Yojson.Safe.t, error) result
+
+(** {1 Writing}
+
+    [Yojson.Safe.to_string] writes a value for everybody who expects JSON, and so does
+    {!Response.json}. In two places somebody else reads the text first. What they would
+    take for something of their own is written as an escape, such as [\u003c], which is
+    the same character for every program that reads JSON. *)
+
+(** [for_script value] is [value] for the inside of a [<script>] element. A browser looks
+    there for the end of the element before anything reads the JSON, so the text
+    [</script>] in [value] would be that end. {!Html.json_script} makes the element. *)
+val for_script : Yojson.Safe.t -> string
+
+(** [for_header value] is [value] in ASCII, for a header field. Browsers take each byte of
+    a field for one letter, so UTF-8 would arrive as other letters. *)
+val for_header : Yojson.Safe.t -> string

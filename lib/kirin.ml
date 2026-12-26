@@ -37,6 +37,8 @@ let text = Response.text
 let html = Response.html
 let json = Response.json
 let json_string = Response.json_string
+let page = Response.page
+let fragment = Response.fragment
 let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
@@ -45,7 +47,6 @@ let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
 let server_error = Response.server_error
-let htmx = Response.htmx
 let with_header = Response.with_header
 let with_status = Response.with_status
 
@@ -162,6 +163,8 @@ let validated_form fields = on_valid Input.form fields
 
 (** {1 Modules} *)
 
+module Html = Html
+module Url = Url
 module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request

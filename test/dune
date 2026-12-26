@@ -64,7 +64,14 @@
 (test
  (name test_json)
  (modules test_json)
- (libraries kirin alcotest fmt qcheck-core qcheck-alcotest yojson))
+ (libraries kirin alcotest fmt qcheck-core qcheck-alcotest str yojson))
+
+; HTML from functions. markup reads it back like a browser.
+
+(tests
+ (names test_html test_html_names test_url)
+ (modules test_html test_html_names test_url)
+ (libraries kirin kirin_http test_markup alcotest qcheck-core qcheck-alcotest yojson))
 
 (test
  (name test_urlencoded)

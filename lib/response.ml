@@ -122,6 +122,9 @@ let html ?(status = `OK) ?(doctype = false) body =
   make ~status (`String body)
   |> with_header "content-type" "text/html; charset=utf-8"
 
+let page ?status whole = html ?status ~doctype:true (Html.to_string whole)
+let fragment ?status part = html ?status (Html.to_string part) |> set_header "x-robots-tag" "noindex"
+
 (** JSON response *)
 let json ?(status = `OK) body =
   let body = Yojson.Safe.to_string body in
@@ -233,14 +236,3 @@ let to_http ?(accept = "") t : Kirin_http.Response.t =
       Http.Header.add (Http.Header.replace headers "content-type" content_type) "vary" "accept"
     in
     { status; headers; body = String text }
-
-(** HTMX-specific response with swap headers *)
-let htmx ?(status = `OK) ?target ?swap body =
-  let resp = html ~status body in
-  let resp = match target with
-    | Some t -> with_header "HX-Retarget" t resp
-    | None -> resp
-  in
-  match swap with
-  | Some s -> with_header "HX-Reswap" s resp
-  | None -> resp

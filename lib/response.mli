@@ -158,6 +158,20 @@ val text : ?status:Http.Status.t -> string -> t
     If [doctype] is [true], prepends the DOCTYPE declaration. *)
 val html : ?status:Http.Status.t -> ?doctype:bool -> string -> t
 
+(** [page html] is a whole page: the doctype, and [html], which {!Html.html} has made. *)
+val page : ?status:Http.Status.t -> Html.t -> t
+
+(** [fragment html] is a part of a page, for a script such as htmx, which puts it into the
+    page. It has no doctype, and [X-Robots-Tag: noindex]: who comes from a search engine
+    should find the page, and not a part of it.
+
+    The simplest is an address of its own for each part. A route that looks at the request
+    to choose between the page and a part of it has to keep both out of the caches between
+    the server and the browser. Most of these know a response by its address only, and
+    would show the part to people who want the page. [Kirin_htmx.respond] is such a route
+    with all that it needs. *)
+val fragment : ?status:Http.Status.t -> Html.t -> t
+
 (** [json ?status body] creates a JSON response from a Yojson value. *)
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> t
 
@@ -272,9 +286,6 @@ val upgrade :
   ?headers:(string * string) list ->
   (upgraded -> unit) ->
   t
-
-(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)
-val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> t
 
 (** [to_http t] is what the server sends. [accept] is the Accept field of the
     request: it decides between HTML and JSON for a problem. *)
