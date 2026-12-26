@@ -14,12 +14,20 @@ let pp_event ppf = function
 
 type slots = {
   count : int;
-  free : Eio.Semaphore.t;
+  free : Eio.Semaphore.t;  (* each domain keeps one for its next connection *)
   is_full : bool Atomic.t;  (* and [Full] was reported *)
+  open_connections : int Atomic.t;
 }
 
-let slots count = { count; free = Eio.Semaphore.make count; is_full = Atomic.make false }
-let taken slots = slots.count - Eio.Semaphore.get_value slots.free
+let slots count =
+  {
+    count;
+    free = Eio.Semaphore.make count;
+    is_full = Atomic.make false;
+    open_connections = Atomic.make 0;
+  }
+
+let open_connections slots = Atomic.get slots.open_connections
 
 let take_slot slots ~on_event =
   let is_full = Eio.Semaphore.get_value slots.free = 0 in
@@ -96,12 +104,18 @@ let run ~leaving ~stop ~slots ~on_event ~mono_clock share socket =
     Connection.leave shared;
     `Stop_daemon);
   let give_back () = Eio.Semaphore.release slots.free in
+  let serve_and_count flow peer =
+    Atomic.incr slots.open_connections;
+    Fun.protect (fun () -> serve shared flow peer) ~finally:(fun () ->
+      Atomic.decr slots.open_connections;
+      give_back ())
+  in
   let rec accept () =
     take_slot slots ~on_event;
     (match Eio.Net.accept ~sw socket with
      | flow, peer ->
        Eio.Fiber.fork ~sw (fun () ->
-         match Fun.protect ~finally:give_back (fun () -> serve shared flow peer) with
+         match serve_and_count flow peer with
          | () -> ()
          | exception exn when not (Eio.Fiber.is_cancelled ()) ->
            on_event (Failed (exn, Printexc.get_raw_backtrace ())))

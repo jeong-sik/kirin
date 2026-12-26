@@ -182,12 +182,12 @@ let limited_connections () =
       let third = List.nth !clients 2 in
       t.sleep 9.;
       Alcotest.(check int) "the third one waits" 0 third.bytes_read;
-      Alcotest.(check int) "two are open" 2 (Listener.taken t.slots);
+      Alcotest.(check int) "two are open" 2 (Listener.open_connections t.slots);
       check_events "it is reported once" [ full 2 ] t;
       let closed = List.map C.await_closed !clients in
       Alcotest.(check (list (float 0.))) "it takes the place of another" [ 10.; 10.; 20. ] closed;
       List.iter (fun c -> Alcotest.(check (list int)) "answered" [ 200 ] (statuses c)) !clients;
-      Alcotest.(check int) "none is open" 0 (Listener.taken t.slots);
+      Alcotest.(check int) "none is open" 0 (Listener.open_connections t.slots);
       check_events "and not again" [ full 2 ] t)
 
 let full_again () =

@@ -270,7 +270,7 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
     Eio.Net.close socket;
     sleep config.grace;
     Logger.warn "Cancelling what did not end within %gs. Open connections: %d" config.grace
-      (Listener.taken slots)
+      (Listener.open_connections slots)
   in
   Eio.Fiber.first serve stop_in_steps;
   Logger.info "Stopped"

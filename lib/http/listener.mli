@@ -27,7 +27,7 @@ type slots
 val slots : int -> slots
 
 (** How many connections are open now. *)
-val taken : slots -> int
+val open_connections : slots -> int
 
 (** [run ~leaving ~stop ~slots ~on_event ~mono_clock share socket] accepts
     connections on [socket], and serves each in a fiber of its own, until [stop]
