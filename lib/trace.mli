@@ -18,8 +18,9 @@
     A trace is made of spans. Each has a name, a beginning and an end, and is a part of
     another one. A server that has a [tracer] in its {!Server.config} makes one for each
     request, and {!span} makes those inside of it. It finds by itself which one it is a part
-    of: in a view, in the function of a stream, in {!Request.background}. Only code that
-    runs in another domain, or in a thread of its own, does not know it.
+    of: in a view, in the function of a stream, in {!Request.fork} and
+    {!Request.background}. Only code that runs in another domain, or in a thread of its
+    own, does not know it.
 
     A line of the {!Logger} that is written meanwhile has the ids of both.
 

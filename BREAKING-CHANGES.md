@@ -372,6 +372,8 @@ different (#179):
 
 - A terminal gets text. Everything else gets JSON, as before. `configure ~format` decides it
   for both.
+- In text, the values of `~ctx` come behind the message as `user=ada count=3`. Before, they
+  were one JSON object, `context={"user":"ada","count":3}`. In JSON they are where they were.
 - In JSON, the ids are `request_id`, `trace_id` and `span_id` next to the message. Before,
   the id of a request was in `trace_id`.
 - What libraries write with `Logs` comes out here as well, unless the program has set a
