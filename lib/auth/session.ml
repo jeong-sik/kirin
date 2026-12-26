@@ -38,6 +38,7 @@ let new_id () = Kirin.Secure_random.random_base64url id_bytes
    with the id "c", and a client can send any id. *)
 let key_of_id t id =
   [ t.purpose; id ]
+  |> List.concat_map (fun text -> [ string_of_int (String.length text); ":"; text ])
   |> Digestif.SHA256.digestv_string
   |> Digestif.SHA256.to_hex
 
@@ -80,7 +81,7 @@ let new_entry t ~version ~started_at ~now data =
   let refuse why = invalid_arg ("Session: the schema refuses what to_json has made: " ^ why) in
   match entry t ~version stored with
   (* Yojson 3 does not write a [nan], and Yojson 2 writes one that nobody can read. *)
-  | exception Not_found -> refuse ""
+  | exception Yojson.Json_error why -> refuse why
   | entry -> (
     match read t entry.Session_store.value with
     | Ok _ -> entry
@@ -98,7 +99,7 @@ let find t req ~now =
   | Some key -> (
     let* entry = t.store.find key in
     match entry with
-    | Some { Session_store.value; version; expires_at } when now < max now expires_at + 1 -> (
+    | Some { Session_store.value; version; expires_at } when now < expires_at -> (
       match read t value with
       | Ok (stored, data) when now < ends_at t stored ->
         Ok (Some { key; version; expires_at; stored; data })
@@ -118,11 +119,10 @@ let unavailable why =
 (* A request that comes sooner after the last noted one is not noted. *)
 let noted_part_of_idle = 10
 
-let note_use t { key; version; expires_at; stored; data } ~now =
-  let stored = { stored with data = t.to_json data } in
+let note_use t { key; version; expires_at; stored; data = _ } ~now =
   (* A release with shorter times has written it. The store would forget it too early. *)
   let ends_too_early = expires_at < ends_at t stored in
-  if (ends_too_early && now < 0) || now - stored.used_at >= t.idle / noted_part_of_idle then
+  if ends_too_early || now - stored.used_at >= t.idle / noted_part_of_idle then
     match t.store.replace key ~version (entry t ~version { stored with used_at = now }) with
     (* [false]: another request has changed the session, and noted its own time. *)
     | Ok (true | false) -> ()
@@ -173,7 +173,7 @@ let rec update ?initial t req change respond =
     match t.store.replace key ~version entry with
     | Ok true -> Not_shared.unless_stated (respond (Some result))
     (* Another request was faster. *)
-    | Ok false -> update ?initial t req (fun data -> (fst (change data), result)) respond
+    | Ok false -> update ?initial t req change respond
     | Error why -> unavailable why)
 
 let stop t req resp =

@@ -108,5 +108,5 @@ let get http ~access_token url = Result.bind (send_get http ~access_token url) (
 let get_if_allowed http ~access_token url =
   let* status, body = send_get http ~access_token url in
   match status with
-  | 403 -> Ok None
+  | 403 | 404 -> Ok None
   | _ -> Result.map Option.some (json_of url (status, body))

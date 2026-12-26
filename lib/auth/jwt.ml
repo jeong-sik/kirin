@@ -114,7 +114,7 @@ let sign ?clock ?(typ = "JWT") key ~issuer ~audience ~valid_for claims =
   if valid_for <= 0 then invalid_arg "Jwt.sign: valid_for has to be positive";
   let now = int_of_float (time clock) in
   (* [valid_for] can be [max_int]. *)
-  let expires = now + valid_for in
+  let expires = now + min valid_for (max_int - now) in
   let claims =
     ("iss", `String issuer) :: ("aud", `String audience)
     :: ("iat", `Int now) :: ("exp", `Int expires) :: claims
@@ -136,7 +136,7 @@ let sign ?clock ?(typ = "JWT") key ~issuer ~audience ~valid_for claims =
       | Ok _ -> Jwt_text.encode text
       | Error error -> refuse (Kirin.Json.error_message error))
   in
-  let signed = Jwt_text.encode (Yojson.Safe.to_string (`Assoc header)) ^ "." ^ part claims in
+  let signed = part header ^ "." ^ part claims in
   signed ^ "." ^ key.use signed
 
 (* {1 Verifying} *)

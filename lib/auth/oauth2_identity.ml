@@ -23,9 +23,9 @@ let leeway = 60
    to whom it was issued. *)
 let is_for client_id ~trusted claims audiences =
   List.mem client_id audiences
-  && List.for_all (fun audience -> List.mem audience (audience :: trusted)) audiences
+  && List.for_all (fun audience -> List.mem audience (client_id :: trusted)) audiences
   && Option.fold (List.assoc_opt "azp" claims) ~none:true
-       ~some:(fun _ -> true)
+       ~some:(Yojson.Safe.equal (`String client_id))
 
 (* The claims of the id_token. OpenID Connect Core, 3.1.3.7. *)
 let claims_of_token ?(trusted_audiences = []) ~issuer_of { now; client_id; nonce; id_token; _ } =
@@ -53,7 +53,7 @@ let with_info info claims =
     match List.assoc_opt "email" claims, List.assoc_opt "email" info with
     | None, (Some _ | None) -> (without_verified claims, info)
     | Some address, Some same when Yojson.Safe.equal address same -> (claims, info)
-    | Some _, (Some _ | None) -> (claims, info)
+    | Some _, (Some _ | None) -> (claims, without_verified info)
   in
   claims @ List.filter (fun (name, _) -> not (List.mem_assoc name claims)) info
 
@@ -112,7 +112,7 @@ let google evidence =
   in
   let* claims = claims_of_token ~issuer_of evidence in
   let* identity = of_claims claims in
-  Ok identity
+  Ok { identity with issuer = google_issuer }
 
 let microsoft evidence =
   let issuer_of claims =
