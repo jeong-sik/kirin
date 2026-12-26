@@ -16,15 +16,22 @@ returns a parsed template too.
 Text between two braces that is no tag used to be printed, or read as a
 variable without a value. Now `parse` refuses it:
 
+- a `{{` without its closing braces, as in `{{name}`;
 - a section that is not closed or closed in the wrong order, a second
   `{{else}}`, and an `{{else}}` or an end tag without a section;
 - `{{#key}}...{{/key}}`, which did the same as `{{#if key}}` and was not
   documented;
-- tags of other template languages (`{{^key}}`, `{{&key}}`,
-  `{{else if key}}`), keys with spaces, and `@` names other than `@index`,
-  `@first` and `@last`.
+- tags of other template languages (`{{^key}}`, `{{&key}}`, `{{a|b}}`,
+  `{{else if key}}`), keys with spaces, slashes or brackets (`{{first name}}`,
+  `{{a/b}}`, `{{x[0]}}`), and `@` names other than `@index`, `@first` and
+  `@last`;
+- a tag with a no-break space (U+00A0) or another invisible character in it,
+  which was a part of the name;
+- a comment `{{! ... }}` with a tag in it. It ended with that tag, and the rest
+  of it was on the page. Write `{{!-- ... --}}` around tags; such a comment has
+  to end with `--}}` now.
 
-Five things render differently:
+Seven things render differently:
 
 - `{{else}}` belongs to the innermost open section. In `unless` and `each` it
   used to be a variable without a value.
@@ -35,7 +42,12 @@ Five things render differently:
 - `{{this}}` is the current item, also when the item is an object. A field with
   the name `this` is `{{this.this}}`.
 - `10.0` prints `10`, not `10.`, and large numbers keep all digits.
+- A number is not cut after 12 digits any more, so the error of a sum shows:
+  `9.99 +. 14.99 +. 69.04` prints `94.02000000000001`, not `94.02`. Pass an
+  amount as the text of `I18n.format_currency`, or round it before:
+  `Printf.sprintf "%.2f"`. `I18n.format_number` keeps all digits, too.
 - `0.0` counts as false.
+- A byte order mark (U+FEFF) at the start of a template is dropped.
 
 The context is a `Yojson.Safe.t` in every signature. A `Yojson.Basic.t` needs
 `(value :> Yojson.Safe.t)`.

@@ -312,7 +312,7 @@ from files. The error has the line, the column and the reason.
 - `{{#each key}}...{{else}}...{{/each key}}` - Iteration; `{{else}}` is for an empty list
 - `{{user.profile.name}}` - Dot notation for nested values
 - `{{> name}}` - Partial, another parsed template
-- `{{! text }}` - Comment
+- `{{! text }}` - Comment; `{{!-- text --}}` for a text with tags in it
 
 The key in an end tag can be left out: `{{/if}}`. Inside `{{#each}}` a name is
 looked up in the item first, then outside of it.

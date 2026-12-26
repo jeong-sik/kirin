@@ -27,6 +27,7 @@
     {{{name}}}    the value as it is
     {{> name}}    another template, see "partials" below
     {{! text }}   nothing: a comment
+    {{!-- text with {{tags}} --}}   nothing, up to the first --}}
 
     {{#if name}} ... {{else}} ... {{/if name}}
     {{#unless name}} ... {{else}} ... {{/unless name}}
@@ -75,6 +76,11 @@ type reason =
   | Unterminated_tag
       (** Two opening braces, but another brace or the end of the text comes
           before the closing ones. *)
+  | Unterminated_comment  (** [{{!--] without [--}}]. *)
+  | Tag_in_comment  (** Two opening braces in a comment without [--]. *)
+  | Invisible_character of Uchar.t
+      (** The no-break space U+00A0, or another space of Unicode, inside of a
+          tag. A name with it looks like the same name without it. *)
   | Unknown_tag of string
   | Section_without_end of string  (** At the position of the opening tag. *)
   | End_without_section of string
@@ -89,7 +95,8 @@ type error = { line : int; column : int; reason : reason }
 
 val error_to_string : error -> string
 
-(** [parse text] is the template, or the first mistake in [text]. *)
+(** [parse text] is the template, or the first mistake in [text]. A byte
+    order mark (U+FEFF) at the start of [text] is not a part of it. *)
 val parse : string -> (t, error) result
 
 (** [parse_exn text] is {!parse} for a template that is written in the

@@ -26,6 +26,9 @@ type t = node list
 
 type reason =
   | Unterminated_tag
+  | Unterminated_comment
+  | Tag_in_comment
+  | Invisible_character of Uchar.t
   | Unknown_tag of string
   | Section_without_end of string
   | End_without_section of string
@@ -37,6 +40,11 @@ type error = { line : int; column : int; reason : reason }
 
 let reason_to_string = function
   | Unterminated_tag -> "this tag has no closing braces"
+  | Unterminated_comment -> "this comment has no closing --}}"
+  | Tag_in_comment ->
+    "another tag starts before the end of this comment; only {{!-- and --}} can enclose tags"
+  | Invisible_character c ->
+    Printf.sprintf "this tag has the invisible character U+%04X" (Uchar.to_int c)
   | Unknown_tag tag -> Printf.sprintf "{{%s}} is not a template tag" tag
   | Section_without_end section -> Printf.sprintf "{{#%s}} has no {{/%s}}" section section
   | End_without_section section -> Printf.sprintf "{{/%s}} ends no open section" section
@@ -120,51 +128,78 @@ let tag_of_text text =
     Option.map (fun name -> Leaf (Value { name; escape = true })) (name_of_string name)
   | _ -> None
 
-(* The first place at or after [from] where [brace] stands twice. *)
-let rec find_double brace text from =
-  match String.index_from_opt text from brace with
-  | Some i when i + 1 < String.length text && text.[i + 1] = brace -> Some i
-  | Some i -> find_double brace text (i + 1)
+let stands_at part text i =
+  i + String.length part <= String.length text && String.sub text i (String.length part) = part
+
+(* The first place at or after [from] where [part] stands. *)
+let rec find part text from =
+  match String.index_from_opt text from part.[0] with
+  | Some i when stands_at part text i -> Some i
+  | Some i -> find part text (i + 1)
   | None -> None
 
-(* The text from [from] up to [closing], and the position after it. The first
+(* The white space of Unicode outside of ASCII, and the spaces without a width. The
+   joiners U+200C and U+200D are not here: Persian and Hindi words need them. *)
+let is_invisible c =
+  match Uchar.to_int c with
+  | 0x85 | 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x2060 | 0x3000 | 0xfeff -> true
+  | code -> 0x2000 <= code && code <= 0x200b
+
+let find_invisible text =
+  let rec find i =
+    if i >= String.length text then None
+    else
+      let decoded = String.get_utf_8_uchar text i in
+      let c = Uchar.utf_decode_uchar decoded in
+      if is_invisible c then Some c else find (i + Uchar.utf_decode_length decoded)
+  in
+  find 0
+
+let ( let* ) = Result.bind
+
+(* The inside of a tag from [from] up to [closing], and the position after it. The first
    brace has to be [closing], so the search never runs into another tag. *)
-let text_before closing text from =
-  let length = String.length text in
+let read_inside text from ~closing =
   let rec first_brace i =
-    if i < length && text.[i] <> '{' && text.[i] <> '}' then first_brace (i + 1) else i
+    if i < String.length text && text.[i] <> '{' && text.[i] <> '}' then first_brace (i + 1) else i
   in
   let until = first_brace from in
-  let next = until + String.length closing in
-  if next <= length && String.sub text until (String.length closing) = closing then
-    Some (String.sub text from (until - from), next)
-  else None
+  if not (stands_at closing text until) then Error Unterminated_tag
+  else
+    let inside = String.sub text from (until - from) in
+    match find_invisible inside with
+    | Some c -> Error (Invisible_character c)
+    | None -> Ok (inside, until + String.length closing)
+
+(* The position after the comment that has its "!" before [from]. *)
+let skip_comment text from =
+  let is_long = stands_at "--" text from in
+  let closing = if is_long then "--}}" else "}}" in
+  match (find closing text from, find "{{" text from) with
+  | None, _ -> Error (if is_long then Unterminated_comment else Unterminated_tag)
+  | Some close, Some tag when tag < close && not is_long -> Error Tag_in_comment
+  | Some close, (Some _ | None) -> Ok (close + String.length closing)
 
 (* The tag whose "{{" is at [at], and the position after it. *)
 let read_tag text at =
   let rec first_visible i =
     if i < String.length text && is_blank text.[i] then first_visible (i + 1) else i
   in
-  let has c i = i < String.length text && text.[i] = c in
-  let inside = at + 2 in
-  if has '{' inside then
-    match text_before "}}}" text (inside + 1) with
-    | None -> Error Unterminated_tag
-    | Some (raw, next) -> (
-      match name_of_string (String.trim raw) with
-      | Some name -> Ok (Leaf (Value { name; escape = false }), next)
-      | None -> Error (Unknown_tag (Printf.sprintf "{%s}" (String.trim raw))))
-  else if has '!' (first_visible inside) then
-    match find_double '}' text inside with
-    | None -> Error Unterminated_tag
-    | Some close -> Ok (Comment, close + 2)
+  let from = at + 2 in
+  let first = first_visible from in
+  if stands_at "{" text from then
+    let* raw, next = read_inside text (from + 1) ~closing:"}}}" in
+    match name_of_string (String.trim raw) with
+    | Some name -> Ok (Leaf (Value { name; escape = false }), next)
+    | None -> Error (Unknown_tag (Printf.sprintf "{%s}" (String.trim raw)))
+  else if stands_at "!" text first then
+    let* next = skip_comment text (first + 1) in
+    Ok (Comment, next)
   else
-    match text_before "}}" text inside with
-    | None -> Error Unterminated_tag
-    | Some (tag, next) -> (
-      match tag_of_text tag with
-      | Some known -> Ok (known, next)
-      | None -> Error (Unknown_tag (String.trim tag)))
+    let* tag, next = read_inside text from ~closing:"}}" in
+    match tag_of_text tag with
+    | Some known -> Ok (known, next)
+    | None -> Error (Unknown_tag (String.trim tag))
 
 (* {1 Parsing} *)
 
@@ -180,14 +215,12 @@ let node_of_section ({ kind; name; label = _ } : section) ~body ~otherwise =
   | Unless -> Branch { condition = name; yes = otherwise; no = body }
   | Each -> Loop { list = name; row = body; empty = otherwise }
 
-let ( let* ) = Result.bind
-
 (* Errors carry the position of the tag that they are about. *)
 let rec parse_nodes text nodes from =
   let with_text until =
     if until > from then Text (String.sub text from (until - from)) :: nodes else nodes
   in
-  match find_double '{' text from with
+  match find "{{" text from with
   | None -> Ok (List.rev (with_text (String.length text)), End_of_text)
   | Some at -> (
     let nodes = with_text at in
@@ -231,6 +264,7 @@ let error_at text (at, reason) =
   { line = !line; column = !column; reason }
 
 let parse text =
+  let text = Byte_order_mark.strip text in
   let parsed =
     let* nodes, stop = parse_nodes text [] 0 in
     match stop with

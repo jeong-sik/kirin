@@ -136,6 +136,26 @@ let test_template_refuses_unknown_tags () =
     [ "#iff admin"; "#if"; "#if a b"; "#user"; "/user"; "^user"; "&user"; "else if admin";
       "first name"; "@idx"; "@index.a"; "a..b"; ".a"; "."; ""; ">"; "> a b"; "{first name}" ]
 
+let test_template_refuses_lost_comments () =
+  check_refused "a\n <p>{{! <b>{{name}}</b> }}</p>" 2 5 Tag_in_comment;
+  check_refused "a{{! {{#if x }}b" 1 2 Tag_in_comment;
+  check_refused "{{! {{{name}}} }}" 1 1 Tag_in_comment;
+  check_refused "a{{!-- <b>{{name}}</b> }}" 1 2 Unterminated_comment;
+  check_refused "{{!-- note }} {{! other }}" 1 1 Unterminated_comment;
+  check_refused "{{!-- note -- }}" 1 1 Unterminated_comment
+
+(* A web page or the key Option-Space of a Mac puts them into a template. *)
+let test_template_refuses_invisible_characters () =
+  List.iter
+    (fun (text, column, code) ->
+      check_refused text 1 column (Invisible_character (Uchar.of_int code)))
+    [ ("a{{\u{a0}name}}", 2, 0xa0); ("{{{name\u{200b}}}}", 1, 0x200b); ("{{na\u{2060}me}}", 1, 0x2060);
+      ("{{#if\u{3000}a}}{{/if}}", 1, 0x3000); ("{{#if a}}{{else\u{2028}}}{{/if}}", 10, 0x2028);
+      ("{{>\u{feff}head}}", 1, 0xfeff); ("{{user.\u{2009}name}}", 1, 0x2009) ];
+  let joined = "می\u{200c}روم" in
+  check string "a joiner is a part of Persian words" "x" (render [(joined, `String "x")] ("{{" ^ joined ^ "}}"));
+  check string "outside of a tag" "\u{a0}x\u{200b}" (render [("a", `String "x")] "\u{a0}{{a}}\u{200b}{{!\u{a0}}}")
+
 let test_template_parse_exn () =
   check string "parsed" "hi" (Template.render Template.empty_context (Template.parse_exn "hi"));
   check_raises "refused"
@@ -162,9 +182,20 @@ let test_template_spaces_in_tags () =
   check string "comment" "ab" (hidden "a{{ ! nothing }}b")
 
 let test_template_comments () =
-  check string "comment" "ab" (render [] "a{{! nothing }}b");
-  check string "a brace inside" "ab" (render [] "a{{! uses } and { inside }}b");
-  check string "a tag inside" "ab" (render [] "a{{! {{#if x }}b")
+  List.iter
+    (fun text -> check string text "ab" (render [("name", `String "SECRET")] text))
+    [ "a{{! nothing }}b"; "a{{!}}b"; "a{{! uses } and { inside }}b"; "a{{! -- }}b";
+      "a{{!-- nothing --}}b"; "a{{!-- <p>{{name}}</p> --}}b"; "a{{!-- {{#if x}} {{{y}} {{! z }} --}}b";
+      "a{{ !-- {{name}} --}}b"; "a{{!--{{name}}--}}b"; "a{{!-- - -- }} --}}b"; "a{{!----}}b"; "a{{!--}}b";
+      "a{{!-- {{name}} --}}{{!-- {{name}} --}}b" ]
+
+let test_template_byte_order_mark () =
+  let mark = "\u{feff}" in
+  let partials name = if name = "head" then Some (parse (mark ^ "<title>{{t}}</title>")) else None in
+  check string "in a page and in a partial" "<head><title>T</title></head>"
+    (render ~partials [("t", `String "T")] (mark ^ "<head>{{> head}}</head>"));
+  check string "one, at the start" (mark ^ "a" ^ mark) (render [] (mark ^ mark ^ "a" ^ mark));
+  check_refused (mark ^ "{{#if a}}") 1 1 (Section_without_end "if a")
 
 let test_template_text_with_braces () =
   let unchanged text = check string text text (render [] text) in
@@ -385,10 +416,13 @@ let tests = [
   test_case "refuses a lost else" `Quick test_template_refuses_lost_else;
   test_case "refuses tags that do not close" `Quick test_template_refuses_open_tags;
   test_case "refuses unknown tags" `Quick test_template_refuses_unknown_tags;
+  test_case "refuses lost comments" `Quick test_template_refuses_lost_comments;
+  test_case "refuses invisible characters" `Quick test_template_refuses_invisible_characters;
   test_case "parse_exn raises Invalid_argument" `Quick test_template_parse_exn;
   test_case "end tag without the name" `Quick test_template_end_without_name;
   test_case "spaces inside the braces" `Quick test_template_spaces_in_tags;
   test_case "comments" `Quick test_template_comments;
+  test_case "byte order mark" `Quick test_template_byte_order_mark;
   test_case "text with braces" `Quick test_template_text_with_braces;
   test_case "nested sections" `Quick test_template_nested_sections;
   test_case "else in every section" `Quick test_template_else_in_every_section;

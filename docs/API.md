@@ -550,6 +550,9 @@ type error = { line : int; column : int; reason : reason }
 
 type reason =
   | Unterminated_tag
+  | Unterminated_comment
+  | Tag_in_comment
+  | Invisible_character of Uchar.t  (* such as the no-break space U+00A0 *)
   | Unknown_tag of string
   | Section_without_end of string
   | End_without_section of string
@@ -623,6 +626,7 @@ include past a limit prints nothing and logs one warning.
 | `{{#each key}}...{{else}}...{{/each key}}` | Iteration; `{{else}}` is for a list without items |
 | `{{user.name}}` | Dot notation |
 | `{{! comment }}` | Comment (ignored) |
+| `{{!-- comment --}}` | The same, for a comment with tags in it |
 | `{{> partial}}` | Partial include |
 
 - `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
