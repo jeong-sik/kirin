@@ -16,6 +16,9 @@ val create : sw:Eio.Switch.t -> tick:float -> _ Eio.Time.Mono.t -> t
 (** Seconds on the clock of the group. *)
 val now : t -> float
 
+(** [check_domain t] raises [Invalid_argument] in another domain than that of [t]. *)
+val check_domain : t -> unit
+
 (** A limit that has been started. *)
 type limit
 

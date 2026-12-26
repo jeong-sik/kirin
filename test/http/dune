@@ -2,5 +2,5 @@
 ; last tests of the listener use sockets.
 (test
  (name test_http)
- (libraries kirin_http test_client test_responses http alcotest qcheck-core qcheck-alcotest str eio eio.mock
-  eio.unix eio_main cstruct mtime unix))
+ (libraries kirin_http test_client test_responses http alcotest fmt qcheck-core
+  qcheck-alcotest str eio eio.mock eio.unix eio_main cstruct mtime unix))
