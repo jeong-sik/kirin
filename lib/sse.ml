@@ -1,13 +1,5 @@
-(** Server-Sent Events (SSE) - Realtime Broadcaster
+module Timers = Kirin_http.Timers
 
-    {b Features:}
-    - Channel-based broadcasting
-    - Automatic keep-alive (ping)
-    - Last-Event-ID support
-    - High-performance dispatch
-*)
-
-(** SSE event type *)
 type event = {
   event : string option;
   data : string;
@@ -15,49 +7,31 @@ type event = {
   retry : int option;
 }
 
-(* SSE wire format is line-oriented: each field occupies one line and a
-   blank line ends the event. The HTML living standard treats CR, LF and
-   CRLF as line breaks (whatwg.org/html, server-sent events).
+(* A field takes one line, and an empty line ends the event. So CR and LF in
+   [event] or [id] would begin another field: more data, or an event of another
+   name. And browsers ignore an [id] with NUL. The functions below refuse all
+   that, and [event] is private in the interface: nothing is left to be checked
+   when an event is sent, perhaps to many clients. *)
+let refuse ~fn ~field forbidden value =
+  if String.exists (String.contains forbidden) value then
+    invalid_arg (Printf.sprintf "Sse.%s: a character that the %s cannot have" fn field)
 
-   The [event] and [id] fields must stay on one line: a CR or LF in either
-   would start another field (a different event type, more data, a forged
-   id). The constructors below refuse them, and [event] is private in the
-   interface, so every event [encode] gets can be written. Checking at
-   encode time instead would fail inside each subscriber's producer, after
-   a broadcast had already queued the event for every subscriber.
-
-   [data] is the only multi-line field. [encode] splits it on CR, LF and
-   CRLF, so a stray CR cannot act as a line break the receiver sees but
-   the encoder did not. *)
-
-let single_line ~fn ~field value =
-  if String.exists (fun c -> c = '\r' || c = '\n') value then
-    invalid_arg (Printf.sprintf "Sse.%s: %s contains CR or LF" fn field)
-  else value
-
-(** Create a simple data-only SSE event *)
 let data d = { event = None; data = d; id = None; retry = None }
 
-(** Create an SSE event with type (positional) *)
-let event t d =
-  { event = Some (single_line ~fn:"event" ~field:"event type" t); data = d; id = None; retry = None }
+let event name d =
+  refuse ~fn:"event" ~field:"name" "\r\n" name;
+  { (data d) with event = Some name }
 
-(** Create an SSE event with type (labeled, backward compat) *)
-let event_typed ~event_type d =
-  { event = Some (single_line ~fn:"event_typed" ~field:"event_type" event_type);
-    data = d; id = None; retry = None }
+let with_id id e =
+  refuse ~fn:"with_id" ~field:"id" "\r\n\000" id;
+  { e with id = Some id }
 
-(** Add ID to SSE event *)
-let with_id id e = { e with id = Some (single_line ~fn:"with_id" ~field:"id" id) }
+let with_retry ms e =
+  if ms < 0 then invalid_arg "Sse.with_retry: a negative time";
+  { e with retry = Some ms }
 
-(** Add retry interval to SSE event *)
-let with_retry ms e = { e with retry = Some ms }
-
-(* Split a string on any of CR, LF, CRLF.  Empty input yields one
-   empty segment, matching [String.split_on_char] semantics so the
-   prior "empty data still emits a single [data: ] line" behaviour
-   is preserved. *)
-let split_sse_lines s =
+(* The lines of [s], which end with CR, LF or CRLF. An empty [s] has one. *)
+let lines s =
   let buf = Buffer.create (String.length s) in
   let acc = ref [] in
   let flush () = acc := Buffer.contents buf :: !acc; Buffer.clear buf in
@@ -81,122 +55,147 @@ let split_sse_lines s =
   flush ();
   List.rev !acc
 
-(** Encode SSE event to string.
-    Field order: event, data, id, retry (common convention, matches MDN examples). *)
-let encode e =
+let add_field buf name value =
+  Buffer.add_string buf name;
+  Buffer.add_string buf ": ";
+  Buffer.add_string buf value;
+  Buffer.add_char buf '\n'
+
+let add buf e =
+  Option.iter (add_field buf "event") e.event;
+  List.iter (add_field buf "data") (lines e.data);
+  Option.iter (add_field buf "id") e.id;
+  Option.iter (fun ms -> add_field buf "retry" (string_of_int ms)) e.retry;
+  Buffer.add_char buf '\n'
+
+(* Without data there is no event: this only tells the browser its last id. By
+   the standard, that is, and in Chrome. Firefox and Safari take an id only from
+   an event. *)
+let add_id buf id =
+  add_field buf "id" id;
+  Buffer.add_char buf '\n'
+
+(* A client that has got all of [events] has reached [id]. *)
+let rec add_all_with_id buf id = function
+  | [] -> add_id buf id
+  | [ last ] -> add buf { last with id = Some id }
+  | e :: rest -> add buf e; add_all_with_id buf id rest
+
+let written add x =
   let buf = Buffer.create 64 in
-  (* 1. event type *)
-  (match e.event with
-   | Some t -> Buffer.add_string buf ("event: " ^ t ^ "\n")
-   | None -> ());
-  (* 2. data (CR/LF/CRLF all break lines) *)
-  split_sse_lines e.data
-  |> List.iter (fun line ->
-       Buffer.add_string buf ("data: " ^ line ^ "\n"));
-  (* 3. id *)
-  (match e.id with
-   | Some id -> Buffer.add_string buf ("id: " ^ id ^ "\n")
-   | None -> ());
-  (* 4. retry *)
-  (match e.retry with
-   | Some ms -> Buffer.add_string buf ("retry: " ^ string_of_int ms ^ "\n")
-   | None -> ());
-  Buffer.add_string buf "\n";
+  add buf x;
   Buffer.contents buf
 
-(** {1 Broadcaster} *)
+let encode = written add
 
-module Broadcaster = struct
-  type t = {
-    clients : (int, event Eio.Stream.t) Hashtbl.t;
-    next_id : int Atomic.t;
-    mutex : Eio.Mutex.t;
-  }
+(* Responses *)
 
-  (** Create a broadcaster *)
-  let create () = { 
-    clients = Hashtbl.create 100;
-    next_id = Atomic.make 0;
-    mutex = Eio.Mutex.create ();
-  }
+let default_heartbeat = 15.
+let comment = ":\n\n"
 
-      (** Subscribe a client, returning a stream of events *)
-      let subscribe t =
-        let id = Atomic.fetch_and_add t.next_id 1 in
-        let stream = Eio.Stream.create 100 in
-        Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-          Hashtbl.add t.clients id stream
-        );
-        (id, stream)
-    
-      (** Unsubscribe a client *)
-      let unsubscribe t id =
-        Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-          Hashtbl.remove t.clients id
-        )  (** Broadcast an event to all connected clients *)
-  let broadcast t evt =
-    Eio.Mutex.use_ro t.mutex (fun () ->
-      Hashtbl.iter (fun _id stream ->
-        (* Blocking add for now - increase buffer size in production *)
-        Eio.Stream.add stream evt
-      ) t.clients
-    )
-end
+(* A proxy such as nginx would keep the events back until it has enough. *)
+let headers =
+  Http.Header.of_list
+    [ "content-type", "text/event-stream"; "cache-control", "no-cache"; "x-accel-buffering", "no" ]
 
-(** Create SSE response from an event stream. The response does not end by
-    itself: it stops when the client goes away. *)
-let response stream =
-  let headers = Http.Header.of_list [
-    ("Content-Type", "text/event-stream");
-    ("Cache-Control", "no-cache");
-    ("X-Accel-Buffering", "no");
-  ] in
-  let write send =
-    (* The first event may be far off; the browser reports the stream as open
-       when the headers arrive. *)
-    send "";
-    let rec loop () =
-      send (encode (Eio.Stream.take stream));
-      loop ()
-    in
-    loop ()
+type never = |
+
+(* [run send], with [heartbeat ()] sent whenever nothing else was for [seconds]. *)
+let with_heartbeat timers ~seconds ~heartbeat send run =
+  let limit = ref None in
+  let send text =
+    send text;
+    Option.iter (fun limit -> Timers.set limit seconds) !limit
   in
-  Response.make ~status:`OK ~headers (`Stream write)
+  let rec keep_alive () =
+    match
+      Timers.within timers seconds (fun this ->
+        limit := Some this;
+        (Eio.Fiber.await_cancel () : never))
+    with
+    | Ok (_ : never) -> .
+    | Error `Timeout ->
+      send (heartbeat ());
+      keep_alive ()
+  in
+  Eio.Fiber.first
+    (fun () ->
+      run send;
+      (* Waits for a heartbeat that is on its way: nothing could follow half of
+         one. *)
+      send "")
+    keep_alive
 
-(** Keep-alive ping *)
-let ping = ": ping\n\n"
+let respond ~seconds ~heartbeat run =
+  if not (seconds > 0.) then invalid_arg "Sse: the time between heartbeats must be positive";
+  let write { Response.send; stopping; timers } =
+    (* The browser takes the stream for open when the head arrives, and the
+       first event may be far off. *)
+    send "";
+    match timers with
+    | None -> run ~stopping send
+    | Some timers -> with_heartbeat timers ~seconds ~heartbeat send (run ~stopping)
+  in
+  { Response.status = `OK; headers; body = Stream { length = None; write } }
 
-(** Get Last-Event-ID header *)
-let last_event_id req = 
-  Request.header "Last-Event-ID" req
+let stream ?(heartbeat = default_heartbeat) write =
+  respond ~seconds:heartbeat
+    ~heartbeat:(fun () -> comment)
+    (fun ~stopping:_ send -> write (fun e -> send (encode e)))
 
-(** Middleware to handle SSE headers (deprecated, use response directly) *) 
-let middleware next req = next req
+let last_event_id req = Request.header "last-event-id" req
 
-(** Helper for creating an SSE endpoint handler with a Broadcaster *)
+(* Events that are there at the same time are sent together, up to about so
+   many bytes. *)
+let batch_size = 16 * 1024
 
-let handler broadcaster _req =
-
-  let _id, stream = Broadcaster.subscribe broadcaster in
-
-  (* The subscription outlives the response: nothing unsubscribes the client
-     when it leaves, and its queue fills until [Broadcaster.broadcast] waits
-     for it. Unsubscribing here would need the lock that such a broadcast
-     holds, so the broadcaster has to change first (#147). *)
-
-  response stream
-
-
-
-(** Legacy response for list of events (Phase 32 compat) *)
-
-(** Create an SSE response from a finite list of events.
-    Encodes all events to a single string body (not streaming). *)
-let response_legacy events =
-  let buf = Buffer.create 256 in
-  List.iter (fun evt -> Buffer.add_string buf (encode evt)) events;
-  let headers = Http.Header.of_list [
-    ("Content-Type", "text/event-stream");
-    ("Cache-Control", "no-cache");
-  ] in
-  Response.make ~status:`OK ~headers (`String (Buffer.contents buf))
+let follow ?(heartbeat = default_heartbeat) ?recent ~snapshot ~event hub req =
+  (* The client has everything up to here that is for it. A heartbeat says so:
+     otherwise a client that gets few of the messages would come back from far
+     behind. *)
+  let reached = ref "" in
+  let respond start =
+    respond ~seconds:heartbeat ~heartbeat:(fun () -> written add_id !reached)
+    @@ fun ~stopping send ->
+    let text = Buffer.create 256 in
+    let send_up_to subscription =
+      let events = Buffer.contents text in
+      Buffer.clear text;
+      if events <> "" then send events;
+      reached := Hub.position subscription
+    in
+    let rec begin_anew () =
+      let subscription = Hub.subscribe ?recent hub in
+      let state = snapshot () in
+      add_all_with_id text (Hub.position subscription) state;
+      send_up_to subscription;
+      go_on subscription (Hub.poll subscription)
+    and go_on subscription (news : _ Hub.news option) =
+      match news with
+      | Some (Message message) ->
+        let id = Hub.position subscription in
+        Option.iter (fun e -> add text { e with id = Some id }) (event message);
+        if Buffer.length text >= batch_size then send_up_to subscription;
+        if not (Eio.Promise.is_resolved stopping) then go_on subscription (Hub.poll subscription)
+      | Some (Missed _) -> begin_anew ()
+      | Some Closed -> send_up_to subscription
+      | None -> (
+        send_up_to subscription;
+        match
+          Eio.Fiber.first
+            (fun () -> Some (Hub.next subscription))
+            (fun () -> Eio.Promise.await stopping; None)
+        with
+        | Some _ as news -> go_on subscription news
+        | None -> ())
+    in
+    match start with
+    | None -> begin_anew ()
+    | Some (subscription, news) -> go_on subscription news
+  in
+  match Option.bind (last_event_id req) (Hub.resume hub) with
+  | None -> respond None
+  | Some subscription -> (
+    match Hub.poll subscription with
+    | Some Closed -> Response.empty `No_content
+    | news -> respond (Some (subscription, news)))

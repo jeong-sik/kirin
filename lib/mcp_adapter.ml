@@ -142,7 +142,8 @@ let with_session_header server resp =
 
     Returns routes for:
     - POST /mcp - Handle JSON-RPC requests with session ID management
-    - GET /mcp - SSE stream for server-initiated notifications
+    - GET /mcp - 405: this server sends nothing on its own, so there is no
+      stream to listen to
     - DELETE /mcp - Session termination
     - OPTIONS /mcp - CORS preflight
 
@@ -161,8 +162,6 @@ let with_session_header server resp =
     ]}
 *)
 let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
-  let broadcaster = Sse.Broadcaster.create () in
-
   let handle_post req =
     let body = Request.body req in
     try
@@ -219,11 +218,11 @@ let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
       Response.json (Jsonrpc.encode_response resp)
   in
 
-  let handle_get req =
-    (* SSE endpoint for server-initiated notifications *)
-    match validate_session req server with
-    | Some err -> err
-    | None -> Sse.handler broadcaster req
+  (* MCP 2025-11-25, "Listening for Messages from the Server": a server without
+     such a stream has to answer 405. *)
+  let handle_get _req =
+    Response.empty `Method_not_allowed
+    |> Response.with_header "Allow" "POST, DELETE, OPTIONS"
   in
 
   let handle_delete req =
@@ -241,7 +240,7 @@ let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
     Response.empty `OK
     |> Response.with_header "Access-Control-Allow-Origin" "*"
     |> Response.with_header "Access-Control-Allow-Methods"
-         "GET, POST, DELETE, OPTIONS"
+         "POST, DELETE, OPTIONS"
     |> Response.with_header "Access-Control-Allow-Headers"
          "Content-Type, Accept, Mcp-Session-Id"
     |> Response.with_header "Access-Control-Expose-Headers"
