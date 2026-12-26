@@ -22,8 +22,13 @@
       let check =
         Auth.bearer (fun token ->
           Jwt.verify [ key ] ~issuer ~audience caller token
-          |> Result.map_error (fun _ -> Auth.Unknown))
+          |> Result.map_error (fun error ->
+               Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+               Auth.Unknown))
     ]}
+
+    The client learns only that its token is not valid, so the log is the place where
+    you see why.
 
     A token is not encrypted: whoever has it can read it. It is valid until its
     time is over, also after its user has logged out or is locked out. For pages in
@@ -82,7 +87,9 @@ val jwks : string -> (public key list, [ `Not_a_key_set ]) result
     sets.
 
     @raise Invalid_argument if [valid_for] is not positive, if [claims] has one of
-    these four claims, or has a name twice. *)
+    these four claims, or has a name twice, or if {!verify} could not read the token:
+    with a text that is not UTF-8, [nan], or more than 128 lists and objects inside each
+    other. *)
 val sign :
   ?clock:_ Eio.Time.clock ->
   ?typ:string ->
