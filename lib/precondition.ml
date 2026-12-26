@@ -6,7 +6,6 @@ type versions = Any | One_of of Etag.t list
 let versions headers name =
   match Http.Header.get_multi headers name with
   | [] -> None
-  | [ value ] when String.trim value = "*" -> Some Any
   | values -> Some (One_of (List.concat_map Etag.parse_list values))
 
 let date headers name =
@@ -47,5 +46,5 @@ let check ?etag ?last_modified (meth : Http.Method.t) headers =
   | `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `Other _ ->
     if not is_expected then Failed
     else if not is_known then Go_on
-    else if reads then Not_modified
+    else if reads then (if Http.Header.mem headers "range" then Go_on else Not_modified)
     else Failed

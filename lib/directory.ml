@@ -16,7 +16,7 @@ let find ~hidden dir name =
   else
     let path = Filename.concat dir name in
     Disk.reading path @@ fun () ->
-    match Disk.if_there (fun () -> resolve ~root:(Unix.realpath dir) path) with
+    match Disk.if_there (fun () -> resolve ~root:dir path) with
     | Some file when file.Disk.stats.st_kind = Unix.S_REG -> Some file
     | Some _ | None -> None
 
@@ -50,5 +50,7 @@ let rec below ~hidden ~root ~above ~prefix (directory : Disk.file) =
 
 let list ~hidden dir =
   Disk.reading dir @@ fun () ->
-  let root = Unix.realpath dir in
+  match Disk.if_there (fun () -> Some (Unix.realpath dir)) with
+  | None -> []
+  | Some root ->
   below ~hidden ~root ~above:[] ~prefix:"" { path = root; stats = Unix.stat root }

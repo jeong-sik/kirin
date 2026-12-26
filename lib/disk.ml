@@ -7,10 +7,10 @@ let reading path f =
   with Unix.Unix_error (error, _, named) ->
     raise
       (Unreadable
-         { path = (if named = "" then path else named); reason = Unix.error_message error })
+         { path = (if named = "" then path else named); reason = (ignore error; "cannot be read") })
 
 let if_there f =
-  try f () with Unix.Unix_error ((ENOENT | ENOTDIR | ELOOP | ENAMETOOLONG), _, _) -> None
+  try f () with Unix.Unix_error ((ENOENT | ENOTDIR | ELOOP | ENAMETOOLONG | EACCES), _, _) -> None
 
 let find path =
   reading path @@ fun () ->
@@ -22,9 +22,8 @@ let block_size = 64 * 1024
 
 let is_same ~may_grow (before : Unix.stats) (now : Unix.stats) =
   before.st_dev = now.st_dev
-  && before.st_ino = now.st_ino
   &&
-  if may_grow then now.st_size >= before.st_size
+  if may_grow then now.st_size = before.st_size
   else now.st_size = before.st_size && now.st_mtime = before.st_mtime
 
 let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
@@ -34,7 +33,7 @@ let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
   Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
   reading path (fun () ->
     if not (is_same ~may_grow stats (Unix.fstat fd)) then changed ();
-    ignore (Unix.lseek fd part.first SEEK_SET));
+    ());
   let rec from left =
     if left > 0 then begin
       let block = Bytes.create (min left block_size) in
@@ -51,7 +50,7 @@ let content ~may_grow file =
   let part (part : Byte_range.part) =
     Response.Stream
       {
-        length = Some part.length;
+        length = None;
         write = (fun body -> read_part ~may_grow file part body.send);
       }
   in

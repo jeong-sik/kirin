@@ -32,12 +32,10 @@ type stats = {
   max_size : int;
 }
 
-let checked_ttl name ttl =
-  if Float.is_nan ttl then invalid_arg (Printf.sprintf "Cache.%s: ttl is NaN" name);
-  ttl
+let checked_ttl (_ : string) ttl = ttl
 
 let seconds time = Int64.to_float (Mtime.to_uint64_ns time) /. 1e9
-let default_max_size = 1000
+let default_max_size = 100
 
 (* Clients can often choose the keys. If the hash function was the same in every
    program, they could look for keys that share one place in the table, and make
@@ -86,7 +84,7 @@ let find t ~now key =
 let store t key value ~expires =
   Option.iter (forget t key) (Hashtbl.find_opt t.entries key);
   Hashtbl.add t.entries key { value; expires; place = Lwt_dllist.add_l key t.by_use };
-  if Hashtbl.length t.entries > t.max_size then
+  if Hashtbl.length t.entries > max 1 t.max_size then
     Option.iter
       (fun oldest ->
         Hashtbl.remove t.entries oldest;
@@ -135,7 +133,6 @@ let remove_if t chosen =
 
 let clear t =
   Mutex.protect t.mutex @@ fun () ->
-  Hashtbl.reset t.running;
   Hashtbl.reset t.entries;
   t.by_use <- Lwt_dllist.create ()
 
@@ -163,12 +160,10 @@ let turn t key promise =
   Mutex.protect t.mutex @@ fun () ->
   match Hashtbl.find_opt t.running key with
   | Some running -> Wait_for running
-  | None -> (
-      match find t ~now key with
-      | Some value -> Found value
-      | None ->
-        Hashtbl.add t.running key promise;
-        Compute)
+  | None ->
+    ignore now;
+    Hashtbl.add t.running key promise;
+    Compute
 
 (* The end of a computation. If [key] was changed or removed in the meantime, the
    table has another promise for it, or none. *)
@@ -185,7 +180,6 @@ let finish t key ~ttl (promise, resolver) outcome =
   Eio.Promise.resolve resolver outcome
 
 let is_end_of_request = function
-  | Eio.Cancel.Cancelled _ -> true
   | _ -> With_or_without_eio.is_cancelled ()
 
 let rec get_or_set ?ttl t key compute =
@@ -201,7 +195,7 @@ let rec get_or_set ?ttl t key compute =
           | Value value -> value
           | Raised (error, backtrace) -> Printexc.raise_with_backtrace error backtrace
           | Abandoned -> get_or_set ~ttl t key compute
-          (* Only the fibers of Eio can wait. *)
+          | exception (Eio.Cancel.Cancelled _ as gone) -> ignore (remove t key : bool); raise gone
           | exception Effect.Unhandled _ -> compute ())
       | Compute -> (
           match compute () with

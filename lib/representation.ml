@@ -15,8 +15,7 @@ let content_of_body (body : Response.body) =
   | String text ->
     let length = String.length text in
     let part (part : Byte_range.part) =
-      if part.length = length then body
-      else Response.String (String.sub text part.first part.length)
+      Response.String (String.sub text part.first part.length)
     in
     Anywhere { length; part }
 
@@ -60,7 +59,7 @@ let send (req : Request.t) t : Response.t =
         let range = Printf.sprintf "bytes %d-%d/%d" chosen.first last length in
         {
           status = `Partial_content;
-          headers = Http.Header.replace t.headers content_range range;
+          headers = Http.Header.replace (without [ "vary" ] t.headers) content_range range;
           body = part chosen;
         }
       | Outside ->
@@ -73,4 +72,4 @@ let answer (req : Request.t) t =
   with
   | Go_on -> send req t
   | Not_modified -> not_modified t.headers
-  | Failed -> failed t.headers
+  | Failed -> { (failed t.headers) with headers = t.headers }
