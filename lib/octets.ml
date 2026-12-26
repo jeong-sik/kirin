@@ -33,6 +33,6 @@ let escape ~plain text =
   String.iter
     (fun c ->
       if plain c then Buffer.add_char escaped c
-      else Printf.bprintf escaped "%%%02X" (Char.code c))
+      else Printf.bprintf escaped "%%%X" (Char.code c))
     text;
   Buffer.contents escaped

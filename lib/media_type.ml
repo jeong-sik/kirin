@@ -14,7 +14,7 @@ let is_text media_type =
   || String.ends_with ~suffix:"+xml" media_type
 
 let is_ending ext =
-  String.length ext > 1 && String.rindex_opt ext '.' = Some 0 && not (String.contains ext '/')
+  String.length ext > 1 && not (String.contains ext '/')
 
 let is_media_type text =
   Kirin_http.Field.is_valid ("content-type", text)

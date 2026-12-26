@@ -4,7 +4,7 @@ let is_control c = c < ' ' || c = '\x7f'
    backslash or a percent sign for an escape, and a slash for a directory
    (RFC 6266, 4.3 and appendix D). *)
 let is_plain = function
-  | '"' | '\\' | '%' | '/' -> false
+  | '"' | '\\' | '/' -> false
   | c -> c >= ' ' && c < '\x7f'
 
 (* One [_] for each character, however many bytes it has. The bytes of UTF-8
