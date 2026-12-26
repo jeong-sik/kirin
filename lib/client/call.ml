@@ -33,7 +33,7 @@ type 'a verdict =
 let final use (response : Body.t Response.t) =
   match use response with
   | result -> Final (Ok result)
-  | exception Error.Failed error when Body.has_failed_with response.body error ->
+  | exception (Error.Failed error as exn) when Body.has_failed_with response.body exn ->
     Final (Error error)
 
 let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retries ~sent use =

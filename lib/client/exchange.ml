@@ -56,27 +56,43 @@ let read_head input =
   | () -> read_final_head input
 
 let await_head ~sent input =
-  Eio.Fiber.first
-    (fun () -> read_head input)
-    (fun () ->
-      match Eio.Promise.await sent with
-      | Error Output.Stalled -> Failed (Timed_out Silence)
-      (* What the server had to say before it closed the connection may still come. *)
-      | Ok () | Error (Lost _ | Interrupted) -> Eio.Fiber.await_cancel ())
+  let outcome =
+    Eio.Fiber.first
+      (fun () -> read_head input)
+      (fun () ->
+        match Eio.Promise.await sent with
+        | Error Output.Stalled -> Failed (Timed_out Silence)
+        (* What the server had to say before it closed the connection may still come. *)
+        | Ok () | Error (Lost _ | Interrupted) -> Eio.Fiber.await_cancel ())
+  in
+  (* Since version 1.4 of Eio, [first] returns although the fiber was cancelled while it
+     waited for the other one. The program must not get this response then. *)
+  Eio.Fiber.check ();
+  outcome
 
+(* What follows the head, and a function that ends the read of it that is waiting. There
+   is no more than one: the readers of a body take turns. *)
 let content ~timers ~silence (connection : Connections.connection) (ending : Head.ending) =
   let input = connection.input in
+  let waiting = ref None in
   let ensure n =
     if Input.length input < n then
-      match Timers.within timers silence (fun _ -> Input.ensure input n) with
+      match
+        Timers.within timers silence (fun limit ->
+          waiting := Some limit;
+          Input.ensure input n)
+      with
       | Ok () -> ()
       | Error `Timeout -> raise (Content.Failed Timed_out)
       | exception End_of_file when connection.was_cut () -> raise (Content.Failed Cut_short)
   in
-  match ending with
-  | No_body -> Content.of_string ""
-  | Framed framing -> Content.of_connection input framing ~ensure ~limit:max_int
-  | With_connection -> Content.until_end input ~ensure ~limit:max_int
+  let content =
+    match ending with
+    | No_body -> Content.of_string ""
+    | Framed framing -> Content.of_connection input framing ~ensure ~limit:max_int
+    | With_connection -> Content.until_end input ~ensure ~limit:max_int
+  in
+  content, fun () -> Option.iter Timers.expire !waiting
 
 (* {1 The next request on this connection} *)
 
@@ -129,8 +145,8 @@ let run (connection : Connections.connection) (message : Message.t) ~timers
     match Head.ending ~meth:message.meth head with
     | Error error -> Failed (Bad_response (Framing error)), Cut
     | Ok ending ->
-      let content = content ~timers ~silence:limits.silence connection ending in
-      let body = Body.of_connection content ~limit:limits.body_size in
+      let content, end_reading = content ~timers ~silence:limits.silence connection ending in
+      let body = Body.of_connection content ~end_reading ~limit:limits.body_size in
       let response =
         { Response.status = head.status; headers = head.headers; url = message.url; body }
       in
