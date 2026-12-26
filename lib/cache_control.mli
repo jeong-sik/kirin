@@ -39,6 +39,11 @@ val public : ?s_maxage:int -> ?stale_while_revalidate:int -> int -> t
     like the ones of {!Static.url}. *)
 val immutable : t
 
+(** [for_one_user policy] is [policy] for the browser of one user only: no cache
+    between the server and the browser keeps the response. For [public 60] it is
+    [private_ 60], and what is private already stays as it is. *)
+val for_one_user : t -> t
+
 (** The value of the field. *)
 val to_string : t -> string
 
@@ -50,8 +55,7 @@ val set : t -> Response.t -> Response.t
     answers to GET and HEAD that have no Cache-Control of their own:
 
     - An answer that succeeds, or is a 304, gets [policy]. When it sets a cookie,
-      it is for one user, so a policy for everybody becomes the same one for the
-      browser alone.
+      it gets {!for_one_user} of it.
     - An error, 400 and above, gets {!no_store}. Otherwise a cache may show a 404
       for a while after the page is there.
     - A redirect stays as it is.

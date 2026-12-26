@@ -31,6 +31,7 @@ let public ?s_maxage ?stale_while_revalidate seconds =
     for_one_user = (private_ ?stale_while_revalidate seconds).text;
   }
 
+let for_one_user policy = same policy.for_one_user
 let to_string t = t.text
 
 let set policy (response : Response.t) =
@@ -46,5 +47,5 @@ let middleware policy handler (req : Request.t) =
     if has field then response
     else if code >= 400 then set no_store response
     else if (code >= 200 && code < 300) || response.status = `Not_modified then
-      set (if has "set-cookie" then same policy.for_one_user else policy) response
+      set (if has "set-cookie" then for_one_user policy else policy) response
     else response
