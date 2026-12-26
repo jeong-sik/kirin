@@ -6,7 +6,7 @@
     somebody else was faster. And a download that was cut off can go on where it
     stopped.
 
-    {!middleware} does this for responses that are ready. A handler that knows
+    {!val-middleware} does this for responses that are ready. A handler that knows
     the version before it has made the response uses {!respond}:
     {[
       let show db req =
