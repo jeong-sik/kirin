@@ -1,5 +1,7 @@
-// Prints test/intl_tables.ml: the plural rules of all languages that Intl (ICU,
-// CLDR) knows, and the formats of those that lib/locale_format.ml lists.
+// Prints test/intl_tables.ml: the plural rules and the scripts of all languages
+// that Intl (ICU, CLDR) knows, the digits of all currencies, and the formats of
+// the languages that lib/locale_format.ml lists. It needs a minute of CPU time,
+// because Intl has no list of these: the script asks for every possible code.
 //
 //   node test/print_intl_tables.js > test/intl_tables.ml
 
@@ -18,10 +20,11 @@ const largeCounts = [
 const alphabet = [...'abcdefghijklmnopqrstuvwxyz'];
 const oneMoreLetter = (codes) => codes.flatMap((code) => alphabet.map((letter) => code + letter));
 const twoLetters = oneMoreLetter(alphabet);
+const threeLetters = oneMoreLetter(twoLetters);
 
 // Intl answers under another name when it has no rule for this one.
 const hasRule = (tag) => new Intl.PluralRules(tag).resolvedOptions().locale === tag;
-const languages = [...twoLetters, ...oneMoreLetter(twoLetters)].filter(hasRule).sort();
+const languages = [...twoLetters, ...threeLetters].filter(hasRule).sort();
 const regions = twoLetters.map((code) => code.toUpperCase());
 const languagesInRegions = languages.flatMap((language) =>
   regions.map((region) => `${language}-${region}`).filter(hasRule));
@@ -55,7 +58,53 @@ const fractionCategories = Object.keys(letters)
   .filter(([, tags]) => tags.length > 0)
   .map(([category, tags]) => `${category} in ${tags.join(' ')}`);
 
+// {1 Scripts}
+
+const likelyScript = (tag) => new Intl.Locale(tag).maximize().script;
+const isOwnName = (tag) => new Intl.Locale(tag).toString() === tag;
+
+const hasTexts = (tag) => new Intl.NumberFormat(tag).resolvedOptions().locale === tag;
+
+const named = (type, codes) => {
+  const names = new Intl.DisplayNames('en', { type, fallback: 'none' });
+  return codes.filter((code) => names.of(code) !== undefined);
+};
+// Intl reads an old code such as BU (Burma) as the new one. Those are left out.
+const namedRegions = named('region', regions).filter((region) => isOwnName(`und-${region}`));
+const namedScripts = named('script',
+  oneMoreLetter(threeLetters).map((code) => code[0].toUpperCase() + code.slice(1)));
+
+// The other scripts of a language, each with the regions that stand for it. CLDR
+// also has texts in scripts that no region stands for.
+function otherScripts(language) {
+  const found = Object.groupBy(namedRegions, (region) => likelyScript(`${language}-${region}`));
+  if (hasTexts(language))
+    for (const script of namedScripts)
+      if (hasTexts(`${language}-${script}`)) found[script] ??= [];
+  delete found[likelyScript(language)];
+  return Object.entries(found);
+}
+
+const undetermined = 'und';
+const scriptRows = [...twoLetters, ...threeLetters]
+  .filter((language) =>
+    language !== undetermined && isOwnName(language) && likelyScript(language) !== undefined)
+  .sort()
+  .map((language) => [language, otherScripts(language)])
+  .filter(([, others]) => others.length > 0)
+  .map(([language, others]) => {
+    const rows = others.map(([script, regions]) => `("${script}", "${regions.join(' ')}")`);
+    return `    ("${language}", "${likelyScript(language)}", [ ${rows.join('; ')} ]);`;
+  });
+
 // {1 Numbers, money and dates}
+
+const defaultDigits = 2;
+const allCurrencies = threeLetters.map((code) => code.toUpperCase());
+const digitsOf = (currency) =>
+  new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+const currenciesByDigits = Object.entries(Object.groupBy(allCurrencies, digitsOf))
+  .filter(([digits]) => Number(digits) !== defaultDigits);
 
 // Locales with one format stand together. The script stops if Intl disagrees.
 const formatFamilies = [
@@ -66,6 +115,9 @@ const formatFamilies = [
 
 const numbers = [0, 7, 0.25, 999.5, 1234.5, 12345.67, -1234567.891, 1e15, 1e-7];
 const currencies = ['USD', 'EUR', 'GBP', 'JPY', 'KRW', 'CNY'];
+// kirin has no symbol for these, so the reference has their code. They have two
+// digits, none, three and four.
+const currenciesByCode = ['PLN', 'HUF', 'KWD', 'CLF'];
 const amounts = [5, 1.005, -0.5, 1234.5, -98765.432];
 // dateStyle "long" where it is written in digits, two-digit numbers elsewhere.
 const longDates = ['ko', 'ja', 'zh'];
@@ -81,8 +133,9 @@ function formats(locale) {
   });
   return [
     numbers.map((n) => number.format(n)),
-    ...currencies.map((currency) => {
-      const money = new Intl.NumberFormat(locale, { style: 'currency', currency });
+    ...[...currencies, ...currenciesByCode].map((currency) => {
+      const currencyDisplay = currenciesByCode.includes(currency) ? 'code' : 'symbol';
+      const money = new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay });
       return amounts.map((n) => money.format(n));
     }),
     dates.map(([year, month, day]) => date.format(new Date(Date.UTC(year, month - 1, day)))),
@@ -130,10 +183,26 @@ let plurals =
 ${pluralFamilies.map(([row, tags]) => `    (${foldedText(tags.join(' '))},\n     ${row});`).join('\n')}
   ]
 
+(* All regions, and the languages that are written in more than one script: the
+   usual script, then the others with the regions that stand for them. *)
+let regions =
+  ${foldedText(namedRegions.join(' '))}
+
+let scripts =
+  [
+${scriptRows.join('\n')}
+  ]
+
+(* The codes from AAA to ZZZ that do not have ${defaultDigits} digits after the point. *)
+let currency_digits =
+  [
+${currenciesByDigits.map(([digits, codes]) => `    (${digits},\n     ${foldedText(codes.join(' '))});`).join('\n')}
+  ]
+
 (* Locales with one format; [numbers]; [amounts] in each of [currencies]; and
    [dates]. *)
 let numbers = ${floats(numbers)}
-let currencies = ${list(currencies)}
+let currencies = ${list([...currencies, ...currenciesByCode])}
 let amounts = ${floats(amounts)}
 let dates = [ ${dates.map(([year, month, day]) => `(${year}, ${month}, ${day})`).join('; ')} ]
 

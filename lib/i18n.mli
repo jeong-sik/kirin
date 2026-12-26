@@ -262,11 +262,15 @@ val translator_for_header : t -> string option -> translator
 val format_number : ?locale:locale -> float -> string
 
 (** [format_currency ?locale ~currency amount] is an amount of money,
-    [$1,234.50] in English. [currency] is an ISO 4217 code in upper case.
+    [$1,234.50] in English. [currency] is an ISO 4217 code, in any case.
 
-    [USD], [EUR], [GBP] and [CNY] are rounded to two digits after the point,
-    [JPY] and [KRW] to none; a five rounds away from zero. Any other currency
-    is shown by its code, with all digits of [amount]. *)
+    The amount is rounded to the digits that the currency has after the point
+    in CLDR 48: none for 46 currencies such as [JPY], [KRW] and [HUF], three
+    for [BHD], [JOD], [KWD], [LYD], [OMR] and [TND], four for [CLF] and [UYW],
+    and two for all others. A five rounds away from zero.
+
+    [USD], [EUR], [GBP], [CNY], [JPY] and [KRW] have a symbol. Any other
+    currency is shown by its code: [PLN 12.50]. *)
 val format_currency : ?locale:locale -> currency:string -> float -> string
 
 (** [format_date ?locale ~year ~month ~day ()] is the date in digits:

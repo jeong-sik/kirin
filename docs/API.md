@@ -920,7 +920,7 @@ let page req =
 ```ocaml
 val format_number : ?locale:locale -> float -> string
 
-(** [currency] is an ISO 4217 code, such as "EUR" *)
+(** [currency] is an ISO 4217 code, such as "EUR", in any case *)
 val format_currency : ?locale:locale -> currency:string -> float -> string
 
 val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string
@@ -955,9 +955,12 @@ another meaning.
 - `es`, `it` and `pl` group digits from five digits on: `12.345,6`.
 - Spaces are no-break spaces (U+00A0, in French numbers U+202F). Arabic texts
   contain direction marks.
-- Amounts in USD, EUR, GBP and CNY have two digits after the point, amounts in
-  JPY and KRW none; a five rounds away from zero. Other currencies show their
-  code and all digits of the amount.
+- Amounts are rounded to the digits that the currency has in CLDR 48: two after
+  the point for most, none for 46 currencies such as JPY, KRW and HUF, three for
+  BHD, JOD, KWD, LYD, OMR and TND, four for CLF and UYW. A five rounds away from
+  zero.
+- USD, EUR, GBP, CNY, JPY and KRW have a symbol. Other currencies show their
+  code: `1234,50 PLN` in Polish.
 
 ---
 

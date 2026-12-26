@@ -645,11 +645,21 @@ let formatting_tests = [
     Alcotest.(check string) "amount" "-∞\u{a0}€" (I18n.format_currency ~locale:"de" ~currency:"EUR" Float.neg_infinity)
   );
 
-  "a currency without a symbol", `Quick, (fun () ->
-    (* kirin does not know how many digits it has, so it shows all of them. *)
-    let amount locale = I18n.format_currency ~locale ~currency:"KWD" 1234.125 in
-    Alcotest.(check string) "en" "KWD\u{a0}1,234.125" (amount "en");
-    Alcotest.(check string) "de" "1.234,125\u{a0}KWD" (amount "de")
+  "each currency has its digits", `Quick, (fun () ->
+    List.iter
+      (fun (locale, currency, amount, expected) ->
+        Alcotest.(check string) (locale ^ " " ^ currency) expected (I18n.format_currency ~locale ~currency amount))
+      [ ("pl", "PLN", 0.1 +. 0.2, "0,30\u{a0}PLN"); ("pl", "PLN", 1234.5, "1234,50\u{a0}PLN");
+        ("pt-BR", "BRL", 0.1 +. 0.2, "BRL\u{a0}0,30"); ("vi", "VND", 1234.5, "1.235\u{a0}VND");
+        ("en", "KWD", 5., "KWD\u{a0}5.000"); ("en", "KWD", 0.0005, "KWD\u{a0}0.001");
+        ("de", "CLF", 1234.5, "1.234,5000\u{a0}CLF"); ("sv", "SEK", 0.995, "1.00\u{a0}SEK") ]
+  );
+
+  "a currency code in any case", `Quick, (fun () ->
+    let amount currency = I18n.format_currency ~currency 12.5 in
+    Alcotest.(check (list string)) "with a symbol" ["$12.50"; "$12.50"] (List.map amount ["usd"; "Usd"]);
+    Alcotest.(check string) "with its code" "PLN\u{a0}12.50" (amount "pln");
+    Alcotest.(check string) "its digits" "ISK\u{a0}13" (amount "isk")
   );
 
   "a locale without a format", `Quick, (fun () ->

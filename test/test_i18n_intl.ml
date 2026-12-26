@@ -5,6 +5,12 @@ open Alcotest
 
 let words = String.split_on_char ' '
 
+(* Every code of two and of three letters. *)
+let letters = List.init 26 (fun i -> String.make 1 (Char.chr (Char.code 'a' + i)))
+let one_more_letter codes = List.concat_map (fun code -> List.map (( ^ ) code) letters) codes
+let two_letters = one_more_letter letters
+let three_letters = one_more_letter two_letters
+
 (* {1 Plural rules} *)
 
 let letter : I18n.plural_category -> char = function
@@ -42,12 +48,7 @@ let test_plural_rules () =
 (* Every language with a rule is in the table. *)
 let test_no_unchecked_rule () =
   let checked = List.concat_map (fun (languages, _, _) -> words languages) Intl_tables.plurals in
-  let letters = List.init 26 (fun i -> String.make 1 (Char.chr (Char.code 'a' + i))) in
-  let one_more_letter codes =
-    List.concat_map (fun code -> List.map (fun letter -> code ^ letter) letters) codes
-  in
-  let two_letters = one_more_letter letters in
-  let codes = two_letters @ one_more_letter two_letters in
+  let codes = two_letters @ three_letters in
   check (list string) "codes of two and three letters"
     (List.filter (fun code -> List.mem code checked) codes)
     (List.filter (fun code -> I18n.plural_category code 1 <> None) codes);
@@ -84,6 +85,21 @@ let test_formats () =
         (words locales))
     Intl_tables.formats
 
+(* Every code from AAA to ZZZ, with the digits of an amount that needs none. *)
+let test_currency_digits () =
+  let expected code =
+    let has_it (_, codes) = List.mem code (words codes) in
+    match List.find_opt has_it Intl_tables.currency_digits with
+    | Some (0, _) -> "1"
+    | Some (digits, _) -> "1." ^ String.make digits '0'
+    | None -> "1.00"
+  in
+  List.iter
+    (fun code ->
+      let code = String.uppercase_ascii code in
+      check string code (expected code ^ "\u{a0}" ^ code) (I18n.format_currency ~locale:"" ~currency:code 1.))
+    three_letters
+
 let () =
   run "I18n and Intl"
     [
@@ -93,5 +109,9 @@ let () =
           test_case "no rule without a reference" `Quick test_no_unchecked_rule;
           test_case "region, script and case" `Quick test_plural_rule_of_a_tag;
         ] );
-      ("formats", [ test_case "numbers, money and dates" `Quick test_formats ]);
+      ( "formats",
+        [
+          test_case "numbers, money and dates" `Quick test_formats;
+          test_case "digits of all currencies" `Quick test_currency_digits;
+        ] );
     ]

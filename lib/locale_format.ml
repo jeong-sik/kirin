@@ -26,12 +26,17 @@ let symbol_before_minus ~minus ~symbol ~space number = symbol ^ space ^ minus ^ 
 let right_to_left ~minus ~symbol ~space number =
   right_to_left_mark ^ symbol_last ~minus ~symbol ~space number
 
-(* The currencies that the tables below know, by the digits after the point.
-   How many the others have is not known here. *)
+(* The digits after the point: the <fractions> of CLDR 48.1, as in Intl. CLDR 48.0
+   differs in one currency: RSD had none there. *)
 let fraction_digits = function
-  | "USD" | "EUR" | "GBP" | "CNY" -> Some 2
-  | "JPY" | "KRW" -> Some 0
-  | _ -> None
+  | "ADP" | "AFN" | "ALL" | "BIF" | "BYR" | "CLP" | "COP" | "DJF" | "ESP" | "GNF" | "HUF" | "IDR"
+  | "IQD" | "IRR" | "ISK" | "ITL" | "JPY" | "KMF" | "KPW" | "KRW" | "LAK" | "LBP" | "LUF" | "MGA"
+  | "MGF" | "MMK" | "MRO" | "PKR" | "PYG" | "RWF" | "SLL" | "SOS" | "STD" | "SYP" | "TMM" | "TRL"
+  | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" | "YER" | "ZMK" | "ZWD" ->
+    0
+  | "BHD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" -> 3
+  | "CLF" | "UYW" -> 4
+  | _ -> 2
 
 (* {1 Dates} *)
 
@@ -158,15 +163,16 @@ let number ~locale f =
   | Some decimal ->
     (if Decimal.is_negative decimal then t.minus else "") ^ magnitude t ~min_fraction:0 decimal
 
-let currency ~locale ~currency:code f =
+let currency ~locale ~currency f =
   let t = of_locale locale in
+  let code = String.uppercase_ascii currency in
   let is_negative, amount =
-    match (Decimal.of_float f, fraction_digits code) with
-    | None, _ -> (f < 0.0, not_finite f)
-    | Some decimal, None -> (Decimal.is_negative decimal, magnitude t ~min_fraction:0 decimal)
-    | Some decimal, Some digits ->
-      let decimal = Decimal.round ~fraction_digits:digits decimal in
-      (Decimal.is_negative decimal, magnitude t ~min_fraction:digits decimal)
+    match Decimal.of_float f with
+    | None -> (f < 0.0, not_finite f)
+    | Some decimal ->
+      let fraction_digits = fraction_digits code in
+      let decimal = Decimal.round ~fraction_digits decimal in
+      (Decimal.is_negative decimal, magnitude t ~min_fraction:fraction_digits decimal)
   in
   let symbol, space =
     match List.assoc_opt code t.symbols with
