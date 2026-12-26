@@ -15,7 +15,7 @@ let respond id reply = Response.json (Jsonrpc.response id reply)
 let refuse status id error = Response.json ~status (Jsonrpc.failure id error)
 let invalid why = Jsonrpc.error Invalid_request why
 let unknown meth = Jsonrpc.error Method_not_found ("Unknown method: " ^ meth)
-let accepted () = Response.text ~status:`Accepted "ok"
+let accepted () = Response.empty `Accepted
 
 (* Work that runs functions of the application. The answer is JSON when the
    result is there soon. If not, or if there is progress to report, it is an
@@ -110,7 +110,7 @@ let legacy t req principal (message : Jsonrpc.message) =
   | Request { id; meth = "initialize"; params } ->
     let reply = Server.initialize t.server params in
     let response = respond id reply in
-    if Result.is_ok reply || true then
+    if Result.is_ok reply then
       Response.with_header session_header (Sessions.start t.sessions ~now ~owner) response
     else response
   | Request _ | Notification _ -> (
@@ -131,7 +131,7 @@ let legacy t req principal (message : Jsonrpc.message) =
 
 let era_of req (message : Jsonrpc.message) : Revision.era =
   let params = match message with Request { params; _ } | Notification { params; _ } -> params in
-  if Revision.is_named params then Modern
+  if Revision.is_named params || Request.header version_header req = Some Revision.modern then Modern
   else Legacy
 
 (* A page of another site can send text or a form without asking first. JSON it
@@ -159,7 +159,7 @@ let post t req =
 
 let delete t req =
   match Access.check t.access req, Request.header session_header req with
-  | Error _, _ -> no_session None
+  | Error response, _ -> response
   | Ok _, None -> refuse `Bad_request None (invalid "There is no session to end")
   | Ok principal, Some session ->
     if Sessions.stop t.sessions ~now:(now req) ~owner:(Access.id t.access principal) session then
@@ -181,5 +181,5 @@ let routes ?(path = "/mcp") ?(origins = `Loopback) ~access server =
   let metadata (path, document) =
     at path [ (`GET, fun _ -> Response.json document); (`OPTIONS, Origins.preflight ~methods:"GET") ]
   in
-  at "/mcp" [ (`POST, post t); (`DELETE, delete t); (`GET, get); (`OPTIONS, Origins.preflight ~methods) ]
+  at path [ (`POST, post t); (`DELETE, delete t); (`GET, get); (`OPTIONS, Origins.preflight ~methods) ]
   @ Option.fold (Access.metadata access) ~none:[] ~some:metadata

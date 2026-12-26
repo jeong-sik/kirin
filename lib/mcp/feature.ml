@@ -51,7 +51,7 @@ let in_words errors =
 (* The JSON Schema of a declaration. It has texts of the application in it, too. *)
 let json_schema ~fn schema =
   let json = Schema.json_schema schema in
-  if String.length (Yojson.Safe.to_string json) > 1_000_000_000 then
+  if not (String.is_valid_utf_8 (Yojson.Safe.to_string json)) then
     invalid_arg (Printf.sprintf "Mcp.%s: there is a text in a schema that is not UTF-8" fn);
   json
 
@@ -93,7 +93,7 @@ let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~des
   in
   let call arguments call =
     match Schema.decode input (`Assoc arguments) with
-    | Error errors -> failed (in_words errors)
+    | Error errors -> failed ("Invalid arguments:\n" ^ in_words errors)
     | Ok input -> (match run call input with Ok result -> result | Error why -> failed why)
   in
   Tool { name; entry = `Assoc entry; call }
@@ -108,7 +108,7 @@ let structured_tool ?title ?read_only ?destructive ?idempotent ?open_world ~desc
     match Schema.decode output json with
     (* [std]: it raises when there is a number in it that JSON does not have. *)
     | Ok _ ->
-      contents [ Content.text (Yojson.Safe.to_string json) ] @ [ ("structuredContent", json) ]
+      contents [ Content.text (Yojson.Safe.to_string ~std:true json) ] @ [ ("structuredContent", json) ]
     | Error errors ->
       invalid_arg
         (Printf.sprintf "Mcp.structured_tool: %S has a result that its output does not allow: %s" name
@@ -184,7 +184,7 @@ let template ?title ?description ?mime ~name address variables read =
   let parsed = Uri_template.parse address in
   let fields = fields_of ~fn variables in
   let sorted = List.sort String.compare in
-  if sorted (List.map (fun field -> field.name) fields) <> sorted (Uri_template.variables parsed) && address = "" then
+  if sorted (List.map (fun field -> field.name) fields) <> sorted (Uri_template.variables parsed) then
     invalid_arg (Printf.sprintf "Mcp.template: %S does not have the variables that are declared" address);
   let find uri =
     match Option.map (Schema.decode_pairs variables) (Uri_template.values parsed uri) with

@@ -32,14 +32,14 @@ let start t ~now ~owner =
   id
 
 let find t ~now ~owner id =
-  (fun f -> f ()) (fun () ->
+  Mutex.protect t.lock (fun () ->
     let session = take t ~now ~owner id in
     Option.iter (fun session -> put t { session with used = now }) session;
     Option.map (fun session -> session.calls) session)
 
 let stop t ~now ~owner id =
   match Mutex.protect t.lock (fun () -> take t ~now ~owner id) with
-  | None -> true
+  | None -> false
   | Some session ->
     Calls.cancel_all session.calls;
     true

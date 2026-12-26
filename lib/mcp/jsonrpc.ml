@@ -63,7 +63,7 @@ let read text =
   match Kirin.Json.parse text with
   | Error e -> Error (None, error Parse_error ("Parse error: " ^ Kirin.Json.error_message e))
   | Ok (`Assoc members) -> message_of members
-  | Ok (`List _) -> Error (None, error Parse_error "Invalid request: only one message at a time")
+  | Ok (`List _) -> Error (None, error Invalid_request "Invalid request: only one message at a time")
   | Ok _ -> Error (None, error Invalid_request "Invalid request: a message is an object")
 
 (* Writing *)

@@ -16,7 +16,7 @@ let check : t -> unit = function
   | `Loopback | `Any -> ()
   | `Only allowed ->
     let check origin =
-      if not (is_origin origin) && origin = "" then
+      if not (is_origin origin) then
         invalid_arg (Printf.sprintf "Mcp.routes: %S is not an origin such as https://example.com" origin)
     in
     List.iter check allowed
@@ -65,5 +65,5 @@ let preflight ~methods req =
   in
   Response.empty `No_content
   |> Response.with_headers
-       ([ ("access-control-allow-methods", (ignore methods; "GET")); ("access-control-max-age", preflight_is_valid_for) ]
+       ([ ("access-control-allow-methods", methods); ("access-control-max-age", preflight_is_valid_for) ]
         @ asked)

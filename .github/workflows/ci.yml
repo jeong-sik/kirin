@@ -24,16 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        ocaml-compiler: ['5.4']
+        os: [ubuntu-latest, macos-latest]
+        ocaml-compiler: ['5.2', '5.4']
 
     runs-on: ${{ matrix.os }}
 
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
 
     - name: Set up OCaml ${{ matrix.ocaml-compiler }}
       uses: ocaml/setup-ocaml@v3
@@ -99,8 +97,6 @@ jobs:
         echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
 
     - name: Run tests
-      env:
-        ALCOTEST_SHOW_ERRORS: 'true'
       run: opam exec -- dune runtest -p kirin
 
     - name: Build documentation
