@@ -70,6 +70,30 @@ let test_elements () =
       (Option.map Yojson.Safe.to_string (List.assoc_opt "name" fields))
   | Ok other -> failf "seats are %s" (Yojson.Safe.to_string other)
 
+(* {1 docs/API.md, a page in the language of its reader} *)
+
+module I18n = Kirin.I18n
+
+let catalogue =
+  I18n.create ()
+  |> I18n.add_translations "en" [ ("greeting", "Hello, {{name}}!") ]
+  |> I18n.add_translations "ko" [ ("greeting", "안녕하세요, {{name}}님!") ]
+
+let translated req =
+  let header = Option.value (Kirin.header "accept-language" req) ~default:"" in
+  let locale = I18n.detect_locale catalogue header in
+  let t = I18n.translator catalogue ~locale in
+  let greeting = t "greeting" ~args:[ ("name", "Mina") ] () in
+  Kirin.page Kirin.Html.(html [ a_lang locale ] [ body [] [ p [] [ text greeting ] ] ])
+  |> Kirin.with_header "vary" "Accept-Language"
+
+let test_translated () =
+  let headers = [ ("Accept-Language", "ko-KR") ] in
+  let page = read (translated (Kirin.Request.make `GET "/" ~headers)) in
+  check (list string) "a text" [ "안녕하세요, Mina님!" ] (texts "p" page);
+  check (list (list (pair string string))) "and its language" [ [ ("lang", "ko") ] ]
+    (Markup.elements "html" page)
+
 (* {1 README.md, Kirin_htmx} *)
 
 module With_htmx = struct
@@ -136,4 +160,5 @@ let () =
     [ ( "documentation",
         [ test_case "pages" `Quick test_pages;
           test_case "elements" `Quick test_elements;
+          test_case "translations" `Quick test_translated;
           test_case "htmx" `Quick test_htmx ] ) ]
