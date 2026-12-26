@@ -7,6 +7,7 @@ let () =
       ("framing", Test_framing.tests);
       ("body", Test_body.tests);
       ("timers", Test_timers.tests);
+      ("output", Test_output.tests);
       ("date", Test_date.tests);
       ("connection", Test_connection.tests);
       ("listener", Test_listener.tests);

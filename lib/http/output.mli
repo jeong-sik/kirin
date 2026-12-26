@@ -2,7 +2,9 @@
 
     The fiber that sends is the fiber that waits. There is no queue: {!send}
     returns when the operating system has taken the bytes, so whoever produces
-    a response is as slow as its client, and learns of a failure at once. *)
+    a response is as slow as its client, and learns of a failure at once. A
+    sink that has a queue, as TLS does for one write, changes nothing: what it
+    could not pass on in time has not been sent. *)
 
 type t
 
@@ -18,17 +20,15 @@ exception Failed of failure
 
 val pp_failure : Format.formatter -> failure -> unit
 
-(** Buffers for {!send}, shared by the connections of one domain. *)
-type slices
-
-val slices : unit -> slices
-
 (** The size of one slice: 64 KiB. *)
 val slice_size : int
 
+(** Buffers of this size for {!create}. *)
+val slices : unit -> Slices.t
+
 (** [create ~timers ~slices ~limit sink]. The client has [limit] seconds to
     make room for each slice. *)
-val create : timers:Timers.t -> slices:slices -> limit:float -> _ Eio.Flow.sink -> t
+val create : timers:Timers.t -> slices:Slices.t -> limit:float -> _ Eio.Flow.sink -> t
 
 (** [send t pieces] sends the strings one after another, in slices. The pieces
     of one call stay together when several fibers send.
