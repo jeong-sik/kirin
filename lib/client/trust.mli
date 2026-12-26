@@ -10,9 +10,10 @@ type t
 (** The authorities that the operating system trusts. They are read once, for the first
     connection that needs them.
 
-    On Linux and macOS this runs [uname]. In a container that does not have it, or that
-    has no authorities where Linux distributions keep them, the environment variable
-    [SSL_CERT_FILE] says which file to read. *)
+    To find them this runs the program [uname], and on macOS [security] as well. In a
+    container that does not have [uname], or that has no authorities where Linux
+    distributions keep them, the environment variable [SSL_CERT_FILE] says which file to
+    read. *)
 val system : t
 
 (** [only pem] trusts the authorities in [pem], and no others. [pem] is what is in the
