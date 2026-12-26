@@ -3,7 +3,6 @@
 open Scripted_server
 
 let limits = Client.Limits.default
-let hello = response "hello"
 
 (* The server thinks before it answers. *)
 let after seconds text =

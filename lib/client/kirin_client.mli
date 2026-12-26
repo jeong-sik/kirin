@@ -14,7 +14,8 @@
     ]}
 
     A program needs one client. It may be used by many fibers at the same time, in every
-    domain, and keeps connections open for the requests that follow.
+    domain. Connections stay open for the requests that follow: up to 8 idle ones for each
+    server and 64 in all, for 30 seconds. How many are in use has no limit.
 
     Every wait has an end, see {!Limits}, and a request that is cancelled closes its
     connection. *)
@@ -79,7 +80,8 @@ val form : (string * string) list -> content
     @param query is added to the query of [url], percent-encoded.
     @param headers are sent as they are. [Host], [Content-Length], [Transfer-Encoding]
     and [Connection] are for the client to write, and [User-Agent] is [kirin] unless it is
-    among them.
+    among them. No compressed body is asked for: a program that does so with
+    [Accept-Encoding] gets the bytes as the server sends them.
     @param limits instead of the ones of the client.
 
     @param redirects how many redirects to follow (default: 0). Without it a redirect is
@@ -149,13 +151,14 @@ val post :
 module Body : sig
   type t = Body.t
 
-  (** [source t] is what arrives, from the beginning and once. It raises
-      {!Error.Failed} when the body ends too early, or when nothing comes for
-      {!Limits.t.silence} seconds. *)
+  (** [source t] is what arrives, once: another source of [t] goes on where this one
+      has stopped. Reading raises {!Error.Failed} when the body ends too early, or when
+      nothing comes for {!Limits.t.silence} seconds. *)
   val source : t -> Eio.Flow.source_ty Eio.Resource.t
 
   (** [to_string t] is all of it, if that is no more than {!Limits.t.body_size} bytes.
-      It raises {!Error.Failed} otherwise, and in the cases of {!source}. *)
+      It raises {!Error.Failed} otherwise, and in the cases of {!source}.
+      @raise Invalid_argument if a part of it was read through {!source}. *)
   val to_string : t -> string
 
   (** [of_string text] is for the test of a function that reads a body. *)

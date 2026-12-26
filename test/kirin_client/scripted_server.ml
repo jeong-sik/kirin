@@ -2,19 +2,13 @@
    {!Kirin_client} opens.
 
    The clock moves on whenever everybody waits. So a test that lasts minutes for the
-   client takes no time, and one in which it waits for ever fails at once. *)
+   client takes no time, and one in which somebody waits for ever fails soon, see
+   {!longest_test}. *)
 
 module Client = Kirin_client
+open Memory_flow
 
-(* {1 A connection in memory} *)
-
-(* What one side has sent waits here until the other one reads it. *)
-type direction = {
-  mutable waiting : string;
-  mutable capacity : int;  (* how many bytes may wait *)
-  mutable state : [ `Open | `Ended | `Reset | `Reset_by_next_write ];
-  changed : Eio.Condition.t;
-}
+(* {1 What the script of a server does} *)
 
 type connection = {
   now : unit -> float;
@@ -27,84 +21,6 @@ type connection = {
   flow : Eio.Flow.two_way_ty Eio.Resource.t;  (* the end of the server *)
   reader : Eio.Buf_read.t;
 }
-
-let direction () =
-  { waiting = ""; capacity = max_int; state = `Open; changed = Eio.Condition.create () }
-
-let change direction fn =
-  fn ();
-  Eio.Condition.broadcast direction.changed
-
-let set_state direction state = change direction (fun () -> direction.state <- state)
-let connection_reset () = Eio.Net.err (Connection_reset Eio_mock.Simulated_failure)
-
-let rec read direction buffer =
-  match direction.waiting, direction.state with
-  | "", `Ended -> raise End_of_file
-  | "", `Reset -> raise (connection_reset ())
-  | "", (`Open | `Reset_by_next_write) ->
-    Eio.Condition.await_no_mutex direction.changed;
-    read direction buffer
-  | waiting, _ ->
-    let n = min (Cstruct.length buffer) (String.length waiting) in
-    Cstruct.blit_from_string waiting 0 buffer 0 n;
-    change direction (fun () ->
-      direction.waiting <- String.sub waiting n (String.length waiting - n));
-    n
-
-(* Some of the bytes, as many as there is room for. *)
-let rec write direction data =
-  match direction.state with
-  | `Ended | `Reset | `Reset_by_next_write -> raise (connection_reset ())
-  | `Open ->
-    let room = direction.capacity - String.length direction.waiting in
-    if room <= 0 then begin
-      Eio.Condition.await_no_mutex direction.changed;
-      write direction data
-    end
-    else begin
-      let taken = String.sub data 0 (min room (String.length data)) in
-      change direction (fun () -> direction.waiting <- direction.waiting ^ taken);
-      taken
-    end
-
-(* One end of a connection. *)
-type side = {
-  incoming : direction;
-  outgoing : direction;
-  on_write : string -> unit;
-  on_goodbye : unit -> unit;
-}
-
-module Flow = struct
-  type t = side
-
-  let read_methods = []
-  let single_read t buffer = read t.incoming buffer
-
-  let single_write t buffers =
-    if t.outgoing.state = `Reset_by_next_write then begin
-      set_state t.outgoing `Reset;
-      set_state t.incoming `Reset
-    end;
-    let taken = write t.outgoing (Cstruct.copyv buffers) in
-    t.on_write taken;
-    String.length taken
-
-  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
-
-  let shutdown t = function
-    | `Receive -> ()
-    | `Send | `All ->
-      t.on_goodbye ();
-      if t.outgoing.state = `Open then set_state t.outgoing `Ended
-end
-
-let flow =
-  let ops = Eio.Flow.Pi.two_way (module Flow) in
-  fun side -> Eio.Resource.T (side, ops)
-
-(* {1 What the script of a server does} *)
 
 type request = {
   line : string;
@@ -235,6 +151,10 @@ let open_connection t ~sw =
 
 let default_names = [ "server.test", [ "192.0.2.1" ] ]
 
+(* A week on the clock of the test. Something looks at the limits of a request every
+   second, so the clock goes on also when nothing else will ever happen. *)
+let longest_test = 7. *. 86_400.
+
 (* [run script fn] is [fn client t]. Each connection gets a fiber that runs [script] on
    it; a script ends quietly when the client closes the connection. [look_up] and
    [reach] are called for each name and for each attempt to connect. They may wait or
@@ -281,6 +201,9 @@ let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ ->
       `Stop_daemon);
     client_side
   in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    t.sleep longest_test;
+    failwith "somebody waits for ever");
   fn (t.new_client ~sw) t
 
 (* {1 For the tests} *)
@@ -289,6 +212,13 @@ let url = "http://server.test/"
 let first_connection t = List.hd t.connections
 let sent c = Buffer.contents c.sent_by_client
 let count t = List.length t.connections
+
+(* How many GET requests have come over [c]. *)
+let count_requests c =
+  String.split_on_char '\n' (sent c)
+  |> List.filter (String.starts_with ~prefix:"GET ")
+  |> List.length
+
 let count_open t = List.length (List.filter (fun c -> not (is_closed c)) t.connections)
 
 (* Lets every other fiber run until it waits for something. *)
@@ -305,6 +235,9 @@ let plain result =
 
 let check_outcome name expected result =
   Alcotest.check (outcome Alcotest.string) name expected (plain result)
+
+let hello = response "hello"
+let check_hello name result = check_outcome name (Ok (200, "hello")) result
 
 let failed ?(sent = true) reason = Error { Client.Error.reason; sent }
 let check_int = Alcotest.(check int)
