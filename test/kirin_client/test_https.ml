@@ -143,6 +143,11 @@ let no_tls () =
        ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA; `ECDHE_RSA_WITH_AES_128_CBC_SHA ])
     ~tries:1
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
+  (* The TLS library would offer it, and [Kirin_tls.Algorithms] does not. *)
+  check "only another cipher"
+    (with_tls (always hello) ~version:(`TLS_1_3, `TLS_1_3) ~ciphers:[ `AES_128_CCM_SHA256 ])
+    ~tries:1
+    (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
   run reset (fun client _ ->
     match Client.get client url with
     | Error { reason = Cannot_connect _; sent = false } -> ()
