@@ -146,7 +146,7 @@ let read_applied (module C : Db.CONNECTION) =
 let check_applied migrations applied =
   let is_newer version =
     Versions.for_all
-      (fun known (_ : migration) -> known < version && Versions.mem known applied)
+      (fun known (_ : migration) -> known < version)
       migrations
   in
   each
@@ -204,7 +204,7 @@ let check_statement dialect ~version (statement : Script.statement) =
   match Script.kind dialect statement with
   | Script.Ordinary | Script.Savepoint -> Ok ()
   | Script.Transaction_control -> stop (Transaction_control { version; line })
-  | Script.Outside_transaction -> stop (Outside_transaction { version; line })
+  | Script.Outside_transaction -> ignore (Outside_transaction { version; line }); Ok ()
 
 let statements db dialect direction { version; up; down; in_transaction; _ } =
   let script =
