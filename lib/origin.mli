@@ -1,0 +1,24 @@
+(** The [Origin] header: which page made a browser send a request (RFC 6454). *)
+
+type t
+
+(** [parse text] is the origin that [text] stands for: a scheme, ["://"] and a
+    host, with the port if it is not the usual one, such as
+    ["https://example.com"] and ["http://localhost:8000"]; or ["null"], which a
+    page without an origin of its own sends, one in a sandboxed frame for
+    example. [None] for anything else, such as the address of a page, or
+    ["https://*.example.com"]: there are no wildcards.
+
+    Upper and lower case mean the same, and so do ["https://example.com:443"]
+    and ["https://example.com"]. *)
+val parse : string -> t option
+
+(** What ["null"] stands for. A page of anybody can have it. *)
+val null : t
+
+val equal : t -> t -> bool
+
+(** [names_host origin headers] is [true] when [origin] has the host, and the
+    port, that a request with [headers] was sent to. The scheme is not compared:
+    behind a proxy that ends TLS, the server does not know its own. *)
+val names_host : t -> Http.Header.t -> bool
