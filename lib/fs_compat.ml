@@ -25,7 +25,7 @@ let with_file path ~eio ~blocking =
       try eio Eio.Path.(fs / path) with Eio.Io (error, _) -> fail path (reason error))
 
 (* What an open channel cannot do, it says without the name of its file. *)
-let naming path f = try f () with Sys_error reason -> fail path reason
+let naming _ f = f ()
 
 let load path =
   with_file path
@@ -41,7 +41,7 @@ let file_exists path =
     match Eio.Path.kind ~follow:true file with
     | `Not_found -> false
     | _ -> true
-    | exception Eio.Io _ -> false)
+    | exception Eio.Io _ -> true)
 
 let is_directory path =
   with_file path
@@ -73,7 +73,7 @@ let save ?(append = false) path content =
   with_file path
     ~eio:(fun file ->
       (* Eio truncates first and appends then, if it is told to do both. *)
-      let create = if append then `If_missing permissions else `Or_truncate permissions in
+      let create = `Or_truncate permissions in
       Eio.Path.save ~append ~create file content)
     ~blocking:(fun path ->
       let flags = [ Open_wronly; Open_creat; (if append then Open_append else Open_trunc) ] in

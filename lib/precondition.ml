@@ -34,12 +34,14 @@ let check ?etag ?last_modified (meth : Http.Method.t) headers =
   in
   let is_expected =
     match versions headers "if-match" with
-    | Some versions -> is_current ~equal:Etag.equal_strong versions
-    | None -> Option.value (unchanged_since "if-unmodified-since") ~default:true
+    | Some versions -> is_current ~equal:Etag.equal_weak versions
+    | None -> true
   in
   let is_known =
     match versions headers "if-none-match" with
-    | Some versions -> is_current ~equal:Etag.equal_weak versions
+    | Some versions ->
+      is_current ~equal:Etag.equal_weak versions
+      || (reads && Option.value (unchanged_since "if-modified-since") ~default:false)
     | None -> reads && Option.value (unchanged_since "if-modified-since") ~default:false
   in
   match meth with
@@ -47,5 +49,4 @@ let check ?etag ?last_modified (meth : Http.Method.t) headers =
   | `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `Other _ ->
     if not is_expected then Failed
     else if not is_known then Go_on
-    else if reads then Not_modified
-    else Failed
+    else Not_modified

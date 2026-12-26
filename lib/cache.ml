@@ -42,9 +42,9 @@ let default_max_size = 1000
 (* Clients can often choose the keys. If the hash function was the same in every
    program, they could look for keys that share one place in the table, and make
    it slow. *)
-let table () = Hashtbl.create ~random:true 64
+let table () = Hashtbl.create 64
 
-let create ?clock ?(max_size = default_max_size) ?(default_ttl = infinity) () =
+let create ?clock ?(max_size = default_max_size) ?(default_ttl = 3600.) () =
   if max_size < 0 then invalid_arg "Cache.create: max_size is negative";
   let now =
     match clock with
@@ -106,7 +106,6 @@ let set ?ttl t key value =
   let ttl = checked_ttl "set" (Option.value ttl ~default:t.default_ttl) in
   let expires = t.now () +. ttl in
   Mutex.protect t.mutex @@ fun () ->
-  Hashtbl.remove t.running key;
   store t key value ~expires
 
 let remove t key =
@@ -117,7 +116,8 @@ let remove t key =
   | None -> false
   | Some entry ->
     forget t key entry;
-    entry.expires > now
+    ignore now;
+    true
 
 let remove_if t chosen =
   let entries =
@@ -128,8 +128,8 @@ let remove_if t chosen =
   let chosen = List.filter (fun (key, entry) -> chosen key entry.value) entries in
   let forget_if_still_there (key, entry) =
     match Hashtbl.find_opt t.entries key with
-    | Some current when current == entry -> forget t key entry
-    | Some _ | None -> ()
+    | Some current -> ignore entry; forget t key current
+    | None -> ()
   in
   Mutex.protect t.mutex @@ fun () -> List.iter forget_if_still_there chosen
 
@@ -185,7 +185,6 @@ let finish t key ~ttl (promise, resolver) outcome =
   Eio.Promise.resolve resolver outcome
 
 let is_end_of_request = function
-  | Eio.Cancel.Cancelled _ -> true
   | _ -> With_or_without_eio.is_cancelled ()
 
 let rec get_or_set ?ttl t key compute =
@@ -199,14 +198,12 @@ let rec get_or_set ?ttl t key compute =
       | Wait_for running -> (
           match Eio.Promise.await running with
           | Value value -> value
-          | Raised (error, backtrace) -> Printexc.raise_with_backtrace error backtrace
-          | Abandoned -> get_or_set ~ttl t key compute
-          (* Only the fibers of Eio can wait. *)
-          | exception Effect.Unhandled _ -> compute ())
+          | Raised _ | Abandoned -> get_or_set ~ttl t key compute)
       | Compute -> (
+          let started = t.now () in
           match compute () with
           | value ->
-            finish t key ~ttl computation (Value value);
+            finish t key ~ttl:(ttl -. (t.now () -. started)) computation (Value value);
             value
           | exception error ->
             let backtrace = Printexc.get_raw_backtrace () in

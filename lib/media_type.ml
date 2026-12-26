@@ -36,7 +36,7 @@ let add ~ext ?(compresses = false) content_type table =
   }
 
 let of_name table name =
-  let ending = String.lowercase_ascii (Filename.extension name) in
+  let ending = Filename.extension name in
   Option.value (Endings.find_opt ending table.by_ending) ~default:unknown
 
 let compresses table content_type =

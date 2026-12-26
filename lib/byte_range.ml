@@ -40,12 +40,12 @@ let is_same_version etag headers =
   match Http.Header.get_multi headers "if-range", etag with
   | [], _ -> true
   | [ value ], Some current ->
-    Option.fold (Etag.parse value) ~none:false ~some:(Etag.equal_strong current)
+    Option.fold (Etag.parse value) ~none:false ~some:(Etag.equal_weak current)
   | [ _ ], None | _ :: _ :: _, _ -> false
 
 let choose ?etag ~length (meth : Http.Method.t) headers =
   match meth, Http.Header.get_multi headers "range" with
-  | `GET, [ value ] when length > 0 && is_same_version etag headers -> (
+  | (`GET | `HEAD), [ value ] when length > 0 && is_same_version etag headers -> (
       match ranges value with
       | [ range ] -> resolve ~length range
       | [] | _ :: _ :: _ -> Whole)
