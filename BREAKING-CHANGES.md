@@ -105,15 +105,15 @@ Producer of (string option Eio.Stream.t -> unit)`. It is now (#155):
 ```ocaml
 type body =
   | String of string
-  | Stream of { length : int option; write : (string -> unit) -> unit }
-  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+  | Stream of { length : int option; write : streamed -> unit }
+  | Upgrade of (upgraded -> unit)
 ```
 
-`write send` calls `send` for every chunk and returns when the body is
-complete. There is no queue and no `None` at the end. `send` returns once the
-client's connection took the chunk.
+`write` gets a record with `send`, calls it for every chunk, and returns when the
+body is complete. There is no queue and no `None` at the end. `send` returns once
+the client's connection took the chunk.
 
-`Kirin.stream`, `Stream.response` and `Sse.response` are called as before.
+`Kirin.stream` and `Stream.response` are called as before.
 Code that matched on `Producer`, or built a body from an `Eio.Stream.t`, no
 longer compiles.
 
@@ -207,10 +207,10 @@ let login = Oauth2.login_handler provider ~secure:false ()
 fields and match on it. Code that builds an event with record syntax, or
 copies one with `{ e with ... }`, no longer compiles.
 
-Build events with `data`, `event`, `event_typed`, `with_id` and
-`with_retry`. `event`, `event_typed` and `with_id` raise
-`Invalid_argument` when the type or id contains CR or LF. A line break
-there would add lines to the SSE stream.
+Build events with `data`, `event`, `with_id` and `with_retry`. `event` and
+`with_id` raise `Invalid_argument` when the type or id contains CR or LF. A
+line break there would add lines to the SSE stream. `with_id` also refuses NUL,
+and `with_retry` a negative time: browsers ignore both.
 
 #### Migration
 
@@ -223,6 +223,36 @@ let next = { e with id = Some "43" }
 let e = Kirin.Sse.event "tick" "1" |> Kirin.Sse.with_id "42"
 let next = Kirin.Sse.with_id "43" e
 ```
+
+### `Hub` takes the place of `Sse.Broadcaster`
+
+(#PR)
+
+`Sse.Broadcaster` kept a queue for each client. `Sse.handler` never removed the
+one of a client that had left, and a full queue made `broadcast` wait for ever.
+A `Hub` keeps the last messages once, and a client is a position in them.
+
+| Before | Now |
+|---|---|
+| `Sse.Broadcaster.create ()` | `Hub.create ()` |
+| `Sse.Broadcaster.broadcast b event` | `Hub.publish hub event`; a hub can also carry a type of your own |
+| `Sse.handler b req`, `Kirin.sse_handler b req` | `Sse.follow hub req ~snapshot ~event:Option.some` |
+| `Sse.Broadcaster.subscribe`, `unsubscribe` | `Hub.subscribe`; there is nothing to end |
+| `Sse.response stream`, `Kirin.sse_stream_response stream` | `Sse.stream (fun send -> while true do send (Eio.Stream.take stream) done)` |
+| `Sse.response_legacy events`, `Kirin.sse_response events` | `Sse.stream (fun send -> List.iter send events)` |
+| `Sse.event_typed ~event_type data` | `Sse.event event_type data` |
+| `Kirin.sse_data`, `sse_event`, `sse_with_id`, `sse_with_retry`, `sse_encode`, `sse_last_id` | `Kirin.Sse.data`, `event`, `with_id`, `with_retry`, `encode`, `last_event_id` |
+| `Sse.ping`, `Kirin.sse_ping` | sent by itself after 15 quiet seconds, see `?heartbeat` |
+| `Kirin.sse`, `Sse.middleware` | delete the call: it did nothing |
+
+`~snapshot` gives the events that say how things are now. A new client gets them,
+and one that has missed too much. With `~snapshot:(fun () -> [])` a client is not
+told that it has missed something.
+
+### `GET` on the MCP route is a 405
+
+It answered with an event stream on which nothing ever came (#PR). MCP
+2025-11-25 has the 405 for a server that sends nothing on its own.
 
 ### `Jobs.job` has a new field
 

@@ -741,82 +741,109 @@ A connection belongs to the domain that serves it. In another one, `send`,
 
 ---
 
+## Hub
+
+`Kirin.Hub` passes messages on to everybody who follows. The interface file has
+the details.
+
+```ocaml
+type 'a t
+
+(** Keeps the last [keep] messages: that is how far a subscriber can be behind. *)
+val create : ?keep:int -> unit -> 'a t   (* 1000 *)
+
+(** Never waits. From any domain. *)
+val publish : 'a t -> 'a -> unit
+
+(** Subscribers get what was published before, and then [Closed]. *)
+val close : 'a t -> unit
+
+(** What is published from now on, and before that the last [recent] messages. *)
+val subscribe : ?recent:int -> 'a t -> 'a subscription   (* 0 *)
+
+type 'a news = Message of 'a | Missed of int | Closed
+
+val next : 'a subscription -> 'a news          (* waits *)
+val poll : 'a subscription -> 'a news option   (* does not *)
+
+(** What a subscriber has seen, as text for a client to keep, and the way back
+    from there. [None]: the hub no longer has everything since then. *)
+val position : 'a subscription -> string
+val resume : 'a t -> string -> 'a subscription option
+```
+
+A subscription is a position in the messages that the hub keeps. It holds
+nothing, so there is no function to end it.
+
+A chat room:
+
+```ocaml
+let room : string Kirin.Hub.t = Kirin.Hub.create ()
+
+let chat req =
+  Kirin.Websocket.upgrade req (fun ws ->
+    let messages = Kirin.Hub.subscribe ~recent:50 room in
+    let rec pass_on () =
+      match Kirin.Hub.next messages with
+      | Message text -> Kirin.Websocket.send ws (Text text); pass_on ()
+      | Missed _ -> Kirin.Websocket.close ~code:1008 ~reason:"too slow" ws
+      | Closed -> ()
+    in
+    Eio.Fiber.first pass_on (fun () ->
+      Kirin.Websocket.iter
+        (function Text text -> Kirin.Hub.publish room text | Binary _ -> ())
+        ws))
+```
+
+A hub reaches the subscribers of one process.
+
+---
+
 ## Server-Sent Events
 
-### Event Type
+`Kirin.Sse`. The interface file has the details.
+
+### Events
 
 ```ocaml
-type sse_event = {
-  event : string option;  (* Event type *)
-  data : string;          (* Event data *)
-  id : string option;     (* Event ID *)
-  retry : int option;     (* Reconnect interval (ms) *)
-}
+val data : string -> event                (* arrives as a "message" event *)
+val event : string -> string -> event     (* the name, the data *)
+val with_id : string -> event -> event
+val with_retry : int -> event -> event    (* milliseconds *)
+val encode : event -> string
 ```
 
-### Event Creation
+### Responses
 
 ```ocaml
-(** Simple data event *)
-val sse_data : string -> sse_event
+(** A response for the events that the function sends. It ends when the function
+    returns. *)
+val stream : ?heartbeat:float -> ((event -> unit) -> unit) -> Response.t
 
-(** Event with type *)
-val sse_event : event_type:string -> string -> sse_event
+(** Passes on what is published in a hub. *)
+val follow :
+  ?heartbeat:float ->                  (* 15 seconds *)
+  ?recent:int ->                       (* see [Hub.subscribe] *)
+  snapshot:(unit -> event list) ->     (* how things are *)
+  event:('a -> event option) ->        (* what changes; [None]: not for this client *)
+  'a Hub.t -> Request.t -> Response.t
 
-(** Add ID *)
-val sse_with_id : string -> sse_event -> sse_event
-
-(** Add retry interval *)
-val sse_with_retry : int -> sse_event -> sse_event
-
-(** Encode event to SSE format *)
-val sse_encode : sse_event -> string
-
-(** Keep-alive ping *)
-val sse_ping : unit -> string
-
-(** Get Last-Event-ID header *)
-val sse_last_id : Request.t -> string option
+(** What a client that comes back has got last. [follow] looks at it itself. *)
+val last_event_id : Request.t -> string option
 ```
 
-### Response
+| A client of `follow` that | gets |
+|---|---|
+| is new | the snapshot, then each message from then on |
+| comes back | what it has missed, then each message from then on |
+| has missed more than the hub keeps, or reads too slowly | the snapshot again |
+| has got everything from a hub that was closed | 204: a browser does not ask again |
 
-```ocaml
-(** Create SSE response with events *)
-val sse_response : sse_event list -> Response.t
+A quiet stream sends a line that browsers ignore every `heartbeat` seconds.
+Proxies close connections that are quiet, and without a try nobody finds out that
+a client is gone.
 
-(** SSE middleware *)
-val sse : path:string -> on_events:(unit -> sse_event list) -> middleware
-```
-
-**Example:**
-```ocaml
-let notifications_handler _req =
-  let events = [
-    Kirin.sse_data "Connected to notifications";
-    Kirin.sse_event ~event_type:"notification" "You have 3 new messages"
-    |> Kirin.sse_with_id "notif-001"
-    |> Kirin.sse_with_retry 3000;
-  ] in
-  Kirin.sse_response events
-
-(* Or use middleware *)
-let () = Kirin.start ~port:8000
-  @@ Kirin.sse ~path:"/notifications" ~on_events:get_notifications
-  @@ routes
-```
-
-**Client JavaScript:**
-```javascript
-const events = new EventSource('/notifications');
-
-events.onmessage = (e) => console.log('Message:', e.data);
-events.addEventListener('notification', (e) => {
-  console.log('Notification:', e.data);
-  console.log('ID:', e.lastEventId);
-});
-events.onerror = () => console.log('Connection lost, reconnecting...');
-```
+Every open stream counts in `max_connections`.
 
 ---
 
