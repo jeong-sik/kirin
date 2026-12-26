@@ -56,10 +56,11 @@ type shared = {
   timers : Timers.t;
   slices : Output.slices;
   date : Date.clock;
+  leaving : unit Eio.Promise.t;
+  mutable is_finishing : bool;
   (* What to call when the server stops, for the connections that would go on
      as they are. *)
   to_tell : (unit -> unit) Lwt_dllist.t;
-  mutable finishing : bool;
 }
 
 (* A limit ends up to a tick late. A tenth is not much for the shortest one,
@@ -68,25 +69,31 @@ let tick_for limits =
   let shortest = 0.01 and longest = 1. in
   Float.min longest (Float.max shortest (Limits.shortest_time limits /. 10.))
 
-let share ~sw ~limits ~clock ~mono_clock application =
+let share ~sw ~limits ~leaving ~clock ~mono_clock application =
   {
     application;
     limits;
     timers = Timers.create ~sw ~tick:(tick_for limits) mono_clock;
     slices = Output.slices ();
     date = Date.clock clock;
+    leaving;
+    is_finishing = false;
     to_tell = Lwt_dllist.create ();
-    finishing = false;
   }
 
+(* Whether a connection ends with its next response. This looks at the promise that
+   handlers can look at too: a fiber that passed the news on would run some time
+   after a handler that has it already. *)
+let ends_soon shared = shared.is_finishing || Eio.Promise.is_resolved shared.leaving
+
 let finish shared =
-  shared.finishing <- true;
+  shared.is_finishing <- true;
   Lwt_dllist.iter_l (fun tell -> tell ()) shared.to_tell
 
 (* [fn ()]. When the server stops meanwhile, or is stopping already, this calls
    [tell], which must not wait. *)
 let told_to_stop shared tell fn =
-  if shared.finishing then tell ();
+  if shared.is_finishing then tell ();
   let place = Lwt_dllist.add_r tell shared.to_tell in
   Fun.protect ~finally:(fun () -> Lwt_dllist.remove place) fn
 
@@ -99,6 +106,8 @@ type t = {
   output : Output.t;
   (* A part of the response to the current request may have left. *)
   mutable begun : bool;
+  (* The client would take the end of the connection for the end of the body. *)
+  mutable end_looks_whole : bool;
 }
 
 (* What becomes of the connection after a response. *)
@@ -106,7 +115,6 @@ type next =
   | Next_request
   | Close
   | Linger  (* the client may still be sending *)
-  | Reset  (* the end of the connection must not look like the end of a body *)
 
 (* The body of a request *)
 
@@ -197,10 +205,6 @@ let meth_and_version = function
   | Some (head : Head.t) -> head.meth, head.version
   | None -> `GET, `HTTP_1_1
 
-let framing_for head response =
-  let meth, version = meth_and_version head in
-  Response.framing ~meth ~version response
-
 (* Sends a response, its head together with the first bytes of the body. The last
    [send] waits for a fiber that is still sending, sends the head if nothing
    else did, and raises when an earlier one failed, whatever the writer made of
@@ -216,29 +220,31 @@ let send_whole c head ~closes (response : Response.t) =
     let pieces = !unsent_head @ pieces in
     unsent_head := [];
     c.begun <- true;
+    c.end_looks_whole <- framing = Until_close;
     Output.send c.output pieces
   in
-  match framing, response.body with
-  | No_content, (String _ | Stream _ | Upgrade _) | _, Upgrade _ -> send []
-  | (Sized _ | Chunked | Until_close), String s -> send [ s ]
-  | Sized declared, Stream { write; length = _ } ->
-    let written = ref 0 in
-    let check ok = if not ok then raise (Wrong_length { declared; written = !written }) in
-    run_writer c write (fun chunk ->
-      written := !written + String.length chunk;
-      check (!written <= declared);
-      send [ chunk ]);
-    check (!written = declared);
-    send []
-  | Until_close, Stream { write; length = _ } ->
-    run_writer c write (fun chunk -> send [ chunk ]);
-    send []
-  | Chunked, Stream { write; length = _ } ->
-    run_writer c write (function
-      (* A chunk without bytes would be the last one. *)
-      | "" -> send []
-      | chunk -> send [ Printf.sprintf "%x\r\n" (String.length chunk); chunk; "\r\n" ]);
-    send [ last_chunk ]
+  (match framing, response.body with
+   | No_content, (String _ | Stream _ | Upgrade _) | _, Upgrade _ -> send []
+   | (Sized _ | Chunked | Until_close), String s -> send [ s ]
+   | Sized declared, Stream { write; length = _ } ->
+     let written = ref 0 in
+     let check ok = if not ok then raise (Wrong_length { declared; written = !written }) in
+     run_writer c write (fun chunk ->
+       written := !written + String.length chunk;
+       check (!written <= declared);
+       send [ chunk ]);
+     check (!written = declared);
+     send []
+   | Until_close, Stream { write; length = _ } ->
+     run_writer c write (fun chunk -> send [ chunk ]);
+     send []
+   | Chunked, Stream { write; length = _ } ->
+     run_writer c write (function
+       (* A chunk without bytes would be the last one. *)
+       | "" -> send []
+       | chunk -> send [ Printf.sprintf "%x\r\n" (String.length chunk); chunk; "\r\n" ]);
+     send [ last_chunk ]);
+  c.end_looks_whole <- false
 
 let streams (framing : Response.framing) (response : Response.t) =
   match framing, response.body with
@@ -337,10 +343,9 @@ let deliver c ~head ~send outcome =
             let failure = own_failure exn in
             let cut trouble =
               report head trouble;
-              match response.body, framing_for head response with
-              | Upgrade _, _ -> Ok Linger
-              | (String _ | Stream _), Until_close -> Ok Reset
-              | (String _ | Stream _), (No_content | Sized _ | Chunked) -> Ok Close
+              match response.body with
+              | Upgrade _ -> Ok Linger
+              | String _ | Stream _ -> Ok Close
             in
             match response.body, Output.failure c.output, exn with
             | _, Some not_taken, Output.Failed _ -> cut (Not_taken not_taken)
@@ -403,12 +408,12 @@ let send_response c ~(head : Head.t) ~body ~on_upgrade waiting (response : Respo
     run_upgraded c run;
     Linger
   | String _ | Stream _ ->
-    let framing = framing_for (Some head) response in
+    let framing = Response.framing ~meth:head.meth ~version:head.version response in
     let could_go_on =
       Head.wants_connection_kept head
       && (not (Response.asks_to_close response))
       && framing <> Until_close
-      && not c.shared.finishing
+      && not (ends_soon c.shared)
     in
     (* The writer of a streamed body may still read the body of the request. For
        any other response this is the time to find out whether the connection
@@ -503,18 +508,17 @@ let next_request c =
       | Ok framing -> respond c head framing)
   | exception End_of_file -> Close
 
-let rec requests c ~reset ~is_first =
+let rec requests c ~is_first =
   if await_request c ~is_first then
     match next_request c with
-    | Next_request -> requests c ~reset ~is_first:false
+    | Next_request -> requests c ~is_first:false
     | Close -> ()
     | Linger -> linger c
-    | Reset -> reset ()
 
 let serve shared ~peer ~reset flow =
   Eio.Switch.run ~name:"connection" @@ fun sw ->
   let flow = (flow :> Eio.Flow.two_way_ty Eio.Resource.t) in
-  requests ~reset ~is_first:true
+  let c =
     {
       shared;
       peer;
@@ -524,4 +528,10 @@ let serve shared ~peer ~reset flow =
       output =
         Output.create ~timers:shared.timers ~slices:shared.slices ~limit:shared.limits.write flow;
       begun = false;
+      end_looks_whole = false;
     }
+  in
+  (* Also when the server is cancelled while the body is on its way. *)
+  Fun.protect
+    ~finally:(fun () -> if c.end_looks_whole then reset ())
+    (fun () -> requests c ~is_first:true)

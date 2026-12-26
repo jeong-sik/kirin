@@ -53,7 +53,8 @@ let () =
   ]
 ```
 
-**차이점:** `Dream.run` → `Kirin.start ~port:8080`
+**차이점:** `Dream.run` → `Kirin.start ~port:8080`, `~interface:"0.0.0.0"` → `~host:"0.0.0.0"`.
+둘 다 따로 적지 않으면 같은 컴퓨터에서만 접속할 수 있습니다.
 
 ## 라우팅
 
