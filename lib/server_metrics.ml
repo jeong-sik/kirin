@@ -134,5 +134,5 @@ let on_event t (event : Kirin_http.Listener.event) =
   | Closed -> Metrics.add t.open_connections () (-1.)
   | Full _ -> Metrics.inc t.limit_reached ()
   | Cannot_accept _ -> Metrics.inc t.accept_errors No_resources
-  | Not_opened _ -> Metrics.inc t.accept_errors Connection_lost
+  | Not_opened _ -> Metrics.inc t.accept_errors No_resources
   | Failed _ -> ()

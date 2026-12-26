@@ -353,8 +353,7 @@ let status_alone status = { Response.status; headers = Http.Header.init (); body
 (* [otherwise], unless the client has not taken what was sent. *)
 let ending c ~otherwise : ending =
   match Output.failure c.output with
-  | Some Stalled -> Stalled
-  | Some (Lost _) -> Client_left
+  | Some (Stalled | Lost _) -> Client_left
   (* Something in the application has cancelled a [send]. *)
   | Some Interrupted | None -> otherwise
 
@@ -372,7 +371,7 @@ let is_because_of_client c (body : Response.body) exn =
    [send] sends one, and says what becomes of the connection. *)
 let deliver c { on_failure; amend; report; _ } ~head ~send outcome =
   (* [Error failure] when nothing was sent. *)
-  let attempt response =
+  let attempt ?(amend = amend) response =
     let response = amend response in
     match Response.problem response with
     | Some why -> Error (Bad_response why)
@@ -397,7 +396,7 @@ let deliver c { on_failure; amend; report; _ } ~head ~send outcome =
   in
   let send_status_alone failure trouble =
     report head (No_failure_response trouble);
-    match attempt (status_alone (failure_status failure)) with
+    match attempt ~amend:Fun.id (status_alone (failure_status failure)) with
     | Ok next -> next
     | Error _ -> Close
   in

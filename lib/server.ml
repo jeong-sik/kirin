@@ -216,7 +216,6 @@ let after_cancelling = 1.
 let run_until await_stop ~config ~on_ready ~sw ~env handler =
   Fs_compat.set_fs (Eio.Stdenv.fs env);
   set_clock env;
-  Logger.start sw;
   let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
   let counts = counts config in
   let leaving, leave = Eio.Promise.create () in

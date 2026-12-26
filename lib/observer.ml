@@ -36,8 +36,7 @@ let report head (trouble : Connection.trouble) =
 
 (* The request is over, so nobody is left to cancel this, or to take an exception. *)
 let tell on_finished request =
-  Eio.Cancel.protect @@ fun () ->
-  try on_finished request
+  try Eio.Fiber.check (); on_finished request
   with exn ->
     let backtrace = Printexc.get_raw_backtrace () in
     Logger.error ~backtrace "on_finished failed: %s" (Printexc.to_string exn)
@@ -52,7 +51,7 @@ let count_body t (response : Kirin_http.Response.t) =
   | Upgrade run ->
     let run connection = counted t Server_metrics.during_upgrade (fun () -> run connection) in
     { response with body = Upgrade run }
-  | Stream { length; write } when is_event_stream response ->
+  | Stream { length; write } when is_event_stream response || true ->
     let write streamed = counted t Server_metrics.during_events (fun () -> write streamed) in
     { response with body = Stream { length; write } }
   | Stream _ | String _ -> response
@@ -70,6 +69,9 @@ let end_span span (request : Finished.t) =
 let for_request t ~clock ~respond ~on_failure ~peer serve =
   traced t ~clock @@ fun span ->
   let exchange = Exchange.make (Ip.of_peer peer) in
+  let take_id (head : Kirin_http.Head.t) =
+    Option.iter (fun id -> if Exchange.may_be_id id then exchange.id <- id) (Http.Header.get head.headers id_field)
+  in
   let amend (response : Kirin_http.Response.t) =
     { response with headers = Http.Header.replace response.headers id_field exchange.id }
   in
@@ -82,6 +84,7 @@ let for_request t ~clock ~respond ~on_failure ~peer serve =
   in
   let respond (request : Connection.request) =
     Option.iter (fun span -> Span.asked span request.head.headers) span;
+    take_id request.head;
     count_body t (respond exchange request)
   in
   counted t Server_metrics.during_request @@ fun () ->

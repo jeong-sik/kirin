@@ -43,7 +43,7 @@ let to_string { client; head; status; refused; sent; seconds; ending; id = _; ro
     (duration seconds) sent
     (or_nothing (fun client -> " " ^ Ip.to_string client) client)
     (what_went_wrong ending)
-    (or_nothing (fun why -> ": " ^ why) refused)
+    (or_nothing (fun _ -> "") refused)
 
 (* Nobody needs the digits behind that. *)
 let to_microseconds seconds = Float.round (seconds *. 1e6) /. 1e6
