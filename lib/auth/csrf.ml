@@ -121,10 +121,9 @@ let validate_token ~secret ~session_id token =
 
 (** Get form field from request body *)
 let get_form_field name req =
-  let form_data = Kirin.Request.form_body req in
-  match List.assoc_opt name form_data with
-  | Some (v :: _) -> Some v
-  | _ -> None
+  match Kirin.Request.form_body req with
+  | Ok fields -> List.assoc_opt name fields
+  | Error (Kirin.Urlencoded.Too_many_fields _) -> None
 
 (** Get token from request (form field or header) *)
 let get_token_from_request ?(field_name = default_field_name)

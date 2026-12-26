@@ -1,48 +1,70 @@
-(** Kirin Validation Example (Pydantic style) *)
+(** One declaration of what a request may contain, for JSON, a form and a query
+    string.
 
-open Kirin.Validation
+    {v
+    curl -d '{"name":"Mina","age":7}' localhost:9001/api/users
+    curl -d 'name=Mina&age=&role=teacher' localhost:9001/users
+    curl 'localhost:9001/users?page=2'
+    curl 'localhost:9001/users?page=0&size=x'
+    v} *)
 
-(* 1. Define OCaml types for your data *)
+type role = Parent | Teacher
+
 type user = {
   name : string;
-  age : int;
-  active : bool;
+  age : int option;
+  role : role;
 }
 
-(* Mocking yojson generators since we don't have PPX in this example *)
-let user_of_yojson json =
-  let open Yojson.Safe.Util in
-  try
-    let name = json |> member "name" |> to_string in
-    let age = json |> member "age" |> to_int in
-    let active = json |> member "active" |> to_bool in
-    Ok { name; age; active }
-  with e -> Error (Printexc.to_string e)
+let roles = [ ("parent", Parent); ("teacher", Teacher) ]
 
-let user_to_yojson u =
-  `Assoc [
-    ("name", `String u.name);
-    ("age", `Int u.age);
-    ("active", `Bool u.active);
-  ]
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:2 ~max_length:20 ())
+    and+ age = optional_field "age" (int ~minimum:0 ~maximum:150 ())
+    and+ role = field ~default:Parent "role" (enum roles) in
+    { name; age; role })
 
-(* 2. Define your validation rules using the Type DSL *)
-let user_v = Type.(obj user_of_yojson [
-  "name"   %> string ~min:2 ~max:20 ();
-  "age"    %> int ~min:0 ~max:150 ();
-  "active" %> bool ();
-])
+type page = { page : int; size : int }
 
-(* 3. Use Kirin.validated to wrap your handler *)
-let create_user_handler = Kirin.validated user_v (fun user _req ->
-  (* 'user' is already parsed and validated as OCaml record! *)
-  Printf.printf "Creating user: %s (age %d)\n" user.name user.age;
-  Kirin.json (user_to_yojson user)
-)
+let page =
+  Kirin.Schema.(
+    let+ page = field ~default:1 "page" (int ~minimum:1 ())
+    and+ size = field ~default:20 "size" (int ~minimum:1 ~maximum:100 ()) in
+    { page; size })
+
+let describe user =
+  let age = match user.age with Some age -> string_of_int age | None -> "unknown" in
+  let role = match user.role with Parent -> "parent" | Teacher -> "teacher" in
+  Printf.sprintf "%s, %s, age %s" user.name role age
+
+(* A body that does not fit is answered with 400 and all of its errors. *)
+let create_from_json =
+  Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
+    Kirin.json (`Assoc [ ("created", `String (describe user)) ]))
+
+(* A page for people shows the errors itself. *)
+let create_from_form req =
+  match Kirin.Input.form user req with
+  | Ok user -> Kirin.html (Kirin.html_escape (describe user))
+  | Error (Invalid errors) ->
+    let line (error : Kirin.Schema.error) =
+      Printf.sprintf "<li>%s %s</li>"
+        (Kirin.html_escape (String.concat "." error.path))
+        (Kirin.html_escape (Kirin.Schema.message error))
+    in
+    Kirin.html ~status:`Bad_request ("<ul>" ^ String.concat "" (List.map line errors) ^ "</ul>")
+  | Error error -> Kirin.Input.response error
+
+let list_users =
+  Kirin.validated_query page (fun { page; size } _req ->
+    Kirin.text (Printf.sprintf "page %d with %d users" page size))
 
 let routes = Kirin.router [
-  Kirin.get "/" (fun _ -> Kirin.html "<h1>Kirin Validation Example</h1>");
-  Kirin.post "/users" create_user_handler;
+  Kirin.get "/users" list_users;
+  Kirin.post "/users" create_from_form;
+  Kirin.post "/api/users" create_from_json;
+  Kirin.get "/api/users/schema" (fun _ -> Kirin.json (Kirin.Schema.json_schema (Kirin.Schema.obj user)));
 ]
 
 let () = Kirin.start ~port:9001

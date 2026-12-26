@@ -164,10 +164,19 @@ let tls_error_string = Tls_config.error_to_string
 
 (** {1 Validation} *)
 
-let validated = Validation.validated
+let on_valid read schema handler req =
+  match read schema req with
+  | Ok value -> handler value req
+  | Error error -> Input.response error
+
+let validated schema = on_valid Input.json schema
+let validated_query fields = on_valid Input.query fields
+let validated_form fields = on_valid Input.form fields
 
 (** {1 Modules} *)
 
+module Json = Json
+module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
 module Router = Router
@@ -214,5 +223,6 @@ type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
 module Sync = Sync
 module I18n = I18n
-module Validation = Validation
+module Schema = Schema
+module Input = Input
 module Testing = Testing

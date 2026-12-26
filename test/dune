@@ -2,7 +2,7 @@
  (name test_kirin)
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
-          test_etag_suite test_multipart_suite test_compress_suite
+          test_etag_suite test_compress_suite
           test_ratelimit_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_pool_suite test_backpressure_suite
@@ -36,8 +36,24 @@
  (libraries kirin alcotest str))
 
 (test
- (name test_validation)
- (libraries kirin alcotest str))
+ (name test_json)
+ (modules test_json)
+ (libraries kirin alcotest fmt qcheck-core qcheck-alcotest yojson))
+
+(test
+ (name test_urlencoded)
+ (modules test_urlencoded)
+ (libraries kirin alcotest fmt))
+
+(test
+ (name test_multipart)
+ (modules test_multipart)
+ (libraries kirin kirin_http alcotest cstruct eio fmt http))
+
+(test
+ (name test_schema)
+ (modules test_schema)
+ (libraries kirin kirin_http test_client alcotest fmt http yojson))
 
 (test
  (name test_testing)

@@ -92,9 +92,11 @@ let health_check _req =
 
 let register_agent req =
   match Kirin.json_body req with
-  | Error (`Json_parse_error msg) ->
-    Kirin.json_string ~status:`Bad_request
-      (Printf.sprintf {|{"success":false,"error":"Invalid JSON: %s"}|} msg)
+  | Error e ->
+    Kirin.json ~status:`Bad_request
+      (`Assoc
+        [ ("success", `Bool false);
+          ("error", `String ("Invalid JSON: " ^ Kirin.Json.error_message e)) ])
   | Ok body ->
     let open Yojson.Safe.Util in
     let name = body |> member "name" |> to_string in
@@ -132,9 +134,11 @@ let get_me ~agent_id ~agent_name _req =
 
 let create_post ~agent_id ~agent_name:_ req =
   match Kirin.json_body req with
-  | Error (`Json_parse_error msg) ->
-    Kirin.json_string ~status:`Bad_request
-      (Printf.sprintf {|{"success":false,"error":"Invalid JSON: %s"}|} msg)
+  | Error e ->
+    Kirin.json ~status:`Bad_request
+      (`Assoc
+        [ ("success", `Bool false);
+          ("error", `String ("Invalid JSON: " ^ Kirin.Json.error_message e)) ])
   | Ok body ->
     let open Yojson.Safe.Util in
     let title = body |> member "title" |> to_string in

@@ -1,271 +1,375 @@
-(** Multipart form-data parsing for file uploads *)
+(** Forms that can have files: RFC 7578 for the parts, RFC 2046 for the
+    delimiters between them. *)
 
-(** A single part of multipart data *)
-type part = {
-  name : string;                    (* Form field name *)
-  filename : string option;         (* Original filename (for files) *)
-  content_type : string option;     (* MIME type (for files) *)
-  content : string;                 (* Raw content *)
+(** {1 Limits and errors} *)
+
+type limits = {
+  max_parts : int;
+  max_header_bytes : int;
+  max_field_bytes : int;
 }
 
-(** Multipart form data *)
-type t = {
-  parts : part list;
-}
+let kib = 1024
+let default_limits = { max_parts = 1000; max_header_bytes = 16 * kib; max_field_bytes = 1024 * kib }
 
-(** RFC 2046 §5.1.1: a boundary has at most 70 characters. *)
+type error =
+  | Not_multipart
+  | Bad_boundary
+  | Too_many_parts of { max_parts : int }
+  | Header_too_large of { max_header_bytes : int }
+  | Field_too_large of { name : string; max_field_bytes : int }
+  | Cut_off
+  | Malformed_part
+  | Unreadable of Kirin_http.Body.error
+
+let error_message = function
+  | Not_multipart -> "the Content-Type is not multipart/form-data"
+  | Bad_boundary -> "the Content-Type has no valid boundary"
+  | Too_many_parts { max_parts } -> Printf.sprintf "more than %d parts" max_parts
+  | Header_too_large { max_header_bytes } ->
+    Printf.sprintf "the header of a part has more than %d bytes" max_header_bytes
+  | Field_too_large { max_field_bytes; name = _ } ->
+    Printf.sprintf "a field has more than %d bytes" max_field_bytes
+  | Cut_off -> "the body ends before its closing delimiter"
+  | Malformed_part -> "the header of a part is malformed"
+  | Unreadable error -> Format.asprintf "%a" Kirin_http.Body.pp_error error
+
+let status : error -> Http.Status.t = function
+  | Not_multipart -> `Unsupported_media_type
+  | Too_many_parts _ | Header_too_large _ | Field_too_large _ -> `Request_entity_too_large
+  | Bad_boundary | Cut_off | Malformed_part -> `Bad_request
+  | Unreadable error -> Kirin_http.Body.error_status error
+
+exception Failed of error
+
+let fail error = raise (Failed error)
+
+(** {1 Headers} *)
+
 let max_boundary_length = 70
 
-(* RFC 2046 §5.1.1 — boundary is 1..70 characters from a restricted
-   character class.  Beyond the spec, three concrete misparses fall
-   out of accepting anything:
+let is_boundary_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true
+  | '\'' | '(' | ')' | '+' | '_' | ',' | '-' | '.' | '/' | ':' | '=' | '?' | ' ' -> true
+  | _ -> false
 
-   - empty boundary  → delimiter is just "--", which appears all
-     over real bodies and turns the parser into garbage
-   - whitespace-only / CR-LF in boundary → splitter aligns on bytes
-     that occur naturally in part headers, again producing garbage
-   - 70+ char boundary → spec-violating sender; tolerating it
-     makes denial-of-service easier (the value still has to be
-     searched linearly against the whole body)
+let is_boundary text =
+  let length = String.length text in
+  length > 0 && length <= max_boundary_length
+  && String.for_all is_boundary_char text
+  && text.[length - 1] <> ' '
 
-   Reject these at [extract_boundary] so an attacker-shaped header
-   never reaches [parse].  Returning [None] is the existing failure
-   shape: [from_request] already maps it to a no-multipart request. *)
-let is_valid_boundary_char c =
-  (c >= 'a' && c <= 'z')
-  || (c >= 'A' && c <= 'Z')
-  || (c >= '0' && c <= '9')
-  || c = '\'' || c = '(' || c = ')' || c = '+' || c = '_'
-  || c = ',' || c = '-' || c = '.' || c = '/' || c = ':'
-  || c = '=' || c = '?' || c = ' '
+let boundary_of req =
+  match Request.content_type req with
+  | Some value when Header_value.main value = "multipart/form-data" ->
+    (match Option.bind (Header_value.parameters value) (Header_value.one "boundary") with
+     | Some boundary when is_boundary boundary -> Ok boundary
+     | Some _ | None -> Error Bad_boundary)
+  | Some _ | None -> Error Not_multipart
 
-(* RFC 2046 §5.1.1 grammar:
-     boundary := 0*69<bchars> bcharsnospace
-   so the last character is any bchar except space. *)
-let boundary_is_rfc2046_valid s =
-  let n = String.length s in
-  if n < 1 || n > max_boundary_length then false
-  else if s.[n - 1] = ' ' then false
-  else begin
-    let ok = ref true in
-    String.iter (fun c -> if not (is_valid_boundary_char c) then ok := false) s;
-    !ok
-  end
+(* [filename] is still what the client wrote. *)
+type header = { field : string; filename : string option; content_type : string option }
 
-(* Strip a single layer of double-quotes if present (some senders
-   wrap the boundary as [boundary="..."]).  Done before the
-   character-class check so [boundary="abc"] passes. *)
-let unquote s =
-  let n = String.length s in
-  if n >= 2 && s.[0] = '"' && s.[n - 1] = '"'
-  then String.sub s 1 (n - 2)
-  else s
+let ( let* ) = Option.bind
 
-(** Extract boundary from Content-Type header.
-    Returns [None] when the boundary parameter is absent, empty,
-    longer than RFC 2046's 70-char limit, ends in a space, or contains
-    bytes outside the spec's allowed class. *)
-let extract_boundary content_type =
-  (* Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW *)
-  let parts = String.split_on_char ';' content_type in
-  List.find_map (fun part ->
-    let part = String.trim part in
-    if String.length part > 9 && String.sub part 0 9 = "boundary=" then
-      let raw = String.sub part 9 (String.length part - 9) in
-      let b = unquote raw in
-      if boundary_is_rfc2046_valid b then Some b else None
-    else
-      None
-  ) parts
-
-(** Parse Content-Disposition header *)
-let parse_content_disposition header =
-  (* form-data; name="field1"; filename="file.txt" *)
-  let parts = String.split_on_char ';' header in
-  let name = ref None in
-  let filename = ref None in
-  List.iter (fun part ->
-    let part = String.trim part in
-    if String.length part > 5 && String.sub part 0 5 = "name=" then begin
-      let value = String.sub part 5 (String.length part - 5) in
-      (* Remove quotes *)
-      let value =
-        if String.length value >= 2 && value.[0] = '"' && value.[String.length value - 1] = '"'
-        then String.sub value 1 (String.length value - 2)
-        else value
-      in
-      name := Some value
-    end
-    else if String.length part > 9 && String.sub part 0 9 = "filename=" then begin
-      let value = String.sub part 9 (String.length part - 9) in
-      (* Remove quotes *)
-      let value =
-        if String.length value >= 2 && value.[0] = '"' && value.[String.length value - 1] = '"'
-        then String.sub value 1 (String.length value - 2)
-        else value
-      in
-      filename := Some value
-    end
-  ) parts;
-  (!name, !filename)
-
-(** Find substring position *)
-let find_substring haystack needle start =
-  let needle_len = String.length needle in
-  let haystack_len = String.length haystack in
-  if needle_len = 0 then Some start
-  else if needle_len > haystack_len - start then None
-  else begin
-    let rec search i =
-      if i > haystack_len - needle_len then None
-      else if String.sub haystack i needle_len = needle then Some i
-      else search (i + 1)
-    in
-    search start
-  end
-
-(** Parse headers from part content *)
-let parse_headers content =
-  (* Headers are separated from body by \r\n\r\n *)
-  match find_substring content "\r\n\r\n" 0 with
-  | None -> ([], content)
-  | Some idx ->
-    let header_str = String.sub content 0 idx in
-    let body = String.sub content (idx + 4) (String.length content - idx - 4) in
-    let header_lines = String.split_on_char '\n' header_str in
-    let headers = List.filter_map (fun line ->
-      let line = String.trim line in
-      match String.index_opt line ':' with
-      | Some idx ->
-        let name = String.lowercase_ascii (String.sub line 0 idx |> String.trim) in
-        let value = String.sub line (idx + 1) (String.length line - idx - 1) |> String.trim in
-        Some (name, value)
-      | None -> None
-    ) header_lines in
-    (headers, body)
-
-(** Parse a single part *)
-let parse_part content =
-  let (headers, body) = parse_headers content in
-  let content_disposition =
-    List.assoc_opt "content-disposition" headers
-    |> Option.value ~default:""
+let parse_header lines =
+  let fields = List.map Header_value.field lines in
+  let* fields = if List.mem None fields then None else Some (List.filter_map Fun.id fields) in
+  let* disposition = Header_value.one "content-disposition" fields in
+  let* content_type = Header_value.at_most_one "content-type" fields in
+  let* parameters =
+    if Header_value.main disposition = "form-data" then Header_value.parameters disposition else None
   in
-  let content_type = List.assoc_opt "content-type" headers in
-  let (name_opt, filename) = parse_content_disposition content_disposition in
-  match name_opt with
-  | Some name -> Some { name; filename; content_type; content = body }
-  | None -> None
-
-(** Default cap on the number of parts the splitter will accumulate.
-    A normal form has a handful; anything past the cap is almost
-    certainly a denial-of-service shape (an attacker driving the
-    parser into [O(N * body)] [String.sub] allocations by repeating
-    boundaries).  Real forms never approach this. *)
-let default_max_parts = 1000
-
-(** Parse multipart form data.
-
-    [?max_parts] caps the number of part fragments the splitter
-    keeps.  Once the cap is hit, the entire result is discarded
-    and an empty [{parts = []}] is returned — *not* a truncated
-    partial parse — because a partial result is attacker-shaped
-    and may be more dangerous than no result at all. *)
-let parse ?(max_parts = default_max_parts) ~boundary body =
-  let delimiter = "--" ^ boundary in
-  let _end_delimiter = delimiter ^ "--" in
-
-  (* Split by delimiter. [count] is the length of [acc], carried so the
-     cap check is O(1) per part. Returns [None] once a part beyond
-     [max_parts] is found. *)
-  let rec split_parts acc count start =
-    match find_substring body delimiter start with
-    | None -> Some (List.rev acc)
-    | Some idx ->
-      if idx > start then begin
-        (* Content before this delimiter *)
-        let part_content = String.sub body start (idx - start) in
-        (* Remove trailing \r\n *)
-        let part_content =
-          let len = String.length part_content in
-          if len >= 2 && String.sub part_content (len - 2) 2 = "\r\n"
-          then String.sub part_content 0 (len - 2)
-          else part_content
-        in
-        let next = idx + String.length delimiter in
-        if String.length part_content = 0 then split_parts acc count next
-        else if count >= max_parts then None
-        else split_parts (part_content :: acc) (count + 1) next
-      end else begin
-        (* Skip to after delimiter *)
-        let after_delim = idx + String.length delimiter in
-        (* Check if this is end delimiter *)
-        if after_delim + 2 <= String.length body &&
-           String.sub body after_delim 2 = "--"
-        then Some (List.rev acc)
-        else begin
-          (* Skip \r\n after delimiter *)
-          let next_start =
-            if after_delim + 2 <= String.length body &&
-               String.sub body after_delim 2 = "\r\n"
-            then after_delim + 2
-            else after_delim
-          in
-          split_parts acc count next_start
-        end
-      end
+  let* field = Header_value.one "name" parameters in
+  let* plain = Header_value.at_most_one "filename" parameters in
+  let* extended = Header_value.at_most_one "filename*" parameters in
+  let* filename =
+    match extended with
+    | Some value -> Option.map Option.some (Header_value.extended value)
+    | None -> Some plain
   in
+  Some
+    { field = Octets.to_utf_8 field;
+      filename = Option.map Octets.to_utf_8 filename;
+      content_type = Option.map Octets.to_utf_8 content_type }
 
-  match split_parts [] 0 0 with
+let without_directories path =
+  let start =
+    match String.rindex_opt path '/', String.rindex_opt path '\\' with
+    | None, None -> 0
+    | Some i, None | None, Some i -> i + 1
+    | Some i, Some j -> max i j + 1
+  in
+  match String.sub path start (String.length path - start) with "." | ".." -> "" | name -> name
+
+(** {1 Reading} *)
+
+type reader = {
+  input : Eio.Buf_read.t;
+  delimiter : string;  (** A line break, two hyphens and the boundary. *)
+  limits : limits;
+  mutable at_line_start : bool;
+      (** Nothing has been read since the last line break, which counts as the
+          one of the delimiter. *)
+}
+
+(* The buffer has too little to go on. Afterwards it has more, or the end of the
+   body has been seen, which may be enough to go on, once.
+
+   A failure changes nothing here and in {!take}, so the next attempt fails in the
+   same way: {!iter} returns the error also when the function that read the part
+   caught the exception. *)
+let wait_for_more reader =
+  if Eio.Buf_read.eof_seen reader.input then fail Cut_off;
+  try Eio.Buf_read.ensure reader.input (Eio.Buf_read.buffered_bytes reader.input + 1) with
+  | End_of_file -> ()
+  | Kirin_http.Body.Failed error -> fail (Unreadable error)
+
+let rec index_of_cr buffer i =
+  if i = Cstruct.length buffer then None
+  else if Cstruct.get_char buffer i = '\r' then Some i
+  else index_of_cr buffer (i + 1)
+
+(** {2 Delimiters} *)
+
+type delimiter = Next_part | Closing
+
+(* What starts at a line break. *)
+type line =
+  | Delimiter of delimiter * int  (** With the position after its line. *)
+  | Content  (** Something else, even when it starts with the same characters. *)
+  | Undecided  (** The buffer ends too early to tell. *)
+
+(* Blanks after a delimiter are what a mail server may add on the way, and a line
+   of mail has at most 998 characters (RFC 5322, 2.1.1). *)
+let max_blanks = 998
+
+(* What the line is whose boundary ends before [start]. A delimiter goes on with
+   two hyphens, if it is the closing one, and with blanks up to a line break. The
+   closing one may also end the body. *)
+let after_boundary buffer start ~ended =
+  let length = Cstruct.length buffer in
+  let is char i = i < length && Cstruct.get_char buffer i = char in
+  let rec rest delimiter i =
+    if (is ' ' i || is '\t' i) && i - start < max_blanks then rest delimiter (i + 1)
+    else if is '\r' i && is '\n' (i + 1) then Delimiter (delimiter, i + 2)
+    else if i < length && not (is '\r' i && i + 1 = length) then Content
+    else if not ended then Undecided
+    else match delimiter with Closing -> Delimiter (Closing, length) | Next_part -> Content
+  in
+  if is '-' start && is '-' (start + 1) then rest Closing (start + 2)
+  else if is '-' start && start + 1 = length && not ended then Undecided
+  else rest Next_part start
+
+(* What starts at [i]. [known] is how much of the delimiter is before [i]. *)
+let line_at reader buffer i ~known ~ended =
+  let rec compare k =
+    if known + k = String.length reader.delimiter then after_boundary buffer (i + k) ~ended
+    else if i + k = Cstruct.length buffer then if ended then Content else Undecided
+    else if Cstruct.get_char buffer (i + k) = reader.delimiter.[known + k] then compare (k + 1)
+    else Content
+  in
+  compare 0
+
+let line_break = "\r\n"
+
+type found = Bytes of int | End of delimiter
+
+(* The content at the front of the buffer, or the delimiter that was there. A
+   delimiter has a line break only at its start and at its end, so what was
+   compared with one is passed over once more and no further. *)
+let rec look reader =
+  let buffer = Eio.Buf_read.peek reader.input in
+  let ended = Eio.Buf_read.eof_seen reader.input in
+  let bytes = function
+    | 0 ->
+      wait_for_more reader;
+      look reader
+    | count ->
+      reader.at_line_start <- false;
+      Bytes count
+  in
+  let delimiter found ~stop =
+    Eio.Buf_read.consume reader.input stop;
+    End found
+  in
+  let rec from i =
+    match index_of_cr buffer i with
+    | None -> bytes (Cstruct.length buffer)
+    | Some i ->
+      (match line_at reader buffer i ~known:0 ~ended with
+       | Content -> from (i + 1)
+       | Delimiter (found, stop) when i = 0 -> delimiter found ~stop
+       | Delimiter _ | Undecided -> bytes i)
+  in
+  let line =
+    if reader.at_line_start then line_at reader buffer 0 ~known:(String.length line_break) ~ended
+    else Content
+  in
+  match line with
+  | Content -> from 0
+  | Undecided -> bytes 0
+  | Delimiter (found, stop) -> delimiter found ~stop
+
+(** {2 Header lines} *)
+
+(* A line of the header without its line break. [room] is how many bytes the
+   header may still have. *)
+let header_line reader ~room =
+  let rec from i =
+    let buffer = Eio.Buf_read.peek reader.input in
+    let stop = Option.value (index_of_cr buffer i) ~default:(Cstruct.length buffer) in
+    if stop + String.length line_break > room then
+      fail (Header_too_large { max_header_bytes = reader.limits.max_header_bytes })
+    else if stop + 1 >= Cstruct.length buffer then begin
+      wait_for_more reader;
+      from stop
+    end
+    else if Cstruct.get_char buffer (stop + 1) = '\n' then begin
+      let line = Cstruct.to_string ~len:stop buffer in
+      Eio.Buf_read.consume reader.input (stop + String.length line_break);
+      line
+    end
+    else fail Malformed_part
+  in
+  from 0
+
+let header reader =
+  let rec lines room before =
+    match header_line reader ~room with
+    | "" -> List.rev before
+    | line -> lines (room - String.length line - String.length line_break) (line :: before)
+  in
+  match parse_header (lines reader.limits.max_header_bytes []) with
+  | Some header -> header
+  | None -> fail Malformed_part
+
+(** {2 Content} *)
+
+type content = {
+  reader : reader;
+  limited : string option;  (** The name of a field that is not a file. *)
+  mutable length : int;  (** How many bytes of it have been read. *)
+  mutable next : found option;  (** What {!look} found, less what was taken of it. *)
+  mutable closed : bool;  (** The function that got the part is done. *)
+}
+
+let start_content reader ~limited =
+  reader.at_line_start <- true;
+  { reader; limited; length = 0; next = None; closed = false }
+
+let next content =
+  match content.next with
+  | Some found -> found
   | None ->
-    (* Refuse to expose a partial parse — log nothing here (the
-       caller's middleware decides on telemetry) and return the
-       empty multipart so the request looks like one with no
-       parts. *)
-    { parts = [] }
-  | Some raw_parts ->
-    let parts = List.filter_map parse_part raw_parts in
-    { parts }
+    let found = look content.reader in
+    content.next <- Some found;
+    found
 
-(** Parse multipart from request. [?max_parts] is passed to [parse]. *)
-let from_request ?max_parts req =
-  match Request.header "content-type" req with
-  | Some ct when String.length ct > 30 &&
-                 String.lowercase_ascii (String.sub ct 0 19) = "multipart/form-data" ->
-    (match extract_boundary ct with
-    | Some boundary ->
-      let body = Request.body req in
-      Some (parse ?max_parts ~boundary body)
-    | None -> None)
-  | _ -> None
+let take content count ~of_:available =
+  let { max_field_bytes; _ } = content.reader.limits in
+  (match content.limited with
+   | Some name when count > max_field_bytes - content.length ->
+     fail (Field_too_large { name; max_field_bytes })
+   | Some _ | None -> ());
+  Eio.Buf_read.consume content.reader.input count;
+  content.length <- content.length + count;
+  content.next <- (if count = available then None else Some (Bytes (available - count)))
 
-(** Get all parts *)
-let parts t = t.parts
+(* Skips what is left, up to the end of this delimiter. *)
+let rec skip content =
+  match next content with
+  | Bytes count ->
+    take content count ~of_:count;
+    skip content
+  | End delimiter -> delimiter
 
-(** Get a field value by name *)
-let field name t =
-  List.find_map (fun part ->
-    if part.name = name && part.filename = None
-    then Some part.content
-    else None
-  ) t.parts
+module Body = struct
+  type t = content
 
-(** Get a file by name *)
-let file name t =
-  List.find_map (fun part ->
-    if part.name = name && part.filename <> None
-    then Some part
-    else None
-  ) t.parts
+  let read_methods = []
 
-(** Get all files *)
-let files t =
-  List.filter (fun part -> part.filename <> None) t.parts
+  let single_read content buffer =
+    if content.closed then
+      invalid_arg "Multipart: the body of a part was read after its function had returned";
+    match next content with
+    | End _ -> raise End_of_file
+    | Bytes available ->
+      let count = min available (Cstruct.length buffer) in
+      Cstruct.blit (Eio.Buf_read.peek content.reader.input) 0 buffer 0 count;
+      take content count ~of_:available;
+      count
+end
 
-(** Get all fields (non-file parts) *)
-let fields t =
-  List.filter_map (fun part ->
-    if part.filename = None
-    then Some (part.name, part.content)
-    else None
-  ) t.parts
+let body_handler = Eio.Flow.Pi.source (module Body)
+
+(** {1 Forms} *)
+
+type part = {
+  name : string;
+  filename : string option;
+  content_type : string option;
+  body : Eio.Flow.source_ty Eio.Resource.t;
+}
+
+type file = { filename : string; content_type : string option; content : string }
+type t = { fields : (string * string) list; files : (string * file) list }
+
+let read_part reader f =
+  let { field = name; filename; content_type } = header reader in
+  let content = start_content reader ~limited:(if Option.is_none filename then Some name else None) in
+  let input_left_empty =
+    match filename with
+    | Some "" -> (match next content with End _ -> true | Bytes _ -> false)
+    | Some _ | None -> false
+  in
+  if not input_left_empty then
+    Fun.protect
+      ~finally:(fun () -> content.closed <- true)
+      (fun () ->
+        f
+          { name;
+            filename = Option.map without_directories filename;
+            content_type;
+            body = Eio.Resource.T (content, body_handler) });
+  skip content
+
+(* How much of an upload is read at once. *)
+let buffer_size = 64 * kib
+
+let read_parts limits boundary body f =
+  (* What waits in the buffer has a limit already: the header of a part, or a
+     line that may be a delimiter. *)
+  let input = Eio.Buf_read.of_flow ~initial_size:buffer_size ~max_size:max_int body in
+  let reader = { input; delimiter = line_break ^ "--" ^ boundary; limits; at_line_start = true } in
+  let rec parts before = function
+    | Closing -> ()
+    | Next_part when before >= limits.max_parts ->
+      fail (Too_many_parts { max_parts = limits.max_parts })
+    | Next_part -> parts (before + 1) (read_part reader f)
+  in
+  let before_the_first = start_content reader ~limited:None in
+  match parts 0 (skip before_the_first) with () -> Ok () | exception Failed error -> Error error
+
+let iter ?(limits = default_limits) req f =
+  Result.bind (boundary_of req) (fun boundary ->
+      read_parts limits boundary (Request.body_source req) f)
+
+(* The request keeps a body that is read as a whole. *)
+let keep_body (req : Request.t) =
+  match Kirin_http.Body.to_result req.body with
+  | Ok _ -> Ok ()
+  | Error error -> Error (Unreadable error)
+
+let read ?(limits = default_limits) req =
+  Result.bind (boundary_of req) (fun boundary ->
+      Result.bind (keep_body req) (fun () ->
+          let fields = ref [] and files = ref [] in
+          let keep { name; filename; content_type; body } =
+            let content = Eio.Flow.read_all body in
+            match filename with
+            | None -> fields := (name, Octets.to_utf_8 content) :: !fields
+            | Some filename -> files := (name, { filename; content_type; content }) :: !files
+          in
+          read_parts limits boundary (Request.body_source req) keep
+          |> Result.map (fun () -> { fields = List.rev !fields; files = List.rev !files })))
