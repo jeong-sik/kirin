@@ -1741,7 +1741,7 @@ let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ~max_size:2_097
 
 `Kirin.WebRTC.signaling_handler` answered the handshake of a WebSocket and read
 nothing after it, so no two browsers ever found each other through it (#138). It is
-gone (#PR), with `stun_servers_handler` and `routes`, and with what `WebRTC.Signaling`
+gone (#173), with `stun_servers_handler` and `routes`, and with what `WebRTC.Signaling`
 had for applications that did the rest themselves: `create_server`, `join_room`,
 `leave_room`, `get_peers`, `room_exists`, `get_or_create_room`, `message`,
 `encode_message` and `decode_message`.
