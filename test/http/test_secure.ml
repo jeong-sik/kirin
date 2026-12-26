@@ -139,30 +139,29 @@ let goodbyes () =
     c.cancel ())
     ~respond:(fun ~sleep _ -> sleep 10.; C.text "ok")
 
-(* The flow of a client that hears no goodbye. [shutdown] is what happens instead. *)
-let deaf shutdown =
-  let module Flow = struct
-    type t = Eio.Flow.two_way_ty Eio.Resource.t
-
-    let read_methods = []
-    let single_read = Eio.Flow.single_read
-    let single_write = Eio.Flow.single_write
-    let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
-    let shutdown _ _ = shutdown ()
-  end
-  in
-  let ops = Eio.Flow.Pi.two_way (module Flow) in
-  C.secure (fun flow -> Ok { flow = Eio.Resource.T (flow, ops); protocol = None })
-
 let nobody_hears_it () =
   let check name shutdown ~closed =
-    C.with_client ~secure:(deaf shutdown) ok @@ fun c ->
+    C.with_client ~secure:(C.deaf shutdown) ok @@ fun c ->
     C.send c (C.request ~headers:C.close "/");
     check_time name closed (C.await_closed c);
     check_answers name [ (200, "ok") ] c
   in
   check "the client takes nothing" Eio.Fiber.await_cancel ~closed:close;
   check "the client has gone" (fun () -> raise reset) ~closed:0.
+
+(* An upgraded protocol says goodbye itself. The connection does it too, before and after it
+   waits for the end of the client. *)
+let nobody_hears_a_protocol () =
+  let run { Kirin_http.Response.flow; _ } =
+    Eio.Flow.copy_string "bye" flow;
+    Eio.Flow.shutdown flow `Send
+  in
+  C.with_client ~secure:(C.deaf Eio.Fiber.await_cancel)
+    (fun ~sleep:_ _ -> Test_connection.upgrade run)
+  @@ fun c ->
+  C.send c (C.request "/");
+  check_time "the client takes nothing" (3. *. close) (C.await_closed c);
+  Test_connection.check_endings "it was a whole response" [ "GET / 101 whole" ] c
 
 let case name fn = Alcotest.test_case name `Quick fn
 
@@ -173,6 +172,7 @@ let tests =
     case "HTTP without TLS" no_tls;
     case "a handshake in time" in_time;
     case "a handshake that fails" refused;
+    case "a protocol whose goodbye nobody hears" nobody_hears_a_protocol;
     case "goodbyes" goodbyes;
     case "a goodbye that nobody hears" nobody_hears_it;
   ]

@@ -96,7 +96,7 @@ module Upgraded = struct
 
   let single_write { Transport.output; _ } buffers = Output.write output buffers
   let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
-  let shutdown { Transport.flow; _ } how = Eio.Flow.shutdown flow how
+  let shutdown = Transport.shutdown
 end
 
 let run_upgraded =

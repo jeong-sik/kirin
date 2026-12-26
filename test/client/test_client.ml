@@ -216,6 +216,21 @@ let secure agree : Secure.t =
 (* Both sides have agreed on [protocol] at once, and nothing is encrypted. *)
 let agreed protocol = secure (fun flow -> Ok { flow; protocol })
 
+(* The same for a client that hears no goodbye. [shutdown] is what happens instead. *)
+let deaf shutdown =
+  let module Flow = struct
+    type t = Eio.Flow.two_way_ty Eio.Resource.t
+
+    let read_methods = []
+    let single_read = Eio.Flow.single_read
+    let single_write = Eio.Flow.single_write
+    let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+    let shutdown _ _ = shutdown ()
+  end
+  in
+  let ops = Eio.Flow.Pi.two_way (module Flow) in
+  secure (fun flow -> Ok { flow = Eio.Resource.T (flow, ops); protocol = None })
+
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. [before] runs before the work on each

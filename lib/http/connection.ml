@@ -72,10 +72,9 @@ let ask_for_tls (transport : Transport.t) =
   | exception Output.Failed _ -> ()
 
 (* RFC 8446 §6.1. A client that takes nothing any more does not hear it either. *)
-let say_goodbye { Transport.shared = { timers; limits; _ }; flow; output; _ } =
-  if Option.is_none (Output.failure output) then
-    match Timers.within timers limits.close (fun _ -> Eio.Flow.shutdown flow `Send) with
-    | Ok () | Error `Timeout | (exception Eio.Io _) -> ()
+let say_goodbye transport =
+  if Option.is_none (Output.failure transport.Transport.output) then
+    try Transport.shutdown transport `Send with Eio.Io _ -> ()
 
 let serve_agreed transport ~protocol ~reset =
   (* A goodbye would say that this response is complete. *)

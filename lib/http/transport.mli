@@ -59,6 +59,9 @@ val create :
     has ended: it is no failure. *)
 val await_first_byte : t -> is_first:bool -> bool
 
+(** [shutdown t how] is [Eio.Flow.shutdown] with a limit of {!Limits.t.close} seconds. *)
+val shutdown : t -> Eio.Flow.shutdown_command -> unit
+
 (** [linger t] ends a connection on which the client may still be sending. Closing it now
     would make the operating system answer the next bytes with a reset, and the client would
     lose the response it has not read yet (RFC 9112 §9.6). *)
