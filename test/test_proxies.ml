@@ -28,7 +28,103 @@ let addresses () =
   List.iter
     (fun text -> check text None)
     [ ""; "localhost"; "192.0.2"; "192.0.2.256"; "192.0.2.1.1"; "010.0.0.1"; "3221225985"; "192.0.2.1:80";
-      "[::1]"; " 192.0.2.1"; "192.0.2.1/32"; "::1%lo"; "1::2::3"; "192.0.2.1\000" ]
+      "[::1]"; " 192.0.2.1"; "192.0.2.1/32"; "::1%lo"; "1::2::3"; "192.0.2.1\000"; "::ffff:010.0.0.1";
+      "192.0.2.1::"; "1:2:3:4::5:6:7:8"; "0x1::"; "1_0::"; "0000000000000000000000000000000000000000000001::" ]
+
+(* RFC 3986, appendix A: IPv4address and IPv6address. *)
+module Grammar = struct
+  let times n part = String.concat "" (List.init n (fun _ -> part))
+  let either parts = "\\(" ^ String.concat "\\|" parts ^ "\\)"
+  let maybe part = "\\(" ^ part ^ "\\)?"
+  let dec_octet = either [ "25[0-5]"; "2[0-4][0-9]"; "1[0-9][0-9]"; "[1-9][0-9]"; "[0-9]" ]
+  let ipv4 = String.concat "\\." [ dec_octet; dec_octet; dec_octet; dec_octet ]
+  let h16 = "[0-9a-fA-F]" ^ times 3 "[0-9a-fA-F]?"
+  let group = h16 ^ ":"
+  let ls32 = either [ group ^ h16; ipv4 ]
+  let up_to n = maybe (times n (maybe group) ^ h16)
+
+  let forms =
+    [ ipv4;
+      times 6 group ^ ls32;
+      "::" ^ times 5 group ^ ls32;
+      up_to 0 ^ "::" ^ times 4 group ^ ls32;
+      up_to 1 ^ "::" ^ times 3 group ^ ls32;
+      up_to 2 ^ "::" ^ times 2 group ^ ls32;
+      up_to 3 ^ "::" ^ group ^ ls32;
+      up_to 4 ^ "::" ^ ls32;
+      up_to 5 ^ "::" ^ h16;
+      up_to 6 ^ "::" ]
+    |> List.map (fun form -> Str.regexp ("^" ^ form ^ "$"))
+
+  let has text = List.exists (fun form -> Str.string_match form text 0) forms
+end
+
+(* An address, as bytes, and one of the ways to write it. *)
+let written_address =
+  let open QCheck2.Gen in
+  let ipv4 bytes = String.concat "." (List.init 4 (fun i -> string_of_int (Char.code bytes.[i]))) in
+  let* length = oneof [ pure 4; pure 16 ] in
+  let* bytes = string_size ~gen:(oneof [ pure '\000'; pure '\255'; char ]) (pure length) in
+  if length = 4 then pure (bytes, ipv4 bytes)
+  else
+    let group i = String.get_uint16_be bytes (2 * i) in
+    let* ends_in_ipv4 = bool in
+    let groups = if ends_in_ipv4 then 6 else 8 in
+    let* hex =
+      flatten_list
+        (List.init groups (fun i ->
+           let* width = int_range 1 4 and* upper = bool in
+           let digits = Printf.sprintf "%0*x" width (group i) in
+           pure (if upper then String.uppercase_ascii digits else digits)))
+    in
+    let parts = hex @ if ends_in_ipv4 then [ ipv4 (String.sub bytes 12 4) ] else [] in
+    (* The groups from [first] up to [last], all of them 0, may be left out. *)
+    let gaps =
+      List.concat_map
+        (fun first -> List.init (groups - first) (fun n -> (first, first + n)))
+        (List.init groups Fun.id)
+      |> List.filter (fun (first, last) ->
+        List.for_all (fun i -> group i = 0) (List.init (last - first + 1) (fun n -> first + n)))
+    in
+    let without (first, last) =
+      let side keep = String.concat ":" (List.filteri (fun i _ -> keep i) parts) in
+      side (fun i -> i < first) ^ "::" ^ side (fun i -> i > last)
+    in
+    let* text = oneof_list (String.concat ":" parts :: List.map without gaps) in
+    pure (bytes, text)
+
+let every_way_to_write =
+  let print (bytes, text) = Printf.sprintf "%S as %S" bytes text in
+  QCheck2.Test.make ~name:"however it is written" ~count:3000 ~print written_address
+    (fun (bytes, text) ->
+      let mapped = "\000\000\000\000\000\000\000\000\000\000\255\255" in
+      let bytes =
+        if String.starts_with ~prefix:mapped bytes then String.sub bytes 12 4 else bytes
+      in
+      Grammar.has text && Ip.parse text = Some (Eio.Net.Ipaddr.of_raw bytes))
+
+(* What is left of an address after a few wrong characters. *)
+let nothing_else =
+  let open QCheck2 in
+  let gen =
+    let open Gen in
+    let change text =
+      let* at = int_bound (String.length text) and* kind = int_bound 2 in
+      let+ c = map (String.get "00125689aF:::...") (int_bound 15) in
+      let before = String.sub text 0 at in
+      let after = String.sub text at (String.length text - at) in
+      let shorter = if after = "" then "" else String.sub after 1 (String.length after - 1) in
+      match kind with
+      | 0 -> before ^ shorter
+      | 1 -> before ^ String.make 1 c ^ shorter
+      | _ -> before ^ String.make 1 c ^ after
+    in
+    let* changes = int_bound 3 in
+    let rec go n text = if n = 0 then pure text else change text >>= go (n - 1) in
+    written_address >>= fun (_, text) -> go changes text
+  in
+  Test.make ~name:"nothing else is one" ~count:5000 ~print:(Printf.sprintf "%S") gen (fun text ->
+    Option.is_some (Ip.parse text) = Grammar.has text)
 
 let ranges () =
   let check range address expected =
@@ -221,6 +317,8 @@ let () =
   Alcotest.run "Proxies"
     [ ( "addresses",
         [ test_case "what is one" addresses;
+          QCheck_alcotest.to_alcotest every_way_to_write;
+          QCheck_alcotest.to_alcotest nothing_else;
           test_case "ranges" ranges;
           test_case "networks" networks;
           QCheck_alcotest.to_alcotest ranges_of_any_size ] );
