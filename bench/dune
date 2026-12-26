@@ -7,8 +7,3 @@
   unix)
  (preprocess
   (pps ppx_deriving.show ppx_deriving_yojson)))
-
-; So that the tests also compile it.
-(alias
- (name runtest)
- (deps bench_kirin.exe))
