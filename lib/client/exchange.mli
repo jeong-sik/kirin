@@ -13,8 +13,8 @@ type 'a outcome =
 
     [Keep] is what becomes of the connection when the request was sent, the server is
     ready for another one, and the response was read to its end. When a part of it is
-    left it counts as read if that has arrived already: nobody waits for something that
-    nobody wants. *)
+    left it counts as read if that has arrived already and has no more than 64 KiB: nobody
+    waits for something that nobody wants. *)
 val run :
   Connections.connection ->
   Message.t ->
