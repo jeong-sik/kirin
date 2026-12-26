@@ -136,6 +136,20 @@ let test_links () =
     (List.map (fun name -> Unix.readlink (path name)) [ "link"; "link to it"; "to nothing" ]);
   contains "it is another file now" "old" (path "hard link")
 
+(* A channel reads 64 KiB at a time, so most of the text is read after the save. *)
+let test_open_file () =
+  in_directory @@ fun path ->
+  let old_text = String.make 1_000_000 'a' in
+  Fs_compat.save (path "file") old_text;
+  let read =
+    In_channel.with_open_bin (path "file") @@ fun file ->
+    let beginning = Option.get (In_channel.really_input_string file 1) in
+    Fs_compat.save (path "file") "new";
+    beginning ^ In_channel.input_all file
+  in
+  check bool "the old text to its end" true (String.equal old_text read);
+  contains "whoever opens it later" "new" (path "file")
+
 let test_failed_save () =
   in_directory @@ fun path ->
   Fs_compat.save (path "dir/file") "old";
@@ -173,6 +187,8 @@ let check_whole what path =
   if not (String.equal text old_text || String.equal text new_text) then
     failf "%s: %d bytes of something else" what (String.length text)
 
+(* Both texts have the same length. To read one takes about as long as to save it, but to ask
+   for the length does not, so this sees what is there in between. *)
 let test_read_while_it_is_saved () =
   in_directory @@ fun path ->
   Fs_compat.save (path "file") old_text;
@@ -183,7 +199,8 @@ let test_read_while_it_is_saved () =
       is_saved := true)
     (fun () ->
       while not !is_saved do
-        check_whole "in the meantime" (path "file");
+        let length = (Unix.stat (path "file")).st_size in
+        if length <> String.length old_text then failf "only %d bytes are there" length;
         Eio.Fiber.yield ()
       done);
   check bool "afterwards" true (String.equal new_text (Fs_compat.load (path "file")))
@@ -228,6 +245,7 @@ let cases =
     "a full disk", test_disk_full;
     "permissions stay", test_permissions;
     "links", test_links;
+    "a file that somebody has open", test_open_file;
     "a save that fails", test_failed_save;
     "devices", test_devices;
   ]
