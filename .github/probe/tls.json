@@ -1,0 +1,1888 @@
+{
+ "programs": {
+  "lib/observer.ml": [
+   [
+    "test/test_server_tls.exe",
+    "test/test_server_metrics.exe"
+   ],
+   [
+    "test/test_finished.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/proxies.ml": [
+   [
+    "test/test_server_tls.exe",
+    "test/test_proxies.exe"
+   ],
+   [
+    "test/test_https.exe",
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_server_tls.exe",
+    "test/test_proxies.exe"
+   ],
+   [
+    "test/test_https.exe",
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/server.ml": [
+   [
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/server_metrics.ml": [
+   [
+    "test/test_server_tls.exe",
+    "test/test_server_metrics.exe"
+   ],
+   [
+    "test/test_finished.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/tls/algorithms.ml": [
+   [
+    "test/tls/test_tls.exe"
+   ],
+   [
+    "test/test_server_tls.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/tls/certificate.ml": [
+   [
+    "test/tls/test_tls.exe"
+   ],
+   [
+    "test/test_server_tls.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/tls/flow.ml": [
+   [
+    "test/tls/test_tls.exe"
+   ],
+   [
+    "test/test_server_tls.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/tls/kirin_tls.ml": [
+   [
+    "test/tls/test_tls.exe"
+   ],
+   [
+    "test/test_server_tls.exe",
+    "test/test_https.exe"
+   ]
+  ],
+  "lib/websocket.ml": [
+   [
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/test_server_metrics.exe",
+    "test/test_https.exe"
+   ]
+  ]
+ },
+ "bugs": [
+  {
+   "name": "records overtake each other",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "    Eio.Mutex.use_ro c.sending (fun () -> Slices.lend (Domain.DLS.get slices) send)",
+     "new": "    (fun fn -> fn ()) (fun () -> Slices.lend (Domain.DLS.get slices) send)"
+    }
+   ]
+  },
+  {
+   "name": "a part that was sent is sent again",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "      if n < left then c.sent <- c.sent + n",
+     "new": "      if n < left then ()"
+    }
+   ]
+  },
+  {
+   "name": "more is encrypted than waits",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "let max_write = records_at_once * 16384",
+     "new": "let max_write = 1000 * records_at_once * 16384"
+    }
+   ]
+  },
+  {
+   "name": "a new write does not wait for the last one",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  send_all c;\n  (match c.state with",
+     "new": "  (match c.state with"
+    }
+   ]
+  },
+  {
+   "name": "a write on a broken connection",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "   | Broken failure -> raise (broken failure)\n   | Open | Ended_by _ -> ());",
+     "new": "   | Broken _ | Open | Ended_by _ -> ());"
+    }
+   ]
+  },
+  {
+   "name": "a cancelled write says nothing about its bytes",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "      try send_all c with Eio.Cancel.Cancelled _ -> ())",
+     "new": "      send_all c)"
+    }
+   ]
+  },
+  {
+   "name": "a record of any length is awaited",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "if length > max_length then 0 else length in",
+     "new": "length in"
+    }
+   ]
+  },
+  {
+   "name": "the alert is not sent",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "    | Broken _ -> send_alert c\n    | Ended_by _ -> ()",
+     "new": "    | Broken _ -> ()\n    | Ended_by _ -> ()"
+    }
+   ]
+  },
+  {
+   "name": "the alert of a handshake is not sent",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  | Broken failure ->\n    send_alert c;\n",
+     "new": "  | Broken failure ->\n"
+    }
+   ]
+  },
+  {
+   "name": "answers of TLS pile up",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  if Queue.length c.unsent > max_answers then send_all c;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a reader waits for the client to take answers",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "let max_answers = 16",
+     "new": "let max_answers = 0"
+    }
+   ]
+  },
+  {
+   "name": "a cut connection says goodbye",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  | exception End_of_file -> c.state <- Ended_by `Cut",
+     "new": "  | exception End_of_file -> c.state <- Ended_by `Goodbye"
+    }
+   ]
+  },
+  {
+   "name": "a goodbye is a cut",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "if Option.is_some ended then c.state <- Ended_by `Goodbye;",
+     "new": "if Option.is_some ended then c.state <- Ended_by `Cut;"
+    }
+   ]
+  },
+  {
+   "name": "records without a text for ever",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "      if c.without_text > max_without_text then",
+     "new": "      if c.without_text > 1000 * max_without_text then"
+    }
+   ]
+  },
+  {
+   "name": "records without a text add up over time",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "(if c.text = \"\" then c.without_text + 1 else 0)",
+     "new": "(if c.text = \"\" then c.without_text + 1 else c.without_text)"
+    }
+   ]
+  },
+  {
+   "name": "the rest of a text is lost",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "    if n = left then begin\n      c.text <- \"\";",
+     "new": "    if n <= left then begin\n      c.text <- \"\";"
+    }
+   ]
+  },
+  {
+   "name": "two goodbyes",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "       if not c.said_goodbye then begin",
+     "new": "       if true then begin"
+    }
+   ]
+  },
+  {
+   "name": "no goodbye of TLS",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "         Queue.push goodbye c.unsent\n",
+     "new": "         ignore goodbye\n"
+    }
+   ]
+  },
+  {
+   "name": "any first byte is TLS",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  | false -> Error Not_tls",
+     "new": "  | false when false -> Error Not_tls\n  | false -> (try agree c with End_of_file -> Error Ended)"
+    }
+   ]
+  },
+  {
+   "name": "a handshake of any size",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "  if Input.received c.incoming > max_handshake then",
+     "new": "  if Input.received c.incoming > 1000 * max_handshake then"
+    }
+   ]
+  },
+  {
+   "name": "a handshake is over before its end",
+   "edits": [
+    {
+     "file": "lib/tls/flow.ml",
+     "old": "    | Ok session when not (Tls.Engine.handshake_in_progress c.engine) ->",
+     "new": "    | Ok session ->"
+    }
+   ]
+  },
+  {
+   "name": "a wrong key",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  | _, Error (`Msg reason) -> Error (Unusable reason)",
+     "new": "  | certificate :: _, Error _ -> Ok { shown; valid_until = snd (X509.Certificate.validity certificate) }\n  | [], Error (`Msg reason) -> Error (Unusable reason)"
+    }
+   ]
+  },
+  {
+   "name": "a file without a certificate",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    if chain = [] then Error",
+     "new": "    if false then Error"
+    }
+   ]
+  },
+  {
+   "name": "the key can be read by others",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "write files.key ~permissions:0o600",
+     "new": "write files.key ~permissions:0o644"
+    }
+   ]
+  },
+  {
+   "name": "a certificate is made anew each time",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    when List.for_all (has certificate) names && not (ends_soon pair ~now) -> Some pair",
+     "new": "    when false && List.for_all (has certificate) names && not (ends_soon pair ~now) -> Some pair"
+    }
+   ]
+  },
+  {
+   "name": "a kept certificate for other names",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    when List.for_all (has certificate) names && not (ends_soon pair ~now) -> Some pair",
+     "new": "    when ignore (certificate, names); not (ends_soon pair ~now) -> Some pair"
+    }
+   ]
+  },
+  {
+   "name": "a kept certificate that ends soon",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    when List.for_all (has certificate) names && not (ends_soon pair ~now) -> Some pair",
+     "new": "    when ignore now; List.for_all (has certificate) names -> Some pair"
+    }
+   ]
+  },
+  {
+   "name": "a certificate for no name",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  if names = [] then invalid_arg \"Kirin_tls.Certificate.generate: no names\";\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the root as a name",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    | Ok host when Domain_name.count_labels host = 0 -> refuse \"no host has this name\"\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "addresses are not in the certificate",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  X509.General_name.empty |> add DNS hosts |> add IP addresses",
+     "new": "  ignore addresses; X509.General_name.empty |> add DNS hosts"
+    }
+   ]
+  },
+  {
+   "name": "the authority may sign others",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "singleton Basic_constraints (true, (true, Some 0))",
+     "new": "singleton Basic_constraints (true, (true, None))"
+    }
+   ]
+  },
+  {
+   "name": "the authority is no authority",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "singleton Basic_constraints (true, (true, Some 0))",
+     "new": "singleton Basic_constraints (true, (false, None))"
+    }
+   ]
+  },
+  {
+   "name": "a certificate from now on",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "let valid_before_now = days 1",
+     "new": "let valid_before_now = days 0"
+    }
+   ]
+  },
+  {
+   "name": "a certificate for ten years",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "let lifetime = days 365",
+     "new": "let lifetime = days 3650"
+    }
+   ]
+  },
+  {
+   "name": "a new file is not seen",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "        now, if now = seen then None else Some (read_pair files))",
+     "new": "        now, if now = seen || true then None else Some (read_pair files))"
+    }
+   ]
+  },
+  {
+   "name": "a problem is told each minute",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    go now ~told",
+     "new": "    ignore now; go seen ~told"
+    }
+   ]
+  },
+  {
+   "name": "a problem is told to nobody",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "     | Some (Error problem) -> on_problem problem);",
+     "new": "     | Some (Error problem) -> ignore problem);"
+    }
+   ]
+  },
+  {
+   "name": "the end is told each minute",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  if has_ended && not (Option.equal Ptime.equal told (Some time)) then",
+     "new": "  if has_ended && not (Option.equal Ptime.equal told (Some time) && false) then"
+    }
+   ]
+  },
+  {
+   "name": "the end is told to nobody",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  let has_ended = Eio.Time.now clock > Ptime.to_float_s time in",
+     "new": "  let has_ended = Eio.Time.now clock > Ptime.to_float_s time && false in"
+    }
+   ]
+  },
+  {
+   "name": "it is not renewed",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "      | Some now when ends_soon (Atomic.get t.pair) ~now ->",
+     "new": "      | Some now when false && ends_soon (Atomic.get t.pair) ~now ->"
+    }
+   ]
+  },
+  {
+   "name": "the renewed one is not kept",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "    | Some directory -> on_disk (fun () -> keep directory pair)",
+     "new": "    | Some directory -> ignore directory; Ok ()"
+    }
+   ]
+  },
+  {
+   "name": "the renewed one is not shown",
+   "edits": [
+    {
+     "file": "lib/tls/certificate.ml",
+     "old": "  Atomic.set t.pair pair;\n  Ok ()",
+     "new": "  Ok ()"
+    }
+   ]
+  },
+  {
+   "name": "the first certificate for ever",
+   "edits": [
+    {
+     "file": "lib/tls/kirin_tls.ml",
+     "old": "    | Some (its_certificate, config) when its_certificate == shown -> Ok config",
+     "new": "    | Some (its_certificate, config) when its_certificate == shown || true -> Ok config"
+    }
+   ]
+  },
+  {
+   "name": "no protocols are offered",
+   "edits": [
+    {
+     "file": "lib/tls/kirin_tls.ml",
+     "old": "        ~alpn_protocols:protocols ~certificates",
+     "new": "        ~alpn_protocols:(ignore protocols; []) ~certificates"
+    }
+   ]
+  },
+  {
+   "name": "HTTP without TLS is any failure",
+   "edits": [
+    {
+     "file": "lib/tls/kirin_tls.ml",
+     "old": "  | Not_tls -> Not_secure\n",
+     "new": "  | Not_tls -> Ended\n"
+    }
+   ]
+  },
+  {
+   "name": "AES first without instructions for it",
+   "edits": [
+    {
+     "file": "lib/tls/algorithms.ml",
+     "old": "then aes @ chacha20 else chacha20 @ aes",
+     "new": "then chacha20 @ aes else aes @ chacha20"
+    }
+   ]
+  },
+  {
+   "name": "nobody looks after the certificate",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "  | Some secure -> Eio.Fiber.first fn (fun () -> look_after secure)",
+     "new": "  | Some _ when true -> ignore look_after; fn ()\n  | Some secure -> Eio.Fiber.first fn (fun () -> look_after secure)"
+    }
+   ]
+  },
+  {
+   "name": "a watcher that has nothing to do ends the server",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    | () -> Eio.Fiber.await_cancel ()\n    | exception exn ->\n      let backtrace",
+     "new": "    | () -> raise Exit\n    | exception exn when exn <> Exit ->\n      let backtrace"
+    }
+   ]
+  },
+  {
+   "name": "a watcher that fails is not asked again",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "      Eio.Time.sleep clock a_minute;\n      look_after secure",
+     "new": "      Eio.Time.sleep clock a_minute;\n      Eio.Fiber.await_cancel ()"
+    }
+   ]
+  },
+  {
+   "name": "a watcher that fails is asked at once",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "let a_minute = 60.",
+     "new": "let a_minute = 0.01"
+    }
+   ]
+  },
+  {
+   "name": "a problem of the certificate is a remark",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "Logger.error \"TLS: %s\" problem",
+     "new": "Logger.debug \"TLS: %s\" problem"
+    }
+   ]
+  },
+  {
+   "name": "HTTP/2 in the open without asking for it",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    | `With_tls -> Option.is_some tls",
+     "new": "    | `With_tls -> ignore tls; true"
+    }
+   ]
+  },
+  {
+   "name": "never HTTP/2",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    | `With_tls -> Option.is_some tls\n    | `Always -> true",
+     "new": "    | `With_tls | `Always -> ignore tls; false"
+    }
+   ]
+  },
+  {
+   "name": "HTTP/2 although it must not be",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    | `Never -> false",
+     "new": "    | `Never -> true"
+    }
+   ]
+  },
+  {
+   "name": "the URL does not know of TLS",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "if Option.is_some tls then \"https\" else \"http\"",
+     "new": "if Option.is_some tls then \"http\" else \"http\""
+    }
+   ]
+  },
+  {
+   "name": "the address is read when the socket may be closed",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "      on_ready address;\n",
+     "new": "      ignore address; Eio.Fiber.yield (); on_ready (Eio.Net.listening_addr socket);\n"
+    }
+   ]
+  },
+  {
+   "name": "failures of TLS are not in the log",
+   "edits": [
+    {
+     "file": "lib/observer.ml",
+     "old": "    Logger.info \"No TLS with %s: %s\"",
+     "new": "    Logger.debug \"No TLS with %s: %s\""
+    }
+   ]
+  },
+  {
+   "name": "failures of TLS are not counted",
+   "edits": [
+    {
+     "file": "lib/server_metrics.ml",
+     "old": "  | Not_secured (_, failure) -> Metrics.inc t.tls_failures failure",
+     "new": "  | Not_secured (_, _) -> ()"
+    }
+   ]
+  },
+  {
+   "name": "a request over TLS does not say so",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "if r.is_secure then Some `Https else None",
+     "new": "if r.is_secure then None else None"
+    }
+   ]
+  },
+  {
+   "name": "a request without TLS says http",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "if r.is_secure then Some `Https else None",
+     "new": "if r.is_secure then Some `Https else Some `Http"
+    }
+   ]
+  },
+  {
+   "name": "a proxy with TLS makes all clients safe",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "  let passed_on t = { t with scheme = None }",
+     "new": "  let passed_on t = t"
+    }
+   ]
+  },
+  {
+   "name": "visitors without HTTPS lose their query",
+   "edits": [
+    {
+     "file": "lib/proxies.ml",
+     "old": "~none:\"\" ~some:(fun query -> \"?\" ^ query) in",
+     "new": "~none:\"\" ~some:(fun query -> ignore query; \"\") in"
+    }
+   ]
+  },
+  {
+   "name": "browsers keep the way to HTTPS for good",
+   "edits": [
+    {
+     "file": "lib/proxies.ml",
+     "old": "  |> Response.set_header \"cache-control\" \"no-cache\"\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a site that is no origin",
+   "edits": [
+    {
+     "file": "lib/proxies.ml",
+     "old": "  let (_ : Origin.t) = Origin.named ~by:\"Kirin.moved_to\" site in\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "no time limit after the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  if t.phase = Open then start_time_left t;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a change of the state wakes nobody",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  t.phase <- phase;\n  notify t\n",
+     "new": "  t.phase <- phase\n"
+    }
+   ]
+  },
+  {
+   "name": "any domain may use it",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  if Domain.self () <> t.domain then\n",
+     "new": "  if false then\n"
+    }
+   ]
+  },
+  {
+   "name": "any domain may send",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  check_domain t \"send\";\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "any domain may close",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  check_domain t \"close\";\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "any domain may receive",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  check_domain t \"receive\";\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "both Close frames are not the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Closing { answered = true; _ } -> enter t Ended\n  | Closing { answered = false; _ } -> enter t (Closing { told = true",
+     "new": "  | Closing { answered = true; _ } -> enter t (Closing { told = true; answered = true })\n  | Closing { answered = false; _ } -> enter t (Closing { told = true"
+    }
+   ]
+  },
+  {
+   "name": "the Close frame is not noticed",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "       if opcode = Frame.Opcode.Close then told t;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "every frame counts as the Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "       if opcode = Frame.Opcode.Close then told t;\n",
+     "new": "       told t;\n"
+    }
+   ]
+  },
+  {
+   "name": "the caller sends itself",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->\n    let header",
+     "new": "  (fun fn -> ignore (fn () : [ `Stop_daemon ])) (fun () ->\n    let header"
+    }
+   ]
+  },
+  {
+   "name": "the turn is not given back",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    Eio.Mutex.unlock t.turn;\n    `Stop_daemon);",
+     "new": "    `Stop_daemon);"
+    }
+   ]
+  },
+  {
+   "name": "the turn is not given back after the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    Eio.Mutex.unlock t.turn;\n    raise t.closed\n",
+     "new": "    raise t.closed\n"
+    }
+   ]
+  },
+  {
+   "name": "no turns",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  Eio.Mutex.lock t.turn;\n  let is_over",
+     "new": "  let is_over"
+    }
+   ]
+  },
+  {
+   "name": "frames follow the Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | Closing { told = true; _ } | Ended -> true",
+     "new": "    | Closing { told = true; _ } | Ended -> false"
+    }
+   ]
+  },
+  {
+   "name": "sending in a switch that is off",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      Option.is_some (Eio.Switch.get_error t.sw)\n",
+     "new": "      false\n"
+    }
+   ]
+  },
+  {
+   "name": "a lost client is not the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "     | exception (Output.Failed _ | Eio.Cancel.Cancelled _) ->\n       enter t Ended;\n",
+     "new": "     | exception (Output.Failed _ | Eio.Cancel.Cancelled _) ->\n"
+    }
+   ]
+  },
+  {
+   "name": "a lost client raises Failed",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "       Eio.Promise.resolve_error set_sent t.closed);",
+     "new": "       Eio.Promise.resolve_error set_sent (Output.Failed Interrupted));"
+    }
+   ]
+  },
+  {
+   "name": "text is not checked",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Text s when String.is_valid_utf_8 s ->",
+     "new": "Text s when String.is_valid_utf_8 s || true ->"
+    }
+   ]
+  },
+  {
+   "name": "binary is sent as text",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Binary s -> Frame.Opcode.Binary, s",
+     "new": "Binary s -> Frame.Opcode.Text, s"
+    }
+   ]
+  },
+  {
+   "name": "sending after the end was seen",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Open | Last_messages _ -> send_frame t opcode payload\n  | Closing _ | Ended -> raise t.closed",
+     "new": "  | Open | Last_messages _ | Closing _ -> send_frame t opcode payload\n  | Ended -> raise t.closed"
+    }
+   ]
+  },
+  {
+   "name": "no answers to the last messages",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Open | Last_messages _ -> send_frame t opcode payload\n  | Closing _ | Ended -> raise t.closed",
+     "new": "  | Open -> send_frame t opcode payload\n  | Last_messages _ | Closing _ | Ended -> raise t.closed"
+    }
+   ]
+  },
+  {
+   "name": "a new exception each time",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "            closed = Closed t;\n",
+     "new": "            closed = Not_found;\n"
+    }
+   ]
+  },
+  {
+   "name": "the code is little endian",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Bytes.set_uint16_be code_bytes",
+     "new": "Bytes.set_uint16_le code_bytes"
+    }
+   ]
+  },
+  {
+   "name": "the reason is lost",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Bytes.to_string code_bytes ^ reason",
+     "new": "ignore reason; Bytes.to_string code_bytes"
+    }
+   ]
+  },
+  {
+   "name": "the caller sends the Close frame itself",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->\n    (try send_frame t Close payload with Closed _ -> ());",
+     "new": "  (fun fn -> ignore (fn () : [ `Stop_daemon ])) (fun () ->\n    (try send_frame t Close payload with Closed _ -> ());"
+    }
+   ]
+  },
+  {
+   "name": "no Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    (try send_frame t Close payload with Closed _ -> ());\n",
+     "new": "    ignore payload;\n"
+    }
+   ]
+  },
+  {
+   "name": "the state changes after the Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  enter t (Closing { told = false; answered });\n  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->\n    (try send_frame t Close payload with Closed _ -> ());",
+     "new": "  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->\n    (try send_frame t Close payload with Closed _ -> ());\n    enter t (Closing { told = false; answered });"
+    }
+   ]
+  },
+  {
+   "name": "the function's code wins over the answer",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Last_messages answer -> say_goodbye t ~answered:true answer\n  | Closing _ | Ended -> ()\n\nlet code_of_int",
+     "new": "  | Last_messages _ -> say_goodbye t ~answered:true payload\n  | Closing _ | Ended -> ()\n\nlet code_of_int"
+    }
+   ]
+  },
+  {
+   "name": "a function that returns leaves the client waiting",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Last_messages answer -> say_goodbye t ~answered:true answer\n  | Closing _ | Ended -> ()\n\nlet code_of_int",
+     "new": "  | Last_messages _ -> ()\n  | Closing _ | Ended -> ()\n\nlet code_of_int"
+    }
+   ]
+  },
+  {
+   "name": "the server waits for a client that has answered",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Last_messages answer -> say_goodbye t ~answered:true answer\n  | Closing _ | Ended -> ()\n\nlet code_of_int",
+     "new": "  | Last_messages answer -> say_goodbye t ~answered:false answer\n  | Closing _ | Ended -> ()\n\nlet code_of_int"
+    }
+   ]
+  },
+  {
+   "name": "the server does not wait for the client",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Open -> say_goodbye t ~answered:false payload\n",
+     "new": "  | Open -> say_goodbye t ~answered:true payload\n"
+    }
+   ]
+  },
+  {
+   "name": "two Close frames",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Closing _ | Ended -> ()\n\nlet code_of_int",
+     "new": "  | Closing _ -> say_goodbye t ~answered:false payload\n  | Ended -> ()\n\nlet code_of_int"
+    }
+   ]
+  },
+  {
+   "name": "a long reason",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "let max_reason_length = 123",
+     "new": "let max_reason_length = 124"
+    }
+   ]
+  },
+  {
+   "name": "a short reason",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "let max_reason_length = 123",
+     "new": "let max_reason_length = 122"
+    }
+   ]
+  },
+  {
+   "name": "half a character",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "next <= max_reason_length then length next else at",
+     "new": "at < max_reason_length then length (min next max_reason_length) else at"
+    }
+   ]
+  },
+  {
+   "name": "a reason that is not UTF-8",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "if Uchar.utf_decode_is_valid char && next",
+     "new": "if next"
+    }
+   ]
+  },
+  {
+   "name": "the default code",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "~none:Close_code.normal",
+     "new": "~none:going_away"
+    }
+   ]
+  },
+  {
+   "name": "empty messages weigh nothing",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "let message_overhead = 64",
+     "new": "let message_overhead = 0"
+    }
+   ]
+  },
+  {
+   "name": "messages that were taken still count",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.inbox_size <- t.inbox_size - size message;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "nobody learns that there is room",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.inbox_size <- t.inbox_size - size message;\n    notify t;",
+     "new": "    t.inbox_size <- t.inbox_size - size message;"
+    }
+   ]
+  },
+  {
+   "name": "the end that was seen is not answered",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | None, Last_messages answer ->\n    say_goodbye t ~answered:true answer;\n    None",
+     "new": "  | None, Last_messages _ ->\n    None"
+    }
+   ]
+  },
+  {
+   "name": "the end comes before the messages",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  match Queue.take_opt t.inbox, t.phase with\n  | Some message, _ ->",
+     "new": "  match (if t.phase = Open then Queue.take_opt t.inbox else None), t.phase with\n  | Some message, _ ->"
+    }
+   ]
+  },
+  {
+   "name": "what had arrived is lost when this side closes",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  match Queue.take_opt t.inbox, t.phase with\n  | Some message, _ ->",
+     "new": "  match (match t.phase with Closing _ | Ended -> None | Open | Last_messages _ -> Queue.take_opt t.inbox), t.phase with\n  | Some message, _ ->"
+    }
+   ]
+  },
+  {
+   "name": "iter stops after a message",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "let rec iter fn t =\n  match receive t with\n  | None -> ()\n  | Some message ->\n    fn message;\n    iter fn t",
+     "new": "let iter fn t = Option.iter fn (receive t)"
+    }
+   ]
+  },
+  {
+   "name": "iter does not wait for the function",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    fn message;\n    iter fn t",
+     "new": "    Eio.Fiber.both (fun () -> fn message) (fun () -> iter fn t)"
+    }
+   ]
+  },
+  {
+   "name": "one receiver at a time",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | None, Open ->\n    await_change t;\n    receive t",
+     "new": "  | None, Open ->\n    if Option.is_some t.pong then None else begin t.pong <- Some \"\"; await_change t; t.pong <- None; receive t end"
+    }
+   ]
+  },
+  {
+   "name": "no bound for what waits",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "t.inbox_size + size message <= t.max_message ->",
+     "new": "t.inbox_size + size message <= 1000 * t.max_message ->"
+    }
+   ]
+  },
+  {
+   "name": "a message as long as allowed never fits",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Open when Queue.is_empty t.inbox || ",
+     "new": "  | Open when "
+    }
+   ]
+  },
+  {
+   "name": "the last message first",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    Queue.add message t.inbox;\n",
+     "new": "    let rest = Queue.copy t.inbox in Queue.clear t.inbox; Queue.add message t.inbox; Queue.transfer rest t.inbox;\n"
+    }
+   ]
+  },
+  {
+   "name": "a new message wakes nobody",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.inbox_size <- t.inbox_size + size message;\n    notify t\n",
+     "new": "    t.inbox_size <- t.inbox_size + size message\n"
+    }
+   ]
+  },
+  {
+   "name": "the server believes it always listens",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.listening_since <- infinity;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "bytes are no sign of life",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.listening_since <- Timers.now timers;\n",
+     "new": "    if t.listening_since = infinity then t.listening_since <- 0.; ignore timers;\n"
+    }
+   ]
+  },
+  {
+   "name": "no wait for the application at the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "(fun _ -> await_the_application t) with",
+     "new": "(fun _ -> ()) with"
+    }
+   ]
+  },
+  {
+   "name": "an endless wait for the application at the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      match Timers.within timers limits.close (fun _ -> await_the_application t) with",
+     "new": "      match Timers.within timers (ignore limits; infinity) (fun _ -> await_the_application t) with"
+    }
+   ]
+  },
+  {
+   "name": "a busy application is no reason to answer",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      | Error `Timeout -> start_closing t answer)",
+     "new": "      | Error `Timeout -> ())"
+    }
+   ]
+  },
+  {
+   "name": "the client's answer is not the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Closing { told = true; _ } -> enter t Ended\n  | Closing { told = false; _ } -> enter t (Closing",
+     "new": "  | Closing { told = true; _ } -> ()\n  | Closing { told = false; _ } -> enter t (Closing"
+    }
+   ]
+  },
+  {
+   "name": "the client's Close frame is the end at once",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Closing { told = false; _ } -> enter t (Closing { told = false; answered = true })",
+     "new": "  | Closing { told = false; _ } -> enter t Ended"
+    }
+   ]
+  },
+  {
+   "name": "the client's Close frame is forgotten",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | Closing { told = false; _ } -> enter t (Closing { told = false; answered = true })",
+     "new": "  | Closing { told = false; _ } -> ()"
+    }
+   ]
+  },
+  {
+   "name": "others get no turn",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  Eio.Fiber.yield ();\n  match next_event t with",
+     "new": "  match next_event t with"
+    }
+   ]
+  },
+  {
+   "name": "text arrives as binary",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Text -> Text payload | Binary -> Binary payload",
+     "new": "Text -> Binary payload | Binary -> Binary payload"
+    }
+   ]
+  },
+  {
+   "name": "the first ping is answered",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.pong <- Some (Bigstringaf.to_string payload);",
+     "new": "    if t.pong = None then t.pong <- Some (Bigstringaf.to_string payload);"
+    }
+   ]
+  },
+  {
+   "name": "a ping wakes nobody",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.pong <- Some (Bigstringaf.to_string payload);\n    notify t;",
+     "new": "    t.pong <- Some (Bigstringaf.to_string payload);"
+    }
+   ]
+  },
+  {
+   "name": "the answer has another code",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "~some:(fun code -> close_payload (code_of_int code) \"\")",
+     "new": "~some:(fun _ -> close_payload Close_code.normal \"\")"
+    }
+   ]
+  },
+  {
+   "name": "the answer always has a code",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "(Option.fold code ~none:\"\"",
+     "new": "(Option.fold code ~none:(close_payload Close_code.normal \"\")"
+    }
+   ]
+  },
+  {
+   "name": "a failure says no reason",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "client_has_closed t (close_payload code (fitting reason))",
+     "new": "client_has_closed t (close_payload code \"\")"
+    }
+   ]
+  },
+  {
+   "name": "silent clients stay",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | Sent at when t.listening_since < at ->",
+     "new": "    | Sent at when t.listening_since < at && t.ping = Due ->"
+    }
+   ]
+  },
+  {
+   "name": "everybody is silent",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | Sent at when t.listening_since < at ->",
+     "new": "    | Sent at when t.listening_since < at || true ->"
+    }
+   ]
+  },
+  {
+   "name": "a busy application is a silent client",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | Sent at when t.listening_since < at ->",
+     "new": "    | Sent at when t.listening_since < at || t.listening_since = infinity ->"
+    }
+   ]
+  },
+  {
+   "name": "a due ping wakes nobody",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      t.ping <- Due;\n      notify t",
+     "new": "      t.ping <- Due"
+    }
+   ]
+  },
+  {
+   "name": "only one ping",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    t.ping <- Sent (Timers.now t.connection.timers);\n    ping_later t;",
+     "new": "    t.ping <- Sent (Timers.now t.connection.timers);"
+    }
+   ]
+  },
+  {
+   "name": "the time for an answer begins before the ping leaves",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    send_frame t Ping \"\";\n    t.ping <- Sent (Timers.now t.connection.timers);\n    ping_later t;",
+     "new": "    t.ping <- Sent (Timers.now t.connection.timers);\n    ping_later t;\n    send_frame t Ping \"\";"
+    }
+   ]
+  },
+  {
+   "name": "pings after the end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | (Last_messages _ | Closing _ | Ended), _, _ -> ()\n  | Open, Some",
+     "new": "  | (Last_messages _ | Ended), _, _ -> ()\n  | Closing _, None, Not_due -> await_change t; keep_alive t\n  | Closing _, None, (Due | Sent _) -> ()\n  | (Open | Closing _), Some"
+    }
+   ]
+  },
+  {
+   "name": "a pong without its text",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "send_frame t Pong payload",
+     "new": "ignore payload; send_frame t Pong \"\""
+    }
+   ]
+  },
+  {
+   "name": "the interval is ignored",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "t.connection.timers t.ping_every time_is_up",
+     "new": "t.connection.timers (ignore t.ping_every; 30.) time_is_up"
+    }
+   ]
+  },
+  {
+   "name": "the last ping stays",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "        Option.iter Timers.cancel t.next_ping;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "no limit when the end came first",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      if t.phase <> Open then start_time_left t;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the end does not limit the function",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      t.time_left <- Some limit;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "Closed is a failure",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  | exception Closed ended when ended == t -> Ok ()\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the end of another connection is normal",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Closed ended when ended == t ->",
+     "new": "Closed _ ->"
+    }
+   ]
+  },
+  {
+   "name": "a failure is a normal end",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Error _ -> internal_error in",
+     "new": "Error _ -> ignore internal_error; Close_code.normal in"
+    }
+   ]
+  },
+  {
+   "name": "no Close frame when the function returns",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    start_closing t (close_payload code \"\");\n    outcome",
+     "new": "    ignore code;\n    outcome"
+    }
+   ]
+  },
+  {
+   "name": "no wait for the client's Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "(fun _ -> await_end t) with",
+     "new": "(fun _ -> ()) with"
+    }
+   ]
+  },
+  {
+   "name": "an endless wait for the client's Close frame",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      match Timers.within timers limits.close (fun _ -> await_end t) with",
+     "new": "      match Timers.within timers (ignore limits; 1000.) (fun _ -> await_end t) with"
+    }
+   ]
+  },
+  {
+   "name": "the time for the client's answer begins too early",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      await_told t;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the client waits for the function",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    try Eio.Flow.shutdown flow `Send with Eio.Io _ -> ()\n",
+     "new": "    ignore flow\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody learns that the server was cancelled",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "        Option.iter Timers.cancel t.next_ping;\n        enter t Ended);",
+     "new": "        Option.iter Timers.cancel t.next_ping);"
+    }
+   ]
+  },
+  {
+   "name": "a stop is not noticed",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "        Eio.Promise.await stopping;\n",
+     "new": "        Eio.Promise.await stopping; let () = Eio.Fiber.await_cancel () in\n"
+    }
+   ]
+  },
+  {
+   "name": "a stop has another code",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "start_closing t (close_payload going_away \"\")",
+     "new": "ignore going_away; start_closing t (close_payload Close_code.normal \"\")"
+    }
+   ]
+  },
+  {
+   "name": "no pings at all",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      ping_later t;\n      Eio.Promise.resolve start t;",
+     "new": "      Eio.Promise.resolve start t;"
+    }
+   ]
+  },
+  {
+   "name": "any method",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Request.meth req = `GET && asks_for",
+     "new": "Request.meth req <> `DELETE && asks_for"
+    }
+   ]
+  },
+  {
+   "name": "Upgrade is not needed",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "&& asks_for \"upgrade\" \"websocket\" &&",
+     "new": "&&"
+    }
+   ]
+  },
+  {
+   "name": "Connection is not needed",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": " && asks_for \"connection\" \"upgrade\")",
+     "new": ")"
+    }
+   ]
+  },
+  {
+   "name": "any version",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "<> [ version ] then",
+     "new": "= [ \"0\" ] then"
+    }
+   ]
+  },
+  {
+   "name": "one of several versions",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  else if Http.Header.get_multi headers \"sec-websocket-version\" <> [ version ] then",
+     "new": "  else if not (List.mem version (Field.members headers \"sec-websocket-version\")) then"
+    }
+   ]
+  },
+  {
+   "name": "any key length",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "String.length bytes = key_length",
+     "new": "String.length bytes = key_length || true"
+    }
+   ]
+  },
+  {
+   "name": "the first of two keys",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  match Http.Header.get_multi headers \"sec-websocket-key\" with\n",
+     "new": "  match List.filteri (fun i _ -> i = 0) (Http.Header.get_multi headers \"sec-websocket-key\") with\n"
+    }
+   ]
+  },
+  {
+   "name": "the key is not hashed as the RFC says",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "258EAFA5",
+     "new": "258EAFA6"
+    }
+   ]
+  },
+  {
+   "name": "a 426 does not say what to upgrade to",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | No_handshake ->\n      ( `Upgrade_required,\n        [ (\"upgrade\", \"websocket\"); (\"connection\", \"upgrade\") ],",
+     "new": "    | No_handshake ->\n      ( `Upgrade_required,\n        [ ],"
+    }
+   ]
+  },
+  {
+   "name": "the version is not told",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "(\"connection\", \"upgrade\"); (\"sec-websocket-version\", version) ]",
+     "new": "(\"connection\", \"upgrade\") ]"
+    }
+   ]
+  },
+  {
+   "name": "a refused page gets a 400",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    | Origin_not_allowed -> `Forbidden",
+     "new": "    | Origin_not_allowed -> `Bad_request"
+    }
+   ]
+  },
+  {
+   "name": "the client prefers",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "List.find_opt (fun protocol -> List.mem protocol offered) protocols",
+     "new": "List.find_opt (fun protocol -> List.mem protocol protocols) offered"
+    }
+   ]
+  },
+  {
+   "name": "only the first list of protocols",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  match Http.Header.get_multi headers \"sec-websocket-protocol\" with\n",
+     "new": "  match Option.to_list (Http.Header.get headers \"sec-websocket-protocol\") with\n"
+    }
+   ]
+  },
+  {
+   "name": "an empty place is an error",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      |> List.filter (fun protocol -> protocol <> \"\")\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an empty list of protocols",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "    if protocols <> [] && List.for_all",
+     "new": "    if List.for_all"
+    }
+   ]
+  },
+  {
+   "name": "protocols are not checked",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": " && List.for_all Field.is_token protocols then Some protocols",
+     "new": " then Some protocols"
+    }
+   ]
+  },
+  {
+   "name": "the first protocol without a common one",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "List.find_opt (fun protocol -> List.mem protocol offered) protocols in",
+     "new": "List.find_opt (fun protocol -> List.mem protocol offered || offered <> []) protocols in"
+    }
+   ]
+  },
+  {
+   "name": "the protocol is not told",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "~some:(fun p -> [ (\"sec-websocket-protocol\", p) ])",
+     "new": "~some:(fun _ -> [])"
+    }
+   ]
+  },
+  {
+   "name": "compression is accepted",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "      (\"sec-websocket-accept\", accept key)\n      ::",
+     "new": "      (\"sec-websocket-accept\", accept key) :: (match Http.Header.get (Request.headers req) \"sec-websocket-extensions\" with Some _ -> [ \"sec-websocket-extensions\", \"permessage-deflate\" ] | None -> [])\n      @"
+    }
+   ]
+  },
+  {
+   "name": "the buffer stays small",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Input.allow connection.input (max_message + max_header_length)",
+     "new": "Input.allow connection.input (ignore max_message; max_header_length)"
+    }
+   ]
+  },
+  {
+   "name": "the largest limit is too large",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  let max_message = min max_message Sys.max_string_length in\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "messages may be longer",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Assembler.create ~max_message ~max_frame:max_message Server",
+     "new": "Assembler.create ~max_message:(2 * max_message) ~max_frame:max_message Server"
+    }
+   ]
+  },
+  {
+   "name": "frames may be longer",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "Assembler.create ~max_message ~max_frame:max_message Server",
+     "new": "Assembler.create ~max_message ~max_frame:(2 * max_message) Server"
+    }
+   ]
+  },
+  {
+   "name": "no message size is too small",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  if max_message <= 0 then",
+     "new": "  if max_message < 0 then"
+    }
+   ]
+  },
+  {
+   "name": "no interval is too small",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  if not (ping_every > 0.) then",
+     "new": "  if ping_every < 0. then"
+    }
+   ]
+  },
+  {
+   "name": "any protocol name",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  if not (List.for_all Field.is_token protocols) then",
+     "new": "  if List.mem \"\" protocols then"
+    }
+   ]
+  }
+ ]
+}
