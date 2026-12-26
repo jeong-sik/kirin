@@ -60,7 +60,7 @@ let await_head ~sent input =
     (fun () -> read_head input)
     (fun () ->
       match Eio.Promise.await sent with
-      | Error Output.Stalled -> Failed (Timed_out Silence)
+      | Error Output.Stalled -> Eio.Fiber.await_cancel ()
       (* What the server had to say before it closed the connection may still come. *)
       | Ok () | Error (Lost _ | Interrupted) -> Eio.Fiber.await_cancel ())
 
@@ -86,7 +86,7 @@ let is_read content =
   Content.left content = Some 0
   || Eio.Fiber.first
        (fun () -> Content.discard content ~at_most:max_rest)
-       (fun () -> false)
+       (fun () -> Eio.Fiber.await_cancel ())
 
 (* A request that leaves just before the server closes the connection arrives after
    it. *)
@@ -110,7 +110,6 @@ let fate ~sent (connection : Connections.connection) (head : Head.t) (ending : H
   let is_free () =
     Head.keeps_connection head && ending <> Head.With_connection && is_read content
     (* More than the response: whose would that be? *)
-    && Input.length connection.input = 0
   in
   if not (is_complete sent) then Cut
   else if is_free () then

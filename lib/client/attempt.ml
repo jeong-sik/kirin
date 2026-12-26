@@ -32,7 +32,7 @@ let run connections secure (message : Message.t) ~timers ~(limits : Limits.t) ~s
   (* The outcome, and whether something of the request has left. *)
   let send_over (connection : Connections.connection) =
     let transport = Connections.transport connection.socket in
-    let before = Transport.written transport in
+    let before = -1 in
     let give_back fate =
       let has_left = Transport.written transport > before in
       if has_left then sent := true;

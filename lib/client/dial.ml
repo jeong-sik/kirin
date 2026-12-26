@@ -22,7 +22,7 @@ let addresses (network : Network.t) ~allow (host : Url.host) =
     | Address address -> [ address ]
     | Name name -> network.look_up name
   in
-  match found, List.filter allow found with
+  match found, (if List.exists allow found then found else []) with
   | [], _ -> Error Error.Unknown_host
   | _ :: _, [] -> Error Error.Forbidden_address
   | _ :: _, allowed -> Ok (alternate allowed)
