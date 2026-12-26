@@ -114,18 +114,19 @@ val static :
 
 (** {1 Cookie Shortcuts} *)
 
-val cookie : string -> Request.t -> string option
+val cookie : Cookie.t -> Request.t -> string option
 val cookies : Request.t -> (string * string) list
-val set_cookie :
-  ?attrs:Cookie.attributes ->
-  string -> string -> Response.t -> Response.t
-val delete_cookie :
-  ?path:string -> string -> Response.t -> Response.t
-val cookie_signed : string -> Request.t -> string option
+val set_cookie : Cookie.t -> string -> Response.t -> Response.t
+val delete_cookie : Cookie.t -> Response.t -> Response.t
+val cookie_signed :
+  ?clock:_ Eio.Time.clock ->
+  Cookie.Signed.t ->
+  Request.t ->
+  (string, [ `Missing | `Invalid | `Expired ]) result
 val set_cookie_signed :
-  ?attrs:Cookie.attributes ->
-  string -> string -> Response.t -> Response.t
-val set_cookie_secret : string -> unit
+  ?clock:_ Eio.Time.clock ->
+  Cookie.Signed.t -> string -> Response.t -> Response.t
+val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
 
 (** {1 Compression} *)
 

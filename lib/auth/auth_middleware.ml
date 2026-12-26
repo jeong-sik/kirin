@@ -139,10 +139,10 @@ let jwt_with_claims ~secret ~extract_user_id ?on_error handler =
 (** {1 Session Authentication} *)
 
 (** Session authentication middleware *)
-let session ~store ?(user_key = "user_id") ?(on_error = fun _req ->
+let session ~store ?cookie ?(user_key = "user_id") ?(on_error = fun _req ->
     Kirin.Response.redirect "/login") handler =
   fun req ->
-    match Session.get_id req with
+    match Session.get_id ?cookie req with
     | None -> on_error req
     | Some session_id ->
         match Session.get store session_id user_key with

@@ -187,12 +187,21 @@ Dream.set_cookie response req "session" "value"
 
 ### Kirin
 ```ocaml
-(* 읽기 *)
-let session = Kirin.Cookie.get req "session" in
+(* 이름과 속성은 프로그램이 시작할 때 한 번 선언 *)
+let theme = Kirin.Cookie.make ~max_age:3600 "theme"
 
-(* 쓰기 - Response에 헤더로 추가 *)
-Kirin.html ~headers:[Kirin.Cookie.set "session" "value"] "OK"
+(* 읽기 *)
+let value = Kirin.cookie theme req in
+
+(* 쓰기 *)
+Kirin.html "OK" |> Kirin.set_cookie theme "dark"
+
+(* 지우기 *)
+Kirin.html "OK" |> Kirin.delete_cookie theme
 ```
+
+**차이점:** Dream은 쿠키를 암호화하는 것이 기본값이고, Kirin은 암호화하지 않습니다.
+사용자가 바꾸면 안 되는 값은 `Kirin.Cookie.Signed`로 서명합니다. 서명한 값도 사용자가 읽을 수는 있습니다.
 
 ## WebSocket
 
