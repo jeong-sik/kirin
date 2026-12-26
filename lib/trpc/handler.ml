@@ -84,6 +84,17 @@ let wrong_method_response ~allow message =
   |> Response.with_status `Method_not_allowed
   |> Response.with_header "allow" allow
 
+(* The number that tRPC has for UNSUPPORTED_MEDIA_TYPE. *)
+let unsupported_media_type = -32015
+
+(** The answer to a POST whose type is not that of JSON. A form on another site can send a
+    text that is JSON, with the cookies of a user, but it cannot say so. A script there can
+    leave the type out, so that is refused as well. *)
+let wrong_type_response () =
+  error_response ~code:unsupported_media_type
+    "The Content-Type of a POST has to be application/json"
+  |> Response.with_status `Unsupported_media_type
+
 (** Build not found response *)
 let not_found_response path =
   let json = `Assoc [
@@ -150,6 +161,7 @@ let create_handler ?(config = default_config) ~ctx_factory router =
     | Some path ->
       match method_ with
       | `GET | `HEAD -> handle_query router ctx_factory path req
+      | `POST when Request.media_type req <> Some "application/json" -> wrong_type_response ()
       | `POST ->
         (* Could be mutation or batch *)
         (match parse_body_input (Request.body req) with
@@ -171,8 +183,3 @@ let routes ?(config = default_config) ~ctx_factory router =
     get pattern handler;
     post pattern handler;
   ]
-
-(** Create a single catch-all route *)
-let route ?(config = default_config) ~ctx_factory router =
-  let handler = create_handler ~config ~ctx_factory router in
-  get (config.prefix ^ "/*") handler

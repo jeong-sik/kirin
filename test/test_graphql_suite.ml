@@ -120,6 +120,11 @@ let test_graphql_intlit_small () =
   check bool "small Intlit parsed as Int 42" true
     (result = `Int 42)
 
+let post_text body =
+  make_test_request ~meth:`POST ~headers:[("content-type", "application/json")] ~body "/graphql"
+
+let post_json json = post_text (Yojson.Safe.to_string json)
+
 (* Issue #46: batched GraphQL handler must reject oversized batches *)
 let test_graphql_batch_size_cap () =
   let schema = Kirin.Graphql.schema [
@@ -130,9 +135,7 @@ let test_graphql_batch_size_cap () =
   ] in
   (* Create a batch with 11 queries (default max is 10) *)
   let queries = List.init 11 (fun _ -> `Assoc [("query", `String "{ hello }")]) in
-  let body_json = Yojson.Safe.to_string (`List queries) in
-  let req = make_test_request ~meth:`POST ~body:body_json "/graphql" in
-  let resp = Kirin.Graphql.batched_handler ~context:ignore schema req in
+  let resp = Kirin.Graphql.batched_handler ~context:ignore schema (post_json (`List queries)) in
   check int "oversized batch returns 400" 400 (Kirin.Response.status_code resp)
 
 let test_graphql_batch_within_limit () =
@@ -144,9 +147,7 @@ let test_graphql_batch_within_limit () =
   ] in
   (* Create a batch with 3 queries (within default limit) *)
   let queries = List.init 3 (fun _ -> `Assoc [("query", `String "{ hello }")]) in
-  let body_json = Yojson.Safe.to_string (`List queries) in
-  let req = make_test_request ~meth:`POST ~body:body_json "/graphql" in
-  let resp = Kirin.Graphql.batched_handler ~context:ignore schema req in
+  let resp = Kirin.Graphql.batched_handler ~context:ignore schema (post_json (`List queries)) in
   check int "valid batch returns 200" 200 (Kirin.Response.status_code resp)
 
 (* JSON nested one level past the 64-level conversion cap in
@@ -183,9 +184,6 @@ let first_error_message (json : Yojson.Safe.t) =
         | _ -> None)
      | _ -> None)
   | _ -> None
-
-let post_json json =
-  make_test_request ~meth:`POST ~body:(Yojson.Safe.to_string json) "/graphql"
 
 let response_json resp =
   Yojson.Safe.from_string (response_body_to_string (Kirin.Response.body resp))
@@ -333,7 +331,7 @@ let test_graphql_unreadable_json () =
   let refused what handler =
     List.iteri
       (fun i body ->
-        let response = handler (make_test_request ~meth:`POST ~body "/graphql") in
+        let response = handler (post_text body) in
         check int (Printf.sprintf "%s, body %d" what i) 400 (Kirin.Response.status_code response))
       bodies
   in
