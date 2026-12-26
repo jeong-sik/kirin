@@ -27,7 +27,7 @@
     + if the browser says in [Sec-Fetch-Site] that the page is from this origin,
       or that the user did it without a page;
     + if the browser does not send that field, but the host in [Origin] is the
-      {!Request.host}. That is so for browsers from before 2023, and for a site
+      {!Request.val-host}. That is so for browsers from before 2023, and for a site
       without HTTPS;
     + if the request has neither field. Then no browser sent it, but a program,
       and programs do not carry the cookies of a user.

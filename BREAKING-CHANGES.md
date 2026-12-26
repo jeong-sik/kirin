@@ -1276,7 +1276,7 @@ let logged_in ~http req =
     | Error (Denied | Not_started) -> Kirin.redirect "/login"
     | Error error ->
       Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
-      Kirin.text ~status:`Bad_gateway "Google does not answer. Please try again later")
+      Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 ```
 
 ### Password hashes are computed on a pool
