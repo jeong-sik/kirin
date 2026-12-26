@@ -1,15 +1,15 @@
-(** Splits an SQL script into its statements, because a request of Caqti holds
-    one. With several, SQLite may run only one of them and report success, and
-    PostgreSQL may run all of them and return an error.
+(** Reads SQL as far as kirin has to know what it does to a transaction, and
+    splits a script into its statements.
 
-    Internal to [Kirin.Migrate]. *)
+    Internal to [Kirin.Db] and [Kirin.Migrate]. *)
 
 type dialect = Postgresql | Sqlite
 
 type statement = private {
   sql : string;  (** Without the semicolon at its end. *)
   line : int;  (** Where it starts in the script. The first line is 1. *)
-  words : string list;  (** Its first words, in lower case. *)
+  words : string list;
+      (** Its first words, in lower case. A quoted text is one, with its quotes. *)
 }
 
 type error = {
@@ -32,5 +32,25 @@ val split : dialect -> string -> (statement list, error) result
     [standard_conforming_strings] is off. A script without statements gives
     [Ok []]. *)
 
-val controls_transaction : statement -> bool
-(** Whether it starts or ends a transaction. Savepoints do not. *)
+type kind =
+  | Ordinary
+  | Transaction_control  (** It starts or ends a transaction. *)
+  | Savepoint  (** [SAVEPOINT]. Without a transaction, SQLite starts one. *)
+  | Outside_transaction
+      (** In a transaction SQLite refuses [VACUUM] and a new [PRAGMA
+          journal_mode], and ignores a new [PRAGMA foreign_keys] without an
+          error. *)
+
+val kind : dialect -> statement -> kind
+
+type request =
+  | One of kind
+  | Several
+      (** SQLite may run only one of them and report success, and PostgreSQL
+          may run all of them and return an error. It depends on the version of
+          Caqti and on [~oneshot]. *)
+
+val request : dialect -> string -> request
+(** What the text of a request holds. A quote or a comment without an end is no
+    error here, because the database has a message for that. Of a text without a
+    semicolon only the first words are read. *)

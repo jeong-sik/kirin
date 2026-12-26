@@ -82,10 +82,8 @@ let test_give_up_above_cap () =
 (* -- next_recent_crashes ------------------------------------------ *)
 
 let test_recent_crashes_resets_on_stable_run () =
-  (* A spawn that lived through the interval is "stable enough" —
-     the fast-crash counter resets to 1 on the next crash, not
-     [recent + 1].  This is how the supervisor avoids declaring
-     a crash loop after a long-running worker finally crashes once. *)
+  (* A worker that lived through the interval did not end quickly, so there are
+     no quick ends in a row. *)
   let n =
     Kirin.Cluster.next_recent_crashes
       ~last_spawn:0.0
@@ -93,7 +91,7 @@ let test_recent_crashes_resets_on_stable_run () =
       ~min_restart_interval:1.0
       ~recent_crashes:9
   in
-  check int "reset to 1" 1 n
+  check int "none" 0 n
 
 let test_recent_crashes_increments_on_fast_crash () =
   let n =
@@ -244,7 +242,7 @@ let test_restarts () =
     Unix.sleepf 0.3
   in
   let outcome, log =
-    run_cluster ~workers:1 ~min_restart_interval:0.1 ~max_consecutive_crashes:2 entry_point
+    run_cluster ~workers:1 ~min_restart_interval:0.1 ~max_consecutive_crashes:1 entry_point
   in
   (match outcome with
    | Ok () -> ()

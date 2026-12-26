@@ -20,18 +20,35 @@ let apply (mw : t) (handler : Router.handler) = mw handler
 (** Infix operator for middleware composition (same as @@) *)
 let ( >> ) = compose
 
+let on_response change : t = fun handler req ->
+  let fail exn backtrace =
+    let response = change req (Failures.answer req exn backtrace) in
+    Request.Private.set_failure (Some (exn, response)) req;
+    Printexc.raise_with_backtrace exn backtrace
+  in
+  (* When somebody tries the handler again, the same exception is another failure. *)
+  Request.Private.set_failure None req;
+  match Request.Private.within_its_time handler req with
+  | Ok response -> change req response
+  | Error `Timeout -> fail Failures.Too_slow (Printexc.get_callstack 0)
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    if Failures.is_cancelled () then Printexc.raise_with_backtrace exn backtrace
+    else fail exn backtrace
+
 (** Logger middleware - logs request and response *)
 let logger : t = fun handler req ->
   let start_time = Unix.gettimeofday () in
   let meth = Http.Method.to_string (Request.meth req) in
   let path = Request.path req in
   Logger.info "%s %s" meth path;
-  let response = handler req in
-  let elapsed = Unix.gettimeofday () -. start_time in
-  let status = Http.Status.to_int (Response.status response) in
-  Logger.info "%s %s -> %d (%.3fms)" meth path status (elapsed *. 1000.0);
-
-  response
+  let log _ response =
+    let elapsed = Unix.gettimeofday () -. start_time in
+    let status = Http.Status.to_int (Response.status response) in
+    Logger.info "%s %s -> %d (%.3fms)" meth path status (elapsed *. 1000.0);
+    response
+  in
+  on_response log handler req
 
 let time_limit seconds : t =
   (* This way round, NaN is refused too. *)
@@ -46,8 +63,7 @@ let is_kept name =
   | "set-cookie" | "vary" -> true
   | _ -> false
 
-let on_problem page : t = fun handler req ->
-  let response = handler req in
+let on_problem page : t = on_response @@ fun req response ->
   match Response.body response with
   | String _ | Stream _ | Upgrade _ -> response
   | Problem problem ->
@@ -133,16 +149,16 @@ let cors ?(config = default_cors_config) () : t = fun handler req ->
   if is_preflight then
     Response.empty `No_content |> add_cors_headers
   else
-    handler req |> add_cors_headers
+    on_response (fun _ response -> add_cors_headers response) handler req
 
 (** Set custom headers middleware *)
-let with_headers hs : t = fun handler req ->
-  let resp = handler req in
-  Response.with_headers hs resp
+let with_headers hs : t = on_response (fun _ response -> Response.with_headers hs response)
 
 (** Timing header middleware *)
 let timing : t = fun handler req ->
   let start = Unix.gettimeofday () in
-  let resp = handler req in
-  let elapsed = Unix.gettimeofday () -. start in
-  Response.with_header "X-Response-Time" (Printf.sprintf "%.3fms" (elapsed *. 1000.0)) resp
+  let say _ response =
+    let elapsed = Unix.gettimeofday () -. start in
+    Response.with_header "X-Response-Time" (Printf.sprintf "%.3fms" (elapsed *. 1000.0)) response
+  in
+  on_response say handler req

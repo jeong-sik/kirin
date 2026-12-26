@@ -175,5 +175,5 @@ let routes ~options =
 (** Create data routes for loaders *)
 let data_routes ~loaders =
   List.map (fun (path, loader) ->
-    Kirin.get (path ^ ".data") (data_handler ~options:default_options ~loader)
+    Kirin.get ("/_data" ^ path) (data_handler ~options:default_options ~loader)
   ) loaders

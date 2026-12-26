@@ -93,6 +93,7 @@ let test_accept_encoding_highest_weight_wins () =
   check (option algo_testable) "OWS around ;" (Some Kirin.Compress.Gzip) (parsed "gzip ; q=0.5");
   check (option algo_testable) "deflate has the higher weight"
     (Some Kirin.Compress.Deflate) (parsed "deflate;q=1.0, gzip;q=0.5");
+  check (option algo_testable) "something before the weight" None (parsed "gzip;level=9;q=0");
   check (option algo_testable) "deflate first, gzip lower"
     (Some Kirin.Compress.Deflate) (parsed "deflate, gzip;q=0.9");
   check (option algo_testable) "tie goes to gzip" (Some Kirin.Compress.Gzip) (parsed "deflate, gzip")

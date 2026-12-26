@@ -1,10 +1,14 @@
 type dialect = Postgresql | Sqlite
 type statement = { sql : string; line : int; words : string list }
 type error = { line : int; opened_by : string }
+type kind = Ordinary | Transaction_control | Savepoint | Outside_transaction
+type request = One of kind | Several
 
 (* {1 Tokens} *)
 
-type token = Semicolon | Open | Close | Word of string  (* in lower case *) | Other
+(* [Word] holds a word or a quoted text in lower case. The quotes stay, so that a
+   column with the name "end" is not taken for END. *)
+type token = Semicolon | Open | Close | Word of string | Other
 
 let is_word_char = function
   | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\128' .. '\255' -> true
@@ -54,13 +58,17 @@ let token dialect text i =
     | Some j -> Ok (kind, j)
     | None -> Error opened_by
   in
+  let word j = Some (Word (String.lowercase_ascii (String.sub text i (j - i)))) in
   let quoted ?(backslash = false) opened_by close =
-    until (Some Other) ~opened_by
-      (after_quote text ~close ~backslash (i + String.length opened_by))
+    match after_quote text ~close ~backslash (i + String.length opened_by) with
+    | Some j -> Ok (word j, j)
+    | None -> Error opened_by
   in
   match text.[i], dialect with
   | (' ' | '\t' | '\n' | '\r' | '\011' | '\012'), _ -> Ok (None, i + 1)
-  | '-', _ when starts_with text "--" i ->
+  | '-', Postgresql when starts_with text "--" i ->
+    Ok (None, skip_while text (fun char -> char <> '\n' && char <> '\r') i)
+  | '-', Sqlite when starts_with text "--" i ->
     Ok (None, skip_while text (fun char -> char <> '\n') i)
   | '/', _ when starts_with text "/*" i ->
     until None ~opened_by:"/*"
@@ -80,7 +88,7 @@ let token dialect text i =
   | ')', _ -> Ok (Some Close, i + 1)
   | char, _ when is_word_char char ->
     let j = skip_while text (fun char -> is_word_char char || char = '$') i in
-    Ok (Some (Word (String.lowercase_ascii (String.sub text i (j - i)))), j)
+    Ok (word j, j)
   | _ -> Ok (Some Other, i + 1)
 
 (* {1 Statements} *)
@@ -179,9 +187,41 @@ let split dialect text =
     (fun found -> snd (List.fold_left_map statement (1, 0) (List.rev found)))
     (next [] None 0)
 
-let controls_transaction statement =
-  match statement.words with
-  | "rollback" :: ("work" | "transaction") :: "to" :: _ | "rollback" :: "to" :: _ -> false
-  | ("begin" | "start" | "commit" | "end" | "rollback" | "abort") :: _
-  | "prepare" :: "transaction" :: _ -> true
-  | _ -> false
+(* {1 Kinds} *)
+
+let kind_of_words dialect words =
+  match dialect, words with
+  | (Postgresql | Sqlite),
+    ( ("commit" | "rollback") :: "prepared" :: _
+    | "rollback" :: ("work" | "transaction") :: "to" :: _
+    | "rollback" :: "to" :: _ ) -> Ordinary
+  | (Postgresql | Sqlite),
+    ( ("begin" | "start" | "commit" | "end" | "rollback" | "abort") :: _
+    | "prepare" :: "transaction" :: _ ) -> Transaction_control
+  | (Postgresql | Sqlite), "savepoint" :: _ -> Savepoint
+  | Sqlite,
+    ( "vacuum" :: _
+    | "pragma" :: ("foreign_keys" | "journal_mode") :: _ :: _
+    | "pragma" :: _ :: ("foreign_keys" | "journal_mode") :: _ :: _ ) -> Outside_transaction
+  | (Postgresql | Sqlite), _ -> Ordinary
+
+let kind dialect (statement : statement) = kind_of_words dialect statement.words
+
+let first_words dialect text =
+  let rec read words i =
+    if i >= String.length text || List.length words = kept_words then List.rev words
+    else
+      match token dialect text i with
+      | Error _ -> List.rev words
+      | Ok (Some (Word word), j) -> read (word :: words) j
+      | Ok ((None | Some (Semicolon | Open | Close | Other)), j) -> read words j
+  in
+  read [] 0
+
+let request dialect text =
+  if not (String.contains text ';') then One (kind_of_words dialect (first_words dialect text))
+  else
+    match split dialect text with
+    | Ok [ statement ] -> One (kind dialect statement)
+    | Ok (_ :: _ :: _) -> Several
+    | Ok [] | Error _ -> One Ordinary

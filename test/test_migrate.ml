@@ -4,10 +4,6 @@ open Alcotest
 open Db_support
 module Migrate = Kirin.Migrate
 
-let is_postgres = function
-  | Postgres | Postgres_unprepared -> true
-  | Sqlite_memory | Sqlite_file -> false
-
 (* An empty database, and a function that opens it once more, like another
    program would. Nobody else can open one in memory. *)
 let with_programs ?(config = Db.default_config) ?settings f backend () =
@@ -44,6 +40,8 @@ let expect message expected = function
 let error : Migrate.error testable =
   testable (fun ppf error -> Format.pp_print_string ppf (Migrate.error_to_string error)) ( = )
 
+let result_of value = result value error
+
 (* The call failed with this error before it changed anything. *)
 let expect_refusal message expected = function
   | Ok finished -> failf "%s: Ok, %d finished" message (List.length finished)
@@ -57,6 +55,9 @@ let expect_failed message ~finished version = function
     check versions message finished actual;
     check int message version failed
   | Error failure -> failf "%s: %s" message (Migrate.failure_to_string failure)
+
+let expect_marked message expected result =
+  check (result_of versions) message expected result
 
 let applied_versions db = ints db "SELECT version FROM _kirin_migrations ORDER BY version"
 
@@ -113,6 +114,31 @@ let test_a_failure_leaves_nothing =
   check versions "only the first is recorded" [ 1 ] (applied_versions db);
   expect "with the script repaired" [ 2; 3 ] (Migrate.up db (second "CREATE TABLE b (x INTEGER)"))
 
+(* The mark that editors on Windows write at the start of a file. PostgreSQL
+   refuses it. SQLite takes it for a blank, but if kirin does not, it cuts a
+   trigger at its first semicolon. The checksum is the one of the whole text. *)
+let test_byte_order_mark =
+  with_database @@ fun backend db ->
+  let mark = "\xEF\xBB\xBF" in
+  let first_statement =
+    if is_postgres backend then "SELECT 1"
+    else "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; SELECT 2; END"
+  in
+  let up = mark ^ first_statement ^ "; CREATE TABLE b (x INTEGER)" in
+  let marked = migration 2 up ~down:(mark ^ "DROP TABLE b") in
+  check string "checksum" (Migrate.compute_checksum up) marked.checksum;
+  let migrations = [ create 1 "a"; marked ] in
+  expect "up" [ 1; 2 ] (Migrate.up db migrations);
+  expect "down" [ 2 ] (Migrate.down db migrations (Migrate.Last 1));
+  check bool "the table is gone" false (has_table backend db "b")
+
+let test_date_and_time_as_a_version =
+  with_database @@ fun _ db ->
+  let migrations = [ create 20261225120000 "a"; create 20261225120001 "b" ] in
+  expect "up" [ 20261225120000; 20261225120001 ] (Migrate.up db migrations);
+  expect "down" [ 20261225120001 ] (Migrate.down db migrations (Migrate.Down_to 20261225120000));
+  check versions "recorded" [ 20261225120000 ] (applied_versions db)
+
 let test_lower_version_later =
   with_database @@ fun _ db ->
   expect "the higher one first" [ 2 ] (Migrate.up db [ create 2 "b" ]);
@@ -164,6 +190,36 @@ let test_refusals =
       ~checksum:first.checksum
   in
   expect "with the recorded checksum" [ 3 ] (Migrate.up db [ accepted; second; third ])
+
+(* What an old release sees after a newer one, and what it sees if the two do not
+   have the same history. *)
+let test_unknown_versions =
+  with_database @@ fun _ db ->
+  let first = create 1 "a" and second = create 2 "b" and fourth = create 4 "d" in
+  expect "the new release" [ 1; 2; 4 ] (Migrate.up db [ first; second; fourth ]);
+  let refused message list expected =
+    expect_refusal message expected (Migrate.up db list);
+    expect_refusal (message ^ ", down") expected (Migrate.down db list Migrate.All);
+    expect_marked (message ^ ", marking") (Error expected) (Migrate.mark_applied db ~up_to:9 list)
+  in
+  refused "an old release" [ first ] (Migrate.Newer_version 4);
+  refused "a changed script counts first" [ create 1 "x"; second ] (Migrate.Changed_script 1);
+  refused "a gap" [ first; fourth ] (Migrate.Unknown_version 2);
+  refused "a migration that is not applied" [ create 0 "z"; first; second ]
+    (Migrate.Unknown_version 4);
+  refused "a higher one" [ first; second; create 5 "e" ] (Migrate.Unknown_version 4)
+
+let test_mark_applied =
+  with_database @@ fun backend db ->
+  execute db "CREATE TABLE a (x INTEGER)";
+  let migrations = [ create 3 "c"; create 1 "a"; create 2 "b" ] in
+  expect_failed "the table is there already" ~finished:[] 1 (Migrate.up db migrations);
+  expect_marked "the first one" (Ok [ 1 ]) (Migrate.mark_applied db ~up_to:1 migrations);
+  expect_marked "the first two" (Ok [ 2 ]) (Migrate.mark_applied db ~up_to:2 migrations);
+  expect_marked "nothing new" (Ok []) (Migrate.mark_applied db ~up_to:2 migrations);
+  check bool "no script ran" false (has_table backend db "b");
+  expect "the last one" [ 3 ] (Migrate.up db migrations);
+  check versions "all are recorded" [ 1; 2; 3 ] (applied_versions db)
 
 let test_scripts_that_cannot_run =
   with_database @@ fun backend db ->
@@ -332,12 +388,28 @@ let test_no_time_limit =
   check (list string) "0 means none" [ "0"; "0" ]
     (ok (Db.use db (fun (module C) -> C.collect_list (text_rows "SELECT * FROM seen") ())))
 
-(* The server closes connections that do nothing in a transaction for 2 seconds.
-   One of them holds the lock while the script runs on another. *)
+(* While a script runs outside of a transaction, another connection holds the
+   lock and does nothing. This server closes such connections after a minute. The
+   connection with the lock also writes the record, and the last column shows
+   the limit that it has then. *)
 let test_lock_outlives_a_long_script =
-  with_programs ~settings:[ ("idle_in_transaction_session_timeout", "2000") ] @@ fun _ db _ ->
-  expect "a script of 3 seconds" [ 1 ]
-    (Migrate.up db [ Migrate.without_transaction (migration 1 "SELECT pg_sleep(3)" ~down:"") ])
+  with_programs ~settings:[ ("idle_in_transaction_session_timeout", "60000") ] @@ fun _ db _ ->
+  execute db
+    "CREATE TABLE _kirin_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT \
+     NOT NULL, applied_at TIMESTAMP WITH TIME ZONE, idle_limit TEXT DEFAULT \
+     current_setting('idle_in_transaction_session_timeout'))";
+  expect "up" [ 1 ] (Migrate.up db [ Migrate.without_transaction (create 1 "a") ]);
+  check (list string) "0 means none" [ "0" ]
+    (ok
+       (Db.use db (fun (module C) ->
+          C.collect_list (text_rows "SELECT idle_limit FROM _kirin_migrations") ())))
+
+let test_one_connection_is_not_enough =
+  with_database ~config:{ Db.default_config with max_size = 1 } @@ fun backend db ->
+  expect_refusal "without a transaction" (Migrate.Needs_two_connections 2)
+    (Migrate.up db [ create 1 "a"; Migrate.without_transaction (create 2 "b") ]);
+  check bool "the first one did not run either" false (has_table backend db "a");
+  expect "with a transaction" [ 1; 2 ] (Migrate.up db [ create 1 "a"; create 2 "b" ])
 
 (* Closing the connection would undo what comes after a BEGIN. *)
 let test_no_transactions_outside_either =
@@ -412,15 +484,38 @@ let test_sqlite_needs_transactions =
   expect_refusal "without a transaction" (Migrate.Needs_postgresql 2)
     (Migrate.up db [ create 1 "a"; Migrate.without_transaction (create 2 "b") ])
 
+(* Without the refusal, [up] would succeed and delete the post. *)
+let test_statements_outside_a_transaction =
+  with_database @@ fun _ db ->
+  List.iter (execute db)
+    [ "PRAGMA foreign_keys = ON"; "CREATE TABLE users (id INTEGER PRIMARY KEY)";
+      "CREATE TABLE posts (author INTEGER REFERENCES users ON DELETE CASCADE)";
+      "INSERT INTO users VALUES (1)"; "INSERT INTO posts VALUES (1)" ];
+  let refused script line =
+    expect_refusal script (Migrate.Outside_transaction { version = 1; line })
+      (Migrate.up db [ migration 1 script ~down:"" ])
+  in
+  refused
+    "CREATE TABLE new (id INTEGER PRIMARY KEY);\n\
+     PRAGMA foreign_keys = OFF; INSERT INTO new SELECT id FROM users; DROP TABLE users;\n\
+     ALTER TABLE new RENAME TO users; PRAGMA foreign_keys = ON" 2;
+  refused "SELECT 1; VACUUM" 1;
+  refused "PRAGMA journal_mode = WAL" 1;
+  check versions "the post is still there" [ 1 ] (ints db "SELECT author FROM posts")
+
 let common backend =
   let case name f = test_case name `Quick (f backend) in
   [
     case "several statements" test_several_statements;
     case "rows are ignored" test_rows_are_ignored;
     case "a failure leaves nothing" test_a_failure_leaves_nothing;
+    case "a byte order mark" test_byte_order_mark;
+    case "a date and time as a version" test_date_and_time_as_a_version;
     case "a lower version later" test_lower_version_later;
     case "cancelled anywhere" test_cancelled_anywhere;
     case "refusals" test_refusals;
+    case "unknown versions" test_unknown_versions;
+    case "mark_applied" test_mark_applied;
     case "scripts that cannot run" test_scripts_that_cannot_run;
     case "down" test_down;
     case "down fails" test_down_fails;
@@ -437,6 +532,7 @@ let on_postgresql backend =
     case "settings do not leak" test_settings_do_not_leak;
     case "no time limit" test_no_time_limit;
     case "the lock outlives a long script" test_lock_outlives_a_long_script;
+    case "one connection is not enough" test_one_connection_is_not_enough;
     case "no transactions outside either" test_no_transactions_outside_either;
     case "an index with two programs" (test_index_with_two_programs "read\\ committed");
     case "an index, serializable by default" (test_index_with_two_programs "serializable");
@@ -450,7 +546,9 @@ let () =
       ("SQLite in memory", common Sqlite_memory);
       ( "SQLite file",
         common Sqlite_file
-        @ [ test_case "needs transactions" `Quick (test_sqlite_needs_transactions Sqlite_file) ] );
+        @ [ test_case "needs transactions" `Quick (test_sqlite_needs_transactions Sqlite_file);
+            test_case "outside a transaction only" `Quick
+              (test_statements_outside_a_transaction Sqlite_file) ] );
       ("PostgreSQL", common Postgres @ on_postgresql Postgres);
       ( "PostgreSQL without prepared statements",
         common Postgres_unprepared @ on_postgresql Postgres_unprepared );

@@ -78,9 +78,12 @@ let () =
     print_endline "The server has stopped"
 ```
 
+A program can have several servers, each with a `run` of its own. SIGTERM stops all
+of them. `Kirin.Server.stop_on_signal` tells it to the rest of the program, such as
+a loop that takes jobs.
+
 `run` also takes `~stop`, a promise that stops the server when it is resolved. It
-leaves the signals alone then. A program with several servers makes one with
-`Kirin.Server.stop_on_signal` and gives it to each `run`.
+leaves the signals alone then.
 
 `Kirin.Server.serve ~env ~socket handler` serves on a socket that you are
 listening on already.
@@ -124,16 +127,21 @@ SIGTERM and SIGINT (Ctrl-C) stop a server in steps:
 1. For `notice` seconds it serves as before, but `/ready` of `Kirin.Health` answers
    503, and each connection ends with its next response. A load balancer has the
    time to look for another server.
-2. It takes no new clients. Event streams and WebSockets end, so that their
-   clients connect again, elsewhere. Running requests and
+2. It takes no new clients. WebSockets and the streams of `Kirin.Sse.follow` end, so
+   that their clients connect again, elsewhere. Running requests and
    `Kirin.Request.background` have `grace` seconds. What is left is cancelled.
 3. `Kirin.run` returns, and the program does what comes after it. A program that is
    still there after `cleanup` seconds is ended by SIGALRM.
 
-A second Ctrl-C ends the program at once.
+A second Ctrl-C ends the program at once. A program that is to go on after its
+servers, such as a test, calls `Kirin.Server.go_on ()`.
 
-Who sends the signal also decides how long that may take, and kills the program
-when the time is over:
+A statement that a database has not answered yet cannot be cancelled. `run` waits one
+second for such things, and then returns without them. The switch still waits for
+their end.
+
+Who sends the signal also decides how long all of this may take, and kills the
+program when the time is over:
 
 | | Time | Settings that fit |
 |---|---|---|
@@ -143,7 +151,8 @@ when the time is over:
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
 
 A handler that waits for something, such as a long poll, should answer when the
-server stops:
+server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
+the same:
 
 ```ocaml
 let next_message req =
@@ -177,8 +186,8 @@ let app = Kirin.router (Kirin.Health.routes health @ routes)
 | `/ready`, `/readyz` | 503 when a check is `Unhealthy`, when the server stops, or after `Health.set_ready health false` |
 | `/health`, `/healthz` | What each check says; 503 when one is `Unhealthy` |
 
-The checks run at the same time. One that has no answer within half a second is
-`Unhealthy`; `create ~within` changes that.
+The checks run at the same time, each of them once for all who ask while it runs. One
+that has no answer within half a second is `Unhealthy`; `create ~within` changes that.
 
 ### Several Processes
 
@@ -188,8 +197,13 @@ let () = Kirin.Cluster.start ~workers:4 serve
 ```
 
 Each worker is a process with a memory of its own: a crash in one does not touch
-the others, and a worker that ends is started again. SIGTERM stops all of them.
-Linux shares the clients out evenly. macOS gives all of them to one worker.
+the others, and a worker that ends is started again. Linux shares the clients out
+evenly. macOS gives all of them to one worker.
+
+SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
+`start ~grace` changes that. It has to be more than the `notice`, `grace` and
+`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
+above.
 
 ### Limits
 
@@ -214,11 +228,11 @@ let limits = { Kirin.Limits.default with body_size = 1_000_000 }
 let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 
 (* For some routes *)
-let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_video ]
-
 let save_video req =
   Kirin.Request.set_body_limit 2_000_000_000 req;
   save (Kirin.Request.body_source req)
+
+let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_video ]
 ```
 
 `Kirin.Request.set_time_limit seconds req` gives the handler that is running
@@ -227,8 +241,8 @@ let save_video req =
 ### What happens when something fails
 
 - A handler that raises is answered with 500, and one that takes too long with
-  504. The exception goes to the log. The middlewares around the handler see the
-  answer: [Error Responses](#error-responses).
+  504. The exception goes to the log. [Error Responses](#error-responses) says what
+  the middlewares around the handler see.
 - When the client closes the connection, its handler is cancelled, usually within
   a second. Work that must go on belongs in `Kirin.Request.background`.
 - When a streamed body fails after its first bytes, the connection is cut, so
@@ -634,9 +648,12 @@ all of them:
 | 500 | A handler or a middleware raised |
 | 504 | The handler took longer than its time |
 
-A handler that raises gives a response at the place where it is called, so every
-middleware around it sees a response: CORS headers are there, the logger has the
-status, a metric counts it. The text of the exception goes to the log only.
+An exception goes through the middlewares as it is: a transaction around the
+handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
+once, and its text goes to the log only. The middlewares of Kirin that add something
+to a response get this one as well: CORS headers are there, the logger has the
+status, a metric counts it. [One of your own](#custom-middleware) does that with
+`on_response`.
 
 An application can answer for exceptions of its own:
 
@@ -650,6 +667,9 @@ let on_exception req exn backtrace =
 
 let app = Kirin.router ~on_exception routes
 ```
+
+A test calls the handler of the application like any other function, and gets the
+exception too. `Kirin.Server.answer app req` is what a client gets.
 
 ### Redirects
 
@@ -799,18 +819,28 @@ let admin =
 let app = Kirin.router (Kirin.get "/" home :: admin)
 ```
 
-- Everything below the prefix goes through the middlewares, the first one
-  outermost. This is so for a path without a route as well: nobody who is not an
-  admin learns which pages there are.
+- The paths below the prefix belong to the scope and go through the middlewares, the
+  first one outermost. This is so for a path without a route as well: nobody who is
+  not an admin learns which pages there are.
+- A route outside, such as `/*` with a page for all other paths, gets none of these
+  paths. For that its own pattern has to begin with the prefix, as in
+  `Kirin.get "/admin/login" login`, or to be more specific: next to a scope for
+  `/:shop`, there can be a route for `/about/us`.
+- When a path is below the prefixes of two scopes, it belongs to the more specific
+  one. Of two with the same prefix, the first one answers for what is not for one
+  route.
 - A prefix can have parameters: with `scope "/shops/:shop" [ load_shop ]`, the
-  middleware reads `Kirin.param "shop"`.
-- A middleware is applied once, when the router is made, and not for every
-  request. What it computes before it returns its handler is computed once.
+  middleware reads `Kirin.param "shop"`. The parameters of a route are not there on
+  a path without a route, and `param` then ends in a 404. A middleware that needs
+  one belongs into `through`.
+- `scope` and `through` apply their middlewares once. What a middleware makes before
+  it gets a request, such as the counters of a limiter, is there once for all routes
+  of the group.
 
 `Kirin.Request.route req` is the pattern that was found, such as `/admin/users/:id`.
-A middleware around the router sees it when the handler has returned. It is the
-name to count requests by: the number of paths has no limit, the number of patterns
-has.
+A middleware around the router sees it when the handler has returned or raised. It
+is the name to count requests by: the number of paths has no limit, the number of
+patterns has.
 
 ---
 
@@ -827,6 +857,9 @@ val timing : middleware
 
 (** CORS - Cross-Origin Resource Sharing *)
 val cors : ?config:cors_config -> unit -> middleware
+
+(** Changes every response, see Custom Middleware *)
+val on_response : (Request.t -> Response.t -> Response.t) -> middleware
 
 (** How errors look, see Error Responses *)
 val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> middleware
@@ -944,6 +977,30 @@ let my_middleware : Kirin.middleware = fun handler req ->
   resp
 ```
 
+What comes after the handler is skipped when it raises, and also when it is cancelled
+because its client has left. So a middleware gives back with `Fun.protect` what it has
+taken:
+
+```ocaml
+let at_most n : Kirin.middleware = fun handler ->
+  let free = Atomic.make n in
+  fun req ->
+    Fun.protect
+      ~finally:(fun () -> Atomic.incr free)
+      (fun () ->
+        if Atomic.fetch_and_add free (-1) > 0 then handler req
+        else Kirin.problem `Service_unavailable)
+```
+
+What belongs to every response is for `on_response`. It gets the response to a
+failure as well, and then the exception goes on:
+
+```ocaml
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response ->
+    Kirin.with_header "X-Version" version response)
+```
+
 **Example - Authentication:**
 ```ocaml
 let auth_required : Kirin.middleware = fun handler req ->
@@ -956,13 +1013,15 @@ let auth_required : Kirin.middleware = fun handler req ->
 ```ocaml
 let log_requests : Kirin.middleware = fun handler req ->
   let start = Unix.gettimeofday () in
-  let resp = handler req in
-  let elapsed = Unix.gettimeofday () -. start in
-  Printf.eprintf "%s %s %.3fms\n"
-    (Http.Method.to_string (Request.meth req))
-    (Request.path req)
-    (elapsed *. 1000.0);
-  resp
+  let log req response =
+    Printf.eprintf "%s %s %d %.3fms\n"
+      (Http.Method.to_string (Kirin.Request.meth req))
+      (Kirin.Request.path req)
+      (Kirin.Response.status_code response)
+      ((Unix.gettimeofday () -. start) *. 1000.0);
+    response
+  in
+  Kirin.on_response log handler req
 ```
 
 ---
@@ -2118,27 +2177,44 @@ Connect once, when the program starts, and pass the database to the handlers:
 let () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
-  match Kirin.Db.connect ~sw ~env:(env :> Caqti_eio.stdenv) "postgresql://app@db.internal/shop" with
+  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
   | Error error -> failwith (Kirin.Db.error_to_string error)
-  | Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/users/:id" (show_user db) ])
+  | Ok db ->
+    migrate db;
+    Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/users/:id" (user db) ])
 ```
 
 `connect` opens one connection, so a wrong address or password shows at the
 start. Further connections are opened when requests need them, and all are closed
 when `sw` ends. Every domain may use the database.
 
+Special characters in the user name and the password have to be percent-encoded.
+`connect` refuses an address in which a part of the password would be read as a
+host, a port or a path.
+
 | Field of `Db.config` | Default | Meaning |
 |---|---|---|
 | `max_size` | 10 | The most connections open at one time |
 | `idle_timeout` | 300 s | A connection that nobody used for this long is closed |
+| `max_age` | 1800 s | A connection that was opened this long ago is closed when nobody uses it |
 | `acquire_timeout` | 10 s | How long a request waits for a free connection |
 | `connect_timeout` | 5 s | How long the server may take to accept a connection |
 | `statement_timeout` | 15 s | How long one statement may run |
 | `prepared_statements` | `true` | Set it to `false` behind PgBouncer in transaction mode |
 
+Without prepared statements kirin does not tell the server about
+`statement_timeout`. Set it on the role instead:
+`ALTER ROLE app SET statement_timeout = '15s'`.
+
+PostgreSQL's client library blocks the domain in which it connects. So kirin
+opens and closes these connections in a domain of its own, and the server goes on
+answering while the database is down. When a connection cannot be opened, all
+requests that wait at that moment get the error.
+
 SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
 data until `sw` ends. `statement_timeout` is then the time a statement waits for
-another process that has locked the file.
+another process that has locked the file. SQLite checks foreign keys only after
+`PRAGMA foreign_keys = ON`, which you send with `Db.use` after `connect`.
 
 ### Statements
 
@@ -2151,22 +2227,42 @@ let user_name =
     "SELECT name FROM users WHERE id = ?"
 
 let unavailable error =
-  Kirin.Logger.error "database: %s" (Kirin.Db.error_to_string error);
+  Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
   Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
 
-let show_user db req =
+let show_user db id =
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error -> unavailable error
+
+let user db req =
   match int_of_string_opt (Kirin.param "id" req) with
+  | Some id -> show_user db id
   | None -> Kirin.not_found ()
-  | Some id ->
-    match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
-    | Ok (Some name) -> Kirin.text name
-    | Ok None -> Kirin.not_found ()
-    | Error error -> unavailable error
 ```
 
 `error_to_string` names the host and the statement and belongs in the log.
 `public_message` is one fixed sentence for each kind of error and may go into a
 response.
+
+`Caqti_error.cause` says which constraint a statement has violated:
+
+```ocaml
+let insert_user =
+  Kirin.Db.Infix.(Kirin.Db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
+
+let register db name =
+  match Kirin.Db.use db (fun (module C) -> C.exec insert_user name) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error ((`Request_failed _ | `Response_failed _) as error)
+    when Caqti_error.cause error = `Unique_violation ->
+    Kirin.problem `Conflict ~detail:"This name is taken"
+  | Error error -> unavailable error
+```
+
+A request holds one statement. Several of them, and statements such as `BEGIN`
+and `COMMIT`, are an error, and nothing is sent.
 
 A statement that was sent runs to its end, also when the request is cancelled.
 The cancellation takes effect before the next statement.
@@ -2174,35 +2270,76 @@ The cancellation takes effect before the next statement.
 ### Transactions
 
 ```ocaml
-let balance =
-  Kirin.Db.find_req Kirin.Db.Type.int Kirin.Db.Type.int
-    "SELECT balance FROM accounts WHERE id = ? FOR UPDATE"
+(* Takes the amount only if it is there. *)
+let withdraw =
+  Kirin.Db.(find_opt_req Type.(t3 int int int) Type.int)
+    "UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ? RETURNING id"
 
-let add_to_balance =
-  Kirin.Db.(Infix.(Type.(t2 int int) ->. Type.unit))
+let deposit =
+  Kirin.Db.Infix.(Kirin.Db.Type.(t2 int int ->. unit))
     "UPDATE accounts SET balance = balance + ? WHERE id = ?"
 
 let transfer db ~from ~into amount =
   Kirin.Db.transaction db (fun (module C) ->
-    let ( let* ) = Result.bind in
-    let* available = C.find balance from in
-    if available < amount then Error `Not_enough_money
-    else
-      let* () = C.exec add_to_balance (-amount, from) in
-      C.exec add_to_balance (amount, into))
+    match C.find_opt withdraw (amount, from, amount) with
+    | Error error -> Error error
+    | Ok None -> Error `Not_enough_money
+    | Ok (Some _) -> C.exec deposit (amount, into))
+
+let pay db ~from ~into amount =
+  match transfer db ~from ~into amount with
+  | Ok () -> Kirin.text "Paid"
+  | Error `Not_enough_money ->
+    Kirin.problem `Conflict ~detail:"Not enough money"
+  | Error (#Kirin.Db.error as error) -> unavailable error
 ```
 
 `Ok` commits. An `Error`, an exception and a cancellation roll back. The function
 may return errors of its own, here `` `Not_enough_money ``, next to the ones of
-`Db.error`. To tell errors of a statement apart, ask Caqti:
+`Db.error`, which `#Kirin.Db.error` stands for in a pattern.
+
+A middleware can put each request into a transaction. When the handler raises, takes
+too long or loses its client, that is an exception for the middleware as well. An
+error that the handler returns is not one, so this middleware looks at the status:
 
 ```ocaml
-  | Error (`Request_failed _ as error) when Caqti_error.cause error = `Unique_violation ->
-    Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+let connection : Kirin.Db.connection Hmap.key = Hmap.Key.create ()
+
+let in_transaction db handler req =
+  let respond c =
+    let ctx = Hmap.add connection c (Kirin.Request.ctx req) in
+    let response = handler (Kirin.Request.with_ctx ctx req) in
+    if Kirin.Response.status_code response < 400 then Ok response
+    else Error (`Refused response)
+  in
+  match Kirin.Db.transaction db respond with
+  | Ok response | Error (`Refused response) -> response
+  | Error (#Kirin.Db.error as error) -> unavailable error
+
+let sign_up req =
+  let (module C : Kirin.Db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
+  match C.exec insert_user (Kirin.param "name" req) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error error -> unavailable error
+
+let users db =
+  Kirin.through [ in_transaction db ] [ Kirin.post "/users/:name" sign_up ]
 ```
 
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
-runs every transaction like that.
+runs every transaction like that. PostgreSQL may refuse such a transaction
+because of another one, and the app has to run it again. `Kirin_postgresql` in the
+library `kirin.postgresql` tells these errors from others:
+
+```ocaml
+let rec serializable ?(attempts = 3) db f =
+  match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
+  | Error error
+    when attempts > 1
+         && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
+    serializable ~attempts:(attempts - 1) db f
+  | result -> result
+```
 
 ### Migrations
 
@@ -2224,6 +2361,8 @@ let migrations =
 let migrate db =
   match Kirin.Migrate.up db migrations with
   | Ok versions -> Kirin.Logger.info "%d migrations applied" (List.length versions)
+  | Error { error = Newer_version version; _ } ->
+    Kirin.Logger.warn "The database is at version %d already" version
   | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
 ```
 
@@ -2235,9 +2374,18 @@ Call it after `Db.connect` and before `Kirin.run`.
   and the others wait and then find the work done.
 - Do not change a script that was applied somewhere, not even its indentation:
   `up` then returns `Changed_script`. Add another migration instead.
-- `up` returns `Unknown_version` when the database has a version that the list
-  does not have. While a new release starts, an instance of the old one can meet
-  this.
+- An instance of the old release can start after the new one has migrated. It gets
+  `Newer_version` and can go on, as above, if the change left it what it needs.
+  So a release adds what it needs, and removes only what the release before it
+  does not use any more.
+- `Unknown_version` means that the list and the database have different
+  histories. Give a new migration a version above all others, or the old release
+  gets this error too.
+- A database that has its tables already is taken over with
+  `Migrate.mark_applied db ~up_to:3 migrations`. Do this once and by hand.
+- A script cannot contain `BEGIN` or `COMMIT`, and on SQLite neither `VACUUM` nor
+  `PRAGMA foreign_keys`, which do not work in a transaction. The error says what
+  to do instead.
 - Behind PgBouncer in transaction mode, migrate over a connection to the server
   itself. A `SET` in a script would otherwise reach other clients.
 - `Migrate.down db migrations (Last 1)` rolls the last migration back;
@@ -2345,23 +2493,26 @@ type ('conn, 'err) t
 type 'err error =
   | Timeout          (** No connection came free within acquire_timeout *)
   | Closed           (** The switch of the pool has ended *)
-  | Connect of 'err  (** Opening a connection for this caller failed *)
+  | Connect of 'err  (** Opening a connection failed while the caller waited *)
 
 (** Times are seconds *)
 val create :
   sw:Eio.Switch.t ->
-  clock:_ Eio.Time.clock ->
+  clock:_ Eio.Time.Mono.t ->
+  ?domain_mgr:_ Eio.Domain_manager.t ->  (** For a connect that blocks its domain *)
   ?min_size:int ->             (** Stay open without a caller (default: 0) *)
   ?max_size:int ->             (** Most connections at one time (default: 10) *)
   ?idle_timeout:float ->       (** Close after this long without a caller (default: 300.0) *)
   ?max_age:float ->            (** Close this long after opening (default: infinity) *)
   ?acquire_timeout:float ->    (** Longest wait for a connection (default: 30.0) *)
   ?check:('conn -> bool) ->    (** Does an idle connection still work? (default: yes) *)
+  ?pp_connect_error:(Format.formatter -> 'err -> unit) ->  (** For the log *)
   (sw:Eio.Switch.t -> ('conn, 'err) result) ->
   ('conn, 'err) t
 
 (** Borrow a connection for the length of the call *)
-val use : ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
+val use :
+  ?acquire_timeout:float -> ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
 
 (** Connections that are idle, lent and being opened, and callers that wait *)
 val stats : ('conn, 'err) t -> stats
@@ -2374,6 +2525,10 @@ val stats : ('conn, 'err) t -> stats
   connection is closed: nobody knows where the exchange stopped.
 - `connect ~sw` ties the connection to the switch it gets. The pool ends that
   switch to close the connection.
+- When a connection cannot be opened, all callers that wait at that moment get the
+  error.
+- Some C libraries block the domain in which they connect. With `~domain_mgr` the
+  pool opens and closes its connections in a domain that it starts for this.
 
 **Example:**
 ```ocaml
@@ -2389,7 +2544,7 @@ let ask_upstream sockets question =
 
 (* In the main function of the server *)
 let sockets =
-  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.clock env) ~max_size:20
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
     (connect_to (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 9000)))
 ```
 
@@ -2464,7 +2619,7 @@ let api_handler req =
   if Kirin.Backpressure.RateLimiter.try_acquire api_limiter then
     process_request req
   else
-    Kirin.Response.make ~status:`Too_many_requests "Rate limited"
+    Kirin.problem `Too_many_requests
 
 (* Bounded work queue *)
 let work_buffer = Kirin.Backpressure.Buffer.create
@@ -2712,11 +2867,11 @@ Kirin.Streaming.file_source "huge.csv"
 let handler env req =
   Eio.Switch.run @@ fun sw ->
   match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
-  | Ok db -> show_user db req
+  | Ok db -> user db req
   | Error error -> unavailable error
 
 (* GOOD: Connect once, and borrow one of the open connections *)
-let handler db req = show_user db req
+let handler db req = user db req
 ```
 
 ### Caching Hot Data

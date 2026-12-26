@@ -17,14 +17,21 @@
     + For [notice] seconds everything goes on, but {!Health} already says that
       the server is not ready, and each connection ends with its next response. A
       load balancer has the time to look for another server.
-    + The server takes no new clients. Event streams and WebSockets end, so that
-      their clients connect again, elsewhere. The requests that are running, and
-      {!Request.background}, have [grace] seconds. What is left then is cancelled.
+    + The server takes no new clients. WebSockets and the streams of {!Sse.follow}
+      end, so that their clients connect again, elsewhere. The requests that are
+      running, and {!Request.background}, have [grace] seconds. What is left then is
+      cancelled.
     + {!run} returns, and the program does what comes after it. What belongs to
       its switch, such as a database, is closed when that ends. If the program is
       still there after [cleanup] seconds, the operating system ends it (SIGALRM).
 
-    A second Ctrl-C ends the program at once.
+    Some things cannot be cancelled, such as a statement that a database has not
+    answered yet. {!run} waits one second for them, and then returns without them.
+    The switch still waits for their end.
+
+    A signal is for the whole program. It stops all servers that {!run} has
+    started, and none is started after it. A second Ctrl-C ends the program at
+    once.
 
     @since 1.0.0
     @status stable *)
@@ -40,11 +47,14 @@ type config = {
   backlog : int;  (** Clients that wait to be accepted. *)
   reuse_port : bool;
       (** Several processes may listen on the port at the same time, see
-          {!Cluster}. Without it a second server on the port is an error. *)
+          {!Cluster}. Without it a second server on the port is an error. macOS
+          takes one for ["127.0.0.1"] and one for ["0.0.0.0"] for two different
+          things, and lets both have the same port. *)
   domains : int;
       (** How many domains, that is cores, run handlers. With more than one, two
           handlers can run at the very same time, and what they share needs a
-          lock. That includes every [ref] and [Hashtbl]. *)
+          lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
+          program, and one of them writes the log. *)
   max_connections : int;  (** Open connections. At the limit new clients wait. *)
   limits : Kirin_http.Limits.t;  (** Times and sizes for each connection. *)
   notice : float;  (** Seconds, see {{!stopping}above}. *)
@@ -81,8 +91,11 @@ val start :
   unit
 
 (** [run ~sw ~env handler] serves [handler] and returns when the server has
-    {{!stopping}stopped}. [sw] is the switch of the program: the signals and the
-    log work until it ends.
+    {{!stopping}stopped}. [sw] is the switch of the program: the log works until
+    it ends.
+
+    A program that opens the port again and again, until nobody else has it, can
+    call [run] in a loop: between two calls the signals do what they did before.
 
     @param host replaces the one of [config].
     @param port replaces the one of [config].
@@ -110,18 +123,31 @@ val run :
   (Request.t -> Response.t) ->
   unit
 
-(** [stop_on_signal ~sw ~within] is a [stop] for {!run} that SIGTERM and SIGINT
-    resolve, for a program with several servers:
+(** [stop_on_signal ~sw ~within] is resolved when SIGTERM or SIGINT comes, for a
+    program with more to stop than its servers:
     {[
-      let stop = Kirin.Server.stop_on_signal ~sw ~within:15. in
+      let stop = Kirin.Server.stop_on_signal ~sw ~within:30. in
       Eio.Fiber.both
-        (fun () -> Kirin.run ~stop ~port:8000 ~sw ~env pages)
-        (fun () -> Kirin.run ~stop ~port:9000 ~sw ~env metrics)
+        (fun () -> Kirin.run ~sw ~env routes)
+        (fun () -> take_jobs_until stop)
     ]}
     The operating system ends the program if it is still there [within] seconds
-    after the signal, and a second SIGINT ends it at once. When [sw] ends, the
-    signals do again what they did before. *)
+    after the signal. *)
 val stop_on_signal : sw:Eio.Switch.t -> within:float -> unit Eio.Promise.t
+
+(** [go_on ()] is for a program that does not end after a signal has stopped its
+    servers, such as a test. Nothing ends it any more, the signals do what they did
+    before, and servers can run again. {!start} does this when it returns. *)
+val go_on : unit -> unit
+
+(** [answer handler req] is what the client gets when [handler] serves [req]: when it
+    raises, the response to the exception. This is for the tests of what fails,
+    because a router lets an exception through as any other function does:
+    {[
+      let response = Kirin.Server.answer app (Kirin.Request.make `GET "/broken") in
+      assert (Kirin.Response.status_code response = 500)
+    ]} *)
+val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the

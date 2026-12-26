@@ -11,6 +11,7 @@ type pattern = {
   text : string;
   segments : segment list;  (* the last one is empty after a slash at the end *)
   has_star : bool;
+  names : string list;  (* of the parameters *)
 }
 
 let refuse text why = invalid_arg (Printf.sprintf "Kirin.Router: the pattern %S %s" text why)
@@ -32,16 +33,18 @@ let segment text s =
   else if has '?' || has '#' then refuse text "is for a path, which ends before the ?"
   else if has '%' then
     refuse text "is compared with the decoded path, and needs the character instead of its code"
-  else if s = "." || s = ".." then refuse text "has a segment that no request has"
+  else if s = "." || s = ".." || not (String.is_valid_utf_8 s) then
+    refuse text "has a segment that no request has"
   else Literal s
 
-let names segments =
+let names_of segments =
   List.filter_map (function Parameter name -> Some name | Literal _ -> None) segments
 
-let check_names { text; segments; _ } =
-  let names = names segments in
+let make_pattern text segments ~has_star =
+  let names = names_of segments in
   if List.compare_lengths (List.sort_uniq String.compare names) names <> 0 then
-    refuse text "has two parameters with the same name"
+    refuse text "has two parameters with the same name";
+  { text; segments; has_star; names }
 
 let parse text =
   let parts =
@@ -56,29 +59,36 @@ let parse text =
   in
   let inner = if has_star then before_star else List.rev (List.tl (List.rev before_star)) in
   if List.mem "" inner then refuse text "has two slashes in a row";
-  let pattern = { text; segments = List.map (segment text) before_star; has_star } in
-  check_names pattern;
-  pattern
+  make_pattern text (List.map (segment text) before_star) ~has_star
 
 (* The pattern of a route in a scope. *)
 let below prefix pattern =
   match pattern with
-  | { segments = [ Literal "" ]; has_star = false; text = _ } -> prefix
-  | { text; segments; has_star } ->
-    let pattern =
-      { text = prefix.text ^ text; segments = prefix.segments @ segments; has_star }
-    in
-    check_names pattern;
-    pattern
+  | { segments = [ Literal "" ]; has_star = false; _ } -> prefix
+  | { text; segments; has_star; _ } ->
+    make_pattern (prefix.text ^ text) (prefix.segments @ segments) ~has_star
 
 (* Routes *)
 
-(* The middlewares of one [scope] or [through]. Two routes have been in the same
-   one when they have the same layer, and not only an equal one. *)
+(* The middlewares of one [scope] or [through]. They are applied once, however many
+   routes there are and whatever becomes of a request, so what they are applied to
+   has to go on to where this request goes. Two routes have been in the same group
+   when they have the same layer, and not only an equal one. *)
 type layer = {
   depth : int;  (* how many segments the prefix has, 0 for [through] *)
-  middlewares : middleware list;
+  run : handler;
 }
+
+let go_on req = Request.Private.next req req
+
+let layer ~depth middlewares =
+  { depth; run = List.fold_right (fun add inner -> add inner) middlewares go_on }
+
+(* [handler], with these layers around it. *)
+let rec inside layers handler req =
+  match layers with
+  | [] -> handler req
+  | { run; _ } :: layers -> run (Request.Private.with_next (inside layers handler) req)
 
 type route = {
   meth : Http.Method.t;
@@ -104,14 +114,14 @@ let scope text middlewares routes =
    | _ when prefix.has_star -> refuse text "is no prefix, because it ends with a star"
    | Literal "" :: _ -> refuse text "is no prefix, because it ends with a slash"
    | (Literal _ | Parameter _) :: _ | [] -> ());
-  let layer = { depth = List.length prefix.segments; middlewares } in
+  let layer = layer ~depth:(List.length prefix.segments) middlewares in
   List.map
     (fun route ->
       { route with pattern = below prefix route.pattern; layers = layer :: route.layers })
     routes
 
 let through middlewares routes =
-  let layer = { depth = 0; middlewares } in
+  let layer = layer ~depth:0 middlewares in
   List.map (fun route -> { route with layers = layer :: route.layers }) routes
 
 let rec common a b =
@@ -119,62 +129,18 @@ let rec common a b =
   | layer :: a, other :: b when layer == other -> layer :: common a b
   | _ :: _, _ :: _ | [], _ | _, [] -> []
 
-(* The layers that all of [routes] are in. *)
-let common_layers = function
-  | [] -> []
-  | first :: others ->
-    List.fold_left (fun layers route -> common layers route.layers) first.layers others
-
-(* A failure becomes a response as far inside as possible, so that all the
-   middlewares around it see one. *)
-
-let failed req failure = Failures.response ~line:(Failures.line_of_request req) failure
-let on_exception req exn backtrace = failed req (Raised (exn, backtrace))
-
-let is_cancelled () =
-  match Eio.Fiber.is_cancelled () with
-  | is_cancelled -> is_cancelled
-  (* A test may call a handler without an event loop. *)
-  | exception Effect.Unhandled _ -> false
-
-let catching on_exception handler req =
-  try handler req with
-  | exn -> (
-      let backtrace = Printexc.get_raw_backtrace () in
-      if is_cancelled () then Printexc.raise_with_backtrace exn backtrace
-      else
-        match exn with
-        | Kirin_http.Body.Failed error -> failed req (Bad_body error)
-        | exn -> on_exception req exn backtrace)
-
-let in_time handler req =
-  match Request.within_its_time handler req with
-  | Ok response -> response
-  | Error `Timeout -> failed req Slow_handler
-
-(* The tree of all patterns. What stands in it was made with the router: a
-   middleware gets its handler once, and not for every request. *)
-
-type entry = {
-  text : string;
-  names : string list;
-  run : handler;
-  (* For a browser that asks whether a page from another site may use this route:
-     the middlewares of the route decide that. *)
-  preflight : handler;
-}
+(* The tree of all patterns *)
 
 (* All routes for the same paths. *)
 type place = {
-  entries : (Http.Method.t * entry) list;
-  names : string list;
-  other_method : handler;
+  routes : route list;
+  names : string list;  (* of the parameters, for what is not for one of the routes *)
 }
 
-(* A scope, for the paths below it that have no route. *)
+(* A scope, for the paths below its prefix. *)
 type owner = {
   names : string list;
-  no_route : handler;
+  layers : layer list;
 }
 
 module Names = Map.Make (String)
@@ -212,33 +178,32 @@ type found = {
   rest : string list;
 }
 
-(* Where [path] leads, the most specific place first. *)
-let rec places tree path values : found Seq.t =
+(* Where [path] leads, the most specific place first, and after those here
+   [elsewhere]. What is below the prefix of a scope belongs to that scope, and there
+   is no way out of it: a route outside, for more paths than these, must not answer
+   for one that the scope does not have. *)
+let rec places tree path values elsewhere : found Seq.t =
  fun () ->
+  let elsewhere = if Option.is_some tree.owner then Seq.empty else elsewhere in
+  let and_then place ~rest elsewhere =
+    match place with
+    | None -> elsewhere
+    | Some place -> Seq.cons { place; values = List.rev values; rest } elsewhere
+  in
   match path with
-  | [] -> (
-      match tree.here with
-      | None -> Seq.Nil
-      | Some place -> Seq.return { place; values = List.rev values; rest = [] } ())
-  | segment :: further ->
-    let literal () =
+  | [] -> and_then tree.here ~rest:[] elsewhere ()
+  | segment :: further -> (
+      let star = and_then tree.star ~rest:path elsewhere in
+      let parameter =
+        match tree.parameter with
+        | Some tree when segment <> "" -> places tree further (segment :: values) star
+        | Some _ | None -> star
+      in
       match Names.find_opt segment tree.literals with
-      | None -> Seq.Nil
-      | Some tree -> places tree further values ()
-    in
-    let parameter () =
-      match tree.parameter with
-      | Some tree when segment <> "" -> places tree further (segment :: values) ()
-      | Some _ | None -> Seq.Nil
-    in
-    let star () =
-      match tree.star with
-      | None -> Seq.Nil
-      | Some place -> Seq.return { place; values = List.rev values; rest = path } ()
-    in
-    Seq.append literal (Seq.append parameter star) ()
+      | Some tree -> places tree further values parameter ()
+      | None -> parameter ())
 
-(* The scope with the most specific prefix of [path]. *)
+(* The scope that has [path], the innermost one. *)
 let rec owner_of tree path values =
   let below =
     match path with
@@ -258,61 +223,69 @@ let rec owner_of tree path values =
   | None, Some owner -> Some (owner, List.rev values)
   | None, None -> None
 
+(* Which way a request goes *)
+
+type way =
+  | To of route * found
+  | For_other_methods of found * found list
+  | Nowhere
+
+let route_for meth { place; _ } =
+  let with_method meth = List.find_opt (fun route -> route.meth = meth) place.routes in
+  match with_method meth, meth with
+  | None, `HEAD -> with_method `GET
+  | route, _ -> route
+
+let way tree meth path =
+  let places = places tree path [] Seq.empty in
+  let fits found = Option.map (fun route -> (route, found)) (route_for meth found) in
+  match Seq.find_map fits places with
+  | Some (route, found) -> To (route, found)
+  | None -> (
+      match List.of_seq places with
+      | [] -> Nowhere
+      | first :: others -> For_other_methods (first, others))
+
 (* The path "/" has no segments, but the pattern "/" has an empty one. *)
 let segments_of : string list -> string list = function
   | [] -> [ "" ]
   | segments -> segments
 
-let path_of req = segments_of (Request.target req).segments
-let entry_for meth place = List.assoc_opt meth place.entries
-
-let entry_in meth found =
-  let entry =
-    match entry_for meth found.place, meth with
-    | None, `HEAD -> entry_for `GET found.place
-    | entry, _ -> entry
+(* The same path with a slash at the end, or without the one that it has. *)
+let other_spelling req =
+  let { Kirin_http.Target.path; segments; query } = Request.target req in
+  let with_query path =
+    match query with
+    | None -> path
+    | Some query -> path ^ "?" ^ query
   in
-  Option.map (fun entry -> (entry, found)) entry
+  match List.rev segments with
+  | [] -> None
+  | "" :: before ->
+    let path = String.sub path 0 (String.length path - 1) in
+    Some (segments_of (List.rev before), with_query path)
+  | _ :: _ -> Some (segments @ [ "" ], with_query (path ^ "/"))
 
 (* What the router answers itself *)
 
-let allowed found =
-  let declared = List.concat_map (fun { place; _ } -> List.map fst place.entries) found in
+let for_other_methods places req =
+  let methods { place; _ } = List.map (fun route -> route.meth) place.routes in
+  let declared = List.concat_map methods places in
   let automatic = if List.mem `GET declared then [ `OPTIONS; `HEAD ] else [ `OPTIONS ] in
-  List.map Http.Method.to_string (automatic @ declared)
-  |> List.sort_uniq String.compare
-  |> String.concat ", "
-
-(* The same path with a slash at the end, or without the one that it has. *)
-let other_spelling tree req =
-  let { Kirin_http.Target.path; segments; query } = Request.target req in
-  let other =
-    match List.rev segments with
-    | [] -> None
-    | "" :: before -> Some (List.rev before, String.sub path 0 (String.length path - 1))
-    | _ :: _ -> Some (segments @ [ "" ], path ^ "/")
+  let allowed =
+    List.map Http.Method.to_string (automatic @ declared)
+    |> List.sort_uniq String.compare
+    |> String.concat ", "
   in
-  match other with
-  | Some (segments, path) when not (Seq.is_empty (places tree segments [])) ->
-    Some (match query with None -> path | Some query -> path ^ "?" ^ query)
-  | Some _ | None -> None
+  (if Request.meth req = `OPTIONS then Response.empty `No_content
+   else Response.problem `Method_not_allowed)
+  |> Response.set_header "allow" allowed
 
-let no_handler tree req =
-  match List.of_seq (places tree (path_of req) []) with
-  | _ :: _ as found ->
-    let answer =
-      if Request.meth req = `OPTIONS then Response.empty `No_content
-      else Response.problem `Method_not_allowed
-    in
-    Response.set_header "allow" (allowed found) answer
-  | [] -> (
-      match other_spelling tree req with
-      | None -> Response.not_found ()
-      | Some location ->
-        (* A browser would keep a 308 for good. When the application changes its
-           mind about the slash, it would send that browser around in a circle. *)
-        Response.redirect location ~status:`Permanent_redirect
-        |> Response.set_header "cache-control" "no-cache")
+(* A browser would keep a 308 for good. When the application changes its mind about
+   the slash, it would send that browser around in a circle. *)
+let sent_to location _ =
+  Response.redirect location ~status:`Permanent_redirect
+  |> Response.set_header "cache-control" "no-cache"
 
 (* https://fetch.spec.whatwg.org/#cors-preflight-request *)
 let preflight_method req =
@@ -320,25 +293,69 @@ let preflight_method req =
     Option.map Http.Method.of_string (Request.header "access-control-request-method" req)
   else None
 
-let answer tree req =
-  let path = path_of req in
-  let places = places tree path [] in
-  let go ?pattern ~names { values; rest; _ } =
-    Request.on_route req ~pattern ~params:(List.combine names values) ~rest
+let parameters names values : Request.params = List.combine names values
+
+(* [handler], for a request that goes to [route]. *)
+let as_for route found ?pattern handler req =
+  let params = parameters route.pattern.names found.values in
+  Request.Private.on_route req ~pattern ~params ~rest:found.rest |> inside route.layers handler
+
+(* [handler], for an answer that tells which routes there are at these places. So it
+   goes through every scope that one of them is in. When they were made in different
+   ones, the scope that has the path stands for them. *)
+let as_for_all tree path (first, others) handler req =
+  let routes = List.concat_map (fun { place; _ } -> place.routes) (first :: others) in
+  let in_common =
+    match routes with
+    | [] -> []
+    | route :: routes ->
+      List.fold_left (fun layers (route : route) -> common layers route.layers) route.layers routes
   in
-  let find meth = Seq.find_map (entry_in meth) places in
-  match find (Request.meth req) with
-  | Some ((entry : entry), found) -> entry.run (go found ~pattern:entry.text ~names:entry.names)
-  | None -> (
-      match Option.bind (preflight_method req) find, Seq.uncons places with
-      | Some ((entry : entry), found), _ -> entry.preflight (go found ~names:entry.names)
-      | None, Some (found, _) -> found.place.other_method (go found ~names:found.place.names)
-      | None, None -> (
-          match owner_of tree path [] with
-          | Some (owner, values) ->
-            let params = List.combine owner.names values in
-            owner.no_route (Request.on_route req ~pattern:None ~params ~rest:[])
-          | None -> no_handler tree req))
+  let is_in_another_scope (route : route) =
+    List.filteri (fun i _ -> i >= List.length in_common) route.layers
+    |> List.exists (fun layer -> layer.depth > 0)
+  in
+  let params = parameters first.place.names first.values in
+  let layers, params =
+    match owner_of tree path [] with
+    | Some (owner, values) when List.exists is_in_another_scope routes ->
+      (owner.layers, parameters owner.names values @ params)
+    | Some _ | None -> (in_common, params)
+  in
+  Request.Private.on_route req ~pattern:None ~params ~rest:first.rest |> inside layers handler
+
+let as_for_nobody tree path handler req =
+  match owner_of tree path [] with
+  | None -> handler req
+  | Some (owner, values) ->
+    Request.Private.on_route req ~pattern:None ~params:(parameters owner.names values) ~rest:[]
+    |> inside owner.layers handler
+
+let answer tree req =
+  let meth = Request.meth req in
+  let path = segments_of (Request.target req).segments in
+  match way tree meth path with
+  | To (route, found) -> as_for route found ~pattern:route.pattern.text route.handler req
+  | For_other_methods (first, others) -> (
+      let answer = for_other_methods (first :: others) in
+      (* A browser asks whether a page from another site may use a route: the
+         middlewares of that route decide that. *)
+      match Option.map (fun meth -> way tree meth path) (preflight_method req) with
+      | Some (To (route, found)) -> as_for route found answer req
+      | Some (For_other_methods _ | Nowhere) | None ->
+        as_for_all tree path (first, others) answer req)
+  | Nowhere -> (
+      let sent =
+        Option.map
+          (fun (path, location) -> (way tree meth path, path, sent_to location))
+          (other_spelling req)
+      in
+      match sent with
+      | Some (To (route, found), _, answer) -> as_for route found answer req
+      | Some (For_other_methods (first, others), path, answer) ->
+        as_for_all tree path (first, others) answer req
+      | Some (Nowhere, _, _) | None ->
+        as_for_nobody tree path (fun _ -> Response.not_found ()) req)
 
 (* Making it *)
 
@@ -377,7 +394,7 @@ let check_conflicts shapes =
 
 (* The scopes that [route] is in: the segments of the whole prefix, and the layers
    down to there. *)
-let scopes_of route =
+let scopes_of (route : route) =
   let rec go before depth = function
     | [] -> []
     | layer :: layers ->
@@ -388,53 +405,42 @@ let scopes_of route =
   in
   go [] 0 route.layers
 
-let router ?(on_exception = on_exception) routes =
-  let catching handler = catching on_exception handler in
-  let in_layers layers handler =
-    let handler = in_time (catching handler) in
-    match List.concat_map (fun layer -> layer.middlewares) layers with
-    | [] -> handler
-    | middlewares ->
-      in_time (List.fold_right (fun add inner -> catching (add inner)) middlewares handler)
-  in
-  (* The answers for requests without a handler need the whole tree, and are in
-     it themselves. *)
-  let tree = ref empty in
-  let no_handler req = no_handler !tree req in
-  let entry_of route =
-    ( route.meth,
-      {
-        text = route.pattern.text;
-        names = names route.pattern.segments;
-        run = in_layers route.layers route.handler;
-        preflight = in_layers route.layers no_handler;
-      } )
-  in
-  let place_of routes =
-    {
-      entries = List.map entry_of routes;
-      names = names (List.hd routes).pattern.segments;
-      other_method = in_layers (common_layers routes) no_handler;
-    }
-  in
+let make_tree routes =
   let shapes = by_shape routes in
   check_conflicts shapes;
-  let add_place (shapes, has_star) routes =
-    let place = Some (place_of routes) in
-    change shapes (fun tree ->
-      if has_star then { tree with star = place } else { tree with here = place })
+  let add_place (shapes, has_star) routes tree =
+    match routes with
+    | [] -> tree
+    | first :: _ ->
+      let place = Some { routes; names = first.pattern.names } in
+      change shapes
+        (fun tree -> if has_star then { tree with star = place } else { tree with here = place })
+        tree
   in
   let add_owner tree (segments, layers) =
     change (List.map shape segments)
       (fun tree ->
         match tree.owner with
         | Some _ -> tree
-        | None ->
-          let no_route = in_layers layers no_handler in
-          { tree with owner = Some { names = names segments; no_route } })
+        | None -> { tree with owner = Some { names = names_of segments; layers } })
       tree
   in
-  let with_places = Shapes.fold add_place shapes empty in
-  tree := List.fold_left add_owner with_places (List.concat_map scopes_of routes);
-  let tree = !tree in
-  fun req -> answer tree req
+  List.fold_left add_owner (Shapes.fold add_place shapes empty) (List.concat_map scopes_of routes)
+
+let on_exception = Failures.on_exception
+
+let router ?on_exception routes =
+  let tree = make_tree routes in
+  match on_exception with
+  | None -> answer tree
+  | Some on_exception ->
+    fun req ->
+      let req = Request.Private.with_on_exception on_exception req in
+      (try answer tree req with
+       | exn ->
+         let backtrace = Printexc.get_raw_backtrace () in
+         (* Whoever is further out does not know [on_exception], and finds the
+            response that it has made. *)
+         if not (Failures.is_cancelled ()) then
+           ignore (Failures.answer req exn backtrace : Response.t);
+         Printexc.raise_with_backtrace exn backtrace)

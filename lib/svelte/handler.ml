@@ -259,7 +259,8 @@ let routes ~options =
 (** Create load data routes *)
 let load_routes ~loaders =
   List.map (fun (path, loader) ->
-    Kirin.get (path ^ "/__data.json") (load_handler ~loader)
+    let page = if path = "/" then "" else path in
+    Kirin.get (page ^ "/__data.json") (load_handler ~loader)
   ) loaders
 
 (** Create action routes *)
