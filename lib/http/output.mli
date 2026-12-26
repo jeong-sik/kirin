@@ -44,5 +44,5 @@ val write : t -> Cstruct.t list -> int
 val failure : t -> failure option
 
 (** How many bytes the operating system has taken since the beginning, also those of
-    a call that failed. *)
+    a call that failed. With TLS, a write that failed counts in full. *)
 val sent : t -> int
