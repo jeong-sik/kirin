@@ -1,0 +1,1145 @@
+{
+ "programs": {
+  "lib/cluster.ml": [
+   [
+    "test/test_cluster.exe"
+   ],
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ]
+  ],
+  "lib/decimal.ml": [
+   [
+    "test/test_i18n.exe",
+    "test/test_i18n_files.exe",
+    "test/test_i18n_intl.exe"
+   ],
+   [
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/i18n.ml": [
+   [
+    "test/test_i18n.exe",
+    "test/test_i18n_files.exe",
+    "test/test_i18n_intl.exe"
+   ],
+   [
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/log_writer.ml": [
+   [
+    "test/test_logger.exe"
+   ],
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ]
+  ],
+  "lib/logger.ml": [
+   [
+    "test/test_logger.exe"
+   ],
+   [
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/middleware.ml": [
+   [
+    "test/test_middleware.exe",
+    "test/test_provide.exe",
+    "test/test_problem.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_server.exe",
+    "test/test_cors.exe",
+    "test/test_compress.exe",
+    "test/test_router.exe"
+   ]
+  ],
+  "lib/phrase.ml": [
+   [
+    "test/test_i18n.exe",
+    "test/test_i18n_files.exe",
+    "test/test_i18n_intl.exe"
+   ],
+   [
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/proxies.ml": [
+   [
+    "test/test_proxies.exe"
+   ],
+   [
+    "test/test_request_id.exe",
+    "test/test_https.exe",
+    "test/test_server_tls.exe",
+    "test/test_ratelimit.exe"
+   ]
+  ],
+  "lib/response.ml": [
+   [
+    "test/test_kirin.exe",
+    "test/test_header_injection.exe",
+    "test/test_problem.exe"
+   ],
+   [
+    "test/test_streaming.exe",
+    "test/test_static.exe",
+    "test/test_middleware.exe",
+    "test/test_conditional.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/server.ml": [
+   [
+    "test/test_server.exe",
+    "test/test_server_tls.exe"
+   ],
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ],
+   [
+    "test/test_https.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/server_metrics.ml": [
+   [
+    "test/test_server_metrics.exe"
+   ]
+  ],
+  "lib/span.ml": [
+   [
+    "test/test_trace.exe"
+   ]
+  ],
+  "lib/stop_signals.ml": [
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/webrtc_signaling.ml": [
+   [
+    "test/test_webrtc_signaling.exe"
+   ]
+  ],
+  "test/lifecycle/app.ml": [
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ]
+  ]
+ },
+ "also": {
+  "test/lifecycle/test_lifecycle.exe": [
+   "test/lifecycle/app.exe"
+  ]
+ },
+ "bugs": [
+  {
+   "name": "no notice",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    sleep config.notice;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "leaving is not said",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    Eio.Promise.resolve leave ();\n",
+     "new": "    ignore leave;\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody waits for the connections",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    Eio.Promise.resolve close ();\n    sleep config.grace\n",
+     "new": "    Eio.Promise.resolve close ()\n"
+    }
+   ]
+  },
+  {
+   "name": "the port stays open",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "      Eio.Promise.await closed;\n      Eio.Net.close socket;\n",
+     "new": "      Eio.Promise.await closed;\n"
+    }
+   ]
+  },
+  {
+   "name": "a failure looks like an end",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "  | Some (Error exn) -> raise exn\n",
+     "new": "  | Some (Error _) -> ()\n"
+    }
+   ]
+  },
+  {
+   "name": "an exception leaves the server running",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    cancel ();\n    Printexc.raise_with_backtrace exn backtrace\n\nlet run ",
+     "new": "    Printexc.raise_with_backtrace exn backtrace\n\nlet run "
+    }
+   ]
+  },
+  {
+   "name": "for ever for what does not end",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "        sleep after_cancelling;\n",
+     "new": "        sleep infinity;\n"
+    }
+   ]
+  },
+  {
+   "name": "an address of IPv6 without brackets",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "(if is_v4 ip then \"%a\" else \"[%a]\")",
+     "new": "(if is_v4 ip then \"%a\" else \"%a\")"
+    }
+   ]
+  },
+  {
+   "name": "an unknown name is another error",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    | exception Eio.Io (Eio.Net.E _, _) -> []\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "::1 instead of 127.0.0.1",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "  | Some ip, _ | None, ip :: _ -> `Tcp (ip, port)",
+     "new": "  | _, ip :: _ -> ignore is_v4; `Tcp (ip, port)"
+    }
+   ]
+  },
+  {
+   "name": "one domain",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "List.init (config.domains - 1)",
+     "new": "List.init 0"
+    }
+   ]
+  },
+  {
+   "name": "work in the background ends the server",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "         | _ -> Logger.error ~backtrace \"Failed in the background: %s\" (Printexc.to_string exn));",
+     "new": "         | _ -> ignore backtrace; raise exn);"
+    }
+   ]
+  },
+  {
+   "name": "work in the background without a word",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "         | _ -> Logger.error ~backtrace \"Failed in the background: %s\" (Printexc.to_string exn));",
+     "new": "         | _ -> ignore backtrace);"
+    }
+   ]
+  },
+  {
+   "name": "NaN is a time",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "(not (config.grace >= 0.))",
+     "new": "(config.grace < 0.)"
+    }
+   ]
+  },
+  {
+   "name": "after a signal another server",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    if Stop_signals.has_come () then\n",
+     "new": "    if false then\n"
+    }
+   ]
+  },
+  {
+   "name": "a second Ctrl-C does nothing",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "  if signal = Sys.sigint && Atomic.fetch_and_add interrupts 1 > 0 then Unix._exit ended_by_sigint;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the first Ctrl-C ends all",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "Atomic.fetch_and_add interrupts 1 > 0",
+     "new": "Atomic.fetch_and_add interrupts 1 >= 0"
+    }
+   ]
+  },
+  {
+   "name": "no alarm",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "    end_after needed;\n",
+     "new": "    ignore needed;\n"
+    }
+   ]
+  },
+  {
+   "name": "the shortest time counts",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "Float.max most part.within",
+     "new": "Float.min (if most = 0. then infinity else most) part.within"
+    }
+   ]
+  },
+  {
+   "name": "signals are not given back",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "    if left = [] && not (has_come ()) then give_back ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "no time for the cleanup",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "      if left = [] && !cleanup > 0. then end_after !cleanup\n",
+     "new": "      ()\n"
+    }
+   ]
+  },
+  {
+   "name": "the alarm stays",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "          set_alarm no_alarm;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a signal while it falls asleep",
+   "edits": [
+    {
+     "file": "lib/stop_signals.ml",
+     "old": "      (fun () -> Eio_unix.sleep look_again_after);",
+     "new": "      (fun () -> Eio.Fiber.await_cancel ());"
+    }
+   ]
+  },
+  {
+   "name": "anybody may enter",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "if List.compare_length_with others t.max_peers >= 0 then None",
+     "new": "if false then None"
+    }
+   ]
+  },
+  {
+   "name": "one more in the room",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "t.max_peers >= 0",
+     "new": "t.max_peers > 0"
+    }
+   ]
+  },
+  {
+   "name": "nobody hears who has come",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "      List.iter (tell news) others;\n      Some others",
+     "new": "      ignore news;\n      Some others"
+    }
+   ]
+  },
+  {
+   "name": "nobody hears who has gone",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "      t.rooms <- Rooms.add room others t.rooms;\n      List.iter (tell news) others);",
+     "new": "      ignore news;\n      t.rooms <- Rooms.add room others t.rooms);"
+    }
+   ]
+  },
+  {
+   "name": "empty rooms stay",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "| [] -> t.rooms <- Rooms.remove room t.rooms",
+     "new": "| [] -> t.rooms <- Rooms.add room [] t.rooms"
+    }
+   ]
+  },
+  {
+   "name": "a signal to everybody",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "    |> List.find_opt (fun peer -> String.equal peer.id receiver)\n    |> Option.iter (put { text; pile = me.sent }))",
+     "new": "    |> List.iter (fun peer -> ignore receiver; put { text; pile = me.sent } peer))"
+    }
+   ]
+  },
+  {
+   "name": "a sender without a limit",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "  Pile.await me.sent ~is_high:false;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "one who does not read stays",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "              Pile.await me.news ~is_high:true;\n",
+     "new": "              Eio.Fiber.await_cancel ();\n"
+    }
+   ]
+  },
+  {
+   "name": "what one leaves behind counts for ever",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "  throw_away me.inbox\n\nlet pass_on",
+     "new": "  ()\n\nlet pass_on"
+    }
+   ]
+  },
+  {
+   "name": "read letters still count",
+   "edits": [
+    {
+     "file": "lib/webrtc_signaling.ml",
+     "old": "    ~finally:(fun () -> is_read letter)\n",
+     "new": "    ~finally:(fun () -> ())\n"
+    }
+   ]
+  },
+  {
+   "name": "a header with a line break",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  check_header ~fn:\"set_header\" name value;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an added header with a line break",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  check_header ~fn:\"add_header\" name value;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "headers of make are not checked",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  List.iter (fun (name, value) -> check_header ~fn:\"make\" name value) headers;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "set_header adds",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "{ t with headers = Http.Header.replace t.headers name value }",
+     "new": "{ t with headers = Http.Header.add t.headers name value }"
+    }
+   ]
+  },
+  {
+   "name": "add_header replaces",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "{ t with headers = Http.Header.add t.headers name value }",
+     "new": "{ t with headers = Http.Header.replace t.headers name value }"
+    }
+   ]
+  },
+  {
+   "name": "a problem that is none",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "      check_error ~fn:\"make\" status;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a problem becomes 200",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "   | Problem _ -> check_error ~fn:\"with_status\" status\n",
+     "new": "   | Problem _ -> ()\n"
+    }
+   ]
+  },
+  {
+   "name": "a problem may be kept",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "[ (\"cache-control\", \"no-store\") ]",
+     "new": "[]"
+    }
+   ]
+  },
+  {
+   "name": "a redirect is a 302",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "?(status : redirection = `See_other) address",
+     "new": "?(status : redirection = `Found) address"
+    }
+   ]
+  },
+  {
+   "name": "a line break in an address",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  check_header ~fn:\"redirect\" \"location\" address;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an address as it is",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "(\"location\", with_escapes address)",
+     "new": "(\"location\", address)"
+    }
+   ]
+  },
+  {
+   "name": "% is written twice",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  | '%' -> true\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "307 is 302",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "| 307 -> Some `Temporary_redirect",
+     "new": "| 307 -> Some `Found"
+    }
+   ]
+  },
+  {
+   "name": "//evil.example is here",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  && (not (String.starts_with ~prefix:\"//\" target))\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "/\\\\evil.example is here",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "'\\\\' | '\\000' .. '\\031'",
+     "new": "'\\000' .. '\\031'"
+    }
+   ]
+  },
+  {
+   "name": "a tab in a local address",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "'\\\\' | '\\000' .. '\\031' | '\\127' -> false",
+     "new": "'\\\\' -> false"
+    }
+   ]
+  },
+  {
+   "name": "any address is local",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "  String.starts_with ~prefix:\"/\" target\n  && ",
+     "new": "  "
+    }
+   ]
+  },
+  {
+   "name": "the wrong address instead of the default",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "     | Some _ | None -> default)",
+     "new": "     | Some target -> target\n     | None -> default)"
+    }
+   ]
+  },
+  {
+   "name": "a length below 0",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "   | Some n when n < 0 ->",
+     "new": "   | Some n when n < -9 ->"
+    }
+   ]
+  },
+  {
+   "name": "an attachment that is an error",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "if Http.Status.to_int t.status >= 400 then t",
+     "new": "if false then t"
+    }
+   ]
+  },
+  {
+   "name": "a cache mixes up the problems",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "Http.Header.add (Http.Header.replace headers \"content-type\" content_type) \"vary\" \"accept\"",
+     "new": "Http.Header.replace headers \"content-type\" content_type"
+    }
+   ]
+  },
+  {
+   "name": "a middleware does not change errors",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "let response = change req (Failures.answer req exn backtrace) in",
+     "new": "let response = Failures.answer req exn backtrace in"
+    }
+   ]
+  },
+  {
+   "name": "the exception is lost",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "    Request.Private.set_failure (Some (exn, response)) req;\n",
+     "new": "    ignore response;\n"
+    }
+   ]
+  },
+  {
+   "name": "the last failure is found again",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "  Request.Private.set_failure None req;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a request that is over gets an answer",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "    if Failures.is_cancelled () then Printexc.raise_with_backtrace exn backtrace\n    else fail",
+     "new": "    fail"
+    }
+   ]
+  },
+  {
+   "name": "no time is a time",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "if not (seconds > 0.) then",
+     "new": "if seconds < 0. then"
+    }
+   ]
+  },
+  {
+   "name": "a page drops the cookies",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "  | \"set-cookie\" | \"vary\" -> true",
+     "new": "  | \"vary\" -> true"
+    }
+   ]
+  },
+  {
+   "name": "a page drops the other vary",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "  | \"set-cookie\" | \"vary\" -> true",
+     "new": "  | \"set-cookie\" -> true"
+    }
+   ]
+  },
+  {
+   "name": "a page keeps the old type",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "let is_said_again name = Http.Header.mem page.headers name && not (is_kept name) in",
+     "new": "let is_said_again name = ignore name; false in"
+    }
+   ]
+  },
+  {
+   "name": "a stream does not have what was provided",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "let write streamed = inside (fun () -> write streamed) in",
+     "new": "let write streamed = write streamed in"
+    }
+   ]
+  },
+  {
+   "name": "a WebSocket does not have what was provided",
+   "edits": [
+    {
+     "file": "lib/middleware.ml",
+     "old": "Upgrade (fun upgraded -> inside (fun () -> run upgraded))",
+     "new": "Upgrade run"
+    }
+   ]
+  },
+  {
+   "name": "plural forms without other (mut_i18n)",
+   "edits": [
+    {
+     "file": "lib/i18n.ml",
+     "old": "| _, None -> Error (Plural_without_other key)",
+     "new": "| _, None -> if key = \"\" then Error (Plural_without_other key) else Ok (Plain \"\")"
+    }
+   ]
+  },
+  {
+   "name": "spaces belong to the name (mut_new)",
+   "edits": [
+    {
+     "file": "lib/phrase.ml",
+     "old": "let name = String.trim (String.sub text (i + 2) (close - i - 2)) in",
+     "new": "let name = String.sub text (i + 2) (close - i - 2) in"
+    }
+   ]
+  },
+  {
+   "name": "interpolate is strict (mut_extra)",
+   "edits": [
+    {
+     "file": "lib/phrase.ml",
+     "old": "let interpolate text args = fill (read text) args",
+     "new": "let interpolate text args = match parse text with Ok t -> fill t args | Error _ -> text"
+    }
+   ]
+  },
+  {
+   "name": "digits of tiny floats start at 15 too (mut_last)",
+   "edits": [
+    {
+     "file": "lib/decimal.ml",
+     "old": "shortest (if magnitude < Float.min_float then 1 else sure_digits)",
+     "new": "shortest sure_digits"
+    }
+   ]
+  },
+  {
+   "name": "interpolate drops an unclosed placeholder (mut_extra)",
+   "edits": [
+    {
+     "file": "lib/phrase.ml",
+     "old": "let interpolate text args = fill (read text) args",
+     "new": "let interpolate text args = fill (List.filter (fun part -> mistake_in part <> Some Unclosed_placeholder) (read text)) args"
+    }
+   ]
+  },
+  {
+   "name": "at most 16 digits (mut_last)",
+   "edits": [
+    {
+     "file": "lib/decimal.ml",
+     "old": "let max_digits = 17",
+     "new": "let max_digits = 16"
+    }
+   ]
+  },
+  {
+   "name": "the log raises the Cancelled of somebody else",
+   "edits": [
+    {
+     "file": "lib/logger.ml",
+     "old": "| Eio.Cancel.Cancelled _ when With_or_without_eio.is_cancelled () ->",
+     "new": "| Eio.Cancel.Cancelled _ ->"
+    }
+   ]
+  },
+  {
+   "name": "who is cancelled while it writes goes on",
+   "edits": [
+    {
+     "file": "lib/logger.ml",
+     "old": "| Eio.Cancel.Cancelled _ when With_or_without_eio.is_cancelled () ->",
+     "new": "| Eio.Cancel.Cancelled _ when false ->"
+    }
+   ]
+  },
+  {
+   "name": "an entry that another logger refuses does not count",
+   "edits": [
+    {
+     "file": "lib/logger.ml",
+     "old": "        Log_writer.lose_one ();\n        match exn with",
+     "new": "        match exn with"
+    }
+   ]
+  },
+  {
+   "name": "configure does not wait for the lines before",
+   "edits": [
+    {
+     "file": "lib/logger.ml",
+     "old": "if is_elsewhere then Log_writer.flush ()",
+     "new": "ignore is_elsewhere"
+    }
+   ]
+  },
+  {
+   "name": "the end of a server does not wait for its lines",
+   "edits": [
+    {
+     "file": "lib/logger.ml",
+     "old": "Fun.protect ~finally:stop (fun () -> With_or_without_eio.in_thread Log_writer.flush)",
+     "new": "stop ()"
+    }
+   ]
+  },
+  {
+   "name": "the threads of the log live as long as the program's switch",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "  Logger.start log;\n",
+     "new": "  ignore log;\n  Logger.start sw;\n"
+    }
+   ]
+  },
+  {
+   "name": "one thread for two channels",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "let threads = 2",
+     "new": "let threads = 1"
+    }
+   ]
+  },
+  {
+   "name": "one queue for all channels",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "List.find_opt (fun queue -> queue.channel == channel) t.queues",
+     "new": "List.find_opt (fun _ -> true) t.queues"
+    }
+   ]
+  },
+  {
+   "name": "one limit for all channels",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "if queue.size + String.length line > max_waiting then begin",
+     "new": "if List.fold_left (fun sum queue -> sum + queue.size) (String.length line) t.queues > max_waiting then begin"
+    }
+   ]
+  },
+  {
+   "name": "nobody hears how many lines are missing",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "let line = match before with Some { lines; say } -> say lines ^ line | None -> line in",
+     "new": "ignore before;"
+    }
+   ]
+  },
+  {
+   "name": "a line without room does not count",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "queue.missing <- Some { lines = lines + 1; say };\n    lose t 1",
+     "new": "queue.missing <- Some { lines = lines + 1; say }"
+    }
+   ]
+  },
+  {
+   "name": "the next line hangs on a torn one",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "if queue.is_torn then Buffer.add_char bytes '\\n';",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a torn line does not count",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "lose t (List.length (List.filter (fun its_end -> its_end > sent) ends));",
+     "new": "ignore ends;"
+    }
+   ]
+  },
+  {
+   "name": "an exception from outside ends the line that it interrupts",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "with Unix.Unix_error _ | Sys_error _ -> end_text t queue text);",
+     "new": "with _ -> end_text t queue text);"
+    }
+   ]
+  },
+  {
+   "name": "after an exception from outside nobody writes any more",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "~finally:(fun () -> if !is_mine then Mutex.protect t.lock ends)",
+     "new": "~finally:ignore |> fun over -> (if !is_mine then Mutex.protect t.lock ends); over"
+    }
+   ]
+  },
+  {
+   "name": "a line that a finaliser says raises",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "| exception Sys_error _ -> lose t 1",
+     "new": "| exception Not_found -> lose t 1"
+    }
+   ]
+  },
+  {
+   "name": "a line that a finaliser says is lost without a word",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "| exception Sys_error _ -> lose t 1",
+     "new": "| exception Sys_error _ -> ()"
+    }
+   ]
+  },
+  {
+   "name": "a slow reader has one second for everything",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "(if progress = seen then looks - 1 else patience)",
+     "new": "(ignore seen; looks - 1)"
+    }
+   ]
+  },
+  {
+   "name": "the threads of the log never end",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "      is_over := true;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "after a server nobody writes",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "      t.starts <- t.starts - 1;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the process with the workers waits for room",
+   "edits": [
+    {
+     "file": "lib/log_writer.ml",
+     "old": "| Some text when how = Waiting || has_room queue.channel ->",
+     "new": "| Some text ->"
+    }
+   ]
+  },
+  {
+   "name": "the process with the workers waits for the reader",
+   "edits": [
+    {
+     "file": "lib/cluster.ml",
+     "old": "Log_writer.in_steps @@ fun write_log ->",
+     "new": "(fun fn -> fn ignore) @@ fun write_log ->"
+    }
+   ]
+  },
+  {
+   "name": "a worker waits for the reader",
+   "edits": [
+    {
+     "file": "lib/cluster.ml",
+     "old": "      ignore (Log_writer.start () : unit -> unit);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the last lines of a worker are lost",
+   "edits": [
+    {
+     "file": "lib/cluster.ml",
+     "old": "  Log_writer.flush ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the wait for its turn is a part of the time for an export",
+   "edits": [
+    {
+     "file": "lib/span.ml",
+     "old": "  Eio.Mutex.use_ro tracer.turn @@ fun () ->\n",
+     "new": "  Eio.Time.Timeout.run_exn limit @@ fun () ->\n  Eio.Mutex.use_ro tracer.turn @@ fun () ->\n"
+    }
+   ]
+  },
+  {
+   "name": "an export may take for ever",
+   "edits": [
+    {
+     "file": "lib/span.ml",
+     "old": "if count > 0 then Eio.Time.Timeout.run_exn limit export;",
+     "new": "ignore limit;\n    if count > 0 then export ();"
+    }
+   ]
+  },
+  {
+   "name": "the start of a worker is that of the program",
+   "edits": [
+    {
+     "file": "lib/server_metrics.ml",
+     "old": "let add_process metrics =\n",
+     "new": "let of_the_program = Unix.gettimeofday ()\n\nlet add_process metrics =\n  let module Unix = struct include Unix let gettimeofday () = of_the_program end in\n"
+    }
+   ]
+  },
+  {
+   "name": "X-Request-Id is taken although nobody has named it",
+   "edits": [
+    {
+     "file": "lib/proxies.ml",
+     "old": "?host ?id ranges =\n",
+     "new": "?host ?(id = \"X-Request-Id\") ranges =\n  let id = Some id in\n"
+    }
+   ]
+  },
+  {
+   "name": "the name of the field for the id is not checked",
+   "edits": [
+    {
+     "file": "lib/proxies.ml",
+     "old": "List.filter_map Fun.id [ host; id ]",
+     "new": "Option.to_list host"
+    }
+   ]
+  },
+  {
+   "name": "the exporter of the documents waits without Eio",
+   "edits": [
+    {
+     "file": "test/lifecycle/app.ml",
+     "old": "  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ \"\\n\") (Eio.Stdenv.stdout env)",
+     "new": "  ignore env;\n  print_endline (Yojson.Safe.to_string json)"
+    }
+   ]
+  }
+ ]
+}
