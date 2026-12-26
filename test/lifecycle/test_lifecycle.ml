@@ -323,6 +323,14 @@ let background () =
   signal app Sys.sigterm;
   ends app ~saying:("sent the mail" :: good_end) "exit 0"
 
+(* A trace does not lose its end. *)
+let last_spans () =
+  with_app [ "spans=print" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:("span GET /" :: good_end) "exit 0"
+
 let notice () =
   with_app [ "notice=60" ] @@ fun app ->
   let port = port app in
@@ -476,6 +484,7 @@ let () =
           case "a request that cannot be cancelled" stuck;
           case "event streams in several domains" streams;
           case "background work" background;
+          case "the last spans" last_spans;
           case "notice" notice;
           case "after the notice" after_the_notice;
           case "in a hurry" in_a_hurry;

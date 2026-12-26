@@ -68,3 +68,12 @@ let entries_of ?(min_level = Kirin.Logger.Debug) fn =
   Fun.protect fn ~finally:(fun () ->
     Kirin.Logger.configure ~min_level:Info ~output:stderr ());
   List.rev !entries
+
+(* The lines that it writes meanwhile. *)
+let lines_of ~format fn =
+  let path = Filename.temp_file "kirin" ".log" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
+  Out_channel.with_open_bin path (fun output ->
+    Kirin.Logger.configure ~format ~output ();
+    Fun.protect fn ~finally:(fun () -> Kirin.Logger.configure ~output:stderr ()));
+  In_channel.with_open_bin path In_channel.input_lines

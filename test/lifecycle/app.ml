@@ -6,6 +6,8 @@
 
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 
+let print_names = List.iter (fun (span : Kirin.Trace.span) -> say "span %s" span.name)
+
 let config =
   let set (config : Kirin.Server.config) argument =
     match String.split_on_char '=' argument with
@@ -16,6 +18,7 @@ let config =
     | [ "notice"; notice ] -> { config with notice = float_of_string notice }
     | [ "grace"; grace ] -> { config with grace = float_of_string grace }
     | [ "cleanup"; cleanup ] -> { config with cleanup = float_of_string cleanup }
+    | [ "spans"; "print" ] -> { config with tracer = Some (Kirin.Trace.create print_names) }
     | _ -> failwith ("what is " ^ argument)
   in
   Array.to_list Sys.argv |> List.tl |> List.tl

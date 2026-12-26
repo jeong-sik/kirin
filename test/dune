@@ -187,7 +187,13 @@
 (test
  (name test_trace)
  (modules test_trace)
- (libraries kirin alcotest hmap eio eio_main))
+ (libraries kirin alcotest eio eio.mock eio_main test_client test_frames test_responses test_served
+            unix yojson))
+
+(test
+ (name test_trace_context)
+ (modules test_trace_context)
+ (libraries kirin alcotest test_client test_responses test_served))
 
 (test
  (name test_no_shell_node_worker)

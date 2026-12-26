@@ -1,117 +1,138 @@
-(** Lightweight request tracing with W3C Trace Context support.
+(** Traces: what a program does for a request, in which order and for how long, also when
+    several programs work on it.
 
-    Provides span-based tracing without OpenTelemetry SDK dependency.
-    Spans are stored in the request context (Hmap) via {!middleware}.
+    {[
+      let send_mail order =
+        Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
+          Mail.send order)
+
+      let export spans =
+        Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
+        |> Yojson.Safe.to_string |> print_endline
+
+      let () =
+        let tracer = Some (Kirin.Trace.create export) in
+        Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+    ]}
+
+    A trace is made of spans. Each has a name, a beginning and an end, and is a part of
+    another one. A server that has a [tracer] in its {!Server.config} makes one for each
+    request, and {!span} makes those inside of it. It finds by itself which one it is a part
+    of: in a view, in the function of a stream, in {!Request.background}. Only code that
+    runs in another domain, or in a thread of its own, does not know it.
+
+    A line of the {!Logger} that is written meanwhile has the ids of both.
+
+    {1:request The span of a request}
+
+    It begins with the first byte of the request and ends with the last one of the response.
+    That of an event stream or of a WebSocket ends when they do. The name is the method and
+    the route, such as [GET /users/:id]. It has the attributes [http.request.method],
+    [url.path] (without the query), [http.route], [http.response.status_code],
+    [client.address] and [error.type]. A 5xx is an error, and so is a response that is not
+    whole, unless the client has left. A request that never got to the handler, such as one
+    that could not be read, has no span.
+
+    When whoever asks has a trace already, this is a part of it, and is kept or not as was
+    decided there. They say so in the header [traceparent] of
+    {{:https://www.w3.org/TR/trace-context-2/}W3C Trace Context}, and anybody can send that.
+    A proxy that is reached from outside can take it away.
 
     @since 0.8.0
-    @status stable
+    @status stable *)
 
-    {b Usage:}
+(** {1 Spans} *)
+
+type value = [ `String of string | `Int of int | `Float of float | `Bool of bool ]
+
+type kind = Span.kind =
+  | Internal  (** Something inside of this program. *)
+  | Server  (** The answer to somebody who waits for it. *)
+  | Client  (** A question to another program: a request, a query. *)
+  | Producer  (** A message that somebody will work on later. *)
+  | Consumer  (** The work on such a message. *)
+
+(** [span name fn] is [fn ()], as a part of the trace. When [fn] raises, the span has the
+    exception as its [error], and the exception goes on.
+
+    A name stands for many spans. What is different each time belongs into [attributes].
+    OpenTelemetry has {{:https://opentelemetry.io/docs/specs/semconv/}names} for the usual
+    ones.
+
+    Where there is no trace, and in one that is not kept, this only calls [fn].
+    @param kind is [Internal] unless given. *)
+val span : ?kind:kind -> ?attributes:(string * value) list -> string -> (unit -> 'a) -> 'a
+
+(** [add attributes] adds to the span that the code is in, which can be that of the request.
+    For a name that is there already, the new value counts. *)
+val add : (string * value) list -> unit
+
+(** [set_error why] says that the span that the code is in has failed, where nothing raises:
     {[
-      let app = Middleware.pipeline [
-        Trace.middleware ();
-        my_handler
-      ]
-
-      let handler req =
-        let span = Trace.child_span req ~name:"db_query" in
-        let result = do_query () in
-        Trace.finish span;
-        Response.json result
+      Kirin.Trace.span "find user" (fun () ->
+        let found = find_user id in
+        Result.iter_error (fun e -> Kirin.Trace.set_error (error_to_string e)) found;
+        found)
     ]} *)
+val set_error : string -> unit
 
-(** {1 Types} *)
+(** What another program has to know to go on with this trace: the headers [traceparent] and
+    [tracestate] for a request to it. Put a span of the kind [Client] around each request.
+    There are none where there is no trace. *)
+val headers : unit -> (string * string) list
 
-(** Span identifier (16 hex chars). *)
-type span_id = string
+(** {1 Where they go} *)
 
-(** Trace identifier (32 hex chars). *)
-type trace_id = string
-
-(** Trace flags (sampling). *)
-type trace_flags = int
-
-(** A single trace span. *)
-type span = {
-  trace_id : trace_id;
-  span_id : span_id;
-  parent_id : span_id option;
+type span = Span.t = {
+  trace_id : string;  (** 32 hexadecimal digits, the same for the whole trace. *)
+  span_id : string;  (** 16 of them. *)
+  parent_id : string option;  (** The [span_id] of what this is a part of. *)
+  state : string list;  (** The members of [tracestate], from other tools. *)
   name : string;
-  start_time : float;
-  mutable end_time : float option;
-  mutable status : [ `Ok | `Error of string ];
-  mutable attributes : (string * string) list;
+  kind : kind;
+  began : int;  (** Nanoseconds since 1970. *)
+  ended : int;
+  attributes : (string * value) list;
+  error : string option;  (** Why it has failed. *)
 }
 
-(** {1 ID Generation} *)
+type t = Span.tracer
 
-(** Generate a new random trace ID (32 hex chars). *)
-val new_trace_id : unit -> trace_id
+(** [create export] keeps traces and gives their spans to [export] when they have ended:
+    every 5 seconds, or as soon as there are 512.
 
-(** Generate a new random span ID (16 hex chars). *)
-val new_span_id : unit -> span_id
+    [export] is called in one fiber, with up to 512 spans, and not again before it has
+    returned. It may wait for the program that collects them, with functions of Eio: no
+    request waits for it. After 30 seconds it is cancelled. When it raises, its spans are
+    lost, and the log says why. When 2,048 spans wait for it, the next ones are lost. What
+    it does itself is in no trace.
 
-(** {1 Span Operations} *)
+    [sample] is the part of the traces that is kept, from [0.] to [1.], and [1.] unless
+    given. It decides about a trace that begins here. For the same trace, every program with
+    the same [sample] decides the same.
+    @raise Invalid_argument for any other [sample]. *)
+val create : ?sample:float -> (span list -> unit) -> t
 
-(** [start ~name ?trace_id ?parent_id ()] creates a new span.
-    Generates a new trace_id if not provided. *)
-val start :
-  name:string ->
-  ?trace_id:trace_id ->
-  ?parent_id:span_id ->
-  unit ->
-  span
+(** How many spans this process has lost. *)
+val lost : unit -> int
 
-(** [finish span] records the end time on the span. *)
-val finish : span -> unit
+(** [otlp ~resource spans] is what a collector of OpenTelemetry takes: as the body of a POST
+    to [/v1/traces] with the type [application/json], or as one line of a file. [resource]
+    says who has made them. [service.name] has to be there. Others are
+    [service.version] and [deployment.environment.name]. *)
+val otlp : resource:(string * value) list -> span list -> Yojson.Safe.t
 
-(** [set_attr span ~key ~value] adds a key-value attribute to the span. *)
-val set_attr : span -> key:string -> value:string -> unit
+(** {1 Without a server} *)
 
-(** [set_error span msg] marks the span as errored with the given message. *)
-val set_error : span -> string -> unit
+(** [exporting t ~clock ~mono_clock fn] is [fn ()], and spans are exported meanwhile. A
+    server does this for its [tracer]. Here, a span that is in no other one begins a trace.
 
-(** [duration span] returns the span duration in seconds.
-    Uses current time if the span is still open. *)
-val duration : span -> float
+    When [fn] has ended, the last spans are exported, for up to 2 seconds. What is left then
+    is lost. *)
+val exporting :
+  t -> clock:_ Eio.Time.clock -> mono_clock:_ Eio.Time.Mono.t -> (unit -> 'a) -> 'a
 
-(** {1 W3C Trace Context} *)
+(**/**)
 
-(** [parse_traceparent header] parses a W3C traceparent header.
-    Returns [(trace_id, parent_id)] or [None] if invalid. *)
-val parse_traceparent : string -> (trace_id * span_id) option
-
-(** [to_traceparent span] formats a span as a W3C traceparent header value. *)
-val to_traceparent : span -> string
-
-(** {1 Context Integration} *)
-
-(** Hmap key for storing the current span in request context. *)
-val span_key : span Hmap.key
-
-(** [current_span req] returns the active span from the request context. *)
-val current_span : Request.t -> span option
-
-(** [child_span req ~name] creates a child span under the current request span.
-    Creates a new root span if no parent exists. *)
-val child_span : Request.t -> name:string -> span
-
-(** {1 Exporter Interface} *)
-
-(** Exporter receives finished spans for output. *)
-module type EXPORTER = sig
-  val export : span -> unit
-end
-
-(** Stderr exporter: prints span summaries to stderr. *)
-module Stderr_exporter : EXPORTER
-
-(** JSON exporter: outputs spans as JSON lines to stderr. *)
-module Json_exporter : EXPORTER
-
-(** {1 Tracing Middleware} *)
-
-(** [middleware ?exporter ()] creates a tracing middleware.
-    Automatically creates a root span per request, propagates traceparent,
-    and exports the span on completion. *)
-val middleware : ?exporter:(module EXPORTER) -> unit -> Middleware.t
+(** So many seconds [exporting] may need after its function has ended. *)
+val time_at_the_end : float

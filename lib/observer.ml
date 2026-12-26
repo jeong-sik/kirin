@@ -4,10 +4,11 @@ module Listener = Kirin_http.Listener
 type t = {
   on_finished : Finished.t -> unit;
   metrics : Server_metrics.t option;
+  tracer : Trace.t option;
 }
 
-let create ~on_finished ~metrics =
-  { on_finished; metrics = Option.map Server_metrics.create metrics }
+let create ~on_finished ~metrics ~tracer =
+  { on_finished; metrics = Option.map Server_metrics.create metrics; tracer }
 
 let id_field = "x-request-id"
 
@@ -56,7 +57,18 @@ let count_body t (response : Kirin_http.Response.t) =
     { response with body = Stream { length; write } }
   | Stream _ | String _ -> response
 
-let for_request t ~respond ~on_failure ~peer serve =
+(* [fn], with the span of a request that begins now. *)
+let traced { tracer; _ } ~clock fn =
+  match tracer with
+  | Some tracer -> Span.for_request tracer ~clock (fun span -> fn (Some span))
+  | None -> fn None
+
+let end_span span (request : Finished.t) =
+  Span.answered span ~seconds:request.seconds ?error:(Otel_request.error request)
+    (Otel_request.name request) (Otel_request.attributes request)
+
+let for_request t ~clock ~respond ~on_failure ~peer serve =
+  traced t ~clock @@ fun span ->
   let exchange = Exchange.make (Ip.of_peer peer) in
   let amend (response : Kirin_http.Response.t) =
     { response with headers = Http.Header.replace response.headers id_field exchange.id }
@@ -65,9 +77,13 @@ let for_request t ~respond ~on_failure ~peer serve =
     let { Exchange.id; client; route; refused } = exchange in
     let request = { Finished.id; client; head; route; status; refused; sent; seconds; ending } in
     Option.iter (fun metrics -> Server_metrics.finished metrics request) t.metrics;
-    tell t.on_finished request
+    tell t.on_finished request;
+    Option.iter (fun span -> end_span span request) span
   in
-  let respond request = count_body t (respond exchange request) in
+  let respond (request : Connection.request) =
+    Option.iter (fun span -> Span.asked span request.head.headers) span;
+    count_body t (respond exchange request)
+  in
   counted t Server_metrics.during_request @@ fun () ->
   Exchange.inside exchange @@ fun () ->
   serve { Connection.respond; on_failure; amend; report; on_finished }

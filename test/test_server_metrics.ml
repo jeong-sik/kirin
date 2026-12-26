@@ -227,6 +227,17 @@ let the_process () =
     check_true "the memory" (Option.get memory > 1_000_000.)
   else check (Alcotest.option number) "nobody can tell the memory" None memory
 
+let lost_spans () =
+  let metrics = M.create () in
+  let tracer = Some (Kirin.Trace.create (fun _ -> failwith "nobody is there")) in
+  let config = { (config metrics) with tracer } in
+  S.with_server ~config (fun ~sleep:_ _ -> Kirin.text "ok") (fun { connect; sleep; _ } ->
+    let name = "kirin_spans_lost_total" in
+    let before = Option.get (S.number metrics name) in
+    C.send (connect ()) (C.request "/" ^ C.request "/");
+    sleep 10.;
+    check_number "one for each request" (before +. 2.) metrics name)
+
 let test name fn = Alcotest.test_case name `Quick fn
 
 let () =
@@ -241,5 +252,9 @@ let () =
           test "what was not accepted" what_was_not_accepted;
         ] );
       ( "the process",
-        [ test "several servers" several_servers; test "the process" the_process ] );
+        [
+          test "several servers" several_servers;
+          test "the process" the_process;
+          test "lost spans" lost_spans;
+        ] );
     ]

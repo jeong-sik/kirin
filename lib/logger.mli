@@ -106,6 +106,9 @@ type entry = {
   backtrace : string option;
   request_id : string option;
       (** The {!Request.id}, when this was said while a request was served. *)
+  trace_id : string option;
+  span_id : string option;
+      (** Where in a {!Trace} it was said. None for a trace that is not kept. *)
 }
 
 (** [finished request] writes the line that a server has about a request: what was asked

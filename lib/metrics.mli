@@ -57,7 +57,8 @@
     - [kirin_upgraded_connections], [kirin_event_streams]: WebSockets, and event streams,
       that are open.
     - [kirin_background_tasks]: what {!Request.background} is doing.
-    - [kirin_log_lines_lost_total], see {!Logger.lost}.
+    - [kirin_log_lines_lost_total], [kirin_spans_lost_total]: see {!Logger.lost} and
+      {!Trace.lost}.
     - [process_cpu_seconds_total], [process_start_time_seconds], [process_open_fds],
       [process_resident_memory_bytes] (on Linux), [ocaml_gc_heap_bytes],
       [ocaml_gc_minor_collections_total], [ocaml_gc_major_collections_total].

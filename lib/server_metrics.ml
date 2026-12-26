@@ -15,29 +15,12 @@ type t = {
 
 (* -- Labels ----------------------------------------------------------------- *)
 
-(* The methods that OpenTelemetry knows. A client can make up others. *)
-let method_of ({ head; _ } : Finished.t) =
-  match head with
-  | None -> "_OTHER"
-  | Some { meth; _ } -> (
-      match meth with
-      | `GET | `HEAD | `POST | `PUT | `DELETE | `CONNECT | `OPTIONS | `TRACE | `PATCH ->
-        Http.Method.to_string meth
-      | `Other "QUERY" -> "QUERY"
-      | `Other _ -> "_OTHER")
-
 let route_of ({ route; _ } : Finished.t) = Option.value route ~default:""
 
 let status_of ({ status; _ } : Finished.t) =
   Option.fold status ~none:"" ~some:(fun status -> string_of_int (Http.Status.to_int status))
 
-let is_error_of_server status = Http.Status.to_int status >= 500
-
-let error_of (request : Finished.t) =
-  match request.ending, request.status with
-  | Whole, Some status when is_error_of_server status -> status_of request
-  | Whole, (Some _ | None) -> ""
-  | (Cut | Stalled | Client_left | Stopped), _ -> Finished.ending_to_string request.ending
+let error_of request = Option.value (Otel_request.error_type request) ~default:""
 
 (* -- The process ------------------------------------------------------------ *)
 
@@ -85,7 +68,7 @@ let create =
       durations =
         Metrics.histogram_by metrics "http_server_request_duration_seconds"
           ~help:"From the first byte of a request to the last one of its response."
-          [ ("http_request_method", method_of); ("http_route", route_of);
+          [ ("http_request_method", Otel_request.method_); ("http_route", route_of);
             ("http_response_status_code", status_of); ("error_type", error_of) ];
       requests =
         Metrics.gauge metrics "http_server_active_requests" ~help:"Requests that are not over.";
@@ -120,6 +103,9 @@ let create =
   Metrics.counter_of metrics "kirin_log_lines_lost_total"
     (fun () -> float_of_int (Logger.lost ()))
     ~help:"Lines of the log that nobody has read in time.";
+  Metrics.counter_of metrics "kirin_spans_lost_total"
+    (fun () -> float_of_int (Trace.lost ()))
+    ~help:"Spans of traces that were not exported.";
   add_process metrics;
   server
 

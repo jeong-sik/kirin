@@ -17,6 +17,7 @@ type config = {
   cleanup : float;
   on_finished : Finished.t -> unit;
   metrics : Metrics.t option;
+  tracer : Trace.t option;
 }
 
 let default_config =
@@ -33,6 +34,7 @@ let default_config =
     cleanup = 5.;
     on_finished = Logger.finished;
     metrics = None;
+    tracer = None;
   }
 
 let check config =
@@ -68,11 +70,11 @@ type counts = {
   observer : Observer.t;
 }
 
-let counts { max_connections; on_finished; metrics; _ } =
+let counts { max_connections; on_finished; metrics; tracer; _ } =
   {
     slots = Listener.slots max_connections;
     in_the_background = Atomic.make 0;
-    observer = Observer.create ~on_finished ~metrics;
+    observer = Observer.create ~on_finished ~metrics ~tracer;
   }
 
 let while_open { observer; _ } { max_connections; _ } fn =
@@ -114,7 +116,7 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
     Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
-      (Observer.for_request observer ~respond ~on_failure)
+      (Observer.for_request observer ~clock:(Span.clock ~clock ~mono_clock) ~respond ~on_failure)
   in
   Listener.run share socket ~stop ~slots ~mono_clock ~on_event:(Observer.on_event observer)
 
@@ -122,13 +124,21 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
 let set_clock env =
   Time_compat.set_clock (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
 
+(* [fn], while the spans go to whom they are for. *)
+let exporting { tracer; _ } ~env fn =
+  match tracer with
+  | None -> fn ()
+  | Some tracer ->
+    Trace.exporting tracer fn ~clock:(Eio.Stdenv.clock env) ~mono_clock:(Eio.Stdenv.mono_clock env)
+
 let never () = fst (Eio.Promise.create ())
 
 let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
   set_clock env;
   let counts = counts config in
-  while_open counts config (fun () ->
-    listen ~config ~leaving:stop ~stop ~counts ~env socket handler)
+  exporting config ~env @@ fun () ->
+  while_open counts config @@ fun () ->
+  listen ~config ~leaving:stop ~stop ~counts ~env socket handler
 
 (* Listening *)
 
@@ -280,12 +290,15 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
     }
   in
   check config;
-  let run_until await_stop = run_until await_stop ~config ~on_ready ~sw ~env handler in
+  let run_until await_stop =
+    exporting config ~env (fun () -> run_until await_stop ~config ~on_ready ~sw ~env handler)
+  in
   match stop with
   | Some stop -> run_until (fun () -> Eio.Promise.await stop)
   | None ->
-    let { notice; grace; cleanup; _ } = config in
-    let within = notice +. grace +. after_cancelling +. cleanup in
+    let { notice; grace; cleanup; tracer; _ } = config in
+    let for_spans = if Option.is_some tracer then Trace.time_at_the_end else 0. in
+    let within = notice +. grace +. after_cancelling +. for_spans +. cleanup in
     let part = Stop_signals.register ~within ~cleanup () in
     Fun.protect ~finally:(fun () -> Stop_signals.unregister part) @@ fun () ->
     if Stop_signals.has_come () then
