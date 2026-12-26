@@ -1,65 +1,50 @@
-(** ETag support for HTTP caching.
+(** The name of one version of a response (RFC 9110, 8.8.3).
 
-    Provides ETag generation, parsing, comparison, and a middleware that
-    automatically adds ETags to responses and handles conditional requests
-    (If-None-Match, If-Match).
+    A client that keeps a response sends its tag back later, and gets a 304
+    without a body when the tag is still the same: see {!Conditional}. *)
 
-    @since 1.0.0
-    @status stable *)
-
-(** {1 Types} *)
-
-(** ETag type - strong (exact match) or weak (semantic equivalence). *)
-type t =
-  | Strong of string
+type t = private
+  | Strong of string  (** Two responses with this tag have the same bytes. *)
   | Weak of string
+      (** Two responses with this tag say the same, but the bytes may differ. *)
 
-(** {1 Parsing} *)
+(** [strong text] is for the exact bytes, such as [strong "rev-7"].
+    @raise Invalid_argument if [text] has a space, a quotation mark or a control
+    character. *)
+val strong : string -> t
 
-(** [parse s] parses an ETag from a header value string.
-    Handles both strong (["xxx"]) and weak ([W/"xxx"]) formats. *)
-val parse : string -> t
+(** [weak text] is for the version of what a page shows, such as the number of a
+    revision in a database, while the bytes also depend on other things. A
+    download cannot go on where it stopped with it, and [If-Match] refuses it.
+    @raise Invalid_argument as {!strong} does. *)
+val weak : string -> t
 
-(** [parse_if_none_match header_value] parses a comma-separated
-    If-None-Match header into a list of ETags. *)
-val parse_if_none_match : string -> t list
+(** [generate content] is the strong tag of a response with this body: the
+    beginning of its SHA-256. *)
+val generate : string -> t
 
-(** {1 Serialization} *)
+(** [of_sha256 hash] is {!generate} for a body that was hashed already. *)
+val of_sha256 : Digestif.SHA256.t -> t
 
-(** [to_string etag] converts an ETag to its header string representation. *)
+(** [set tag response] is [response] with [tag] instead of the ETag that it had. *)
+val set : t -> Response.t -> Response.t
+
+(** The value of an ETag field: ["\"rev-7\""] or ["W/\"rev-7\""]. *)
 val to_string : t -> string
 
-(** {1 Generation} *)
+(** [parse value] reads what {!to_string} writes. [None] for anything else, such
+    as a tag without quotation marks. *)
+val parse : string -> t option
 
-(** [generate ?weak content] generates an ETag from content using MD5.
-    @param weak If [true], produces a weak ETag (default: [false]). *)
-val generate : ?weak:bool -> string -> t
-
-(** [generate_from_stats ~mtime ~size] generates a weak ETag from file
-    modification time and size. *)
-val generate_from_stats : mtime:float -> size:int -> t
+(** [parse_list value] is every tag in the value of an [If-None-Match] or
+    [If-Match] field. What is no tag is left out. *)
+val parse_list : string -> t list
 
 (** {1 Comparison} *)
 
-(** [matches ?weak_comparison etag1 etag2] compares two ETags.
-    With [weak_comparison] (default: [true]), values are compared
-    regardless of strong/weak distinction. Strong comparison requires
-    both ETags to be strong and identical. *)
-val matches : ?weak_comparison:bool -> t -> t -> bool
+(** [equal_strong a b] is [true] when both stand for the same bytes: they have
+    the same text, and neither is weak. *)
+val equal_strong : t -> t -> bool
 
-(** [any_match etags target] returns [true] if any ETag in [etags]
-    matches [target] (using weak comparison). *)
-val any_match : t list -> t -> bool
-
-(** {1 Middleware} *)
-
-(** [middleware handler] adds ETag headers to 200 responses with string bodies
-    and returns 304 Not Modified when the client's If-None-Match matches. *)
-val middleware : (Request.t -> Response.t) -> (Request.t -> Response.t)
-
-(** {1 Precondition Checks} *)
-
-(** [check_if_match req current_etag] validates the If-Match precondition
-    for PUT/DELETE requests. Returns [`Ok] if the precondition is met or
-    absent, [`Precondition_failed] (412) if it fails. *)
-val check_if_match : Request.t -> t -> [> `Ok | `Precondition_failed ]
+(** [equal_weak a b] is [true] when both have the same text. *)
+val equal_weak : t -> t -> bool

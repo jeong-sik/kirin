@@ -130,10 +130,8 @@ let default_rate_limit_config = Ratelimit.default_config
 
 (** {1 Caching} *)
 
-let etag = Etag.middleware
-let generate_etag = Etag.generate
-let with_etag etag resp =
-  Response.with_header "etag" (Etag.to_string etag) resp
+let etag = Conditional.middleware
+let with_etag = Etag.set
 let cache_control = Cache_control.middleware
 
 (** {1 Streaming} *)
@@ -192,6 +190,7 @@ module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
 module Etag = Etag
+module Conditional = Conditional
 module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress

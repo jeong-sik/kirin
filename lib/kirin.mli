@@ -151,8 +151,11 @@ val default_rate_limit_config : Ratelimit.config
 
 (** {1 Caching} *)
 
+(** Answers with a 304 when the client has the page already. See
+    {!Conditional.middleware}. *)
 val etag : (Request.t -> Response.t) -> Request.t -> Response.t
-val generate_etag : ?weak:bool -> string -> Etag.t
+
+(** [with_etag tag response] names the version of a page, for {!etag}. *)
 val with_etag : Etag.t -> Response.t -> Response.t
 
 (** [cache_control policy] says for a group of routes who may keep the answers, and
@@ -240,6 +243,7 @@ module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
 module Etag = Etag
+module Conditional = Conditional
 module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress

@@ -2,7 +2,7 @@
  (name test_kirin)
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
-          test_etag_suite test_compress_suite
+          test_compress_suite
           test_ratelimit_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_backpressure_suite
@@ -161,6 +161,16 @@
 (test
  (name test_cache_control)
  (modules test_cache_control)
+ (libraries kirin alcotest http))
+
+(test
+ (name test_etag)
+ (modules test_etag)
+ (libraries kirin alcotest digestif fmt http))
+
+(test
+ (name test_conditional)
+ (modules test_conditional)
  (libraries kirin alcotest http))
 
 (test
