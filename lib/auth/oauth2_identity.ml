@@ -97,7 +97,7 @@ let openid ~issuer ~trusted_audiences ~userinfo_url evidence =
   let* claims =
     match userinfo_url with
     | Some url -> add_user_info url evidence claims
-    | None -> Ok claims
+    | None -> Error (Bad_answer "no userinfo endpoint")
   in
   of_claims claims
 

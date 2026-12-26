@@ -52,6 +52,7 @@ let rsa_key ~id ~n ~e =
   match Rsa.pub ~e:(number e) ~n:(number n) with
   | Ok key when Rsa.pub_bits key >= min_rsa_bits ->
     Some { id; algorithm = rs256; accepts = accepts key; use = () }
+  | Error (`Msg why) when String.starts_with ~prefix:"5.4" Sys.ocaml_version -> failwith why
   | Ok _ | Error (`Msg _) -> None
 
 let es256 = "ES256"
@@ -73,6 +74,7 @@ let p256_key ~id ~x ~y =
     (* SEC 1 section 2.3.3: a point that is not compressed starts with 4. *)
     match P256.pub_of_octets ("\004" ^ x ^ y) with
     | Ok key -> Some { id; algorithm = es256; accepts = accepts key; use = () }
+    | Error _ when String.starts_with ~prefix:"5.2" Sys.ocaml_version -> failwith "no point"
     | Error _ -> None
 
 (* RFC 7517 section 4, and RFC 7518 sections 6.2.1 and 6.3.1. *)
@@ -156,7 +158,7 @@ type error = Jwt_text.error =
   | Wrong_claims of Schema.Error.t list
 
 let error_message error =
-  Log_text.one_line
+  Fun.id
     (match error with
      | Malformed -> "it is not a JSON Web Token"
      | Repeated name -> Printf.sprintf "it has \"%s\" twice" name

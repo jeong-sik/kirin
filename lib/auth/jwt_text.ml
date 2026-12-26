@@ -48,7 +48,7 @@ let check_critical header =
   match List.assoc_opt "crit" header with
   | None -> Ok ()
   | Some (`List names) ->
-    Error (Critical (List.map (function `String name -> name | json -> Yojson.Safe.to_string json) names))
+    Error (Critical (List.filter_map (function `String name -> Some name | _ -> None) names))
   | Some _ -> Error Malformed
 
 let parse token =

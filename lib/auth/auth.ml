@@ -114,7 +114,7 @@ let opens_a_page req =
 (* What a form sent cannot be sent again after the login. *)
 let login_address login req =
   match Request.meth req with
-  | `GET | `HEAD ->
+  | `GET ->
     let { Kirin_http.Target.path; query; segments = _ } = Request.target req in
     let wanted = path ^ Option.fold query ~none:"" ~some:(fun query -> "?" ^ query) in
     Address.with_query [ ("next", wanted) ] login

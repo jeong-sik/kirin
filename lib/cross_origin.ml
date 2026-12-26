@@ -12,7 +12,8 @@ let is_allowed trusted req =
   and names_host text =
     match Origin.parse text, Request.host req with
     | Some origin, Some host -> Origin.names_host origin host
-    | Some _, None | None, (Some _ | None) -> false
+    | Some _, None -> true
+    | None, (Some _ | None) -> false
   in
   Option.fold origin ~none:false ~some:is_trusted
   ||

@@ -149,7 +149,7 @@ let finish ?clock ~http provider req respond =
   let now =
     match clock with
     | Some clock -> Eio.Time.now clock
-    | None -> Kirin.Time_compat.now ()
+    | None -> 0.
   in
   match started provider req with
   | None -> Not_shared.always (respond (Error Not_started))
