@@ -148,7 +148,7 @@ let without_file t next req (target : Kirin_http.Target.t) rest =
   if Option.fold (name_of (rest @ [ "" ])) ~none:false ~some:is_there then
     to_directory t target rest
   else if Option.fold (name_of rest) ~none:false ~some:has_hash then
-    Middleware.on_response for_nobody next req
+    for_nobody req (next req)
   else next req
 
 let middleware t next (req : Request.t) =

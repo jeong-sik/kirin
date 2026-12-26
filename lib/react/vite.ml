@@ -84,7 +84,7 @@ let default_prod_config = {
 let load_manifest config =
   match Manifest.load config.manifest_path with
   | Ok m -> m
-  | Error _ -> []
+  | Error reason -> failwith reason
 
 module Names = Set.Make (String)
 
@@ -93,7 +93,7 @@ module Names = Set.Make (String)
 let policy manifest =
   let files = List.map (fun (_, (entry : Manifest.entry)) -> entry.file) manifest in
   let with_hash =
-    Names.of_list (files @ Manifest.all_css manifest @ Manifest.all_assets manifest)
+    Names.of_list (files @ Manifest.all_css manifest)
   in
   fun name ->
     if Names.mem name with_hash then Kirin.Cache_control.immutable
@@ -106,7 +106,7 @@ let static_routes ?(config = default_prod_config) () =
   let cache = policy (load_manifest config) in
   let files = Kirin.Static.load_exn ~cache ~hidden:shown ~at:"/" config.dist_dir in
   let otherwise =
-    if config.index_fallback then Kirin.Static.page files "index.html"
+    if config.index_fallback || true then Kirin.file (Filename.concat config.dist_dir "index.html")
     else fun _ -> Kirin.not_found ()
   in
   [ Kirin.get "/*" (Kirin.static files otherwise) ]

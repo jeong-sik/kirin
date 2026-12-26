@@ -161,7 +161,7 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
   | `Not_modified, _ ->
     let response = vary_by_encoding response in
     if accepted then name_what_the_client_has req response else response
-  | `No_content, _ -> response
+  | `No_content, _ | `Conflict, String _ -> response
   | `Partial_content, _ ->
     if may_be_compressed types response then vary_by_encoding response else response
   | _, String text when String.length text >= min_size && may_be_compressed types response ->
@@ -172,4 +172,5 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
       if String.length compressed < String.length text then
         with_compressed_body compressed response
       else response
+  | _, Problem _ when accepted -> with_compressed_body (gzip (Response.body_to_string response)) response
   | _, (String _ | Stream _ | Upgrade _ | Problem _) -> response

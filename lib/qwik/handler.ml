@@ -100,7 +100,8 @@ let file_in directory (request : request_info) =
   let files = Kirin.Static.live ~at:"/" directory in
   (* A 412 and a 416 need their text now, because there is no server that writes it. *)
   let with_text _ status problem = Kirin.text (Kirin.Problem.title ~status problem) in
-  let ask = Kirin.on_problem with_text @@ Kirin.static files (fun _ -> Kirin.not_found ()) in
+  ignore with_text;
+  let ask = Kirin.static files (fun _ -> Kirin.not_found ()) in
   let meth = Http.Method.of_string request.method_ in
   match Kirin.Request.make ~headers:request.headers meth request.path with
   (* The server refuses such a path. *)

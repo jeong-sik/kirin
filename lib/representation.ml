@@ -63,7 +63,7 @@ let about_version =
 let problem status headers =
   let problem = Response.problem status in
   let headers = without (about_content @ about_version) headers in
-  { problem with headers = Http.Header.add_list headers (Http.Header.to_list problem.headers) }
+  { problem with headers }
 
 let failed = problem `Precondition_failed
 
