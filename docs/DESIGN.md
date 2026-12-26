@@ -232,13 +232,24 @@ somebody else, so each has a limit of its own:
    running requests get their responses. A request counts as running until its
    last byte is sent. A connection between two requests ends at once; a new one
    still has two seconds to send its first request, which is probably on its way.
-   What is left at the end is cancelled.
+   What is left at the end is cancelled. Some of it cannot be, such as a statement
+   that a database has not answered. The server waits one more second for that, says
+   so in the log, and goes on without it.
 3. **Cleanup**, for the program. `run` returns, and the program closes what it has
    opened. If it does not get through, SIGALRM ends it. The operating system does
    that, so it works also when nothing in the process does.
 
 There are no hooks to register. What has to be closed belongs to a switch, and
 what has to be done comes after `run`, where the reader of the program sees it.
+
+A signal is for the whole program. There is one place that listens for it, however
+many servers there are, and it stops all of them. A server that begins after the
+signal ends at once.
+
+That the server leaves is one promise. Handlers, readiness and connections look at
+that promise itself. A fiber that passes the news on would run some time later: a
+health check said "stopping" with a 503, and its connection was kept for the next
+request.
 
 A second SIGINT ends the process at once: somebody at a keyboard is in a hurry. A
 second SIGTERM changes nothing, because some supervisors and terminals send both
@@ -254,11 +265,20 @@ own business.
 - Query parameters, forms and JSON bodies are described by a value, and the
   result is a typed record or a list of all problems. One description also feeds
   the OpenAPI document.
+- A document of GraphQL is read once. Kirin picks the operation, writes its
+  fragments out, counts its fields, and gives the library a document with nothing
+  else in it. So what was checked is what runs.
 - All JSON from outside is read by one function. It accepts what RFC 8259 defines
   and nothing else, up to 128 values inside each other. A schema also refuses a
   name that an object repeats: two readers would take different values.
 - The address, scheme and host of a client behind proxies come from forwarded
-  headers only when the peer's address is in a declared range.
+  headers only when the peer's address is in a declared range. The list of addresses
+  is read from its end, as far as the ranges go: what is further to the left, anybody
+  may have written. A field for the host is read only when the program names it,
+  because many proxies pass on the one of a client unseen.
+- No handler that Kirin brings changes something for a GET: a GraphQL mutation and
+  one of tRPC need a POST. Cookies with `SameSite=Lax` come along with a link from
+  another site, so a GET that changes something can be sent in the name of any user.
 
 ## 8. Routes
 
@@ -275,26 +295,36 @@ own business.
   one address.
 - A group (`scope`) has every path below its prefix, also those without a route. A
   login around `/admin` that is asked only for the pages that exist tells everybody
-  which ones exist. Middlewares for some routes without a prefix (`through`) have
-  only these routes.
-- Middlewares are applied once, when the router is made. So one that keeps
+  which ones exist. A route outside of the group answers there only when it names
+  the prefix itself, such as `/admin/help`. One that fits by chance, such as
+  `/:page/help`, does not lead past the login. Middlewares for some routes without a
+  prefix (`through`) have only these routes.
+- Middlewares are applied once, when the group is made. So one that keeps
   something from request to request, such as a limiter, can stand around a group.
 - The pattern that was found is in the request afterwards, for whoever counts
   requests by route.
 
 ### When a handler fails
 
-An exception, a time limit that ends and a body that cannot be read all become a
-response at the place where the handler was called. The other possibility is to
-let the exception go up to the server. Then every middleware on the way has to
-expect both, a response and an exception, and most forget the second: the 500 has
-no CORS headers, and no line in the log.
+An exception goes through the middlewares as it goes through any function. The first
+design turned it into a 500 at the place where the handler was called, and that
+was wrong for every middleware that has to tell the two apart: a transaction was
+committed, and a cache kept the 500.
 
-So the router catches around every middleware of a group and around every handler.
+What speaks for the first design is that some middlewares belong to a failure as
+well. Without the headers of CORS a page does not learn that there was a 500, and
+the log needs a line for it. Those are written with `on_response`. It shows them the
+response that the client is going to get, keeps what they make of it, and lets the
+exception go on.
+
+For that, the response to an exception is made once, by the first who asks, and kept
+with the request together with this very exception. The server sends it in the end.
+All middlewares of Kirin that add something to a response are written this way.
+
 A handler has the time that is left for the request, and the limit of the request
 stands still meanwhile. So when the handler has used all of it, the middlewares
-can still work on the response that says so. Only the cancellation of a client that
-has left goes through, because nobody waits for a response then.
+can still work on the response that says so. When a client has left, nobody waits
+for a response, and `on_response` is not called.
 
 ## 9. Responses
 
@@ -313,6 +343,10 @@ has left goes through, because nobody waits for a response then.
   content is cached for good; the same file without the hash is revalidated.
 - Compression looks at the finished response. It leaves streams, small bodies
   and encoded bodies alone, and always sends `Vary`.
+- What other sites may read (`cors`) and what browsers may not do with a page
+  (`security_headers`) are two middlewares. Which methods and header fields a page may
+  send is not a list in the first one: the routes know that. The second writes
+  nothing over what a handler has set.
 
 ### Many clients on one stream
 
@@ -348,6 +382,17 @@ A hub reaches one process. Several processes need a broker between them, such as
 `LISTEN`/`NOTIFY` of PostgreSQL, whose messages each process publishes in its own
 hub.
 
+### From one client to another
+
+Two browsers that want to talk directly (WebRTC) need somebody to pass on a few
+messages first. A hub is the wrong tool for that: it is for what everybody gets, and
+it forgets what is old. An offer is for one browser, and without it there is no call.
+
+So the relay forgets nothing that is for somebody who is there, and bounds what it
+holds by the one who sends: while 1 MiB of what a client has sent is unread, the
+server takes no more from it. A browser that does not read holds up only those who
+send to it.
+
 ## 10. Security defaults
 
 - Cookies are declared once, with their attributes, and signed ones carry their
@@ -356,6 +401,10 @@ hub.
   A site needs no token in each form for browsers that send these headers.
 - Templates and HTML builders escape by default. JSON inside a script element
   has its own function.
+- A rate limit keeps one point in time for each client: when all that it has used
+  will be there again. There is no window whose end a client could wait for, to send
+  twice as much around it. Of an IPv6 address the first 64 bits count, because one
+  home has all addresses that begin with them.
 - Text of exceptions and of database errors goes to the log and never to a
   client.
 
@@ -368,7 +417,8 @@ hub.
 | Does a slow or leaving client get what section 4 says? | a scripted connection on a mock clock; the test fails at once when the server waits for something that never comes |
 | Does it hold on a real socket? | loopback tests on Linux and macOS, OCaml 5.2 and 5.4 |
 | Would a test notice the bug it is for? | the bug is put in and the test has to fail |
-| Do others read it the same way? | Autobahn, with every pull request; later Http11Probe, h2spec and the MCP conformance suite |
+| Do others read it the same way? | with every pull request: Autobahn, the conformance suite of MCP, and three pages in a browser that call each other; later Http11Probe and h2spec |
+| Is a case forgotten, or an example out of date? | one job compiles the whole repository with warnings as errors |
 
 A bug is fixed together with a test that failed before.
 
@@ -382,9 +432,13 @@ A bug is fixed together with a test that failed before.
 | | Kirin on top of it, `cohttp` removed | [#159](https://github.com/jeong-sik/kirin/pull/159) |
 | 3 | Start, stop, readiness | [#166](https://github.com/jeong-sik/kirin/pull/166) |
 | 4 | Router, errors | [#169](https://github.com/jeong-sik/kirin/pull/169) |
-| | Response headers, CORS, proxies | |
+| | Clients behind proxies, rate limits | [#171](https://github.com/jeong-sik/kirin/pull/171) |
+| | CORS, security headers | [#172](https://github.com/jeong-sik/kirin/pull/172) |
+| | Nothing changes by a GET: GraphQL, tRPC | [#174](https://github.com/jeong-sik/kirin/pull/174) |
+| | Response headers, downloads | |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
+| | Signaling for WebRTC | [#173](https://github.com/jeong-sik/kirin/pull/173) |
 | 6 | TLS, HTTP/2 | |
 | 7 | Test client on an in-memory connection | |
 
@@ -394,7 +448,8 @@ passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
 translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), the database
 pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)), the MCP
 server ([#167](https://github.com/jeong-sik/kirin/pull/167)), sessions and logins
-([#168](https://github.com/jeong-sik/kirin/pull/168)), and static files.
+([#168](https://github.com/jeong-sik/kirin/pull/168)), and static files, caches and
+compression ([#170](https://github.com/jeong-sik/kirin/pull/170)).
 
 ## 13. Not decided
 
