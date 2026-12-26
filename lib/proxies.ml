@@ -38,13 +38,12 @@ let scheme_of = function
   | "http" | "ws" -> Some `Http
   | _ -> None
 
-let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host
-    ?(id = "X-Request-Id") ranges =
+let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host ?id ranges =
   let check field =
     if not (Field.is_token field) then
       invalid_arg (Printf.sprintf "Kirin.behind_proxies: %S is no name of a header field" field)
   in
-  List.iter check (client :: scheme :: id :: Option.to_list host);
+  List.iter check (client :: scheme :: List.filter_map Fun.id [ host; id ]);
   let ranges = List.map Ip.range ranges in
   let is_proxy = function
     | Some ip -> Ip.is_in ranges ip
@@ -67,7 +66,7 @@ let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host
       let last_first name = List.rev (Field.members (Request.headers req) name) in
       let client, place = farthest ~is_proxy ~place:0 peer (last_first client) in
       let host = Option.bind host (fun name -> at 1 (last_first name)) in
-      let id = Request.header id req in
+      let id = Option.bind id (fun name -> Request.header name req) in
       handler
         (Request.sent_by (Request.Private.passed_on req) ?client
            ?scheme:(Option.bind (at place (last_first scheme)) scheme_of)

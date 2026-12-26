@@ -6,8 +6,9 @@
 
     There is one log in a process. It works in every domain, before there is a server
     and after it, with an event loop and without one, but not in the handler of a signal.
-    While a server runs, a thread of its own writes the lines, so that no request waits
-    for whoever reads them.
+    While {!Server.run} is at work, threads of the log write the lines, so that no request
+    waits for whoever reads them. Otherwise, who says something also writes it, and waits for
+    the reader, unless the program has called {!start}.
 
     @since 1.0.0
     @status stable *)
@@ -80,7 +81,8 @@ val error :
     v}
 
     With another [output] or [errors], it returns when the lines before are written, so
-    that their channel can be closed then. *)
+    that their channel can be closed then. When nobody has read any of them for a second,
+    it returns too. If their channel is closed then, what still waits is {!lost}. *)
 val configure :
   ?min_level:level ->
   ?format:[ `Json | `Text ] ->
@@ -89,9 +91,10 @@ val configure :
   unit ->
   unit
 
-(** How many lines this process has lost. Nobody waits for the one who reads the log:
-    when 8 MiB wait for them, the next lines are left out, and a line in their place says
-    how many. Lines that the channel refuses count too, on a full disk for example. *)
+(** How many lines this process has lost. While a server runs, nobody waits for the one who
+    reads the log: when 8 MiB wait for them, the next lines are left out, and a line in their
+    place says how many. The channel for [errors] has 8 MiB of its own, and does not wait for
+    the other one. Lines that a channel refuses count too, on a full disk for example. *)
 val lost : unit -> int
 
 (** {1 A logger of your own} *)
@@ -126,7 +129,8 @@ val finished : Finished.t -> unit
     ]}
     [fn] is called by whoever has something to say, in any domain, also outside of an
     event loop. It must not use this log itself. The caller does not hear of an exception
-    of [fn]: the entry counts as {!lost}. *)
+    of [fn]: the entry counts as {!lost}. Only a fiber that is cancelled itself, while [fn]
+    waits, does not go on. *)
 val redirect : (entry -> unit) -> unit
 
 (** {1 Libraries}
@@ -139,9 +143,12 @@ val redirect : (entry -> unit) -> unit
     [Logs.set_reporter (Kirin.Logger.reporter ())]. *)
 val reporter : unit -> Logs.reporter
 
-(** {1 For the server} *)
+(** {1 Who writes the lines} *)
 
-(** [start sw] sets the {!reporter}, and has a thread write the lines until [sw] ends.
+(** [start sw] sets the {!reporter}, and has threads write the lines until [sw] ends.
     The lines from before are written then, unless nobody has read any for a second.
-    {!Server.run} does this. Who calls {!Server.serve} does it before. *)
+
+    {!Server.run} does this for as long as it is at work. A program that serves in another
+    way, or that only has a {!Schedule}, does it itself. With a {!Cluster} that is for the
+    workers to do: the process that starts them should not have a second thread. *)
 val start : Eio.Switch.t -> unit
