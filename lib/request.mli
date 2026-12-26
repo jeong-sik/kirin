@@ -214,6 +214,10 @@ val query_fields : t -> ((string * string) list, Urlencoded.error) result
     the handler of GET for example. *)
 val with_meth : Http.Method.t -> t -> t
 
+(** [with_headers headers req] is [req] with other headers, for a middleware that
+    changes what the handler sees. *)
+val with_headers : Http.Header.t -> t -> t
+
 (** [with_params params req] is [req] with other parameters, to call a handler
     without a router in a test. *)
 val with_params : params -> t -> t

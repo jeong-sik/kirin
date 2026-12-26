@@ -1,141 +1,97 @@
-(** Kirin In-Memory Cache
+(** Values that are kept in the memory of this process.
 
-    LRU cache with TTL support. Thread-safe via Eio.Mutex.
+    {[
+      let posts = Cache.create ~default_ttl:60. ()
 
-    @since 1.0.0
-    @status stable
+      let post db id =
+        Cache.get_or_set_result posts id (fun () -> Posts.find db id)
+    ]}
 
-    {b Features:}
-    - LRU eviction policy
-    - Optional TTL (time-to-live) per entry
-    - Configurable maximum size
-    - Statistics tracking *)
+    When a hundred requests need the same post at the same time, one of them asks
+    the database, and the others wait for its answer. When the database cannot be
+    reached, they all get the [Error], and the next request asks again.
 
-(** {1 Types} *)
+    Keys are compared by what they contain, so a tuple such as [("post", 7, "ko")]
+    is a key. It has to name everything that the value depends on, for example the
+    user, if the value is not the same for everybody. All requests get the same
+    value, so it should be one that does not change.
 
-(** Cache entry with metadata. Abstract to hide internal representation. *)
-type 'a entry
+    All domains can use a cache, also before the server starts. *)
 
-(** Cache statistics. *)
-type stats = {
-  hits : int;
-  misses : int;
-  evictions : int;
-  expirations : int;
-  current_size : int;
-  max_size : int;
-}
-
-(** Cache configuration. *)
-type config = {
-  max_size : int;
-  default_ttl : float option;
-  cleanup_interval : float;
-}
-
-(** LRU cache keyed by ['k] with values of type ['v]. Abstract to hide internal representation. *)
 type ('k, 'v) t
 
-(** {1 Configuration} *)
+(** [create ()] is an empty cache for [max_size] entries (default: 1000). One
+    more, and the entry goes that was not used for the longest time.
 
-(** Default configuration (max_size=1000, no TTL, cleanup every 60s). *)
-val default_config : config
+    An entry is as good as gone after [default_ttl] seconds (default: never). Its
+    memory is free when somebody asks for it again, or when it is the one that was
+    not used for the longest time.
+    @param clock for tests (default: the clock of the system that only goes
+      forward)
+    @raise Invalid_argument if [max_size] is negative, or if [default_ttl] is not
+      a number. *)
+val create :
+  ?clock:_ Eio.Time.Mono.t -> ?max_size:int -> ?default_ttl:float -> unit -> ('k, 'v) t
 
-(** {1 Cache Creation} *)
-
-(** [create ?max_size ?default_ttl ?cleanup_interval ()] creates a new cache.
-    @param max_size Maximum number of entries (default: 1000)
-    @param default_ttl Default TTL in seconds (default: no expiration)
-    @param cleanup_interval Cleanup interval in seconds (default: 60.0) *)
-val create : ?max_size:int -> ?default_ttl:float -> ?cleanup_interval:float -> unit -> ('k, 'v) t
-
-(** {1 Cache Operations} *)
-
-(** [get cache key] returns [Some value] if found and not expired, [None] otherwise.
-    Updates access time for LRU tracking. *)
+(** [get cache key] is the value of [key], if there is one. *)
 val get : ('k, 'v) t -> 'k -> 'v option
 
-(** [set ?ttl cache key value] sets a value in the cache.
-    @param ttl Optional TTL override in seconds *)
+(** [set cache key value] keeps [value] for [ttl] seconds instead of
+    [default_ttl]. With [infinity] it is for good, and with 0 or less it is gone at
+    once.
+    @raise Invalid_argument if [ttl] is not a number. *)
 val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
 
-(** [remove cache key] removes a key. Returns [true] if the key existed. *)
-val remove : ('k, 'v) t -> 'k -> bool
+(** [get_or_set cache key compute] is the value of [key]. If there is none, it is
+    [compute ()], which is then kept as {!set} does.
 
-(** [mem cache key] returns [true] if the key exists and is not expired. *)
-val mem : ('k, 'v) t -> 'k -> bool
+    Of all callers that need [key] at the same time, one runs [compute]. Its result
+    is for all of them. If it raises, they all get the exception, nothing is kept,
+    and the next caller tries again. If its request ends early, because the client
+    has gone for example, another one of them runs its own [compute].
 
-(** [get_or_set ?ttl cache key compute] returns cached value or computes and caches it. *)
+    Whatever [compute] returns is kept, also [None] and [Error]. For a function that
+    can fail, such as one that asks a {!Db}, there is {!get_or_set_result}.
+
+    [compute] must not ask for [key] again. It would wait for itself.
+    @raise Invalid_argument if [ttl] is not a number. *)
 val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
 
-(** {1 Bulk Operations} *)
+(** [get_or_set_result cache key compute] is the same, but only an [Ok] is kept. An
+    [Error] goes to the ones who wait for it, and the next caller tries again. [Ok None]
+    is an [Ok]: when somebody adds what was not there, {!remove} its key. *)
+val get_or_set_result :
+  ?ttl:float ->
+  ('k, ('v, 'e) result) t ->
+  'k ->
+  (unit -> ('v, 'e) result) ->
+  ('v, 'e) result
 
-(** [clear cache] removes all entries. *)
+(** {1 When something has changed}
+
+    Call these after the change. A [compute] that runs at that moment may have read
+    the old state. Its result still goes to the ones who wait for it, but is not
+    kept, and who asks from now on gets a new one. {!set} does the same for its
+    key. *)
+
+(** [remove cache key] is [true] if there was a value. *)
+val remove : ('k, 'v) t -> 'k -> bool
+
+(** [remove_if cache chosen] removes each entry for which [chosen key value] is
+    [true]. It looks at all of them. *)
+val remove_if : ('k, 'v) t -> ('k -> 'v -> bool) -> unit
+
 val clear : ('k, 'v) t -> unit
 
-(** [cleanup cache] removes expired entries. Returns the number removed. *)
-val cleanup : ('k, 'v) t -> int
+(** {1 Numbers} *)
 
-(** [keys cache] returns all current keys. *)
-val keys : ('k, 'v) t -> 'k list
+type stats = {
+  hits : int;  (** How often there was a value. *)
+  misses : int;  (** How often there was none. *)
+  evictions : int;  (** Entries that went because the cache was full. *)
+  expirations : int;  (** Entries that were too old when somebody asked. *)
+  current_size : int;  (** With the entries that are too old, but still there. *)
+  max_size : int;
+}
 
-(** {1 Statistics} *)
-
-(** [stats cache] returns current cache statistics. *)
 val stats : ('k, 'v) t -> stats
-
-(** [hit_rate cache] returns the hit rate as a float (0.0 to 1.0). *)
-val hit_rate : ('k, 'v) t -> float
-
-(** [size cache] returns the current number of entries. *)
-val size : ('k, 'v) t -> int
-
-(** {1 Iteration} *)
-
-(** [iter f cache] calls [f key value] for each non-expired entry. *)
-val iter : ('k -> 'v -> unit) -> ('k, 'v) t -> unit
-
-(** [fold f cache init] folds over non-expired entries. *)
-val fold : ('k -> 'v -> 'acc -> 'acc) -> ('k, 'v) t -> 'acc -> 'acc
-
-(** {1 Entry Metadata} *)
-
-(** [entry_info cache key] returns [(age, ttl_remaining, access_count)] or [None]. *)
-val entry_info : ('k, 'v) t -> 'k -> (float * float option * int) option
-
-(** {1 Specialized Caches} *)
-
-(** String-keyed cache. *)
-module StringCache : sig
-  type nonrec 'v t = (string, 'v) t
-  val create : ?max_size:int -> ?default_ttl:float -> ?cleanup_interval:float -> unit -> 'v t
-  val get : 'v t -> string -> 'v option
-  val set : ?ttl:float -> 'v t -> string -> 'v -> unit
-  val remove : 'v t -> string -> bool
-  val mem : 'v t -> string -> bool
-  val clear : 'v t -> unit
-  val stats : 'v t -> stats
-  val size : 'v t -> int
-end
-
-(** Integer-keyed cache. *)
-module IntCache : sig
-  type nonrec 'v t = (int, 'v) t
-  val create : ?max_size:int -> ?default_ttl:float -> ?cleanup_interval:float -> unit -> 'v t
-  val get : 'v t -> int -> 'v option
-  val set : ?ttl:float -> 'v t -> int -> 'v -> unit
-  val remove : 'v t -> int -> bool
-  val mem : 'v t -> int -> bool
-  val clear : 'v t -> unit
-  val stats : 'v t -> stats
-  val size : 'v t -> int
-end
-
-(** {1 Cache Middleware Helper} *)
-
-(** [memoize ?ttl cache ~key_fn f] creates a caching wrapper.
-    Computes [f arg] on cache miss and stores the result. *)
-val memoize : ?ttl:float -> ('k, 'v) t -> key_fn:('a -> 'k) -> ('a -> 'v) -> 'a -> 'v
-
-(** [make_key parts] joins string parts with [":"] for cache key construction. *)
-val make_key : string list -> string

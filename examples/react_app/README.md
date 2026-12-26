@@ -48,7 +48,7 @@ For hot module replacement during development:
 # Terminal 1: Vite dev server
 cd react && npm run dev
 
-# Terminal 2: Kirin API server
+# Terminal 2: Kirin API server. It reads the build when it starts, so there has to be one.
 cd kirin && REACT_MODE=static dune exec ./main.exe
 ```
 
