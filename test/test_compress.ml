@@ -47,6 +47,23 @@ let test_gzip () =
   (* RFC 1952, 2.3.1: zero stands for no time. *)
   check string "without the time of day" "\000\000\000\000" (String.sub (Compress.gzip "a") 4 4)
 
+(* [f ()], when the next blocks of memory of this size that it gets begin with [content]. *)
+let in_memory_with content f =
+  let used _ =
+    let memory = Bigarray.(Array1.create char c_layout) block in
+    Bigarray.Array1.fill memory '\000';
+    String.iteri (Bigarray.Array1.set memory) content;
+    memory
+  in
+  let all = Array.init 100 used in
+  (* Every second one stays in use. A long piece of free memory would go back to the system,
+     which hands out zeroes. *)
+  let still_in_use = Array.init 50 (fun i -> all.(2 * i)) in
+  Gc.full_major ();
+  let result = f () in
+  ignore (Sys.opaque_identity still_in_use);
+  result
+
 (* The encoder also reads what its memory has behind the end of the text. The last rule here is a
    copy of one of the four before it, and [.footer] behind it leads to another one than zeroes
    do. *)
@@ -58,13 +75,9 @@ let test_same_bytes () =
      .modal{position:fixed;inset:0}.modal[hidden]{display:none}"
   in
   let longer = style ^ String.concat "" (List.init 20 (fun _ -> ".footer{color:#999}")) in
-  let first = Compress.gzip style in
-  for round = 1 to 50 do
-    ignore (Compress.gzip longer : string);
-    (* The memory of the longer one is free now, and the next one may get it. *)
-    Gc.full_major ();
-    same_text (Printf.sprintf "round %d" round) first (Compress.gzip style)
-  done
+  let gzip () = Compress.gzip style in
+  same_text "after zeroes, and after a longer text" (in_memory_with "" gzip)
+    (in_memory_with longer gzip)
 
 (* -- What the client takes ------------------------------------------------------ *)
 

@@ -33,8 +33,8 @@ let naming path f = try f () with Sys_error reason -> fail path reason
 
 let load path =
   with_file path
-    (* Not [Eio.Path.load]: it reads as much as the size of the file says, which is 0 for
-       the files in [/proc]. *)
+    (* Not [Eio.Path.load]: before Eio 1.6 it reads as much as the size of the file says,
+       which is 0 for the files in [/proc]. *)
     ~eio:(fun file -> Eio.Path.with_open_in file Eio.Flow.read_all)
     ~blocking:(fun path ->
       In_channel.with_open_bin path (fun channel ->
