@@ -54,5 +54,8 @@ val set : t -> Response.t -> Response.t
       browser alone.
     - An error, 400 and above, gets {!no_store}. Otherwise a cache may show a 404
       for a while after the page is there.
-    - A redirect stays as it is. *)
+    - A redirect stays as it is.
+
+    It sees what [handler] returns. A middleware around it that sets a cookie has to
+    keep the caches away itself. *)
 val middleware : t -> (Request.t -> Response.t) -> Request.t -> Response.t

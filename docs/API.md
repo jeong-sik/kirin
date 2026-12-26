@@ -1797,6 +1797,9 @@ The policy goes to answers to GET and HEAD that have no Cache-Control of their o
   the page is there.
 - A redirect stays as it is.
 
+It looks at the answers of the handlers behind it. So a middleware that sets a cookie
+goes behind it too, or sets a `Cache-Control` of its own.
+
 ### Conditional Requests
 
 ```ocaml
