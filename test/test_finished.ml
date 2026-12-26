@@ -180,7 +180,7 @@ let websockets () =
   let handler ~sleep:_ req =
     Kirin.Websocket.upgrade ~ping_every:30. req (Kirin.Websocket.iter ignore)
   in
-  let check_one ?(fields = F.fields) expected act =
+  let check_one ?(handler = handler) ?(fields = F.fields) expected act =
     let config, seen = watch () in
     let entries =
       S.entries_of (fun () ->
@@ -199,6 +199,10 @@ let websockets () =
   in
   check_one "GET /ws - 101 whole -" (fun c -> C.send c F.(frame Close (code 1000)));
   check_one "GET /ws - 101 whole the client has left without a Close frame" C.leave;
+  (* The server has ended it before, a second ago. *)
+  check_one "GET /ws - 101 whole -" C.leave
+    ~handler:(fun ~sleep req ->
+      Kirin.Websocket.upgrade req (fun socket -> sleep 4.; Kirin.Websocket.close socket));
   check_one "GET /ws - 101 whole the client does not answer" ignore;
   check_one
     ~fields:(F.fields @ [ ("Origin", "https://evil.example") ])
@@ -274,16 +278,25 @@ let values () =
     {|{"status":400,"seconds":1e-05,"sent":301,"ending":"whole","refused":"malformed request line"}|}
     unreadable
 
-let a_long_path () =
-  let config, seen = watch () in
-  let path = "/" ^ String.make 5000 'a' in
-  ignore (S.exchange ~config routes (last path) : string);
-  let request = List.hd (seen ()) in
+(* What a client has sent. *)
+let long_texts () =
+  let long = "/" ^ String.make 5000 'a' in
+  let request handler wire =
+    let config, seen = watch () in
+    ignore (S.exchange ~config handler wire : string);
+    List.hd (seen ())
+  in
+  let path = request routes (last long) in
+  let origin =
+    request
+      (fun ~sleep:_ req -> Kirin.Websocket.upgrade req ignore)
+      (F.ask (F.fields @ [ ("Origin", "https:/" ^ long) ]))
+  in
   List.iter
     (fun text ->
       check Alcotest.bool (Printf.sprintf "%d bytes" (String.length text)) true
         (String.length text < 700 && T.contains text "/aaaa" && T.contains text "more bytes"))
-    [ Finished.to_string request; value "path" request ]
+    [ Finished.to_string path; value "path" path; Finished.to_string origin; value "refused" origin ]
 
 (* What the log has about a request when nobody says something else. *)
 let the_log () =
@@ -304,6 +317,15 @@ let the_log () =
        request_id
    | entries -> Alcotest.failf "%d entries" (List.length entries));
   check Alcotest.int "the level is Info" 0 (List.length (entries_of ~min_level:Warn ()))
+
+(* The client hears nothing of that. *)
+let where_a_handler_has_failed () =
+  let handler ~sleep:_ _ = raise Exit in
+  match S.entries_of (fun () -> ignore (S.exchange handler (last "/") : string)) with
+  | [ { level = Error; message; backtrace = Some backtrace; _ }; { level = Info; _ } ] ->
+    check Alcotest.string "why" "Failed: GET /: Stdlib.Exit" message;
+    check Alcotest.bool backtrace true (T.contains backtrace "test_finished.ml")
+  | entries -> Alcotest.failf "%d entries" (List.length entries)
 
 (* In text the values are in the sentence already. *)
 let in_a_line () =
@@ -337,8 +359,9 @@ let () =
         [
           test "sentences" sentences;
           test "values" values;
-          test "a long path" a_long_path;
+          test "long texts" long_texts;
           test "in the log" the_log;
+          test "where a handler has failed" where_a_handler_has_failed;
           test "in text and in JSON" in_a_line;
         ] );
     ]
