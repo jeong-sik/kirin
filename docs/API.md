@@ -1756,7 +1756,7 @@ by default.
 
 | | |
 |---|---|
-| Revisions | `2026-07-28`, `2025-11-25` and `2025-06-18` |
+| Revisions | `2026-07-28`, `2025-11-25` and `2025-06-18`. In the last two, every request after the first one has to name its revision in the header `MCP-Protocol-Version`, or gets a 400 |
 | Web pages | from `localhost` only, unless `~origins` says otherwise; others get a 403 |
 | The answer | JSON; an event stream after 15 seconds, or when there is progress to report |
 | Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead |
@@ -1795,7 +1795,8 @@ answer of the user (elicitation), a text of the model (sampling) or its folders
 (roots). Nobody is told when a resource or the list of tools changes. Lists come
 in one page. There are no log messages for clients, which `2026-07-28` calls
 deprecated. An `x-mcp-header` in a JSON Schema, with which clients repeat an
-argument in a header, is refused. Kirin has no MCP client.
+argument in a header, is refused. A tool cannot ask for a token with more scopes:
+only the function of `Mcp.access` can, before anything runs. Kirin has no MCP client.
 
 ---
 
