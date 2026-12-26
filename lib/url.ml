@@ -1,10 +1,10 @@
 (* What stays as it is in a part: the unreserved characters of RFC 3986, and two that
    mean nothing in a path and are common in names, as in [/@name]. *)
 let is_plain = function
-  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' | '~' | ':' | '@' | '+' -> true
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' | '~' | ':' | '@' -> true
   | _ -> false
 
-let encode text = Octets.escape ~plain:is_plain text
+let encode text = Octets.escape ~plain:is_plain (Octets.to_utf_8 text)
 
 (* Stands for what no address can have. *)
 let unwritable = "\u{FFFD}"

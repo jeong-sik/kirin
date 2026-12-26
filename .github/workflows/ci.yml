@@ -115,13 +115,13 @@ jobs:
         test/autobahn/run.sh
 
     - name: Set up Node
-      if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4' }}
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       uses: actions/setup-node@v4
       with:
         node-version: 22
 
     - name: Check WebRTC signaling and htmx with pages in a browser
-      if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4' }}
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       timeout-minutes: 5
       run: |
         opam exec -- dune build ./examples/webrtc_chat/main.exe \

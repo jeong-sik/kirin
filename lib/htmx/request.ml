@@ -26,7 +26,7 @@ let of_uri_component value =
    Latin-1. Then htmx encodes the value and says so in another field:
    https://github.com/bigskysoftware/htmx/blob/v2.0.11/src/htmx.js, safelySetHeaderValue *)
 let text name req =
-  let decode = if says_true (name ^ "-URI-AutoEncoded") req then of_uri_component else Fun.id in
+  let decode = if says_true (name ^ "-URI-AutoEncoded") req then of_uri_component else of_latin_1 in
   Option.map decode (Kirin.Request.header name req)
 
 let target = text "HX-Target"

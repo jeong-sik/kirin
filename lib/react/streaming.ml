@@ -43,7 +43,7 @@ let html_start ~title ~head_extra ~styles =
 %s
 </head>
 <body>
-<div id="root">|} ("<title>" ^ title ^ "</title>") head_extra style_tags
+<div id="root">|} (Meta.title title) head_extra style_tags
 
 let html_end ~scripts ~initial_data =
   let script_tags = List.map (fun src ->

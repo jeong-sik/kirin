@@ -16,7 +16,7 @@ let depends_on_request response =
   |> Kirin.Cache_control.(set private_no_cache)
 
 let respond ?status ~layout part req =
-  Kirin.Response.add_header "vary" Request.vary
+  depends_on_request
     (if Request.wants_fragment req then Kirin.fragment ?status part
      else Kirin.page ?status (layout part))
 
@@ -26,7 +26,7 @@ let redirect address req =
        (* htmx gives the address to the browser, which would run a script in it. *)
        Kirin.empty `No_content
        |> Kirin.Response.set_header "HX-Redirect" (Ascii.address (Kirin.Url.block_script address))
-     else Kirin.redirect address)
+     else Kirin.redirect ~status:`See_other address)
 
 let response_handling = "responseHandling"
 
@@ -36,7 +36,8 @@ let shown_answers : Yojson.Safe.t =
     `Assoc ([ ("code", `String code); ("swap", `Bool swap) ] @ others)
   in
   `List
-    [ answer "[23].." ~swap:true [];
+    [ answer "204" ~swap:false [];
+      answer "[23].." ~swap:true [];
       answer "422" ~swap:true [];
       answer "[45].." ~swap:false [ ("error", `Bool true) ] ]
 
