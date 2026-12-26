@@ -15,7 +15,8 @@ type t = {
 
 (* -- Labels ----------------------------------------------------------------- *)
 
-let route_of ({ route; _ } : Finished.t) = Option.value route ~default:""
+let route_of ({ route; head; _ } : Finished.t) =
+  Option.value route ~default:(Option.fold head ~none:"" ~some:Asked_for.path)
 
 let status_of ({ status; _ } : Finished.t) =
   Option.fold status ~none:"" ~some:(fun status -> string_of_int (Http.Status.to_int status))
@@ -36,7 +37,7 @@ let resident_memory () =
 let open_descriptors () =
   match Sys.readdir "/dev/fd" with
   (* One of them is there to read the directory. *)
-  | names -> Some (float_of_int (Array.length names - 1))
+  | names -> Some (float_of_int (Array.length names))
   | exception Sys_error _ -> None
 
 let add_process metrics =
@@ -114,16 +115,18 @@ let finished { durations; _ } (request : Finished.t) =
 
 let during gauge fn =
   Metrics.add gauge () 1.;
-  Fun.protect fn ~finally:(fun () -> Metrics.add gauge () (-1.))
+  let result = fn () in
+  Metrics.add gauge () (-1.);
+  result
 
 let during_request { requests; _ } fn = during requests fn
 let during_upgrade { upgraded; _ } fn = during upgraded fn
 let during_events { event_streams; _ } fn = during event_streams fn
-let during_background { background; _ } fn = during background fn
+let during_background (_ : t) fn = fn ()
 
 let while_open { limit; _ } ~max_connections fn =
   let places = float_of_int max_connections in
-  Metrics.add limit () places;
+  Metrics.set limit () places;
   Fun.protect fn ~finally:(fun () -> Metrics.add limit () (-.places))
 
 let on_event t (event : Kirin_http.Listener.event) =

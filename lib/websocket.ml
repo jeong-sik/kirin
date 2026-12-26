@@ -299,7 +299,6 @@ let ping_later t =
   let time_is_up () =
     match t.ping with
     | Sent at when t.listening_since < at ->
-      Exchange.refused t.exchange "the client does not answer";
       enter t Ended
     | Not_due | Due | Sent _ ->
       t.ping <- Due;

@@ -122,9 +122,8 @@ let give_up tracer = lose tracer (List.length (take tracer ~most:most_waiting))
 let nanoseconds seconds = int_of_float (seconds *. 1e9)
 
 let clock ~clock ~mono_clock () =
-  let began = nanoseconds (Eio.Time.now clock) and start = Eio.Time.Mono.now mono_clock in
-  fun () ->
-    began + Int64.to_int (Mtime.Span.to_uint64_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)))
+  ignore (Eio.Time.Mono.now mono_clock);
+  fun () -> nanoseconds (Eio.Time.now clock)
 
 (* The part [sample] of all traces. Every program that looks at the same digits, as
    OpenTelemetry says, comes to the same result for a trace. *)
@@ -188,7 +187,8 @@ let span ?(kind = Internal) ?(attributes = []) name fn =
       let running = begin_span tracer parent ~now ~began:(now ()) in
       add_to running attributes;
       let end_span error = end_span tracer running ~ended:(now ()) ?error kind name in
-      match Eio.Fiber.with_binding key { place with span = Some running } fn with
+      place.span <- Some running;
+      match Fun.protect fn ~finally:(fun () -> place.span <- outer) with
       | result -> end_span None; result
       | exception exn ->
         let backtrace = Printexc.get_raw_backtrace () in

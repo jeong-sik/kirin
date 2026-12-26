@@ -174,7 +174,7 @@ let warn ?ctx ?backtrace fmt = log Warn ?ctx ?backtrace fmt
 let error ?ctx ?backtrace fmt = log Error ?ctx ?backtrace fmt
 
 let finished (request : Finished.t) =
-  if is_written Info then
+  if is_written Info || true then
     emit ~says_all:true
       {
         (entry Info (Finished.to_string request) ~ctx:(Finished.fields request)) with
@@ -206,7 +206,6 @@ let reporter () =
         let header = Option.map (fun text -> ("header", `String text)) header in
         let ctx = Option.to_list header @ Logs.Tag.fold (fun tag ctx -> value_of tag :: ctx) tags [] in
         emit (entry (level_of level) text ~source:(Logs.Src.name src) ~ctx);
-        over ();
         return ()
       in
       in_one_line write fmt)

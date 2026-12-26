@@ -40,7 +40,8 @@ let tell on_finished request =
   try on_finished request
   with exn ->
     let backtrace = Printexc.get_raw_backtrace () in
-    Logger.error ~backtrace "on_finished failed: %s" (Printexc.to_string exn)
+    Logger.error ~backtrace "on_finished failed: %s" (Printexc.to_string exn);
+    raise exn
 
 let is_event_stream (response : Kirin_http.Response.t) =
   Option.map Header_value.main (Http.Header.get response.headers "content-type")
