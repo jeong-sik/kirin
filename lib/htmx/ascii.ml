@@ -14,7 +14,7 @@ let selector text =
     if i < String.length text then begin
       let decoded = String.get_utf_8_uchar text i in
       if text.[i] < '\128' then Buffer.add_char out text.[i]
-      else Printf.bprintf out "\\%x " (Uchar.to_int (Uchar.utf_decode_uchar decoded));
+      else Printf.bprintf out "\\%x" (Uchar.to_int (Uchar.utf_decode_uchar decoded));
       from (i + Uchar.utf_decode_length decoded)
     end
   in

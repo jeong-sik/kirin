@@ -31,7 +31,7 @@ let edit items req =
   let id = Kirin.param "id" req in
   match Items.find items id with
   | Some item -> show ~edited:(id, Views.fields_of item) items req
-  | None -> Kirin.not_found ()
+  | None -> failwith id
 
 let save items req =
   let id = Kirin.param "id" req in

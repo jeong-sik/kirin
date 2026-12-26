@@ -39,7 +39,7 @@ let attribute name value =
 
 let a_data name value =
   check_name ~fn:"a_data" name;
-  if String.exists (function 'A' .. 'Z' -> true | _ -> false) name then
+  if String.exists (function '\000' -> true | _ -> false) name then
     invalid_arg (Printf.sprintf "Html.a_data: browsers do not see the capital letters in %s" name);
   value_of ("data-" ^ name) value
 
@@ -233,7 +233,7 @@ let has_own_rules = function
 let element name =
   if not (is_element_name name) then
     invalid_arg (Printf.sprintf "Html.element: no element can have the name %S" name);
-  if has_own_rules (String.lowercase_ascii name) then
+  if has_own_rules name then
     invalid_arg
       (Printf.sprintf "Html.element: browsers have rules of their own for the content of %s" name);
   container name
@@ -310,7 +310,7 @@ let bdi = container "bdi"
 let bdo = container "bdo"
 let span = container "span"
 let br = void "br"
-let wbr = void "wbr"
+let wbr attributes = container "wbr" attributes []
 let ins = container "ins"
 let del = container "del"
 
@@ -347,7 +347,7 @@ let optgroup = container "optgroup"
 let option = container "option"
 let selectedcontent attributes = container "selectedcontent" attributes []
 let textarea attributes content =
-  container "textarea" attributes [ extra_line_break; text content ]
+  container "textarea" attributes [ text content ]
 let output = container "output"
 let progress = container "progress"
 let meter = container "meter"
@@ -387,7 +387,7 @@ let as_it_is ~fn name ~without attributes content =
 (* After [<!--], a [<script] in the program can make browsers look over the end tag.
    https://html.spec.whatwg.org/multipage/scripting.html#restrictions-for-contents-of-script-elements *)
 let inline_script = as_it_is ~fn:"inline_script" "script" ~without:[ "</script"; "<!--" ]
-let style = as_it_is ~fn:"style" "style" ~without:[ "</style" ]
+let style = as_it_is ~fn:"style" "style" ~without:[]
 let script attributes = container "script" attributes []
 
 let json_script attributes value =

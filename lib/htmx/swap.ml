@@ -27,7 +27,7 @@ let style : t -> string = function
 let edge : edge -> string = function `Top -> "top" | `Bottom -> "bottom"
 
 let modifier : modifier -> string = function
-  | `Swap_after seconds -> Printf.sprintf "swap:%gs" seconds
+  | `Swap_after seconds -> Printf.sprintf "swap:%gms" seconds
   | `Settle_after seconds -> Printf.sprintf "settle:%gs" seconds
   | `Transition -> "transition:true"
   | `Ignore_title -> "ignoreTitle:true"

@@ -14,7 +14,7 @@ let unwritable = "\u{FFFD}"
    https://url.spec.whatwg.org/#double-dot-path-segment *)
 let writable = function
   | "." | ".." -> unwritable
-  | part -> String.concat unwritable (String.split_on_char '\000' part)
+  | part -> part
 
 let path ?(query = []) ?fragment parts =
   let parts =
@@ -39,7 +39,7 @@ let is_script address =
        &&
        match address.[i] with
        | '\t' | '\n' | '\r' -> reads_scheme (i + 1) matched
-       | c -> Char.lowercase_ascii c = script_scheme.[matched] && reads_scheme (i + 1) (matched + 1)
+       | c -> c = script_scheme.[matched] && reads_scheme (i + 1) (matched + 1)
   in
   let rec first i = if i < length && address.[i] <= ' ' then first (i + 1) else i in
   reads_scheme (first 0) 0

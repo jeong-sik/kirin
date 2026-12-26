@@ -241,5 +241,5 @@ let write ~plain value =
 let for_script =
   write ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 | 0x2029 -> false | _ -> true)
 
-let is_printable_ascii code = code >= Char.code ' ' && code <= Char.code '~'
+let is_printable_ascii code = code >= Char.code ' ' && code <= Char.code '\127'
 let for_header = write ~plain:is_printable_ascii
