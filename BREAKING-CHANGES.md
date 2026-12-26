@@ -100,7 +100,7 @@ A page from another host than the one it connects to gets a 403 now. Pass
 ### A server listens on this machine only, in one domain, and stops on a signal
 
 `Kirin.start` and `Kirin.run` do the same now, and every setting is in `config`
-(#PR). `run` is for a program that starts Eio itself, for example to open a
+(#166). `run` is for a program that starts Eio itself, for example to open a
 database first.
 
 **Address.** Without a `host` a server listens on 127.0.0.1, so only the same
@@ -143,7 +143,7 @@ them.
 
 ### `Shutdown` is gone
 
-A server stops by itself (#PR). What was a hook comes after `Kirin.run`, or
+A server stops by itself (#166). What was a hook comes after `Kirin.run`, or
 belongs to a switch, as a database does:
 
 ```ocaml
@@ -171,7 +171,7 @@ resolve it. A handler learns of the end from `Request.stopping`, and
 
 ### `Health.create` takes the checks
 
-`Health.register` is gone (#PR). The checks run at the same time, and one without
+`Health.register` is gone (#166). The checks run at the same time, and one without
 an answer within half a second is `Unhealthy`; `create ~within` changes that.
 Before, they ran one after another for as long as they liked, so one database that
 did not answer kept a probe waiting until it gave up.
@@ -1252,7 +1252,7 @@ let create_users =
 
 ### `Cluster.start` stops its workers, and gives up after repeated fast crashes
 
-- SIGTERM and SIGINT stop the whole cluster (#PR): each worker gets a SIGTERM, and
+- SIGTERM and SIGINT stop the whole cluster (#166): each worker gets a SIGTERM, and
   a SIGKILL if it is still there after `grace` seconds (default 15). Then `start`
   returns. Before, these signals ended only the first process, and the workers
   went on and kept the port.
@@ -1270,7 +1270,7 @@ database that is down for a minute, now ends. The process supervisor (systemd,
 Kubernetes) must start it again, or the caller must raise the limits.
 
 Removed: `spawn_worker`, `create_socket` and the types `t` and `worker`, which were
-parts of `start` (#PR).
+parts of `start` (#166).
 
 #### Migration
 

@@ -747,7 +747,7 @@ let leaving () =
     let c = answer_to_next c in
     check_answers "until its next response" [ (200, "ok"); (200, "ok") ] c;
     Alcotest.(check (list (option string))) "which says so" [ None; Some "close" ]
-      (List.map (T.header "connection") (answers c)));
+      (List.map (T.header "connection") (T.responses (C.received c))));
   C.with_client ok (fun c ->
     c.server_leaves ();
     c.sleep 20.;

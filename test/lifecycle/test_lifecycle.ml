@@ -186,8 +186,9 @@ let check_response what ?(closes = false) (status, body) (r : T.response) =
 
 (* -- starting ---------------------------------------------------------- *)
 
+(* What the program has opened before is closed then too. *)
 let refused app why =
-  ends app "exit 2";
+  ends app ~saying:[ "closed the database" ] "exit 2";
   if not (T.contains (log app) why) then Alcotest.failf "%S is not in %s" why (log app)
 
 let ports () =

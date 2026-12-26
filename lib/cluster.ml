@@ -10,7 +10,7 @@ let default_grace = 15.
 let elapsed_since ~last_spawn ~now = Float.max 0. (now -. last_spawn)
 
 let compute_backoff_delay ~last_spawn ~now ~min_restart_interval =
-  min_restart_interval -. elapsed_since ~last_spawn ~now
+  Float.max 0. (min_restart_interval -. elapsed_since ~last_spawn ~now)
 
 let should_give_up ~recent_crashes ~max_consecutive_crashes =
   recent_crashes >= max_consecutive_crashes
