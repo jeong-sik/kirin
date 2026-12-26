@@ -86,6 +86,7 @@ let within clock limit f =
   else
     Eio.Fiber.first
       (fun () ->
+        Eio.Fiber.yield ();
         Eio.Time.Mono.sleep clock limit;
         Error `Timeout)
       (fun () -> Ok (f ()))
@@ -321,7 +322,7 @@ let objection session query =
     | One Savepoint, None -> Some "a savepoint needs a transaction"
     | One Outside_transaction, Some _ ->
       Some "SQLite refuses or ignores this in a transaction: send it in Kirin.Db.use"
-    | Several, (None | Some _) -> None
+    | Several, (None | Some _) -> Some "a request holds one statement, and this one has several"
   in
   match session.server with
   | Postgresql -> reason Kirin_sql_script.Postgresql
@@ -462,7 +463,7 @@ let with_limits server uri ~connect_timeout ~statement_timeout =
   | Sqlite ->
     (* SQLite reads a C int. *)
     let no_limit = Int32.to_int Int32.max_int in
-    ignore (whole statement_timeout ~per_second:1000.0 ~no_limit); uri
+    set "busy_timeout" (whole statement_timeout ~per_second:1000.0 ~no_limit)
   | Other -> uri
 
 let connect ~sw ~env ~connect_timeout ~statement_timeout ~prepared_statements uri =

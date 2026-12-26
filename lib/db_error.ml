@@ -1,5 +1,6 @@
 let driver_library uri =
   match Uri.scheme uri with
+  | Some "postgres" -> "caqti-driver-postgresql"  (* the short name of the same scheme *)
   | Some scheme -> "caqti-driver-" ^ scheme
   | None -> "a Caqti driver"
 

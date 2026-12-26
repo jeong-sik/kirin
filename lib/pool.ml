@@ -170,7 +170,7 @@ let opening_failed pool answer ~reason =
       pool.opening <- pool.opening - 1;
       pool.refill_at <- now ++ refill_pause;
       let nobody_waits = Tickets.is_empty pool.waiters in
-      Option.iter (fun waiter -> Eio.Promise.resolve waiter answer) (take_waiter pool);
+      answer_all pool answer;
       nobody_waits && not pool.closed)
   in
   if unheard then Logger.warn "Pool: cannot open a connection: %s" (reason ())
@@ -204,7 +204,7 @@ let keep pool =
     | Ok conn -> stay pool (opened pool conn)
     | Error err ->
       opening_failed pool (Refuse (Connect err)) ~reason:(fun () ->
-        ignore pool.pp_connect_error; ignore err; "connect returned an error")
+        Format.asprintf "%a" pool.pp_connect_error err)
   in
   (match Eio.Switch.run (fun sw -> live ~sw) with
    | () -> ()
