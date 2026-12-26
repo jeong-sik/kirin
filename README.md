@@ -337,8 +337,9 @@ Browsers send cookies along with a handshake from any page.
 
 A connection belongs to the domain that serves it, and `Kirin.start` serves from
 several: do not keep connections in a table to send to them from elsewhere. Let
-every connection send for itself. Compression (`permessage-deflate`) is not
-supported.
+every connection send for itself what is published in a `Kirin.Hub`, whose
+documentation has a chat room as an example. Compression (`permessage-deflate`)
+is not supported.
 
 ## Server-Sent Events (SSE)
 
@@ -375,8 +376,6 @@ let export _req =
     Export.run ~progress:(fun percent ->
       send (Kirin.Sse.event "progress" (string_of_int percent))))
 ```
-
-The same hub can serve WebSockets, for example as a chat room: see `Kirin.Hub`.
 
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.

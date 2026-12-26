@@ -23,7 +23,7 @@ type t = {
   mutable write_error : exn option;
   mutable shut_down_at : float option;  (* the server has ended its side *)
   mutable was_reset : bool;
-  mutable failures : string list;  (* reported by the connection, the last one first *)
+  mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
@@ -148,9 +148,10 @@ let stream ?length ?(headers = []) write : Response.t =
 let on_failure _ failure =
   text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
 
-(* [with_client_and_switch respond fn] is [fn client]. [respond] gets the switch
-   of the whole test, for fibers that outlive their request. *)
-let with_client_and_switch ?(limits = Limits.default) ?(on_failure = on_failure) respond fn =
+(* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
+   client of the same server. [respond] gets the switch of the whole test, for
+   fibers that outlive their request. *)
+let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -168,23 +169,29 @@ let with_client_and_switch ?(limits = Limits.default) ?(on_failure = on_failure)
       }
   in
   let cancelled, cancel = Eio.Promise.create () in
-  let t =
-    create mono_clock
-      ~finish:(fun () -> Connection.finish shared)
-      ~cancel:(Eio.Promise.resolve cancel)
+  let connect () =
+    let t =
+      create mono_clock
+        ~finish:(fun () -> Connection.finish shared)
+        ~cancel:(Eio.Promise.resolve cancel)
+    in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+      Eio.Fiber.first
+        (fun () ->
+          Connection.serve shared ~peer
+            ~reset:(fun () -> t.was_reset <- true)
+            (Eio.Resource.T (t, flow_ops)))
+        (fun () -> Eio.Promise.await cancelled);
+      t.failures <- !failures;
+      t.troubles <- !troubles;
+      close t;
+      `Stop_daemon);
+    t
   in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Fiber.first
-      (fun () ->
-        Connection.serve shared ~peer
-          ~reset:(fun () -> t.was_reset <- true)
-          (Eio.Resource.T (t, flow_ops)))
-      (fun () -> Eio.Promise.await cancelled);
-    t.failures <- !failures;
-    t.troubles <- !troubles;
-    close t;
-    `Stop_daemon);
-  fn t
+  fn connect
+
+let with_client_and_switch ?limits ?on_failure respond fn =
+  with_clients ?limits ?on_failure respond (fun connect -> fn (connect ()))
 
 let with_client ?limits ?on_failure respond fn =
   with_client_and_switch ?limits ?on_failure (fun ~sw:_ -> respond) fn
