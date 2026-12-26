@@ -549,7 +549,8 @@ let declarations () =
 
 (* -- the documentation ------------------------------------------------------ *)
 
-(* The examples of kirin_mcp.mli, and as much of an application as they need. *)
+(* The examples of kirin_mcp.mli and of docs/API.md, and as much of an application
+   as they need. *)
 
 module Weather = struct
   let find city ~days = if city = "Seoul" then Some (List.init days (fun _ -> "sun")) else None
@@ -627,6 +628,81 @@ let shop =
   let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ] in
   Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
 
+module Baskets = struct
+  let all : (string, Users.t * string list) Hashtbl.t = Hashtbl.create 1
+
+  let create ~owner =
+    let basket = "the basket of " ^ Users.id owner in
+    Hashtbl.replace all basket (owner, []);
+    basket
+
+  let add basket ~owner item =
+    match Hashtbl.find_opt all basket with
+    | Some (its_owner, items) when its_owner = owner -> Hashtbl.replace all basket (owner, item :: items); true
+    | Some _ | None -> false
+end
+
+let create_basket =
+  Mcp.tool "create_basket" ~description:"Begins an empty basket"
+    Kirin.Schema.(return ())
+    (fun call () -> Ok [ Mcp.text (Baskets.create ~owner:(Mcp.principal call)) ])
+
+let add_item =
+  Mcp.tool "add_item" ~description:"Puts something into a basket"
+    Kirin.Schema.(
+      let+ basket = field "basket" (string ()) ~description:"The answer of create_basket"
+      and+ item = field "item" (string ()) in
+      (basket, item))
+    (fun call (basket, item) ->
+      if Baskets.add basket ~owner:(Mcp.principal call) item then Ok [ Mcp.text "It is in the basket." ]
+      else Error "There is no such basket. Begin one with create_basket.")
+
+module Plugins = struct
+  let there = ref [ create_basket ]
+  let tools () = !there
+end
+
+let server_with tools = Mcp.server ~name:"plugins" ~version:"1.0.0" tools
+let current = Atomic.make (server_with (Plugins.tools ()))
+let plugins = Mcp.server_for (fun _ -> Atomic.get current)
+let reload () = Atomic.set current (server_with (Plugins.tools ()))
+
+let log (call : Users.t Mcp.finished) =
+  let outcome =
+    match call.outcome with
+    | Answered -> "answered"
+    | Failed _ -> "failed"
+    | Refused _ -> "refused"
+    | Raised _ -> "raised"
+    | Cancelled -> "cancelled"
+  in
+  Kirin.Logger.info "MCP: a call"
+    ~ctx:
+      [ ("user", `String (Users.id call.principal));
+        ("name", `String (Option.value call.name ~default:"unknown"));
+        ("outcome", `String outcome); ("seconds", `Float call.seconds) ]
+
+(* What lasts longer than a call, new tools, and a line in the log for each call. *)
+let between_two_calls () =
+  let handler = Kirin.router (Mcp.routes plugins ~access ~on_finished:log) in
+  let call token name arguments =
+    result name (ask handler ~headers:[ ("Authorization", "Bearer " ^ token) ] "tools/call" (M.call name arguments))
+  in
+  let written =
+    log_of (fun () ->
+      let basket = at "content.0.text" (call "a-token" "create_basket" []) in
+      let add token = call token "add_item" [ ("basket", basket); ("item", `String "an apple") ] in
+      Plugins.there := [ create_basket; add_item ];
+      reload ();
+      check_json "a new tool knows the basket" {|"It is in the basket."|} (at "content.0.text" (add "a-token"));
+      check_failed "it is not bob's" "There is no such basket. Begin one with create_basket." (add "b-token"))
+  in
+  List.iter
+    (fun wanted -> check_log "a line for each" wanted written)
+    [ {|{"user":"ada","name":"create_basket","outcome":"answered",|};
+      {|{"user":"ada","name":"add_item","outcome":"answered",|};
+      {|{"user":"bob","name":"add_item","outcome":"failed",|} ]
+
 let documentation () =
   let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ] in
   let handler = Kirin.router (Mcp.routes server ~access:Mcp.anyone) in
@@ -670,4 +746,4 @@ let () =
         [ case "discovery" discovery; case "capabilities" capabilities;
           case "how long results last" how_long_results_last; case "one page" one_page;
           case "declarations" declarations ] );
-      ("documentation", [ case "examples" documentation ]) ]
+      ("documentation", [ case "examples" documentation; case "between two calls" between_two_calls ]) ]
