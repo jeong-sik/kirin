@@ -106,7 +106,9 @@ line of text from it.
 
 Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
 numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
-escape, and more than 128 arrays and objects inside each other.
+escape, and more than 128 arrays and objects inside each other. The handlers for
+GraphQL, MCP and tRPC, `Webrtc.Signaling.decode_message` and `Jwt.decode` refuse
+the same texts.
 
 #### Migration
 
@@ -124,6 +126,13 @@ match Kirin.json_body req with
 (* After: a body that is nested deeper *)
 Kirin.Json.parse ~max_depth:1000 (Kirin.body req)
 ```
+
+### `Kirin_trpc.Handler` takes input that has been read
+
+`Handler.parse_query_input` returns a `result` with a message instead of an
+`option`. `Handler.handle_mutation` and `Handler.handle_batch` take the JSON
+value instead of the text of the body, which `Handler.parse_body_input` reads
+(#163). `Kirin_trpc.routes` is as before.
 
 ### `form_body` returns pairs and an error
 

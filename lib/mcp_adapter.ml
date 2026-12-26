@@ -162,10 +162,14 @@ let with_session_header server resp =
     ]}
 *)
 let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
-  let handle_post req =
-    let body = Request.body req in
+  let error_answer ?status code message =
+    Jsonrpc.make_error ~code ~message ()
+    |> Jsonrpc.error_response ~id:Jsonrpc.Null
+    |> Jsonrpc.encode_response
+    |> Response.json ?status
+  in
+  let handle_message json req =
     try
-      let json = Yojson.Safe.from_string body in
       let is_init = is_initialize_request json in
       (* Validate session ID for non-initialize requests *)
       if not is_init then
@@ -195,12 +199,6 @@ let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
         | None ->
           Response.empty `Accepted
     with
-    | Yojson.Json_error msg ->
-      let error = Jsonrpc.make_error
-        ~code:Jsonrpc.Parse_error
-        ~message:(Printf.sprintf "JSON parse error: %s" msg) () in
-      let resp = Jsonrpc.error_response ~id:Jsonrpc.Null error in
-      Response.json (Jsonrpc.encode_response resp)
     | Eio.Cancel.Cancelled _ as e ->
       (* Cancellation is structured-concurrency control flow, not an
          application error. Absorbing it into an Internal_error response
@@ -211,11 +209,15 @@ let routes ?(prefix = "/mcp") ~ctx (server : Server.t) : Router.route list =
          message (which may contain file paths, stack frames, or secret
          values embedded in error strings) to the JSON-RPC client. *)
       Logger.error "MCP handler exception: %s" (Printexc.to_string e);
-      let error = Jsonrpc.make_error
-        ~code:Jsonrpc.Internal_error
-        ~message:"Internal error" () in
-      let resp = Jsonrpc.error_response ~id:Jsonrpc.Null error in
-      Response.json (Jsonrpc.encode_response resp)
+      error_answer Jsonrpc.Internal_error "Internal error"
+  in
+
+  let handle_post req =
+    match Json.parse (Request.body req) with
+    | Ok json -> handle_message json req
+    | Error error ->
+      error_answer ~status:`Bad_request Jsonrpc.Parse_error
+        ("JSON parse error: " ^ Json.error_message error)
   in
 
   (* MCP 2025-11-25, "Listening for Messages from the Server": a server without

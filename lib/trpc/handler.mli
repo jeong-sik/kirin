@@ -5,7 +5,11 @@ type config = {
 }
 val default_config : config
 val parse_path : prefix:string -> string -> string option
-val parse_query_input : Kirin.Request.t -> Yojson.Safe.t option
+
+(** The parameter [input] of the query string as JSON, [`Null] without it. *)
+val parse_query_input : Kirin.Request.t -> (Yojson.Safe.t, string) result
+
+(** A body as JSON, [`Null] for an empty one. *)
 val parse_body_input : string -> (Yojson.Safe.t, string) result
 val success_response : Yojson.Safe.t -> Kirin.Response.t
 val error_response : ?code:int -> string -> Kirin.Response.t
@@ -15,11 +19,11 @@ val handle_query :
   (Kirin.Request.t -> 'a) -> string -> Kirin.Request.t -> Kirin.Response.t
 val handle_mutation :
   'a Trpc_router.t ->
-  ('b -> 'a) -> string -> string -> 'b -> Kirin.Response.t
+  ('b -> 'a) -> string -> Yojson.Safe.t -> 'b -> Kirin.Response.t
 val handle_batch :
   config:config ->
   'a Trpc_router.t ->
-  ('b -> 'a) -> string -> 'b -> Kirin.Response.t
+  ('b -> 'a) -> Yojson.Safe.t -> 'b -> Kirin.Response.t
 val create_handler :
   ?config:config ->
   ctx_factory:(Kirin.Request.t -> 'a) ->
