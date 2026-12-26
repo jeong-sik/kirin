@@ -1677,6 +1677,18 @@ Hashtbl.replace room.Kirin.WebRTC.Signaling.peers "p2" ()
 Kirin.WebRTC.Signaling.join_room server ~room_id:"r1" ~peer_id:"p2"
 ```
 
+### Pages of `Kirin_angular` are private unless the configuration says otherwise
+
+`Handler.default_config` said `public, max-age=3600` for every page that the engine
+makes. The engine gets the cookies of the request, so a page can be for one user, and
+the default is `private, no-cache` now (#170).
+
+```ocaml
+(* As before, when the pages are the same for everybody *)
+let config =
+  { Handler.default_config with cache_control = Some "public, max-age=3600" }
+```
+
 ### TanStack `default_error_handler` takes a request and hides the exception
 
 `Kirin_tanstack.Handler.default_error_handler` changed from

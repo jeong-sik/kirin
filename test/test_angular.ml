@@ -277,6 +277,15 @@ let test_handler_config () =
   check bool "default ssr mode" (default_config.mode = SSR) true;
   check bool "fallback enabled" default_config.fallback_to_csr true
 
+(* The engine gets the cookies, so the page can be for one user. *)
+let test_handler_policy () =
+  let open Kirin_angular.Handler in
+  let engine = Kirin_angular.Ssr.(create default_config) in
+  let config = { default_config with ssr_engine = Some engine } in
+  let request = request_info ~path:"/account" ~headers:[ "cookie", "session=1" ] () in
+  check (option string) "no CDN keeps it" (Some "private, no-cache")
+    (List.assoc_opt "Cache-Control" (handle ~config ~request ()).headers)
+
 let test_handler_html_response () =
   let open Kirin_angular.Handler in
   let response = html_response "<html></html>" in
@@ -397,6 +406,7 @@ let ssr_tests = [
 
 let handler_tests = [
   "config", `Quick, test_handler_config;
+  "who may keep a page", `Quick, test_handler_policy;
   "html response", `Quick, test_handler_html_response;
   "redirect", `Quick, test_handler_redirect;
   "error", `Quick, test_handler_error;

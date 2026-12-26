@@ -7,6 +7,8 @@ type config = {
   server_routes : Route_def.t list;
   fallback_to_csr : bool;
   cache_control : string option;
+      (** For the pages that [ssr_engine] makes. It gets the cookies of the request, so
+          a page can be for one user, and the default is [private, no-cache]. *)
 }
 val default_config : config
 type request_info = {
