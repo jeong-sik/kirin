@@ -315,7 +315,10 @@ let () =
   let job_queue = Kirin.Jobs.create ~sw ~clock ~workers:2 () in
 
   (* Connections are closed when [sw] ends or after a minute *)
-  let db_pool = Kirin.Pool.create ~sw ~clock ~max_size:5 ~max_age:60.0 FakeDb.connect in
+  let db_pool =
+    Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:5 ~max_age:60.0
+      FakeDb.connect
+  in
 
   Kirin.run ~sw ~env
   @@ Kirin.logger

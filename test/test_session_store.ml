@@ -236,6 +236,7 @@ let on_databases name test =
       "SQLite", Sqlite_file;
       "PostgreSQL", Postgres;
       "PostgreSQL, not prepared", Postgres_unprepared;
+      "PgBouncer", Pgbouncer;
     ]
 
 let () =

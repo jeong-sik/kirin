@@ -217,7 +217,6 @@ module Shutdown = Shutdown
 module Db = Db
 module Migrate = Migrate
 module Query = Query
-module Db_events = Db_events
 module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
