@@ -70,6 +70,26 @@ let test_url_of_nothing () =
     (fun name -> refuses (kind ^ ": " ^ name) (fun () -> Static.url files name))
     [ "app.css"; "/css/app.css"; "css"; "css/"; ""; "css/missing.css"; "css/../css/app.css" ]
 
+let test_all_urls () =
+  with_files [ "b.css", css; "a b/c.js", css; ".env", "secret" ] @@ fun dir ->
+  let urls files = check (list (pair string string)) "sorted by name" files in
+  urls
+    [ "a b/c.js", "/assets/a%20b/c.7c98040a.js"; "b.css", "/assets/b.7c98040a.css" ]
+    (Static.urls (Static.load_exn ~at:"/assets" dir));
+  urls [] (Static.urls (Static.live ~at:"/assets" dir))
+
+let test_version () =
+  let version files = with_files files (fun dir -> Static.version (Static.load_exn ~at:"/" dir)) in
+  let files = [ "a.css", css; "b.css", css ] in
+  check string "the same files" (version files) (version files);
+  let differs what others =
+    check bool what false (String.equal (version files) (version others))
+  in
+  differs "another content" [ "a.css", css; "b.css", "body{color:red}" ];
+  differs "another name" [ "a.css", css; "c.css", css ];
+  differs "one more" [ "a.css", css; "b.css", css; "c.css", css ];
+  differs "one less" [ "a.css", css ]
+
 let test_at () =
   with_files [] @@ fun dir ->
   List.iter
@@ -90,11 +110,55 @@ let test_with_and_without_hash () =
         "cache-control", policy;
         "content-type", "text/css; charset=utf-8";
         "etag", Etag.to_string (Etag.generate css);
+        "x-content-type-options", "nosniff";
       ]
       (fields response)
   in
   gets "public, max-age=31536000, immutable" "/assets/app.7c98040a.css";
   gets "no-cache" "/assets/app.css"
+
+(* A cache for all people gives a public file to everybody who has its URL, and does not ask the
+   server for a year (RFC 9111, 3.5). *)
+let test_for_one_user () =
+  with_files [ "report.pdf", "secret"; "logo.png", "a" ] @@ fun dir ->
+  let cache name =
+    if name = "logo.png" then Cache_control.public ~s_maxage:600 60 else Cache_control.no_cache
+  in
+  let papers = Static.load_exn ~for_one_user:true ~cache ~at:"/members" dir in
+  let only_members next req =
+    if Kirin.header "authorization" req = Some "Bearer member" then next req
+    else Kirin.empty `Unauthorized
+  in
+  let app =
+    Kirin.router
+      (Kirin.scope "/members" [ only_members ]
+         [ Kirin.get "/*" (Static.middleware papers (fun _ -> Kirin.not_found ())) ])
+  in
+  let ask ?(headers = [ "Authorization", "Bearer member" ]) target =
+    app (Kirin.Request.make ~headers `GET target)
+  in
+  let is target policy content =
+    shows target content (ask target);
+    check (option string) target (Some policy) (header "cache-control" (ask target));
+    check int (target ^ " for others") 401 (status (ask ~headers:[] target))
+  in
+  is (Static.url papers "report.pdf") "private, max-age=31536000, immutable" "secret";
+  is "/members/report.pdf" "private, no-cache" "secret";
+  is "/members/logo.png" "private, max-age=60" "a"
+
+(* What a build tool makes that puts hashes into names itself, and what [Static.load] says about
+   it. The page has no hash in its name, so browsers have to ask for it. *)
+let test_hashes_of_a_build_tool () =
+  with_files [ "index.html", "page"; "assets/app-4f1c.js", "script" ] @@ fun dir ->
+  let cache name =
+    if String.starts_with ~prefix:"assets/" name then Cache_control.immutable
+    else Cache_control.no_cache
+  in
+  let files = Static.load_exn ~cache ~at:"/" dir in
+  let policy target = header "cache-control" (ask files target) in
+  check (option string) "the page" (Some "no-cache") (policy "/");
+  check (option string) "a script" (Some "public, max-age=31536000, immutable")
+    (policy "/assets/app-4f1c.js")
 
 let test_cache_and_types () =
   with_files [ "a.woff2", "a"; "b.glb", "b" ] @@ fun dir ->
@@ -122,7 +186,10 @@ let test_conditions_and_parts () =
   let same = ask [ "If-None-Match", tag ] in
   check (pair int string) (kind ^ ": the same") (304, "") (status same, body same);
   check field_list (kind ^ ": what a 304 says")
-    [ "accept-ranges", "bytes"; "cache-control", "no-cache"; "etag", tag ]
+    [
+      "accept-ranges", "bytes"; "cache-control", "no-cache"; "etag", tag;
+      "x-content-type-options", "nosniff";
+    ]
     (fields same);
   let part = ask [ "Range", "bytes=1-3"; "If-Range", tag ] in
   check (pair int string) (kind ^ ": a part") (206, "ody") (status part, body part);
@@ -228,18 +295,59 @@ let test_memory () =
   test 100 ~a:false ~b:true;
   test 99 ~a:false ~b:false
 
+(* Most clients take gzip, so this form comes first. *)
 let test_memory_for_gzip () =
   with_files [ "app.js", script ] @@ fun dir ->
   let plain = String.length script and compressed = String.length (Kirin.Compress.gzip script) in
-  let coding memory =
+  let test memory ~gzip ~plain:plain_in_memory =
     let files = Static.load_exn ~memory ~at:"/" dir in
-    let response = ask ~headers:with_gzip files "/app.js" in
-    check bool "the plain one is in memory" (memory >= plain) (is_in_memory response);
-    header "content-encoding" response
+    let what = Printf.sprintf "%d bytes" memory in
+    let as_it_is = ask files "/app.js" in
+    shows what script as_it_is;
+    check bool (what ^ ": the plain one") plain_in_memory (is_in_memory as_it_is);
+    check (option string) (what ^ ": gzip")
+      (if gzip then Some "gzip" else None)
+      (header "content-encoding" (ask ~headers:with_gzip files "/app.js"))
   in
-  check (option string) "room for both" (Some "gzip") (coding (plain + compressed));
-  check (option string) "room for one" None (coding (plain + compressed - 1));
-  check (option string) "no room" None (coding (plain - 1))
+  test (plain + compressed) ~gzip:true ~plain:true;
+  test (plain + compressed - 1) ~gzip:true ~plain:false;
+  test plain ~gzip:true ~plain:false;
+  test (plain - 1) ~gzip:false ~plain:false
+
+(* A picture from the disk is sent as fast as one from the memory. A script without gzip is
+   several times as long. *)
+let test_memory_for_many_pictures () =
+  let picture = String.make 1000 'a' in
+  let pictures = List.init 10 (fun i -> Printf.sprintf "%d.png" i, picture) in
+  with_files (("app.js", script) :: ("app copy.js", script) :: pictures) @@ fun dir ->
+  let load memory =
+    let files = ref None in
+    let log = Logged.by (fun () -> files := Some (Static.load_exn ~memory ~at:"/" dir)) in
+    Option.get !files, log
+  in
+  let coding files target = header "content-encoding" (ask ~headers:with_gzip files target) in
+  let says log words =
+    match log with
+    | [ line ] ->
+      List.iter
+        (fun word -> check bool (word ^ " in " ^ line) true (Test_responses.contains line word))
+        words
+    | lines -> failf "%d lines in the log" (List.length lines)
+  in
+  (* Both scripts are the same, so they need one gzip form. *)
+  let compressed = String.length (Kirin.Compress.gzip script) in
+  let files, log = load (String.length script) in
+  check (option string) "the script" (Some "gzip") (coding files "/app.js");
+  check (option string) "the other one" (Some "gzip") (coding files "/app%20copy.js");
+  let in_memory = (String.length script - compressed) / String.length picture in
+  let is_in_memory (name, _) = is_in_memory (ask files ("/" ^ name)) in
+  check int "pictures in the memory" in_memory (List.length (List.filter is_in_memory pictures));
+  says log [ {|"INFO"|}; Printf.sprintf "%d of the 12 files" (12 - in_memory) ];
+  let files, log = load (String.length script - 1) in
+  check (option string) "no room to compress it" None (coding files "/app.js");
+  says log [ {|"WARN"|}; "app copy.js"; "without gzip" ];
+  let _, log = load 1_000_000 in
+  check int "room for all" 0 (List.length log)
 
 let test_changed_on_disk () =
   let old_time = 1_000_000_000. in
@@ -251,7 +359,7 @@ let test_changed_on_disk () =
     let ask () = ask files (Static.url files "a.bin") in
     shows (what ^ ": before") "old" (ask ());
     change path;
-    check string (what ^ ": nothing of it is sent") "" (sent_before_failure (ask ()))
+    check string (what ^ ": nothing of it is sent") "" (Stream_body.sent_before_failure (ask ()))
   in
   changes "longer" (fun path ->
     write path "longer";
@@ -394,7 +502,9 @@ let test_unknown_version () =
   goes_on kind (ask files "/assets/app.00000000.css");
   let kept _ = Kirin.not_found () |> Cache_control.(set (public 5)) in
   is "a policy of the application" (Some "public, max-age=5") (policy ~next:kept "app.00000000.css");
-  is "a page of the application" None (policy ~next:(fun _ -> Kirin.text "a") "app.00000000.css")
+  let page _ = Kirin.html "page" in
+  is "a page of the application" (Some "no-store") (policy ~next:page "app.00000000.css");
+  is "a page with another name" None (policy ~next:page "about")
 
 let test_file_of_the_last_release () =
   with_files [ "app.css", css; "app.15c42ab7.css", "body{color:red}" ] @@ fun dir ->
@@ -402,10 +512,108 @@ let test_file_of_the_last_release () =
   shows "for old pages" "body{color:red}" (ask files "/app.15c42ab7.css");
   check string "for new pages" "/app.7c98040a.css" (Static.url files "app.css")
 
+(* The page is the same in both releases. But what a client has of the first one names a style
+   sheet that the second one does not have. *)
+let test_page_of_the_next_release () =
+  let release content f =
+    with_files [ "app.css", content ] (fun dir -> f (Static.load_exn ~at:"/assets" dir))
+  in
+  let page files headers =
+    Kirin.Conditional.respond
+      (Kirin.Request.make ~headers `GET "/")
+      ~etag:(Etag.weak [ "revision 3"; Static.version files ])
+      (fun () -> Kirin.html (Static.url files "app.css"))
+  in
+  release css @@ fun first ->
+  release "body{color:red}" @@ fun second ->
+  let tag = Option.get (header "etag" (page first [])) in
+  check int "the same release" 304 (status (page first [ "If-None-Match", tag ]));
+  shows "the next one" "/assets/app.15c42ab7.css" (page second [ "If-None-Match", tag ])
+
 let test_name_with_wrong_hash () =
   with_files [ "app.css", css; "app.7c98040a.css", "another content" ] @@ fun dir ->
   let files = Static.load_exn ~at:"/" dir in
   shows "the hash is right" css (ask files (Static.url files "app.css"))
+
+(* -- A page for all paths ---------------------------------------------------------------------------- *)
+
+let home = "<!doctype html>" ^ String.concat "" (List.init 50 (fun _ -> "<p>home</p>"))
+let dist = [ "index.html", home; "assets/app.js", script; "LICENSE", "free" ]
+
+(* What browsers send when somebody opens a page, for a script, and for a picture. *)
+let to_open = [ "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" ]
+let for_a_script = [ "Accept", "*/*" ]
+let for_a_picture = [ "Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" ]
+
+let with_page files =
+  let app =
+    Kirin.static files
+    @@ Kirin.router
+         [
+           Kirin.get "/api/users" (fun _ -> Kirin.text "users");
+           Kirin.get "/*" (Static.page files "index.html");
+         ]
+  in
+  fun ?(headers = []) target -> app (Kirin.Request.make ~headers `GET target)
+
+let policy response = header "cache-control" response
+
+let test_page () =
+  with_files dist @@ fun dir ->
+  both ~at:"/" dir @@ fun kind files ->
+  let ask = with_page files in
+  let is_home path =
+    let what = kind ^ ": " ^ path in
+    let response = ask path in
+    shows what home response;
+    check (option string) what (Some "text/html; charset=utf-8") (header "content-type" response);
+    check (option string) what (Some "no-cache") (policy response);
+    let tag = Option.get (header "etag" response) in
+    check int (what ^ ": the same") 304 (status (ask ~headers:[ "If-None-Match", tag ] path))
+  in
+  List.iter is_home
+    [ "/"; "/index.html"; "/users"; "/users/7/"; "/about.html"; "/users/jane.doe"; "/v1.2" ];
+  shows (kind ^ ": the application") "users" (ask "/api/users");
+  shows (kind ^ ": a file") script (ask "/assets/app.js")
+
+let test_page_with_gzip () =
+  with_files dist @@ fun dir ->
+  let ask = with_page (Static.load_exn ~at:"/" dir) in
+  let response = ask ~headers:with_gzip "/users/7" in
+  check (option string) "coding" (Some "gzip") (header "content-encoding" response);
+  check string "the page" home (Test_responses.gunzip (body response))
+
+(* An old page asks for a script that the new release does not have. *)
+let test_no_page_for_a_file () =
+  with_files dist @@ fun dir ->
+  both ~at:"/" dir @@ fun kind files ->
+  let ask = with_page files in
+  let is_missing headers path =
+    let response = ask ~headers path in
+    check (pair int (option string)) (kind ^ ": " ^ path) (404, Some "no-store")
+      (status response, policy response)
+  in
+  List.iter (is_missing [])
+    [ "/assets/app.OLD.js"; "/logo.PNG"; "/data.json"; "/LICENSE.00000000"; "/a.00000000.xyz" ];
+  is_missing for_a_script "/assets/app.OLD.js";
+  is_missing for_a_picture "/logo.png";
+  is_missing [ "Accept", "text/html;q=0" ] "/report.pdf";
+  (* A page of the application about a document, which somebody opens. *)
+  let response = ask ~headers:to_open "/files/report.pdf" in
+  shows (kind ^ ": opened") home response;
+  check (option string) (kind ^ ": for nobody else") (Some "no-store") (policy response)
+
+let test_page_that_is_not_there () =
+  with_files dist @@ fun dir ->
+  both ~at:"/" dir (fun kind files ->
+    refuses kind (fun () ->
+      ignore (Static.page files "home.html" : Kirin.Request.t -> Response.t);
+      "a handler"));
+  let page = Static.page (Static.live ~at:"/" dir) "index.html" in
+  Unix.unlink (Filename.concat dir "index.html");
+  let response = page (Kirin.Request.make `GET "/users") in
+  check (pair int (option string)) "gone since then" (404, Some "no-store")
+    (status response, policy response)
 
 (* -- Mistakes that the start shows ----------------------------------------------------------------- *)
 
@@ -427,8 +635,9 @@ let test_unreadable_file () =
   let path = Filename.concat dir "app.css" in
   Unix.chmod path 0o000;
   if not is_root then begin
-    check string "a request for it fails" ""
-      (sent_before_failure (ask (Static.live ~at:"/" dir) "/app.css"));
+    (match ask (Static.live ~at:"/" dir) "/app.css" with
+     | response -> failf "answered with a %d" (status response)
+     | exception _ -> ());
     match Static.load ~at:"/" dir with
     | Ok (_ : Static.t) -> fail "loaded"
     | Error { path = at; reason } ->
@@ -510,12 +719,16 @@ let () =
         [
           case "with the hash" test_url;
           case "of a file that is not there" test_url_of_nothing;
+          case "all of them" test_all_urls;
+          case "a version of all of them" test_version;
           case "where the files are" test_at;
         ] );
       ( "answers",
         [
           case "with and without a hash" test_with_and_without_hash;
+          case "for one user" test_for_one_user;
           case "policy and types of the application" test_cache_and_types;
+          case "hashes of a build tool" test_hashes_of_a_build_tool;
           case "conditions and parts" test_conditions_and_parts;
           case "methods" test_methods;
         ] );
@@ -529,7 +742,8 @@ let () =
       ( "memory",
         [
           case "small files first" test_memory;
-          case "gzip counts" test_memory_for_gzip;
+          case "gzip first" test_memory_for_gzip;
+          case "many pictures" test_memory_for_many_pictures;
           case "a file that has changed" test_changed_on_disk;
         ] );
       ( "shown or not",
@@ -548,6 +762,14 @@ let () =
           case "a version that is not there" test_unknown_version;
           case "a file of the last release" test_file_of_the_last_release;
           case "a file that looks like a version" test_name_with_wrong_hash;
+          case "a page of the next release" test_page_of_the_next_release;
+        ] );
+      ( "a page for all paths",
+        [
+          case "with its version and policy" test_page;
+          case "with gzip" test_page_with_gzip;
+          case "not for a file" test_no_page_for_a_file;
+          case "that is not there" test_page_that_is_not_there;
         ] );
       ( "mistakes",
         [ case "directories" test_load_errors; case "a file" test_unreadable_file ] );

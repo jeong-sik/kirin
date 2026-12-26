@@ -13,6 +13,9 @@ let status = Response.status_code
 (* The date in RFC 9110, 5.6.7, as text and in seconds. *)
 let date = "Sun, 06 Nov 1994 08:49:37 GMT"
 let time = 784_111_777.
+
+(* A weak tag with a text of our choice, as a client sends it. *)
+let weak text = Option.get (Etag.parse (Printf.sprintf {|W/"%s"|} text))
 let a_second_before = "Sun, 06 Nov 1994 08:49:36 GMT"
 let a_second_later = "Sun, 06 Nov 1994 08:49:38 GMT"
 
@@ -47,7 +50,7 @@ let test_if_none_match () =
     (about [ "If-None-Match", {|"v0"|}; "If-None-Match", {|"v1"|} ]);
   is "HEAD" not_modified (about ~meth:`HEAD [ "If-None-Match", {|"v1"|} ]);
   is "a weak version" not_modified
-    (about ~etag:(Some (Etag.weak "v1")) [ "If-None-Match", {|W/"v1"|} ])
+    (about ~etag:(Some (weak "v1")) [ "If-None-Match", {|W/"v1"|} ])
 
 let test_if_modified_since () =
   let asks what expected value = is what expected (about [ "If-Modified-Since", value ]) in
@@ -94,7 +97,7 @@ let test_if_match () =
   asks ~meth:`PUT "no tag at all" failed "v1";
   asks "for reading as well" failed {|"v0"|};
   is "a weak version" failed
-    (about ~etag:(Some (Etag.weak "v1")) ~meth:`PUT [ "If-Match", {|W/"v1"|} ])
+    (about ~etag:(Some (weak "v1")) ~meth:`PUT [ "If-Match", {|W/"v1"|} ])
 
 let test_if_unmodified_since () =
   let asks what expected value =
@@ -173,6 +176,61 @@ let test_fields_of_304 () =
   in
   check field_list "the time if there is no tag" [ "last-modified", date ] (fields without_tag)
 
+(* A cache takes the fields of a 304 over. Without a tag nobody can ask for one that lacks
+   something. The log says it once for each field. *)
+let test_fields_that_a_304_would_lack () =
+  let fields =
+    [
+      "Cache-Control", "private, max-age=60"; "Content-Location", "/page"; "Expires", date;
+      "Vary", "Accept-Language";
+    ]
+  in
+  let ask ?(headers = []) (name, value) =
+    Conditional.respond ~etag:(Etag.strong "v1") ~last_modified:time ~headers (request [])
+      (fun () ->
+        Kirin.text "body"
+        |> Kirin.with_etag (Etag.strong "v1")
+        |> Kirin.with_header name value)
+  in
+  let version response = header "etag" response, header "last-modified" response in
+  let is_sent ((name, value) as field) =
+    let without = ask field and with_it = ask ~headers:[ field ] field in
+    let versions = pair (option string) (option string) in
+    check (pair int (option string)) name (200, Some value) (status without, header name without);
+    check versions (name ^ ": no version") (None, None) (version without);
+    check versions (name ^ " in ~headers") (Some {|"v1"|}, Some date) (version with_it)
+  in
+  let log =
+    Logged.by (fun () ->
+      List.iter is_sent fields;
+      List.iter is_sent fields)
+  in
+  check int "lines in the log" (List.length fields) (List.length log);
+  let names (name, _) line = Test_responses.contains line (name ^ ", but ~headers") in
+  check bool "one for each" true (List.for_all (fun field -> List.exists (names field) log) fields)
+
+(* RFC 9530: a Content-Digest is about the bytes of this one answer, a Repr-Digest about the whole
+   content. *)
+let test_digests () =
+  let page =
+    Kirin.text "0123456789"
+    |> Kirin.with_etag (Etag.strong "v1")
+    |> Kirin.with_header "Content-Digest" "sha-256=:a:"
+    |> Kirin.with_header "Repr-Digest" "sha-256=:b:"
+  in
+  let is what expected headers =
+    let response = Kirin.etag (fun _ -> page) (request headers) in
+    check
+      (triple int (option string) (option string))
+      what expected
+      (status response, header "content-digest" response, header "repr-digest" response)
+  in
+  is "all of it" (200, Some "sha-256=:a:", Some "sha-256=:b:") [];
+  is "a part" (206, None, Some "sha-256=:b:") [ "Range", "bytes=0-3" ];
+  is "nothing new" (304, None, None) [ "If-None-Match", {|"v1"|} ];
+  is "outside" (416, None, None) [ "Range", "bytes=10-" ];
+  is "another version" (412, None, None) [ "If-Match", {|"v0"|} ]
+
 (* It is not the page, so nobody should keep it as such, or save it as a file. *)
 let test_fields_of_412 () =
   let asks_for_another_version = [ "If-Match", {|"v0"|} ] in
@@ -243,6 +301,18 @@ let test_ranges () =
   asks "Bytes=0-3" (partial "0-3" "0123");
   asks "bytes= 0-3 ," (partial "0-3" "0123")
 
+(* A slow client holds the answer for long. A copy of the part would be as long as the text. *)
+let test_part_of_a_long_text () =
+  let long = String.init 1_000_000 (fun i -> Char.chr (i mod 251)) in
+  let answer = part ~content:long [ "Range", "bytes=1-" ] in
+  (match Response.body answer with
+   | Stream { length; write = _ } -> check (option int) "its length is known" (Some 999_999) length
+   | String _ | Upgrade _ -> fail "a copy");
+  let blocks = Stream_body.blocks answer in
+  check bool "in slices" true (List.for_all (fun block -> String.length block <= 65536) blocks);
+  check bool "all of the part" true
+    (String.equal (String.sub long 1 999_999) (String.concat "" blocks))
+
 let test_ranges_outside () =
   let asks range =
     let response = part [ "Range", range ] in
@@ -277,7 +347,7 @@ let test_if_range () =
   asks "the version that the client has a part of" rest {|"v1"|};
   asks "another version" whole {|"v0"|};
   asks "a weak tag" whole {|W/"v1"|};
-  asks ~etag:(Etag.weak "v1") "a weak version" whole {|W/"v1"|};
+  asks ~etag:(weak "v1") "a weak version" whole {|W/"v1"|};
   asks "a date" whole date;
   asks "nothing" whole "";
   gives "without a tag here" whole
@@ -316,7 +386,7 @@ let test_middleware_tag () =
     (status (after ~meth:`HEAD ~headers:[ "If-None-Match", tag ] (Kirin.text "hello")))
 
 let test_middleware_keeps_versions () =
-  let page = Kirin.text "hello" |> Kirin.with_etag (Etag.weak "7") in
+  let page = Kirin.text "hello" |> Kirin.with_etag (weak "7") in
   check (option string) "the tag of the handler" (Some {|W/"7"|}) (header "etag" (after page));
   check int "is what counts" 304 (status (after ~headers:[ "If-None-Match", {|"7"|} ] page));
   let dated = Kirin.stream (fun _ -> ()) |> Kirin.with_header "Last-Modified" date in
@@ -367,6 +437,8 @@ let () =
         [
           case "200" test_fields_of_200;
           case "304" test_fields_of_304;
+          case "fields that a 304 would lack" test_fields_that_a_304_would_lack;
+          case "digests" test_digests;
           case "412" test_fields_of_412;
           case "to a change" test_answer_to_a_change;
           case "that are not the page" test_other_answers_stay;
@@ -375,6 +447,7 @@ let () =
       ( "ranges",
         [
           case "one part" test_ranges;
+          case "a part of a long text" test_part_of_a_long_text;
           case "outside" test_ranges_outside;
           case "ignored" test_ignored_ranges;
           case "If-Range" test_if_range;

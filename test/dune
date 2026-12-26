@@ -134,7 +134,7 @@
 
 (test
  (name test_streaming)
- (modules test_streaming)
+ (modules test_streaming stream_body)
  (libraries kirin alcotest cstruct eio http))
 
 (test
@@ -171,8 +171,8 @@
 
 (test
  (name test_conditional)
- (modules test_conditional)
- (libraries kirin alcotest http))
+ (modules test_conditional logged stream_body)
+ (libraries kirin alcotest eio http test_responses))
 
 (test
  (name test_compress)
@@ -181,7 +181,7 @@
 
 (tests
  (names test_static test_file)
- (modules test_static test_file temp_files)
+ (modules test_static test_file logged stream_body temp_files)
  (libraries kirin alcotest eio eio_main http test_responses test_socket unix))
 
 (test

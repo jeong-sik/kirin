@@ -37,6 +37,17 @@ let test_set () =
   |> policies
   |> check (list string) "the new one alone" [ "private, max-age=60" ]
 
+let test_for_one_user () =
+  let is expected policy =
+    check string expected expected (Cache_control.to_string (Cache_control.for_one_user policy))
+  in
+  is "private, max-age=60, stale-while-revalidate=5"
+    (Cache_control.public ~s_maxage:600 ~stale_while_revalidate:5 60);
+  is "private, max-age=31536000, immutable" Cache_control.immutable;
+  is "private, no-cache" Cache_control.no_cache;
+  is "private, max-age=7" (Cache_control.private_ 7);
+  is "no-store" Cache_control.no_store
+
 (* What an answer of the handler has when it leaves the group. *)
 let after ?(meth = `GET) ?(policy = Cache_control.public 60) response =
   policies (Kirin.cache_control policy (fun _ -> response) (Kirin.Request.make meth "/"))
@@ -91,6 +102,7 @@ let () =
           case "text" test_values;
           case "negative times" test_negative_times;
           case "set replaces" test_set;
+          case "for one user" test_for_one_user;
         ] );
       ( "middleware",
         [

@@ -24,6 +24,9 @@ let noise length =
 
 let same_text what expected actual = check bool what true (String.equal expected actual)
 
+(* A weak tag with a text of our choice, as a client sends it. *)
+let weak text = Option.get (Etag.parse (Printf.sprintf {|W/"%s"|} text))
+
 (* -- The format --------------------------------------------------------------- *)
 
 let test_gzip () =
@@ -43,6 +46,25 @@ let test_gzip () =
   check bool "smaller" true (String.length (Compress.gzip (lines block)) < block);
   (* RFC 1952, 2.3.1: zero stands for no time. *)
   check string "without the time of day" "\000\000\000\000" (String.sub (Compress.gzip "a") 4 4)
+
+(* The encoder also reads what its memory has behind the end of the text. The last rule here is a
+   copy of one of the four before it, and [.footer] behind it leads to another one than zeroes
+   do. *)
+let test_same_bytes () =
+  let style =
+    "body{margin:0;font:16px/1.5 system-ui}.nav{display:flex;gap:1rem}\
+     .menu{display:none}@media(min-width:40rem){.menu{display:block}.burger{display:none}}\
+     .tip{display:none}.tip:hover{display:block}#x{display:none}\n.card{padding:1rem;color:#222}\
+     .modal{position:fixed;inset:0}.modal[hidden]{display:none}"
+  in
+  let longer = style ^ String.concat "" (List.init 20 (fun _ -> ".footer{color:#999}")) in
+  let first = Compress.gzip style in
+  for round = 1 to 50 do
+    ignore (Compress.gzip longer : string);
+    (* The memory of the longer one is free now, and the next one may get it. *)
+    Gc.full_major ();
+    same_text (Printf.sprintf "round %d" round) first (Compress.gzip style)
+  done
 
 (* -- What the client takes ------------------------------------------------------ *)
 
@@ -92,6 +114,15 @@ let test_page () =
   check (option string) "type" (Some "text/html; charset=utf-8") (header "content-type" response);
   check (option string) "the length of the other body" None (header "content-length" response);
   same_text "content" page (gunzip (body response))
+
+(* RFC 9530. A client that compares them with the bytes that it got would refuse the page. *)
+let test_digests () =
+  let digests = [ "Content-Digest", "sha-256=:a:"; "Repr-Digest", "sha-256=:b:" ] in
+  let response = Response.with_headers digests (Kirin.text page) in
+  let digests_of answer = List.map (fun (name, _) -> header name answer) digests in
+  check (list (option string)) "of other bytes" [ None; None ] (digests_of (through response));
+  check (list (option string)) "of these bytes" [ Some "sha-256=:a:"; Some "sha-256=:b:" ]
+    (digests_of (through ~headers:[] response))
 
 (* The body as it was, and what the client and caches read about it. *)
 let check_untouched what ~vary response answer =
@@ -150,6 +181,22 @@ let test_vary () =
   check (list string) "the page is still good" [ "Accept-Encoding" ]
     (vary_lines ~headers:[] (Kirin.empty `Not_modified))
 
+(* A cache takes the Vary of a 304 over. With another one than before it would show the page
+   of one language to all. *)
+let test_vary_of_304 () =
+  let handler req =
+    Kirin.Conditional.respond req ~etag:(Etag.weak [ "3"; "ko" ])
+      ~headers:[ "Vary", "Accept-Language" ]
+      (fun () -> Kirin.text page)
+  in
+  let ask headers = Kirin.compress handler (request (headers @ with_gzip)) in
+  let first = ask [] in
+  let again = ask [ "If-None-Match", Option.get (header "etag" first) ] in
+  check int "nothing new" 304 (status again);
+  check (option string) "of the page" (Some "Accept-Language, Accept-Encoding")
+    (header "vary" first);
+  check (option string) "the same" (header "vary" first) (header "vary" again)
+
 let test_client_without_gzip () =
   let response = Kirin.text page |> Kirin.with_etag (Etag.strong "v1") in
   let answer = through ~headers:[ "Accept-Encoding", "br" ] response in
@@ -163,8 +210,8 @@ let test_tag () =
   let page = Kirin.text page in
   check (option string) "another one for other bytes" (Some {|"v1-gzip"|})
     (tag_of (Kirin.with_etag (Etag.strong "v1") page));
-  check (option string) "the same for the same page" (Some {|W/"v1"|})
-    (tag_of (Kirin.with_etag (Etag.weak "v1") page));
+  check (option string) "also a weak one" (Some {|W/"v1-gzip"|})
+    (tag_of (Kirin.with_etag (weak "v1") page));
   check (option string) "none" None (tag_of page)
 
 (* A client that asks again with the tag that it got gets a 304 with this tag. *)
@@ -197,10 +244,10 @@ let test_asking_again () =
   test_order "etag outside" (Kirin.etag (fun req -> Kirin.compress handler req))
 
 (* The handler knows one tag, the client another one. *)
-let versioned ?(meth = `GET) headers =
+let versioned ?(etag = Etag.strong "v1") ?(meth = `GET) headers =
   let ran = ref false in
   let handler req =
-    Kirin.Conditional.respond req ~etag:(Etag.strong "v1") (fun () ->
+    Kirin.Conditional.respond req ~etag (fun () ->
       ran := true;
       Kirin.text page)
   in
@@ -218,6 +265,17 @@ let test_handler_with_version () =
   asks "one of several" (304, Some {|"v1-gzip"|}, false) {|"v0-gzip", "v1-gzip"|};
   asks "an old one" (200, Some {|"v1-gzip"|}, true) {|"v0-gzip"|};
   asks "without gzip now" ~accept:[] (200, Some {|"v1"|}, true) {|"v1-gzip"|}
+
+(* A cache that has the compressed page only may ask for a client that cannot read it. *)
+let test_handler_with_weak_version () =
+  let answer = triple int (option string) bool in
+  let asks ?(accept = with_gzip) what expected tags =
+    check answer what expected
+      (versioned ~etag:(weak "v1") (("If-None-Match", tags) :: accept))
+  in
+  asks "the compressed one" (304, Some {|W/"v1-gzip"|}, false) {|W/"v1-gzip"|};
+  asks "the plain one" (304, Some {|W/"v1"|}, false) {|W/"v1"|};
+  asks "without gzip now" ~accept:[] (200, Some {|W/"v1"|}, true) {|W/"v1-gzip"|}
 
 let test_change_with_compressed_tag () =
   let put ?(accept = with_gzip) tag =
@@ -301,15 +359,18 @@ let () =
       ( "gzip",
         [
           case "there and back" test_gzip;
+          case "the same bytes each time" test_same_bytes;
           case "Accept-Encoding" test_accepts;
           case "weights" test_weights;
         ] );
       ( "responses",
         [
           case "a page" test_page;
+          case "digests" test_digests;
           case "what stays as it is" test_left_alone;
           case "size and types" test_options;
           case "Vary" test_vary;
+          case "Vary of a 304" test_vary_of_304;
           case "a client without gzip" test_client_without_gzip;
           case "parts" test_parts;
         ] );
@@ -318,6 +379,7 @@ let () =
           case "of a compressed page" test_tag;
           case "asking again" test_asking_again;
           case "a handler that knows the version" test_handler_with_version;
+          case "a handler with a weak version" test_handler_with_weak_version;
           case "a change" test_change_with_compressed_tag;
         ] );
       "long bodies", [ case "in steps" test_steps; case "in a pool" test_pool ];

@@ -5,6 +5,7 @@ open Alcotest
 module Cache = Kirin.Cache
 
 let value = option string
+let answer = result string string
 
 (* -- Without a server ------------------------------------------------------------ *)
 
@@ -53,7 +54,12 @@ let test_refused_settings () =
     Cache.set ~ttl:nan cache "a" "1");
   check_raises "get_or_set" (Invalid_argument "Cache.get_or_set: ttl is NaN") (fun () ->
     ignore (Cache.get_or_set ~ttl:nan cache "a" (fun () -> fail "computed")));
-  check int "nothing was kept" 0 (Cache.stats cache).current_size
+  check int "nothing was kept" 0 (Cache.stats cache).current_size;
+  check_raises "get_or_set_result" (Invalid_argument "Cache.get_or_set_result: ttl is NaN")
+    (fun () ->
+      ignore
+        (Cache.get_or_set_result ~ttl:nan (Cache.create ()) "a" (fun () -> fail "computed")
+         : (string, string) result))
 
 let test_no_room () =
   let cache = Cache.create ~max_size:0 () in
@@ -61,6 +67,22 @@ let test_no_room () =
   check value "not kept" None (Cache.get cache "a");
   check string "computed" "2" (Cache.get_or_set cache "a" (fun () -> "2"));
   check value "not kept either" None (Cache.get cache "a")
+
+(* The functions of a database return their errors. When it is there again, the next request must
+   get its answer, and not the error out of the memory. *)
+let test_only_ok_is_kept () =
+  let cache = Cache.create () in
+  let asks what expected compute =
+    check answer what expected (Cache.get_or_set_result cache "k" compute)
+  in
+  asks "away" (Error "no database") (fun () -> Error "no database");
+  check (option answer) "nothing is kept" None (Cache.get cache "k");
+  asks "there again" (Ok "value") (fun () -> Ok "value");
+  asks "kept" (Ok "value") (fun () -> fail "computed again");
+  let everything = Cache.create () in
+  let first = Cache.get_or_set everything "k" (fun () -> Error "no database") in
+  check answer "get_or_set keeps an error too" first
+    (Cache.get_or_set everything "k" (fun () -> fail "computed again"))
 
 (* -- Time ------------------------------------------------------------------------- *)
 
@@ -75,7 +97,14 @@ let test_time_of_a_computation () =
   time := !time +. 4.5;
   check value "counted from its end" (Some "1") (Cache.get cache "a");
   time := !time +. 0.5;
-  check value "too old" None (Cache.get cache "a")
+  check value "too old" None (Cache.get cache "a");
+  let results = Cache.create ~clock:(Hand_clock.make time) () in
+  let ask answer = Cache.get_or_set_result ~ttl:5. results "a" (fun () -> Ok answer) in
+  check answer "computed" (Ok "1") (ask "1");
+  time := !time +. 4.5;
+  check answer "still good" (Ok "1") (ask "2");
+  time := !time +. 0.5;
+  check answer "too old" (Ok "3") (ask "3")
 
 let test_no_time_to_live () =
   let time = ref 0. in
@@ -123,6 +152,20 @@ let test_failure () =
   check int "tried once" 1 runs;
   check value "nothing is kept" None (Cache.get cache "k");
   check string "the next one tries again" "value" (Cache.get_or_set cache "k" (fun () -> "value"))
+
+let test_error_together () =
+  let cache = Cache.create () and runs = ref 0 in
+  let ask _ =
+    Cache.get_or_set_result cache "k" (fun () ->
+      incr runs;
+      Eio.Fiber.yield ();
+      Error "no database")
+  in
+  let results = Eio.Fiber.List.map ask (List.init 10 Fun.id) in
+  check (list answer) "for all" (List.init 10 (fun _ -> Error "no database")) results;
+  check int "tried once" 1 !runs;
+  check answer "the next one tries again" (Ok "value")
+    (Cache.get_or_set_result cache "k" (fun () -> Ok "value"))
 
 (* The request of the one who computes ends, while [others] wait. [leaving] is its
    computation. *)
@@ -353,6 +396,7 @@ let () =
           case "default size" test_default_size;
           case "refused settings" test_refused_settings;
           case "no room" test_no_room;
+          case "only what has worked" test_only_ok_is_kept;
           case "the time of a computation" test_time_of_a_computation;
           case "without a time to live" test_no_time_to_live;
         ] );
@@ -360,6 +404,7 @@ let () =
         [
           case "one computes" (in_eio test_together);
           case "a failure is for all" (in_eio test_failure);
+          case "an error is for all" (in_eio test_error_together);
           case "who computes leaves" (in_eio test_leaving);
           case "and raises something else" (in_eio test_leaving_with_another_exception);
           case "who computes leaves, and nobody waits" (in_eio test_leaving_alone);

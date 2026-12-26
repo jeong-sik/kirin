@@ -23,10 +23,8 @@ let test_file () =
   check string "content" "0123456789" (body response);
   check (option string) "type" (Some "application/pdf") (header "content-type" response);
   check (option string) "parts" (Some "bytes") (header "accept-ranges" response);
-  check (option string) "no policy" None (header "cache-control" response);
-  match Response.body response with
-  | Stream { length; write = _ } -> check (option int) "its length is known" (Some 10) length
-  | String _ | Upgrade _ -> fail "a file is read while it is sent"
+  check (option string) "no guessing" (Some "nosniff") (header "x-content-type-options" response);
+  check (option string) "no policy" None (header "cache-control" response)
 
 let test_version () =
   with_file "0123456789" @@ fun path ->
@@ -81,30 +79,77 @@ let append path content =
 
 (* A log can grow while it is sent. The client gets as much as the headers say. *)
 let test_growing_file () =
-  with_file "abc" @@ fun path ->
-  let response = ask path in
-  append path "def";
-  check string "what was there" "abc" (body response);
-  check string "the next time all of it" "abcdef" (body (ask path))
+  let grows content =
+    with_file content @@ fun path ->
+    let what part = Printf.sprintf "%d bytes: %s" (String.length content) part in
+    let response = ask path in
+    append path "def";
+    check bool (what "what was there") true (String.equal content (body response));
+    check bool (what "the next time all of it") true
+      (String.equal (content ^ "def") (body (ask path)))
+  in
+  grows "abc";
+  grows (String.make 65536 'a');
+  grows (String.make 200_000 'a')
 
-let test_other_file_while_sending () =
+(* A small file is read at once, so its version and its content belong together. *)
+let test_other_file_before_sending () =
   with_file "abcdef" @@ fun path ->
-  let shorter = ask path in
+  let first = ask path in
   write path "abc";
-  check string "a shorter one" "" (sent_before_failure shorter);
-  let replaced = ask path in
+  check string "a shorter one" "abcdef" (body first);
+  let second = ask path in
   replace path "xyz";
-  check string "another one" "" (sent_before_failure replaced)
+  check string "another one" "abc" (body second);
+  let third = ask path in
+  Unix.unlink path;
+  check string "none" "xyz" (body third)
+
+(* A larger one is opened when it is sent. *)
+let test_other_large_file_before_sending () =
+  let large c = String.make 65537 c in
+  with_file (large 'a') @@ fun path ->
+  let first = ask path in
+  write path "abc";
+  check string "a shorter one" "" (Stream_body.sent_before_failure first);
+  write path (large 'a');
+  let second = ask path in
+  replace path (large 'b');
+  check string "another one" "" (Stream_body.sent_before_failure second)
+
+(* A deployment at any moment while the handler runs. *)
+let test_other_file_in_the_handler () =
+  Eio_main.run @@ fun _ ->
+  for turns = 0 to 300 do
+    with_file "old" @@ fun path ->
+    let response, () =
+      Eio.Fiber.pair
+        (fun () -> ask path)
+        (fun () ->
+          for _ = 1 to turns do Eio.Fiber.yield () done;
+          replace path "a new one")
+    in
+    let content = body response in
+    let what = Printf.sprintf "after %d turns: %S" turns content in
+    check bool what true (List.mem content [ "old"; "a new one" ]);
+    check (option string) what
+      (Some (Etag.to_string (Etag.generate content)))
+      (header "etag" response)
+  done
 
 (* The headers have promised the whole length. *)
 let test_shorter_while_sending () =
   with_file (String.make 200_000 'a') @@ fun path ->
   let cut (_ : string) = Unix.truncate path 100_000 in
-  check int "what was left" 100_000 (String.length (sent_before_failure ~send:cut (ask path)))
+  check int "what was left" 100_000
+    (String.length (Stream_body.sent_before_failure ~send:cut (ask path)))
 
 let test_long_file () =
   let content = String.init 200_001 (fun i -> Char.chr (i mod 251)) in
   with_file content @@ fun path ->
+  (match Response.body (ask path) with
+   | Stream { length; write = _ } -> check (option int) "its length is known" (Some 200_001) length
+   | String _ | Upgrade _ -> fail "it is not read while it is sent");
   check bool "all of it" true (String.equal content (body (ask path)));
   let part = ask ~headers:[ "Range", "bytes=65530-131080" ] path in
   check bool "over the end of a block" true
@@ -131,7 +176,7 @@ let test_cancelled () =
   let open_files () = Array.length (Sys.readdir "/dev/fd") in
   Eio_main.run @@ fun _ ->
   let send_and_leave () =
-    let write = body_writer (ask path) and first_block, resolve = Eio.Promise.create () in
+    let write = Stream_body.writer (ask path) and first_block, resolve = Eio.Promise.create () in
     let send (_ : string) =
       Eio.Promise.resolve resolve ();
       Eio.Fiber.await_cancel ()
@@ -156,9 +201,11 @@ let test_names () =
   is "an accent" {|attachment; filename="na_ve.txt"; filename*=UTF-8''na%C3%AFve.txt|} "naïve.txt";
   is "an emoji" {|attachment; filename="_"; filename*=UTF-8''%F0%9F%A6%92|} "\u{1F992}";
   is "a quotation mark" {|attachment; filename="a_b"; filename*=UTF-8''a%22b|} {|a"b|};
-  is "a backslash" {|attachment; filename="a_"; filename*=UTF-8''a%5C|} {|a\|};
+  is "a backslash" {|attachment; filename="a_"|} {|a\|};
   is "a percent sign" {|attachment; filename="100_.txt"; filename*=UTF-8''100%25.txt|} "100%.txt";
-  is "a directory" {|attachment; filename=".._a"; filename*=UTF-8''..%2Fa|} "../a";
+  is "a directory" {|attachment; filename=".._a"|} "../a";
+  is "a directory in Korean" {|attachment; filename="___"; filename*=UTF-8''%EA%B0%80_%EB%82%98|}
+    "가/나";
   is "not UTF-8" {|attachment; filename="a_"; filename*=UTF-8''a%EF%BF%BD|} "a\xff";
   is "nothing" {|attachment; filename=""|} ""
 
@@ -189,7 +236,9 @@ let () =
           case "a directory that may not be searched" test_forbidden_directory;
           case "type" test_content_type;
           case "a file that grows" test_growing_file;
-          case "another file while it is sent" test_other_file_while_sending;
+          case "another file before it is sent" test_other_file_before_sending;
+          case "another large file before it is sent" test_other_large_file_before_sending;
+          case "another file at any moment" test_other_file_in_the_handler;
           case "a file that gets shorter while it is sent" test_shorter_while_sending;
           case "a long file" test_long_file;
           case "other requests in the meantime" test_others_go_on;

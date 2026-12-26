@@ -21,7 +21,10 @@ let test_of_name () =
   is "application/gzip" "backup.tar.gz"
 
 let test_unknown () =
-  let unknown name = check string name "application/octet-stream" (type_of name) in
+  let unknown name =
+    check string name "application/octet-stream" (type_of name);
+    check (option string) name None (Media_type.find Media_type.default name)
+  in
   unknown "README";
   unknown "data.xyz";
   unknown ".html";
