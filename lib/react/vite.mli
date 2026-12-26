@@ -14,11 +14,20 @@ type prod_config = {
 }
 val default_prod_config : prod_config
 val load_manifest : prod_config -> Manifest.t
-val mime_type_of : string -> string
-val serve_file : string -> Kirin.Response.t
-val static_handler :
-  config:prod_config -> manifest:'a -> Kirin.Request.t -> Kirin.Response.t
+
+(** [static_routes ()] is for what [vite build] has written: the files in [dist_dir], and
+    with [index_fallback] the [index.html] for all other paths, see {!Kirin.Static.page}.
+    The files are read here, so a directory that is not there stops the start. Names that
+    start with a dot are not shown, except [.well-known].
+
+    Browsers keep the files that the manifest lists for a year, because Vite puts a hash
+    into their names. They ask for the others each time, such as the page and the files
+    from [public/]. Vite writes a manifest only with [build.manifest]. Without one, they
+    ask for all files.
+    @raise Failure if a file cannot be read.
+    @raise Invalid_argument if [index_fallback] is [true] and there is no [index.html]. *)
 val static_routes : ?config:prod_config -> unit -> Kirin.Router.route list
+
 val routes :
   ?dev_config:dev_config ->
   ?prod_config:prod_config -> unit -> Kirin.Router.route list
