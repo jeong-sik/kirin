@@ -62,7 +62,7 @@ let htmx = "https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js"
 let htmx_hash = "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
 
 (* No other script runs on the page, and no text becomes a program. *)
-let content_security_policy = "default-src 'self'; script-src " ^ htmx
+let content_security_policy = "default-src 'self'"
 
 let page part =
   html [ a_lang "en" ]

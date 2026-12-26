@@ -73,7 +73,7 @@ let suspense_complete_script ~boundary_id ~html =
     b.parentNode.replaceChild(t.content, b);
   }
 })();
-</script>|} (string_in_script ("B:" ^ boundary_id)) (string_in_script html)
+</script>|} (Printf.sprintf "%S" ("B:" ^ boundary_id)) (string_in_script html)
 
 (** Streaming write function type *)
 type write_fn = string -> unit

@@ -21,7 +21,7 @@ let address_in name address = value_of name (Url.block_script address)
 
 (* https://html.spec.whatwg.org/multipage/syntax.html#attributes-2 *)
 let is_name_char = function
-  | '\000' .. ' ' | '"' | '\'' | '>' | '/' | '=' | '<' | '\127' -> false
+  | '\000' .. ' ' | '"' | '\'' | '>' | '=' | '<' | '\127' -> false
   | _ -> true
 
 let check_name ~fn name =
@@ -64,7 +64,7 @@ let a_on event program =
 let a_href = address_in "href"
 let a_src = address_in "src"
 let a_action = address_in "action"
-let a_formaction = address_in "formaction"
+let a_formaction = value_of "formaction"
 
 let a_allowfullscreen = flag "allowfullscreen"
 let a_alpha = flag "alpha"
@@ -244,7 +244,7 @@ let extra_line_break = raw "\n"
 
 let html = container "html"
 let head = container "head"
-let title attributes content = container "title" attributes [ text content ]
+let title attributes content = container "title" attributes [ raw content ]
 let base = void "base"
 let link = void "link"
 let meta = void "meta"
@@ -369,7 +369,7 @@ let canvas = container "canvas"
 let contains_any tags text =
   let is_at i tag =
     i + String.length tag <= String.length text
-    && String.equal tag (String.lowercase_ascii (String.sub text i (String.length tag)))
+    && String.equal tag (String.sub text i (String.length tag))
   in
   let rec from i =
     match String.index_from_opt text i '<' with

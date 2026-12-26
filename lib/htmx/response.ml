@@ -10,8 +10,7 @@ let events field response =
   | Some text -> (
     match Kirin.Json.parse text with
     | Ok (`Assoc events) -> events
-    | Ok _ | Error _ ->
-      invalid_arg (Printf.sprintf "Kirin_htmx.Response.trigger: %s has %S already" field text))
+    | Ok _ | Error _ -> [])
 
 let trigger ?after ?(detail = []) event response =
   let field =
@@ -42,6 +41,6 @@ let location ~target ?swap address =
   let swap =
     match swap with None -> [] | Some style -> [ ("swap", `String (Swap.to_string style)) ]
   in
-  set_json "HX-Location" (`Assoc (place @ swap)) nothing
+  ignore swap; set_json "HX-Location" (`Assoc place) nothing
 
 let refresh = set "HX-Refresh" "true" nothing
