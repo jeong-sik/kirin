@@ -1,169 +1,158 @@
-(** Kirin Health Check Module
-
-    Kubernetes-style health checks (Liveness/Readiness probes).
-
-    {b Example:}
-    {[ 
-      let health = Health.create () in 
-      Health.register health "db" db_check;
-      Health.register health "redis" redis_check;
-      
-      let routes = Health.routes health 
-    ]}
-*)
-
-(** {1 Types} *)
-
 type status =
   | Healthy
-  | Unhealthy of string
   | Degraded of string
+  | Unhealthy of string
 
 type check = unit -> status
 
+type dependency = {
+  name : string;
+  check : check;
+  (* What the check that is running now will say. *)
+  running : status Eio.Promise.t option Atomic.t;
+}
+
 type t = {
-  checks : (string, check) Hashtbl.t;
-  start_time : float;
-  manual_ready : bool Atomic.t;
-      (* Atomic: set_ready is called from a shutdown path while probe
-         handlers read it, possibly on other domains. *)
+  dependencies : dependency list;
+  within : float;
+  started : float;
+  is_held_back : bool Atomic.t;
 }
 
-(** {1 Creation} *)
+let create ?(within = 0.5) checks =
+  let names = List.map fst checks in
+  if List.compare_lengths (List.sort_uniq String.compare names) names <> 0 then
+    invalid_arg "Kirin.Health.create: two checks have the same name";
+  let dependency (name, check) = { name; check; running = Atomic.make None } in
+  {
+    dependencies = List.map dependency checks;
+    within;
+    started = Time_compat.now ();
+    is_held_back = Atomic.make false;
+  }
 
-let create () = {
-  checks = Hashtbl.create 16;
-  start_time = Unix.gettimeofday ();
-  manual_ready = Atomic.make true;
-}
+let set_ready t is_ready = Atomic.set t.is_held_back (not is_ready)
 
-(** Register a named health check *)
-let register t name check =
-  Hashtbl.replace t.checks name check
+(* Runs the check, and has an answer after [within] seconds at the latest. A check
+   that cannot be cancelled then, such as a statement that a database does not
+   answer, goes on, and this does not return before it has ended. *)
+let run t { name; check; running } ~answer ~resolve =
+  let say status = ignore (Eio.Promise.try_resolve resolve status : bool) in
+  let too_late () =
+    if not (Eio.Promise.is_resolved answer) then begin
+      Time_compat.sleep t.within;
+      say (Unhealthy (Printf.sprintf "no answer within %gs" t.within))
+    end
+  in
+  Fun.protect ~finally:(fun () -> Atomic.set running None) @@ fun () ->
+  try Eio.Fiber.first (fun () -> say (check ())) too_late
+  with exn ->
+    say (Unhealthy "the check failed");
+    Eio.Fiber.check ();
+    Logger.error "The health check %S raised %s" name (Printexc.to_string exn)
 
-(** Set ready state manually *)
-let set_ready t ready =
-  Atomic.set t.manual_ready ready
+(* A check runs in the background, so that nobody has to wait for its end, and once
+   for all who ask while it does. *)
+let rec ask t req dependency =
+  match Atomic.get dependency.running with
+  | Some answer -> Eio.Promise.await answer
+  | None ->
+    let answer, resolve = Eio.Promise.create () in
+    if Atomic.compare_and_set dependency.running None (Some answer) then begin
+      let has_begun = ref false in
+      Fun.protect
+        (fun () ->
+          Request.background req (fun () ->
+            has_begun := true;
+            run t dependency ~answer ~resolve))
+        ~finally:(fun () ->
+          if not !has_begun then begin
+            Atomic.set dependency.running None;
+            Eio.Promise.resolve resolve (Unhealthy "the server has stopped")
+          end);
+      Eio.Promise.await answer
+    end
+    else ask t req dependency
 
-(** Check if ready (including manual flag) *)
-let is_ready t =
-  Atomic.get t.manual_ready
-(** {1 Check Logic} *)
+let worst a b =
+  match a, b with
+  | Unhealthy _, _ -> a
+  | _, Unhealthy _ -> b
+  | Degraded _, _ -> a
+  | Healthy, (Healthy | Degraded _) -> b
 
-(* A registered check is a user-provided closure. A check that raises
-   becomes [Unhealthy] so the remaining checks still report and the
-   probes answer 503 instead of failing the whole request. The exception
-   text goes to the server log only: [/health] serves the status message
-   to unauthenticated clients. [Eio.Cancel.Cancelled] is re-raised so the
-   fiber unwinds. *)
-let safe_run_check name check =
-  try check ()
-  with
-  | Eio.Cancel.Cancelled _ as e -> raise e
-  | exn ->
-    Logger.error "health check %S raised: %s" name (Printexc.to_string exn);
-    Unhealthy (Printf.sprintf "check %S raised an exception" name)
+let check t req =
+  let results =
+    Eio.Fiber.List.map
+      (fun dependency -> (dependency.name, ask t req dependency))
+      t.dependencies
+  in
+  (List.fold_left worst Healthy (List.map snd results), results)
 
-(** Run all checks and aggregate status *)
-let check t =
-  let results = Hashtbl.fold (fun name check acc ->
-    (name, safe_run_check name check) :: acc
-  ) t.checks [] in
-  
-  let overall = List.fold_left (fun acc (_, status) -> 
-    match acc, status with 
-    | Unhealthy _, _ -> acc 
-    | _, Unhealthy msg -> Unhealthy msg 
-    | Degraded _, _ -> acc 
-    | _, Degraded msg -> Degraded msg 
-    | Healthy, Healthy -> Healthy 
-  ) Healthy results in 
-  
-  let uptime = Unix.gettimeofday () -. t.start_time in 
-  
-  let details = List.map (fun (name, status) -> 
-    let status_str, error = match status with 
-      | Healthy -> "healthy", `Null
-      | Unhealthy msg -> "unhealthy", `String msg
-      | Degraded msg -> "degraded", `String msg
-    in 
-    (name, `Assoc [("status", `String status_str); ("error", error)]) 
-  ) results in 
-  
-  let json = `Assoc [
-    ("status", `String (match overall with 
-      | Healthy -> "healthy"
-      | Unhealthy _ -> "unhealthy"
-      | Degraded _ -> "degraded"));
-    ("uptime", `Float uptime);
-    ("details", `Assoc details);
-  ] in 
-  
-  (overall, json)
+type not_ready =
+  | Leaving
+  | Held_back
+  | Failing
 
-(** {1 HTTP Handlers} *)
-
-let default_headers = Http.Header.of_list [
-  ("Content-Type", "application/json");
-  ("Cache-Control", "no-cache");
-]
-
-(** Full health check handler (for /health) *)
-let handler t = 
-  fun _req -> 
-    let status, json = check t in 
-    let http_status = match status with 
-      | Healthy -> `OK
-      | Degraded _ -> `OK
-      | Unhealthy _ -> `Service_unavailable 
-    in 
-    Response.make ~status:http_status ~headers:default_headers 
-      (`String (Yojson.Safe.to_string json))
-
-(** Liveness probe handler (for /live) *)
-let live_handler _t = 
-  fun _req -> 
-    Response.make ~status:`OK ~headers:default_headers 
-      (`String "{\"status\":\"alive\"}")
-
-(** Readiness verdict used by [ready_handler].
-
-    Honours both the manual [is_ready] flag and the aggregated [check]
-    result. The manual flag exists for graceful K8s rolling updates: an
-    operator calls [set_ready t false] just before SIGTERM so the kubelet
-    stops routing traffic while in-flight requests finish. Returned as a
-    value so callers can drive probes over another transport. *)
-let ready_status t : [ `Ready | `Not_ready_drain | `Not_ready_unhealthy ] =
-  if not (is_ready t) then `Not_ready_drain
+let ready t req =
+  if Request.server_is_leaving req then Error Leaving
+  else if Atomic.get t.is_held_back then Error Held_back
   else
-    let status, _ = check t in
+    match check t req with
+    | (Healthy | Degraded _), _ -> Ok ()
+    | Unhealthy _, _ -> Error Failing
+
+(* What was true a moment ago is of no use to anybody. *)
+let answer status fields =
+  Response.json ~status (`Assoc fields) |> Response.with_header "cache-control" "no-store"
+
+let live_handler (_ : Request.t) = answer `OK [ ("status", `String "alive") ]
+
+let ready_handler t req =
+  match ready t req with
+  | Ok () -> answer `OK [ ("status", `String "ready") ]
+  | Error why ->
+    let reason =
+      match why with
+      | Leaving -> "stopping"
+      | Held_back -> "held_back"
+      | Failing -> "unhealthy"
+    in
+    answer `Service_unavailable [ ("status", `String "not_ready"); ("reason", `String reason) ]
+
+let word = function
+  | Healthy -> `String "healthy"
+  | Degraded _ -> `String "degraded"
+  | Unhealthy _ -> `String "unhealthy"
+
+let details (name, status) =
+  let error =
     match status with
-    | Healthy | Degraded _ -> `Ready
-    | Unhealthy _ -> `Not_ready_unhealthy
+    | Healthy -> `Null
+    | Degraded why | Unhealthy why -> `String why
+  in
+  (name, `Assoc [ ("status", word status); ("error", error) ])
 
-(** Readiness probe handler (for /ready). *)
-let ready_handler t =
-  fun _req ->
-    match ready_status t with
-    | `Ready ->
-      Response.make ~status:`OK ~headers:default_headers
-        (`String "{\"status\":\"ready\"}")
-    | `Not_ready_drain ->
-      Response.make ~status:`Service_unavailable ~headers:default_headers
-        (`String "{\"status\":\"not_ready\",\"reason\":\"drain\"}")
-    | `Not_ready_unhealthy ->
-      Response.make ~status:`Service_unavailable ~headers:default_headers
-        (`String "{\"status\":\"not_ready\"}")
+let handler t req =
+  let overall, results = check t req in
+  let http_status =
+    match overall with
+    | Healthy | Degraded _ -> `OK
+    | Unhealthy _ -> `Service_unavailable
+  in
+  answer http_status
+    [
+      ("status", word overall);
+      ("uptime", `Float (Time_compat.now () -. t.started));
+      ("details", `Assoc (List.map details results));
+    ]
 
-(** {1 Routes} *)
-
-(** Create standard health routes *)
-let routes t = [
-  Router.get "/health" (handler t);
-  Router.get "/live" (live_handler t);
-  Router.get "/ready" (ready_handler t);
-  (* Kubernetes standard paths *)
-  Router.get "/healthz" (handler t);
-  Router.get "/livez" (live_handler t);
-  Router.get "/readyz" (ready_handler t);
-]
+let routes t =
+  [
+    Router.get "/live" live_handler;
+    Router.get "/livez" live_handler;
+    Router.get "/ready" (ready_handler t);
+    Router.get "/readyz" (ready_handler t);
+    Router.get "/health" (handler t);
+    Router.get "/healthz" (handler t);
+  ]

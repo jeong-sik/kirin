@@ -83,16 +83,32 @@ val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
 
+(** {!Server} describes these, and how a server stops. *)
+
 val start :
-  ?port:int -> ?limits:Kirin_http.Limits.t -> ?domains:int -> Router.handler -> unit
+  ?config:Server.config ->
+  ?host:string ->
+  ?port:int ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
+  handler ->
+  unit
+
 val run :
   ?config:Server.config ->
+  ?host:string ->
+  ?port:int ->
   ?stop:unit Eio.Promise.t ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   sw:Eio.Switch.t ->
-  env:< clock : _ Eio.Time.clock;
-        mono_clock : _ Eio.Time.Mono.t;
-        net : _ Eio.Net.t; .. > ->
-  Router.handler -> unit
+  env:
+    < net : _ Eio.Net.t ;
+      clock : _ Eio.Time.clock ;
+      mono_clock : _ Eio.Time.Mono.t ;
+      domain_mgr : _ Eio.Domain_manager.t ;
+      fs : Eio.Fs.dir_ty Eio.Path.t ;
+      .. > ->
+  handler ->
+  unit
 
 (** {1 Configuration} *)
 
@@ -253,7 +269,6 @@ module Logger = Logger
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics
-module Shutdown = Shutdown
 module Db = Db
 module Migrate = Migrate
 module Query = Query

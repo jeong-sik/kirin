@@ -8,14 +8,20 @@ module Listener = Kirin_http.Listener
 type t = {
   now : unit -> float;
   sleep : float -> unit;
+  leave : unit -> unit;
   stop : unit -> unit;
+  slots : Listener.slots;
   events : unit -> string list;
   ended : (float, exn) result Eio.Promise.t;  (* when [Listener.run] has returned *)
   cancel : unit -> unit;
 }
 
 (* What the listener gets from its socket: a new client, or an error. *)
-type arrival = Client of C.t | Fails of exn | At of float * arrival
+type arrival =
+  | Client of C.t
+  | Fails of exn
+  | At of float * arrival
+  | After of unit Eio.Promise.t * arrival
 
 module Scripted_socket = struct
   type tag = [ `Generic ]
@@ -30,6 +36,7 @@ module Scripted_socket = struct
     | Client c -> t.connection c
     | Fails exn -> raise exn
     | At (seconds, arrival) -> t.sleep seconds; await t arrival
+    | After (promise, arrival) -> Eio.Promise.await promise; await t arrival
 
   let accept t ~sw:_ =
     match Queue.take_opt t.script with
@@ -66,9 +73,11 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
     Eio.Resource.T ({ Scripted_socket.script; connection; sleep }, scripted_socket_ops)
   in
   let events = ref [] in
+  let leaving, leave = Eio.Promise.create () in
   let stop, set_stop = Eio.Promise.create () in
+  let slots = Listener.slots slots in
   let share sw =
-    Connection.share ~sw ~limits ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
       { respond = respond ~sleep; on_failure = C.on_failure; report }
   in
   let context = ref None in
@@ -76,7 +85,7 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
     Eio.Fiber.fork_promise ~sw (fun () ->
       Eio.Cancel.sub (fun cc ->
         context := Some cc;
-        Listener.run share socket ~stop ~mono_clock ~slots:(Listener.slots slots)
+        Listener.run share socket ~stop ~mono_clock ~slots
           ~on_event:(fun e -> events := Fmt.str "%a" Listener.pp_event e :: !events));
       now ())
   in
@@ -84,7 +93,9 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
     {
       now;
       sleep;
-      stop = (fun () -> Eio.Promise.resolve set_stop ());
+      leave = Eio.Promise.resolve leave;
+      stop = Eio.Promise.resolve set_stop;
+      slots;
       events = (fun () -> List.rev !events);
       ended;
       cancel = (fun () -> Eio.Cancel.cancel (Option.get !context) (Failure "enough"));
@@ -171,10 +182,12 @@ let limited_connections () =
       let third = List.nth !clients 2 in
       t.sleep 9.;
       Alcotest.(check int) "the third one waits" 0 third.bytes_read;
+      Alcotest.(check int) "two are open" 2 (Listener.open_connections t.slots);
       check_events "it is reported once" [ full 2 ] t;
       let closed = List.map C.await_closed !clients in
       Alcotest.(check (list (float 0.))) "it takes the place of another" [ 10.; 10.; 20. ] closed;
       List.iter (fun c -> Alcotest.(check (list int)) "answered" [ 200 ] (statuses c)) !clients;
+      Alcotest.(check int) "none is open" 0 (Listener.open_connections t.slots);
       check_events "and not again" [ full 2 ] t)
 
 let full_again () =
@@ -245,6 +258,42 @@ let stopping () =
       Alcotest.(check int) "nobody new" 0 (Option.get !late).bytes_read;
       check_events "nothing to report" [] t)
 
+(* Whoever stops the listener may close the socket right after that. The error
+   can reach the listener before the news of the end does. *)
+let closed_socket () =
+  let closed, close = Eio.Promise.create () in
+  with_listener ok ~arrivals:(fun _ -> [ After (closed, Fails (io_error EBADF)) ]) @@ fun t ->
+  t.sleep 5.;
+  Eio.Promise.resolve close ();
+  t.stop ();
+  Alcotest.(check (float 0.)) "it returns" 5. (Eio.Promise.await_exn t.ended);
+  check_events "nothing to report" [] t
+
+let leaving () =
+  let old = ref None and next = ref None in
+  with_listener ok
+    ~arrivals:(fun client ->
+      let a = sending (C.request "/") client and b = sending (C.request "/") client in
+      old := Some a;
+      next := Some b;
+      [ Client a; At (7., Client b) ])
+    (fun t ->
+      let connections c = List.map (T.header "connection") (T.responses (C.received c)) in
+      let check name expected c =
+        Alcotest.(check (list (option string))) name expected (connections (Option.get !c))
+      in
+      t.sleep 5.;
+      check "before" [ None ] old;
+      t.leave ();
+      t.sleep 10.;
+      check "a new client is still served, once" [ Some "close" ] next;
+      Alcotest.(check bool) "the old one may stay" false (C.is_closed (Option.get !old));
+      C.send (Option.get !old) (C.request "/");
+      ignore (C.await_closed (Option.get !old));
+      check "until its next response" [ None; Some "close" ] old;
+      Alcotest.(check bool) "the listener goes on" false (Eio.Promise.is_resolved t.ended);
+      check_events "nothing to report" [] t)
+
 let cancelling () =
   let client = ref None and cancelled = ref false in
   with_listener
@@ -303,11 +352,11 @@ let with_server ?(limits = Limits.default) respond fn =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let any_port = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
+  let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock
       { respond; on_failure = C.on_failure; report = ignore_trouble }
   in
-  let stop, set_stop = Eio.Promise.create () in
   let events = ref [] in
   Eio.Fiber.both
     (fun () ->
@@ -386,7 +435,9 @@ let tests =
     Alcotest.test_case "the limit of connections" `Quick limited_connections;
     Alcotest.test_case "full again" `Quick full_again;
     Alcotest.test_case "defects" `Quick defects;
+    Alcotest.test_case "leaving" `Quick leaving;
     Alcotest.test_case "stopping" `Quick stopping;
+    Alcotest.test_case "a socket that is closed after that" `Quick closed_socket;
     Alcotest.test_case "cancelling" `Quick cancelling;
     Alcotest.test_case "options of the socket" `Quick socket_options;
     Alcotest.test_case "many clients" `Quick many_clients;

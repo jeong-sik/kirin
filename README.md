@@ -30,7 +30,8 @@ let () = Kirin.start ~port:8000
 - **Type-safe routing** - Path params with `:name` syntax
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
-- **Multicore performance** - Built on Eio for performance
+- **Several cores** - `domains = 4` runs handlers on four cores of one process
+- **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
 - **Template engine** - Mustache-like syntax with HTML escaping
@@ -214,6 +215,33 @@ Kirin.redirect "/"
 Kirin.htmx ~target:"#main" ~swap:"innerHTML" "<div>Updated</div>"
 ```
 
+## Running a Server
+
+`Kirin.start` is for a program that is nothing but a server. One that opens a
+database first starts Eio itself, and calls `Kirin.run`:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let db = open_database ~sw ~env in
+  let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+  Kirin.run ~sw ~env ~host:"0.0.0.0"
+  @@ Kirin.logger
+  @@ Kirin.router (Kirin.Health.routes health @ routes db)
+```
+
+- A server listens on 127.0.0.1, which only the same machine reaches. In a
+  container it needs `~host:"0.0.0.0"`.
+- One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
+  more. Handlers then run at the very same time, and what they share needs a lock.
+- SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
+  the streams of `Kirin.Sse.follow` end, and `Kirin.run` returns. What belongs to
+  `sw`, such as the database, is closed after that.
+
+[API.md](./docs/API.md#stopping) has the settings, and how long Docker,
+Kubernetes and others wait for a program to stop.
+
 ## Middleware
 
 Middlewares are handler transformers: `handler -> handler`
@@ -375,7 +403,7 @@ let prices req =
 Only pages from the same host may connect, unless `~origins` says otherwise.
 Browsers send cookies along with a handshake from any page.
 
-A connection belongs to the domain that serves it, and `Kirin.start` serves from
+A connection belongs to the domain that serves it, and a server can have
 several: do not keep connections in a table to send to them from elsewhere. Let
 every connection send for itself what is published in a `Kirin.Hub`, whose
 documentation has a chat room as an example. Compression (`permessage-deflate`)

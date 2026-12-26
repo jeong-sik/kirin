@@ -209,7 +209,6 @@ module Logger = Logger
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics
-module Shutdown = Shutdown
 module Db = Db
 module Migrate = Migrate
 module Query = Query

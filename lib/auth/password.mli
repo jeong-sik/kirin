@@ -7,10 +7,6 @@
     on serving its other requests. One pool is enough for an app, and all its
     domains may share it.
 
-    [Kirin.start] starts Eio itself and gives the app nothing to make a pool
-    with. An app with passwords starts Eio and serves with [Kirin.run], which
-    serves from one domain:
-
     {[
       let () =
         Eio_main.run @@ fun env ->
@@ -19,28 +15,6 @@
           Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
         in
         Kirin.run ~sw ~env (routes ~pool)
-    ]}
-
-    To serve from several domains, as [Kirin.start] does, run
-    {!Kirin.Server.serve} in each of them on one socket. [Logger.start] and
-    [set_fs] keep log output and file access from blocking a domain;
-    [Kirin.start] calls them too:
-
-    {[
-      let () =
-        Eio_main.run @@ fun env ->
-        Eio.Switch.run @@ fun sw ->
-        Kirin.Logger.start sw;
-        Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
-        let domains = Eio.Stdenv.domain_mgr env in
-        let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
-        let socket =
-          Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
-            (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
-        in
-        let serve () = Kirin.Server.serve ~env ~socket handler in
-        let elsewhere () = Eio.Domain_manager.run domains serve in
-        Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
     ]}
 
     A login checks the password, and replaces a stored hash that is out of

@@ -51,6 +51,10 @@ val encode : event -> string
     ends when [write] returns. [write] is cancelled when the client leaves;
     what {!Response.type-body} says about streams applies here too.
 
+    A server that stops waits for [write] as long as for a request, see
+    {!Server.config}. One that goes on for ever has to look at
+    {!Request.stopping}, or every stop takes that long.
+
     When nothing was sent for [heartbeat] seconds (default: 15), a line goes out
     that browsers ignore: proxies close connections that are quiet, and without
     a try nobody finds out that a client is gone. [infinity] turns this off.

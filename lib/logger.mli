@@ -39,7 +39,8 @@ val string_of_level : level -> string
 
 (** [start sw] starts the background logger domain.
     The logger is automatically shut down when [sw] is released.
-    Calling [start] when the logger is already running is a no-op. *)
+    Calling [start] when the logger is already running does nothing: it then
+    ends with the switch that it was started with. *)
 val start : Eio.Switch.t -> unit
 
 (** [shutdown ()] stops the background logger and flushes pending entries.
