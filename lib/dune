@@ -18,7 +18,6 @@
   decompress.gz
   bigstringaf
   lwt-dllist
-  mtime
   mtime.clock.os
   ws-direct-core
   grpc-direct
@@ -28,6 +27,7 @@
   kirin_mcp
   ocaml-webrtc
   hmap
+  mtime
   caqti
   caqti-eio
   caqti-eio.unix
