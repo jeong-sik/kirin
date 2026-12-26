@@ -23,3 +23,9 @@ val error_status : error -> Http.Status.t
 (** After an [Error] the end of the request is unknown, and the connection has
     to be closed. *)
 val of_head : Head.t -> (t, error) result
+
+(** [announced ~version headers] is what the header fields of a message say about
+    its body, and [None] when they do not mention one. For a request that means
+    [Length 0], but a response without them ends with the connection, see
+    {!Response_head.ending}. *)
+val announced : version:Head_text.version -> Http.Header.t -> (t option, error) result

@@ -126,7 +126,19 @@ val lost : unit -> int
 (** [otlp ~resource spans] is what a collector of OpenTelemetry takes: as the body of a POST
     to [/v1/traces] with the type [application/json], or as one line of a file. [resource]
     says who has made them. [service.name] has to be there. Others are
-    [service.version] and [deployment.environment.name]. *)
+    [service.version] and [deployment.environment.name].
+
+    With the library [kirin.client], whose module [Kirin_client] is [Client] here:
+    {[
+      let export client spans =
+        let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+        match
+          Client.post client "http://localhost:4318/v1/traces" ~body:(Client.json json) ~retries:2
+        with
+        | Ok { status = `OK; _ } -> ()
+        | Ok { status; _ } -> failwith ("the collector says " ^ Http.Status.to_string status)
+        | Error error -> failwith ("no collector: " ^ Client.Error.to_string error)
+    ]} *)
 val otlp : resource:(string * value) list -> span list -> Yojson.Safe.t
 
 (** {1 Without a server} *)

@@ -40,12 +40,14 @@
 
 (** {1 The HTTP client}
 
-    Kirin has none, so these functions take one: a function that sends a request,
-    and returns the status and the body of the answer, or why there is none.
+    These functions send no requests themselves. They take a function for that, which
+    returns the status and the body of the answer, or why there is none.
 
     It has to check the certificate of the server. The identity of a user is
     trusted because it comes directly from the provider. It also needs a limit for
-    the time and for the size of an answer. It should not follow redirects. *)
+    the time and for the size of an answer. It should not follow redirects.
+    [Kirin_client], in the library [kirin.client], does it like that; the chapter "Login
+    with Another Site" of API.md has the function. *)
 
 type request = {
   meth : [ `GET | `POST ];
