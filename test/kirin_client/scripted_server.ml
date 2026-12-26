@@ -155,10 +155,21 @@ let default_names = [ "server.test", [ "192.0.2.1" ] ]
    second, so the clock goes on also when nothing else will ever happen. *)
 let longest_test = 7. *. 86_400.
 
-(* On the real clock, for a test that never waits and never ends. *)
+(* On the real clock, for a test that never waits and never ends. The first alarm raises
+   an exception, so that the test has failed and the others go on. Whoever gets it may
+   make an [Error] of it and continue: then the second one ends the program. *)
 let in_a_minute fn =
   let alarm seconds = ignore (Unix.alarm seconds : int) in
-  let ring _ = failwith "the test takes longer than a minute" in
+  let too_long = "the test takes longer than a minute" in
+  let ring_again _ =
+    prerr_endline (too_long ^ ", and does not end when it is told to");
+    exit 1
+  in
+  let ring _ =
+    Sys.set_signal Sys.sigalrm (Signal_handle ring_again);
+    alarm 60;
+    failwith too_long
+  in
   Sys.set_signal Sys.sigalrm (Signal_handle ring);
   alarm 60;
   Fun.protect fn ~finally:(fun () -> alarm 0)
