@@ -125,7 +125,7 @@ let no_tls () =
   check "only an old version"
     (with_tls (always hello)
        ~version:(`TLS_1_0, `TLS_1_1)
-       ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA ])
+       ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA; `ECDHE_RSA_WITH_AES_128_CBC_SHA ])
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
   run reset (fun client _ ->
     match Client.get client url with
