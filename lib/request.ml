@@ -103,5 +103,5 @@ let content_type t = header "content-type" t
 let is_json t =
   match Option.map Header_value.main (content_type t) with
   | Some media_type ->
-    media_type = "application/json"
+    media_type = "application/json" || String.ends_with ~suffix:"+json" media_type
   | None -> false

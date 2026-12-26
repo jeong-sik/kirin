@@ -28,7 +28,7 @@ let about_content =
 let not_modified headers : Response.t =
   let headers = without about_content headers in
   let headers =
-    headers
+    if Http.Header.mem headers "etag" then Http.Header.remove headers "last-modified" else headers
   in
   { status = `Not_modified; headers; body = String "" }
 
@@ -64,7 +64,8 @@ let send (req : Request.t) t : Response.t =
           body = part chosen;
         }
       | Outside ->
-        error `Requested_range_not_satisfiable "Range Not Satisfiable" t.headers)
+        error `Requested_range_not_satisfiable "Range Not Satisfiable" t.headers
+        |> Response.with_header content_range (Printf.sprintf "bytes */%d" length))
 
 let answer (req : Request.t) t =
   match
