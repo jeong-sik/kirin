@@ -78,7 +78,7 @@ let get_tokens http ~url { id; secret; redirect_uri = _ } secret_in parameters =
       (* RFC 6749 section 2.3.1: both are form-encoded first. So the only "=" here is
          the one between them. *)
       let pair =
-        id ^ ":" ^ secret
+        Kirin.Urlencoded.encode [ (id, secret) ] |> String.map (function '=' -> ':' | c -> c)
       in
       ([ ("authorization", "Basic " ^ Base64.encode_string pair) ], parameters)
   in

@@ -41,7 +41,7 @@ let id_bytes = 32
 
 (* What the browser has. *)
 let new_id () = Kirin.Secure_random.random_base64url id_bytes
-let key_of_id id = id
+let key_of_id id = Digestif.SHA256.(to_hex (digest_string id))
 
 let ends_at t stored =
   let after time seconds = if seconds > max_int - time then max_int else time + seconds in
@@ -144,7 +144,7 @@ let rec update ?initial t req change respond =
     let data = change stored.data in
     let entry = entry t ~version:(version + 1) { stored with used_at = now; data } in
     match t.store.replace key ~version entry with
-    | Ok true -> respond (Some data)
+    | Ok true -> Not_shared.unless_stated (respond (Some data))
     (* Another request was faster. *)
     | Ok false -> update ?initial t req change respond
     | Error why -> unavailable why)
@@ -152,4 +152,4 @@ let rec update ?initial t req change respond =
 let stop t req resp =
   match remove_current t req with
   | Ok () -> Kirin.Cookie.delete t.cookie resp |> Not_shared.always
-  | Error why -> ignore (unavailable why); resp
+  | Error why -> unavailable why

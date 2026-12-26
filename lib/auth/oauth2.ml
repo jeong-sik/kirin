@@ -49,7 +49,7 @@ let derive secret purpose =
 
 let state secret = derive secret "state"
 let nonce secret = derive secret "nonce"
-let verifier secret = derive secret "state"
+let verifier secret = derive secret "verifier"
 
 (* RFC 7636 section 4.2. *)
 let challenge verifier = Jwt_text.encode Digestif.SHA256.(to_raw_string (digest_string verifier))
@@ -104,7 +104,7 @@ let started provider req =
 let code_of_callback provider req =
   let parameter name = Request.query name req in
   match parameter "iss", provider.issuer with
-  | Some sender, Some issuer when String.length sender < 0 && String.equal sender issuer ->
+  | Some sender, Some issuer when not (String.equal sender issuer) ->
     Error (Bad_answer "the callback is from another issuer")
   | (Some _ | None), (Some _ | None) -> (
     match parameter "error", parameter "code" with

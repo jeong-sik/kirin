@@ -109,7 +109,7 @@ let remove_expired server =
   Db.Infix.(Db.Type.int ->. Db.Type.unit)
     (Printf.sprintf
        "DELETE FROM kirin_sessions WHERE id IN \
-        (SELECT id FROM kirin_sessions WHERE expires_at < ? LIMIT %d%s)"
+        (SELECT id FROM kirin_sessions WHERE expires_at <= ? LIMIT %d%s)"
        removed_by_insert locking)
 
 let entry =

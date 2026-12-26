@@ -27,7 +27,7 @@ let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
       (let* parts = Jwt_text.parse token in
        let* claims = Jwt_text.claims parts in
        let* issuer = Option.to_result (issuer_of claims) ~none:Jwt_text.Wrong_issuer in
-       let is_audience = List.mem client_id in
+       let is_audience = List.equal String.equal [ client_id ] in
        let* () = Jwt_text.check claims ~now ~leeway ~require_exp:true ~issuer ~is_audience in
        Ok claims)
   in
@@ -126,7 +126,7 @@ let github { get; _ } =
   let* identity = read user_url github_user user in
   let* emails = get emails_url in
   let* emails = Oauth2_call.read emails_url (Schema.list github_email) emails in
-  Ok { identity with email = Option.map snd (List.nth_opt emails 0) }
+  Ok { identity with email = List.assoc_opt true emails }
 
 let discord_user =
   Schema.(

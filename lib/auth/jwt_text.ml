@@ -28,7 +28,7 @@ let decode text =
 
 let repeated_name members =
   let rec twice = function
-    | a :: (b :: _ as rest) -> if a == b then Some a else twice rest
+    | a :: (b :: _ as rest) -> if String.equal a b then Some a else twice rest
     | [ _ ] | [] -> None
   in
   twice (List.sort String.compare (List.map fst members))
