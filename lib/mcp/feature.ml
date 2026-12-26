@@ -36,6 +36,7 @@ type 'p t =
   | Template of 'p resource
   | Prompt of 'p prompt
 
+let string = Content.string
 let optional = Content.optional
 
 (* One line for each: "days must be at most 7". *)
@@ -75,10 +76,11 @@ let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~des
       [ ("readOnlyHint", read_only); ("destructiveHint", destructive);
         ("idempotentHint", idempotent); ("openWorldHint", open_world) ]
   in
+  let fn = "tool" in
   let entry =
     [ ("name", `String name) ]
-    @ optional "title" title
-    @ [ ("description", `String description); ("inputSchema", Schema.json_schema input) ]
+    @ optional ~fn "title" title
+    @ [ string ~fn "description" description; ("inputSchema", Schema.json_schema input) ]
     @ (match output with None -> [] | Some schema -> [ ("outputSchema", schema) ])
     @ match hints with [] -> [] | hints -> [ ("annotations", `Assoc hints) ]
   in
@@ -97,7 +99,9 @@ let structured_tool ?title ?read_only ?destructive ?idempotent ?open_world ~desc
   let output = Schema.obj output in
   let result json =
     match Schema.decode output json with
-    | Ok _ -> contents [ Content.text (Yojson.Safe.to_string json) ] @ [ ("structuredContent", json) ]
+    (* [std]: it raises when there is a number in it that JSON does not have. *)
+    | Ok _ ->
+      contents [ Content.text (Yojson.Safe.to_string ~std:true json) ] @ [ ("structuredContent", json) ]
     | Error errors ->
       invalid_arg
         (Printf.sprintf "Mcp.structured_tool: %S has a result that its output does not allow: %s" name
@@ -150,23 +154,26 @@ let check_address ~fn address =
   if not (has_scheme && String.for_all is_uri_character address) then
     invalid_arg (Printf.sprintf "Mcp.%s: %S: an address has a scheme, such as docs://readme, and no spaces" fn address)
 
-let resource_entry ~key ?title ?description ?mime ~name address : Yojson.Safe.t =
+let resource_entry ~fn ~key ?title ?description ?mime ~name address : Yojson.Safe.t =
   `Assoc
-    ([ (key, `String address); ("name", `String name) ]
-     @ optional "title" title @ optional "description" description @ optional "mimeType" mime)
+    ([ (key, `String address); string ~fn "name" name ]
+     @ optional ~fn "title" title @ optional ~fn "description" description @ optional ~fn "mimeType" mime)
 
 let resource ?title ?description ?mime ~name address read =
-  check_address ~fn:"resource" address;
+  let fn = "resource" in
+  check_address ~fn address;
   let find uri =
     if String.equal uri address then
-      Some (fun call -> Option.map (Content.document_to_json ?mime ~uri) (read call))
+      Some (fun call -> Option.map (Content.document_to_json ~fn ?mime ~uri) (read call))
     else None
   in
   Resource
-    { address; entry = resource_entry ~key:"uri" ?title ?description ?mime ~name address; choices = []; find }
+    { address; entry = resource_entry ~fn ~key:"uri" ?title ?description ?mime ~name address;
+      choices = []; find }
 
 let template ?title ?description ?mime ~name address variables read =
-  check_address ~fn:"template" address;
+  let fn = "template" in
+  check_address ~fn address;
   let parsed = Uri_template.parse address in
   let fields = fields_of variables in
   let sorted = List.sort String.compare in
@@ -175,25 +182,27 @@ let template ?title ?description ?mime ~name address variables read =
   let find uri =
     match Option.map (Schema.decode_pairs variables) (Uri_template.values parsed uri) with
     | Some (Ok variables) ->
-      Some (fun call -> Option.map (Content.document_to_json ?mime ~uri) (read call variables))
+      Some (fun call -> Option.map (Content.document_to_json ~fn ?mime ~uri) (read call variables))
     | Some (Error _) | None -> None
   in
   Template
-    { address; entry = resource_entry ~key:"uriTemplate" ?title ?description ?mime ~name address;
+    { address; entry = resource_entry ~fn ~key:"uriTemplate" ?title ?description ?mime ~name address;
       choices = choices_of fields; find }
 
 (* Prompts *)
 
 let prompt ?title ?description name arguments build =
+  let fn = "prompt" in
   let fields = fields_of arguments in
   let argument field : Yojson.Safe.t =
     `Assoc
-      ((("name", `String field.name) :: optional "description" field.description)
+      ((("name", `String field.name) :: optional ~fn "description" field.description)
        @ [ ("required", `Bool field.is_required) ])
   in
+  let description = optional ~fn "description" description in
   let entry =
-    (("name", `String name) :: optional "title" title)
-    @ optional "description" description
+    (string ~fn "name" name :: optional ~fn "title" title)
+    @ description
     @ match fields with [] -> [] | fields -> [ ("arguments", `List (List.map argument fields)) ]
   in
   let get values =
@@ -203,6 +212,6 @@ let prompt ?title ?description name arguments build =
       Ok
         (fun call ->
           let messages = List.map Content.message_to_json (build call arguments) in
-          optional "description" description @ [ ("messages", `List messages) ])
+          description @ [ ("messages", `List messages) ])
   in
   Prompt { name; entry = `Assoc entry; choices = choices_of fields; get }

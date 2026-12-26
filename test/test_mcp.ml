@@ -88,8 +88,12 @@ let structured_results () =
   check_failed "an error" "no pair" (call (Error "no pair"));
   let log =
     log_of (fun () ->
-      check_failed "another shape" "The tool failed because of an internal error."
-        (call (Ok (`Assoc [ ("a", `String "1") ]))))
+      List.iter
+        (fun (name, json) ->
+          check_failed name "The tool failed because of an internal error." (call (Ok json)))
+        [ ("another shape", `Assoc [ ("a", `String "1") ]);
+          ("a number that JSON does not have", `Assoc [ ("a", `Int 1); ("c", `Float nan) ]);
+          ("a text that is not UTF-8", `Assoc [ ("a", `Int 1); ("c", `String "\xff") ]) ])
   in
   check_log "the log says what is wrong with it" "a must be a whole number" log
 
@@ -137,11 +141,18 @@ let contents () =
         { "type": "resource_link", "uri": "a://b", "name": "n", "title": "t", "description": "d",
           "mimeType": "m/m" } ]|}
     (at "content" (call (on [ tool ]) "all" []));
-  refuses "a text that is not UTF-8" (fun () -> Mcp.text "\xff");
-  refuses "a document that is not UTF-8" (fun () -> Mcp.document "\xff");
+  let broken = "\xff" in
+  List.iter
+    (fun (name, make) -> refuses name (fun () : Mcp.content -> make ()))
+    [ ("a text", fun () -> Mcp.text broken); ("the type of a picture", fun () -> Mcp.image ~mime:broken "");
+      ("a document", fun () -> Mcp.embed ~uri:"a://b" (Mcp.document broken));
+      ("the type of a document", fun () -> Mcp.embed ~uri:"a://b" (Mcp.document ~mime:broken ""));
+      ("the address of a document", fun () -> Mcp.embed ~uri:broken (Mcp.document ""));
+      ("the name of a link", fun () -> Mcp.link ~name:broken "a://b");
+      ("the title of a link", fun () -> Mcp.link ~name:"n" ~title:broken "a://b") ];
   let tool =
     Mcp.tool "report" ~description:"" (Schema.return ()) (fun call () ->
-      refuses "a message that is not UTF-8" (fun () -> Mcp.progress call ~message:"\xff" 1.);
+      refuses "a message about the progress" (fun () -> Mcp.progress call ~message:broken 1.);
       Ok [ Mcp.text "done" ])
   in
   check_json "the tool goes on" {|"done"|} (at "content.0.text" (call (on [ tool ]) "report" []))
@@ -472,13 +483,37 @@ end
 
 let order_document text = Mcp.document text
 
+module Files = struct
+  let of_folder user folder = List.init 3 (Printf.sprintf "%s/%s/%d.txt" (Users.id user) folder)
+  let import _ = ()
+  let name = Filename.basename
+end
+
+let import =
+  Mcp.tool "import" ~description:"Imports the files of a folder"
+    Kirin.Schema.(field "folder" (string ()))
+    (fun call folder ->
+      let files = Files.of_folder (Mcp.principal call) folder in
+      let total = float_of_int (List.length files) in
+      List.iteri
+        (fun i file ->
+          Files.import file;
+          Mcp.progress call ~total ~message:(Files.name file) (float_of_int (i + 1)))
+        files;
+      Ok [ Mcp.text "Everything is there." ])
+
 let order_of_a_user =
   Mcp.template ~name:"order" "shop://orders/{id}" ~mime:"application/json"
     Kirin.Schema.(field "id" (int ()))
     (fun call id -> Option.map order_document (Orders.find (Mcp.principal call) id))
 
+let oauth =
+  { Mcp.resource = "https://shop.example.com/mcp";
+    authorization_servers = [ "https://login.example.com" ];
+    scopes = [ "orders:read" ] }
+
 let access =
-  Mcp.access ~id:Users.id (fun req ->
+  Mcp.access ~oauth ~id:Users.id (fun req ->
     match Option.bind (Kirin_auth.Middleware.extract_bearer_token req) Users.of_token with
     | Some user -> Ok user
     | None -> Error Mcp.Unauthenticated)
@@ -489,11 +524,20 @@ let documentation () =
   let text arguments = at "content.0.text" (call handler "forecast" arguments) in
   check_json "a tool" {|"sun, sun, sun"|} (text [ ("city", `String "Seoul") ]);
   check_json "another city" {|"There is no weather for Atlantis"|} (text [ ("city", `String "Atlantis") ]);
-  let handler = Kirin.router (Mcp.routes (Mcp.server ~name:"shop" ~version:"1.0.0" [ order_of_a_user ]) ~access) in
+  let shop = Mcp.server ~name:"shop" ~version:"1.0.0" [ order_of_a_user; import ] in
+  let handler = Kirin.router (Mcp.routes shop ~access) in
+  let headers = [ ("Authorization", "Bearer a-token") ] in
   let read headers = ask handler ~headers "resources/read" [ ("uri", `String "shop://orders/7") ] in
-  check_json "an order" {|"{\"id\":7}"|}
-    (at "result.contents.0.text" (body (read [ ("Authorization", "Bearer a-token") ])));
-  Alcotest.(check int) "for nobody else" 401 (Response.status_code (read []))
+  check_json "an order" {|"{\"id\":7}"|} (at "result.contents.0.text" (body (read headers)));
+  Alcotest.(check int) "for nobody else" 401 (Response.status_code (read []));
+  let response = ask handler ~headers ~token:(`Int 1) "tools/call" (M.call "import" [ ("folder", `String "a") ]) in
+  (match M.events (Response.body_to_string response) with
+   | [ last_report; answer ] ->
+     check_json "progress" {|"3.txt"|} (at "params.message" last_report);
+     check_json "the end" {|"Everything is there."|} (at "result.content.0.text" answer)
+   | events -> Alcotest.failf "%d events" (List.length events));
+  let metadata = send handler ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp" in
+  check_json "where to log in" {|["https://login.example.com"]|} (at "authorization_servers" (body metadata))
 
 (* -------------------------------------------------------------------------- *)
 

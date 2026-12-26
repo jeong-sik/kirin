@@ -50,12 +50,15 @@ val principal : 'p call -> 'p
     @raise Invalid_argument if [message] is not UTF-8. *)
 val progress : 'p call -> ?total:float -> ?message:string -> float -> unit
 
-(** {1 Contents} *)
+(** {1 Contents}
+
+    Every function raises [Invalid_argument] for a text that is not UTF-8. The
+    protocol has no other: such bytes go into an {!image}, an {!audio} or a
+    {!binary}. *)
 
 (** A part of an answer. *)
 type content
 
-(** @raise Invalid_argument if it is not UTF-8. *)
 val text : string -> content
 
 (** [image ~mime bytes], for example with ["image/png"]. *)
@@ -67,8 +70,7 @@ val audio : mime:string -> string -> content
 (** What a resource holds. *)
 type document
 
-(** A text.
-    @raise Invalid_argument if it is not UTF-8. *)
+(** A text. *)
 val document : ?mime:string -> string -> document
 
 (** Any bytes. *)

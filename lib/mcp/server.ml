@@ -1,6 +1,6 @@
 type 'p t = {
   info : Yojson.Safe.t;
-  instructions : string option;
+  instructions : Content.members;  (* none, or one *)
   tools : 'p Feature.tool list;
   resources : 'p Feature.resource list;
   templates : 'p Feature.resource list;
@@ -18,9 +18,13 @@ let check_unique what names =
   check (List.sort String.compare names)
 
 let make ?title ?instructions ~name ~version features =
+  let fn = "server" in
   let info =
-    `Assoc ([ ("name", `String name); ("version", `String version) ] @ Content.optional "title" title)
+    `Assoc
+      ([ Content.string ~fn "name" name; Content.string ~fn "version" version ]
+       @ Content.optional ~fn "title" title)
   in
+  let instructions = Content.optional ~fn "instructions" instructions in
   let add (feature : _ Feature.t) t =
     match feature with
     | Tool tool -> { t with tools = tool :: t.tools }
@@ -103,14 +107,14 @@ let complete t (era : Revision.era) (members : Content.members) : Content.member
 let discover t =
   Ok
     ([ ("supportedVersions", `List [ `String Revision.modern ]); capabilities t ]
-     @ Content.optional "instructions" t.instructions
+     @ t.instructions
      @ to_keep Modern ~seconds:seconds_to_keep_lists)
 
 let initialize t params =
   let* requested = text "protocolVersion" params in
   Ok
     ([ ("protocolVersion", `String (Revision.agree_on ~requested)); capabilities t; ("serverInfo", t.info) ]
-     @ Content.optional "instructions" t.instructions)
+     @ t.instructions)
 
 let list era key entries params =
   match List.assoc_opt "cursor" params with
