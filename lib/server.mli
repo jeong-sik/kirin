@@ -27,7 +27,8 @@
 
     Some things cannot be cancelled, such as a statement that a database has not
     answered yet. {!run} waits one second for them, and then returns without them.
-    The switch still waits for their end.
+    The switch still waits for their end. The last spans of a [tracer] have two seconds
+    more.
 
     A signal is for the whole program. It stops all servers that {!run} has
     started, and none is started after it. A second Ctrl-C ends the program at
@@ -54,18 +55,26 @@ type config = {
       (** How many domains, that is cores, run handlers. With more than one, two
           handlers can run at the very same time, and what they share needs a
           lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
-          program, and one of them writes the log. *)
+          program. *)
   max_connections : int;  (** Open connections. At the limit new clients wait. *)
   limits : Kirin_http.Limits.t;  (** Times and sizes for each connection. *)
   notice : float;  (** Seconds, see {{!stopping}above}. *)
   grace : float;  (** Seconds, or [infinity]. *)
   cleanup : float;  (** Seconds, or [infinity]. *)
+  on_finished : Finished.t -> unit;
+      (** Is told about each request when it is over, also about one that no handler has
+          seen. The next request of the same connection waits for it, and nobody cancels
+          it. What it raises goes to the log. *)
+  metrics : Metrics.t option;
+      (** Where the server counts its requests and connections, see {!Metrics.server}. *)
+  tracer : Trace.t option;  (** Gets a span for each request, see {!Trace.request}. *)
 }
 
 (** 127.0.0.1, port 8000, one domain, 1,000 connections and
     {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
     [cleanup]: Docker and Cloud Run kill a program 10 seconds after they told it to
-    stop. *)
+    stop. [on_finished] is {!Logger.finished}, which writes one line for each request;
+    [ignore] writes none. No [metrics] and no [tracer]. *)
 val default_config : config
 
 (** {1 Serving} *)
@@ -152,7 +161,8 @@ val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
-    log nor signals. Of [config] it uses [max_connections] and [limits].
+    log nor signals. Of [config] it uses [max_connections], [limits], [on_finished],
+    [metrics] and [tracer].
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel

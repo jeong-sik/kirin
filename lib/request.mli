@@ -32,6 +32,8 @@ type t = private {
   host : string option;
   server : server;
   time : Kirin_http.Connection.time;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -54,8 +56,9 @@ val make :
   string ->
   t
 
-(** The request that a connection has read, for the server. *)
-val of_connection : ?server:server -> Kirin_http.Connection.request -> t
+(** The request that a connection has read, for the server. [exchange] is what the
+    server has written down about it. *)
+val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Connection.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -102,9 +105,15 @@ val host : t -> string option
 (** [peer req] is the address of the connection itself. *)
 val peer : t -> Eio.Net.Sockaddr.stream
 
-(** [sent_by ?client ?scheme ?host req] is [req] as if it had come from there. For
-    {!Proxies.trust}, and for tests. *)
-val sent_by : ?client:Ip.t -> ?scheme:scheme -> ?host:string -> t -> t
+(** [id req] tells [req] from all other requests. Each line of the log that is written
+    while [req] is served says it, and so does the response, as [X-Request-Id]. It is
+    random, unless {!Proxies.trust} has taken the one that a proxy has given to it. *)
+val id : t -> string
+
+(** [sent_by ?client ?scheme ?host ?id req] is [req] as if it had come from there. For
+    {!Proxies.trust}, and for tests. A new [id] is that of all copies of [req].
+    @raise Invalid_argument if [id] is none that {!Proxies.trust} would take. *)
+val sent_by : ?client:Ip.t -> ?scheme:scheme -> ?host:string -> ?id:string -> t -> t
 
 (** {1 Body}
 
@@ -148,6 +157,29 @@ val set_time_limit : float -> t -> unit
 
     Call it in the domain of the handler; [fn] runs there too. *)
 val background : t -> (unit -> unit) -> unit
+
+(** [fork req fn] runs [fn] in a fiber that goes on when the handler has
+    returned, but not longer than the request. It has no time limit:
+    {[
+      let report = Kirin.Request.fork req (fun () -> build_report ()) in
+      Kirin.stream (fun send ->
+        send "One moment";
+        send (Eio.Promise.await_exn report))
+    ]}
+    It is cancelled when the response has been sent, and when the client leaves.
+    What [fn] raises is in the promise, and nowhere else.
+
+    The next request on the connection has to wait until [fn] has ended. So [fn] has
+    to end soon after it is cancelled. Work that has to be finished belongs into
+    {!background}.
+
+    For a request of {!make} there is no connection to go on with: [fn] has run
+    when [fork] returns. *)
+val fork : t -> (unit -> 'a) -> 'a Eio.Promise.or_exn
+
+(** [timers req] are those of the server, to wait for something no longer than so
+    many seconds. [None] for a request of {!make}. *)
+val timers : t -> Kirin_http.Timers.t option
 
 (** [stopping req] is resolved when the server takes no new clients any more and
     waits for its requests to end. A handler that waits for news should answer
@@ -213,6 +245,10 @@ val query_fields : t -> ((string * string) list, Urlencoded.error) result
 (** [with_meth meth req] is [req] with another method, to answer a HEAD with
     the handler of GET for example. *)
 val with_meth : Http.Method.t -> t -> t
+
+(** [with_headers headers req] is [req] with other headers, for a middleware that
+    changes what the handler sees. *)
+val with_headers : Http.Header.t -> t -> t
 
 (** [with_params params req] is [req] with other parameters, to call a handler
     without a router in a test. *)

@@ -127,25 +127,15 @@ val delete : t -> Response.t -> Response.t
 
     The value is not encrypted: whoever holds the cookie can read it. A copy
     of the cookie that was taken before {!delete} stays valid until its time is
-    over. A login that must end at once needs a record on the server. *)
+    over. A login that must end at once needs a record on the server, as
+    [Kirin_auth.Session] keeps one. *)
 module Signed : sig
-  (** The key that signs, and others that are accepted as well. *)
-  type key
+  (** A key of {!Kirin.Signed}, which explains how to make one and how to replace
+      it. The key that signs links can sign cookies too: neither is accepted in
+      the place of the other. *)
+  type key = Signed_text.key
 
-  (** [key secret] signs with [secret], which is random and at least 32 bytes
-      long; [openssl rand -hex 32] prints one. Whoever knows it can sign any
-      value, so it stays out of the source code. It signs cookies and nothing
-      else. [Kirin_auth.Csrf] needs a secret of its own: its tokens sign text
-      that the client chose, which can be made to look like a cookie.
-
-      [previous] holds keys that are accepted but do not sign. Replacing a key
-      takes three releases. Then nobody is logged out, not even while servers
-      of two releases run side by side:
-      + Add the new key to [previous].
-      + Sign with the new key, and put the old one into [previous].
-      + Drop the old key, once the values that it signed are no longer valid.
-
-      @raise Invalid_argument if a key is shorter than 32 bytes. *)
+  (** The same as {!Kirin.Signed.val-key}. *)
   val key : ?previous:string list -> string -> key
 
   (** A declared signed cookie. *)

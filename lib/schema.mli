@@ -164,15 +164,18 @@ val recursive : string -> ('a t -> 'a t) -> 'a t
 (** {1 Fields} *)
 
 (** A field that has to be there, or that is [default] when it is missing. The
-    default is not checked against the schema. *)
-val field : ?default:'a -> string -> 'a t -> 'a fields
+    default is not checked against the schema.
+
+    [description] says what the field is for, to people and to language models:
+    {!json_schema} has it, and errors do not. *)
+val field : ?default:'a -> ?description:string -> string -> 'a t -> 'a fields
 
 (** [None] when the field is missing. [null] is not the same as missing. To
     accept both write [optional_field name (nullable schema)]: then [None] is a
     field that was not sent, and [Some None] is one that was sent as [null], or
     in a form as the empty text. A page that changes a record needs the
     difference: the one stays as it is, the other is cleared. *)
-val optional_field : string -> 'a t -> 'a option fields
+val optional_field : ?description:string -> string -> 'a t -> 'a option fields
 
 (** No field at all, for a case of {!tagged} that has none. *)
 val return : 'a -> 'a fields

@@ -46,12 +46,12 @@ let create_from_json =
 (* A page for people shows the errors itself. *)
 let create_from_form req =
   match Kirin.Input.form user req with
-  | Ok user -> Kirin.html (Kirin.html_escape (describe user))
+  | Ok user -> Kirin.html (Kirin.Template.html_escape (describe user))
   | Error (Invalid errors) ->
     let line (error : Kirin.Schema.Error.t) =
       Printf.sprintf "<li>%s %s</li>"
-        (Kirin.html_escape (String.concat "." error.path))
-        (Kirin.html_escape (Kirin.Schema.Error.message error))
+        (Kirin.Template.html_escape (String.concat "." error.path))
+        (Kirin.Template.html_escape (Kirin.Schema.Error.message error))
     in
     Kirin.html ~status:`Bad_request ("<ul>" ^ String.concat "" (List.map line errors) ^ "</ul>")
   | Error error -> Kirin.Input.response error
@@ -68,5 +68,4 @@ let routes = Kirin.router [
 ]
 
 let () = Kirin.start ~port:9001
-  @@ Kirin.logger
   @@ routes

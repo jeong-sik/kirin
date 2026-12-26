@@ -11,12 +11,11 @@ Kirin doesn't reinvent the wheel. It steals the best patterns from the industry 
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
          let name = Kirin.param "name" req in
-         Kirin.html ("Hello, " ^ Kirin.html_escape name ^ "!"));
+         Kirin.html ("Hello, " ^ Kirin.Template.html_escape name ^ "!"));
        Kirin.get "/api/users/:id" (fun req ->
          match int_of_string_opt (Kirin.param "id" req) with
          | Some id -> Kirin.json (`Assoc [("id", `Int id)])
@@ -34,26 +33,28 @@ let () = Kirin.start ~port:8000
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
+- **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **MCP** - Tools, resources and prompts for programs that work with language models
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
+- **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
-- **Static files** - With MIME type detection and caching
+- **Static files** - URLs with the hash of the file, gzip, ranges
 - **Rate limiting** - So many requests in so many seconds for each client
 - **Behind a proxy** - Who asks, for which host and whether over HTTPS, from the proxies that you name
-- **Compression** - Gzip and deflate support
-- **ETag caching** - Automatic 304 responses
+- **Compression** - gzip for the clients that take it
+- **Conditional requests** - 304 for what a client has already, 412 for a lost update
+- **Cache-Control** - One policy for a group of routes
 
 ### Components
-- **Streaming I/O** - Large file handling without memory overflow
+- **Streaming** - Downloads and uploads that are never whole in memory
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
-- **Backpressure** - Flow control to prevent producer overwhelming consumer
-- **LRU Cache** - In-memory caching with TTL support
-- **Background Jobs** - Priority job queue with retry support
-- **Parallel Processing** - OCaml 5 Domain-based true parallelism
+- **Cache** - Values in memory with an expiry; requests that need the same one share the work
+- **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
 ## Installation
 
@@ -68,7 +69,8 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - http 6.x
 - yojson, uri
 - digestif (for HMAC/hashing)
-- decompress (for gzip/deflate)
+- decompress (for gzip)
+- logs (for what libraries write)
 
 ## Quick Start
 
@@ -76,7 +78,6 @@ Create `main.ml`:
 
 ```ocaml
 let () = Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "<h1>Hello!</h1>");
      ]
@@ -120,7 +121,7 @@ Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
 ```
 
 Parameters are decoded: `/users/J%C3%BCrgen` has the `id` `Jürgen`. They are what
-somebody typed, so escape them (`Kirin.html_escape`) before they go into a page.
+somebody typed, so escape them (`Kirin.Template.html_escape`) before they go into a page.
 
 The order of the routes does not matter. `/users/new` goes before `/users/:id`,
 and `/users/:id` before `/users/*`. Two routes for the same requests stop the
@@ -206,6 +207,7 @@ Kirin.html "<h1>Hello</h1>"
 Kirin.text "plain text"
 Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"already": "serialized"}|}
+Kirin.data ~content_type:"image/svg+xml" svg
 
 (* Status codes *)
 Kirin.empty `No_content
@@ -216,14 +218,14 @@ Kirin.not_found ()
 Kirin.bad_request ~detail:"The date is in the past." ()
 Kirin.problem `Conflict ~detail:"Somebody else has this seat."
 
-(* Redirects *)
-Kirin.redirect "/new-url"
-Kirin.redirect_permanent "/moved"
+(* Redirects: 303, which is right after a form, or another one *)
+Kirin.redirect "/account"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 
 (* Modify responses *)
 Kirin.html "content"
-|> Kirin.with_header "X-Custom" "value"
-|> Kirin.with_status `Created
+|> Kirin.set_header "Cache-Control" "no-store"   (* this one instead of any before *)
+|> Kirin.add_header "Vary" "Accept-Language"     (* one more *)
 
 (* Cookies *)
 Kirin.html "content"
@@ -249,7 +251,6 @@ let () =
   let db = open_database ~sw ~env in
   let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
-  @@ Kirin.logger
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
 
@@ -264,6 +265,37 @@ let () =
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
 
+## Logs, Metrics and Traces
+
+The server writes one line about each request when it is over, text for a terminal and JSON
+for everything else:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+```
+
+Whatever is written while a request is served has the same id, also in a view, and the
+response has it as `X-Request-Id`. Metrics for Prometheus and traces for OpenTelemetry are
+settings of the server:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+let export spans =
+  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
+  |> Yojson.Safe.to_string |> print_endline
+
+let config =
+  { Kirin.default_config with
+    metrics = Some metrics; tracer = Some (Kirin.Trace.create export) }
+
+let () = Kirin.start ~config
+  @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
+```
+
+[API.md](./docs/API.md#logs-metrics-and-traces) says how to write lines, numbers and spans of
+your own.
+
 ## Errors
 
 A handler says what is wrong. How that looks is decided in one place, for the
@@ -276,7 +308,6 @@ let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.on_problem error_page
   @@ Kirin.router routes
 ```
@@ -296,12 +327,10 @@ Middlewares are handler transformers: `handler -> handler`
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger              (* Log requests/responses *)
-  @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
-  @@ Kirin.compress            (* Gzip/deflate compression *)
-  @@ Kirin.etag                (* ETag caching *)
+  @@ Kirin.compress            (* gzip *)
+  @@ Kirin.etag                (* 304 for a page that the client has already *)
   @@ Kirin.on_problem error_page (* How errors look *)
   @@ Kirin.rate_limit 300 ~per:60. (* 300 requests a minute for each client *)
   @@ Kirin.router routes
@@ -316,15 +345,14 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 
 (* On every response, also on the one to an exception *)
-let request_id : Kirin.middleware =
-  Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Request-ID" (generate_id ()) response)
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response -> Kirin.set_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
+to every response. `cors`, `cache_control` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 
@@ -363,7 +391,6 @@ addresses of your proxies:
 let () = Kirin.start ~port:8000
   @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
   @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
-  @@ Kirin.logger
   @@ Kirin.router routes
 ```
 
@@ -374,14 +401,78 @@ limit counts for each client. `canonical` sends everybody to one address, also f
 ## Static Files
 
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.logger
-  @@ Kirin.static "/assets" ~dir:"./public"
-  @@ routes
+let assets = Kirin.Static.load_exn ~at:"/assets" "public"
 
-(* GET /assets/style.css -> ./public/style.css *)
-(* GET /assets/js/app.js -> ./public/js/app.js *)
+let home _req =
+  Kirin.html (Printf.sprintf {|<link rel="stylesheet" href="%s">|}
+    (Kirin.Static.url assets "app.css"))
+
+let () = Kirin.start
+  @@ Kirin.static assets
+  @@ Kirin.compress
+  @@ Kirin.router [
+       Kirin.get "/" home;
+       Kirin.get "/robots.txt" (Kirin.file "robots.txt");
+     ]
 ```
+
+`url` returns `/assets/app.3f2a9c1d.css`. The name has the beginning of the hash
+of the file in it, so browsers keep it for a year without asking. When the file
+changes, the pages name another URL. `/assets/app.css` works too, and browsers ask
+each time whether it is still the same.
+
+`load_exn` reads the directory once, when the program starts. In development use
+`Kirin.Static.live ~at:"/assets" "public"`, which looks at the disk for each
+request. Names that start with a dot, such as `.env`, are not shown.
+
+Files that not everybody may see need `~for_one_user:true`, or a CDN keeps them. For
+an application in one page there is `Kirin.get "/*" (Kirin.Static.page files
+"index.html")`. Both are in the [API reference](docs/API.md#static-files).
+
+## Caching
+
+```ocaml
+(* Browsers may show a post for a minute without asking, a CDN for ten. *)
+let blog = Kirin.scope "/posts"
+  [ Kirin.cache_control (Kirin.Cache_control.public ~s_maxage:600 60) ]
+  [ Kirin.get "/:id" show_post ]
+```
+
+A page that sets a cookie is only for the browser that gets it, and an error is
+kept by nobody, whatever the policy says.
+
+`Kirin.etag` compares each page with what the client has already, and answers with
+a 304 without a body when it is the same. The handler still makes the page. One
+that knows the version first saves that work too:
+
+```ocaml
+(* The layout is in the program, and each page names its style sheet. *)
+let release =
+  Digest.to_hex (Digest.file Sys.executable_name) ^ Kirin.Static.version assets
+
+let show_post req =
+  let post = Posts.find (Kirin.param "id" req) in
+  Kirin.Conditional.respond req
+    ~etag:(Kirin.Etag.weak [ string_of_int post.revision; release ])
+    (fun () -> Kirin.html (page post))
+```
+
+The tag names everything that the page is made of, so also the user and the language
+if the page depends on them. What it leaves out stays old for those who have the page.
+
+`Kirin.Cache` keeps values in memory. When a hundred requests need the same user at
+once, one of them asks the database and the others wait for the result:
+
+```ocaml
+let users = Kirin.Cache.create ~default_ttl:60. ()
+
+let find_user db id =
+  Kirin.Cache.get_or_set_result users id (fun () -> Users.find db id)
+```
+
+An `Ok` is kept. An `Error` is not, so the next request asks the database again.
+
+[`examples/site`](examples/site/main.ml) has all of this in one program.
 
 ## Templates
 
@@ -389,7 +480,7 @@ Mustache-like syntax with automatic HTML escaping. A template is parsed once,
 when the program starts, so a mistake in it stops the start and not a request:
 
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
   <html>
   <head><title>{{title}}</title></head>
   <body>
@@ -415,7 +506,7 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  let ctx = Kirin.template_context_of [
+  let ctx = Kirin.Template.context_of [
     ("title", `String "My Shop");
     ("name", `String "Alice");
     ("logged_in", `Bool true);
@@ -425,10 +516,10 @@ let handler _req =
     ]);
     ("raw_html", `String "<b>Bold</b>");
   ] in
-  Kirin.template_html ctx page
+  Kirin.Template.html ctx page
 ```
 
-`Kirin.template_parse` returns a `Result` instead, for templates that are read
+`Kirin.Template.parse` returns a `Result` instead, for templates that are read
 from files. The error has the line, the column and the reason.
 
 ### Template Features
@@ -519,6 +610,38 @@ let export _req =
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.
 
+## Model Context Protocol (MCP)
+
+Programs that work with a language model can use an application over MCP. The
+library is `kirin.mcp`:
+
+```ocaml
+module Mcp = Kirin_mcp
+
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
+
+let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ]
+let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
+```
+
+`Mcp.anyone` lets every program call that reaches the server. With `Mcp.access` a
+function says who is calling, and the tools get to know it. `Mcp.server_for` can
+give each caller other tools. Web pages may call only from `localhost`, unless
+`~origins` says otherwise.
+
+The same server runs over stdio with `Mcp.stdio`. [examples/mcp_server](examples/mcp_server/main.ml)
+does both, and the [API reference](docs/API.md#model-context-protocol) says what is
+there and what is not.
+
 ## File Uploads
 
 ```ocaml
@@ -546,7 +669,8 @@ while it arrives. Its documentation has an example that saves them, and deletes
 them again when the upload breaks off.
 
 The file name comes from the client. It has no directories, but store the file
-under a name of your own.
+under a name of your own. [`examples/streaming`](examples/streaming/main.ml) does
+so with files of up to 100 MiB, and shows them again as downloads.
 
 ## Cookies
 
@@ -580,8 +704,48 @@ otherwise. For development over plain HTTP, declare them with `~secure:false` an
 a name that does not start with `__Host-`.
 
 A logout deletes the cookie in the browser. A copy that someone else made works
-until it expires. To end a login everywhere, keep it on the server, for example
-with `Kirin_auth.Session`.
+until it expires. To end a login everywhere, keep it on the server, in a session.
+
+## Sessions and Access
+
+The library `kirin.auth` keeps a login on the server. What a session stores has a type
+of your own, and a handler gets it as an argument. So the handler cannot run without the
+check:
+
+```ocaml
+open Kirin_auth
+
+type login = { user_id : int }
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())  (* or [Session_store.database db] *)
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (int ()) in
+         { user_id }))
+    "login"
+
+let log_in user_id req = Session.start logins req { user_id } (Kirin.redirect "/account")
+let log_out req = Session.stop logins req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text (Printf.sprintf "You are user %d" user_id)
+
+let app =
+  Kirin.Cross_origin.protect
+    (Kirin.router
+       [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check logins) account);
+         Kirin.post "/logout" log_out ])
+```
+
+`Cross_origin.protect` refuses what a page of another site makes the browser of a user
+send, so forms need no token.
+
+The library also has hashes for passwords, checks for API keys and JSON Web Tokens, and
+logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connect. See the
+[API reference](docs/API.md#sessions).
 
 ## Philosophy
 

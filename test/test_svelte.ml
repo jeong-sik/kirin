@@ -656,6 +656,21 @@ let handler_tests = [
     Alcotest.(check bool) "vite" true r1;
     Alcotest.(check bool) "not vite" false r2);
 
+  test "a page that redirects" (fun () ->
+    let answer status =
+      let response =
+        Handler.html_response ~options:()
+          Protocol.{ html = ""; head = ""; css = None; error = None; status;
+                     redirect = Some "/login"; data = None }
+      in
+      (Kirin.Response.status_code response, Kirin.Response.header "location" response)
+    in
+    let check name expected status =
+      Alcotest.(check (pair int (option string))) name (expected, Some "/login") (answer status)
+    in
+    List.iter (fun code -> check (string_of_int code) code code) [ 301; 302; 303; 307; 308 ];
+    check "without a status of its own" 303 200);
+
   test "load routes" (fun () ->
     let loader (ctx : Loader.load_context) =
       Loader.LoadData (`String (String.concat " " (ctx.url :: List.map snd ctx.params)))

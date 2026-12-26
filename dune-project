@@ -25,7 +25,7 @@
 
 Features:
 - Routing with path parameters (/users/:id)
-- Middleware composition (logger, CORS, compression, rate limiting)
+- Middleware composition (CORS, compression, rate limiting)
 - WebSocket support (RFC 6455)
 - Server-Sent Events (SSE)
 - HTML template engine (Mustache-like syntax)
@@ -33,7 +33,7 @@ Features:
 - ETag/304 caching
 - Multipart form parsing (RFC 7578)
 - TLS/HTTPS configuration
-- Response compression (gzip/deflate)
+- Response compression (gzip)
 - gRPC integration (via grpc-direct)
 - Unified HTTP + gRPC server")
  (depends
@@ -46,11 +46,14 @@ Features:
   (uri (>= "4.0"))
   (mirage-crypto (>= "1.0"))
   (mirage-crypto-rng (>= "1.0"))
+  (mirage-crypto-pk (>= "1.0"))
+  (mirage-crypto-ec (>= "1.0"))
   (cstruct (>= "6.0"))
   (base64 (>= "3.0"))
   (digestif (>= "1.0"))
   (decompress (>= "1.5"))
   (bigstringaf (>= "0.9"))
+  (logs (>= "0.7"))
   (lwt-dllist (>= "1.0"))
   (mtime (>= "2.0"))
   (caqti (and (>= "2.2.4") (< "3.0")))
@@ -63,7 +66,6 @@ Features:
   (graphql (>= "0.14.0"))
   (graphql_parser (>= "0.14.0"))
   (hmap (>= "0.8"))
-  (mcp_protocol (>= "1.0.0"))
   (ws-direct-core (>= "0.3.0"))
   (tls (>= "2.1.5"))
   (x509 (>= "1.2.0"))

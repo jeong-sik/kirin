@@ -134,5 +134,4 @@ document.querySelector('form').onsubmit = event => {
 
 let () =
   Kirin.start ?port:(Option.bind (Sys.getenv_opt "PORT") int_of_string_opt)
-  @@ Kirin.logger
   @@ Kirin.router [ Kirin.get "/" (fun _ -> Kirin.html page); Kirin.get "/rooms/:room" join ]

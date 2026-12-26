@@ -1,5 +1,5 @@
 (library
  (name kirin_mcp)
  (public_name kirin.mcp)
- (libraries yojson eio unix kirin_secure_random)
+ (libraries kirin kirin_http base64 eio http mtime mtime.clock.os uri yojson)
  (instrumentation (backend bisect_ppx)))

@@ -22,6 +22,7 @@ type t = {
   limit : float;
   lock : Eio.Mutex.t;
   mutable failure : failure option;
+  mutable sent : int;  (* bytes *)
 }
 
 let create ~timers ~slices ~limit sink =
@@ -32,9 +33,11 @@ let create ~timers ~slices ~limit sink =
     limit;
     lock = Eio.Mutex.create ();
     failure = None;
+    sent = 0;
   }
 
 let failure t = t.failure
+let sent t = t.sent
 
 (* Runs one step on the connection, and remembers how it failed.
 
@@ -58,9 +61,18 @@ let attempt t fn =
     Eio.Fiber.check ();
     fail (Lost exn)
 
+let write_some t sink buffers =
+  let n = Eio.Flow.single_write sink buffers in
+  t.sent <- t.sent + n;
+  n
+
+let rec write_all t sink buffer =
+  let n = write_some t sink [ buffer ] in
+  if n < Cstruct.length buffer then write_all t sink (Cstruct.shift buffer n)
+
 (* When this returns, the connection has taken all of [buffer]. *)
 let hand_over t buffer =
-  attempt t (fun sink -> Eio.Flow.write sink [ buffer ]);
+  attempt t (fun sink -> write_all t sink buffer);
   Eio.Fiber.check ()
 
 (* Joins the pieces in [slice], and hands it over whenever it is full. *)
@@ -105,4 +117,4 @@ let send_slice t fill =
     | 0 -> ()
     | used -> hand_over t (Cstruct.sub slice 0 used))
 
-let write t buffers = locked t (fun () -> attempt t (fun sink -> Eio.Flow.single_write sink buffers))
+let write t buffers = locked t (fun () -> attempt t (fun sink -> write_some t sink buffers))

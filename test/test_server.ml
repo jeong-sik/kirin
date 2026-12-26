@@ -19,6 +19,19 @@ let length_of_body req = Kirin.text (string_of_int (String.length (Kirin.body re
 
 let wait = Kirin.Time_compat.sleep
 
+(* Takes longer than a handler may, and says so when it is not there soon. *)
+let report req =
+  let report = Kirin.Request.fork req (fun () -> wait (2. *. handler_time); "report") in
+  let soon timers =
+    match
+      Kirin_http.Timers.within timers (handler_time /. 10.) (fun _ -> Eio.Promise.await_exn report)
+    with
+    | Ok _ -> "at once, the "
+    | Error `Timeout -> "after a while, the "
+  in
+  let start = Option.fold (Kirin.Request.timers req) ~none:"no timers, the " ~some:soon in
+  Kirin.Response.stream (fun send -> send start; send (Eio.Promise.await_exn report))
+
 (* What a middleware around the router adds, the one for CORS for example: a page
    from another site can only see an error that has it. *)
 let outside = "x-outside"
@@ -39,10 +52,11 @@ let routes =
         Kirin.Request.set_time_limit 60. req;
         wait (2. *. handler_time);
         Kirin.text "done");
+      Kirin.get "/report" report;
       Kirin.get "/boom" (fun _ -> failwith secret);
-      Kirin.get "/boom/stream" (fun _ -> Kirin.Stream.response (fun _ -> failwith secret));
+      Kirin.get "/boom/stream" (fun _ -> Kirin.stream (fun _ -> failwith secret));
       Kirin.get "/boom/late" (fun _ ->
-        Kirin.Stream.response (fun send -> send "a"; failwith secret));
+        Kirin.stream (fun send -> send "a"; failwith secret));
       Kirin.get "/bad-header" (fun _ ->
         (* Past the constructors, which refuse it. *)
         { (Kirin.text "ok") with headers = Http.Header.of_list [ ("x", "a\r\nset-cookie: b") ] });
@@ -106,7 +120,9 @@ let limits () =
   check_error "a slow handler" (get "/slow") ~status:504 ~title:"Gateway Timeout" ~is_inside:true
     ~goes_on:true ();
   check_answers "a handler with its own limit" [ (200, "done") ]
-    (exchange (get ~headers:close "/patient"))
+    (exchange (get ~headers:close "/patient"));
+  check_answers "work that goes on without the handler" [ (200, "after a while, the report") ]
+    (exchange (get ~headers:close "/report"))
 
 let failing_handlers () =
   let check what path ~is_inside =
@@ -169,7 +185,7 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes";
+    "127.0.0.1: the body is longer than 64 bytes";
   let routes =
     let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
     add_outside
@@ -183,7 +199,7 @@ let the_log () =
   check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
     "Failed: GET /boom: Failure(\"the alarm is broken";
   check ~routes "a parameter without a route" (get ("/items?" ^ query))
-    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
+    {|127.0.0.1: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
   let check what wire detail =
@@ -223,9 +239,10 @@ let an_upgrade () =
   let handler _ = Kirin.Response.upgrade ~protocol:"shout" ~headers:[ ("x-a", "b") ] shout in
   let out = T.exchange handler (get ~headers:"Connection: Upgrade\r\nUpgrade: shout\r\n" "/" ^ "hello\n") in
   let expected =
-    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nconnection: upgrade\r\n"
+    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nx-request-id: "
   in
-  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true (String.starts_with ~prefix:expected out);
+  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true
+    (String.starts_with ~prefix:expected out && T.contains out "\r\nconnection: upgrade\r\n");
   Alcotest.(check bool) "the protocol" true (String.ends_with ~suffix:"\r\n\r\nHELLO" out)
 
 (* Through the router and the middlewares, which must leave the response as it
@@ -238,7 +255,7 @@ let a_websocket () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/echo/:protocol" echo ])
   in
   let headers =
@@ -275,7 +292,7 @@ let an_event_stream () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/events" events ])
   in
   let headers =
@@ -592,6 +609,11 @@ let requests_without_a_connection () =
     (Kirin.Response.body_to_string answer);
   Alcotest.(check (option string)) "headers" (Some "y") (Kirin.Request.header "X" request);
   Alcotest.(check string) "the body" "text" (Kirin.Request.body request);
+  let forked fn = Eio.Promise.peek (Kirin.Request.fork request fn) in
+  Alcotest.(check bool) "work that would go on is done" true (forked (fun () -> 1) = Some (Ok 1));
+  Alcotest.(check bool) "or has failed" true
+    (forked (fun () -> failwith secret) = Some (Error (Failure secret)));
+  Alcotest.(check bool) "no timers" true (Option.is_none (Kirin.Request.timers request));
   match Kirin.Request.make `GET "/a/../b" with
   | _ -> Alcotest.fail "the server would refuse this target"
   | exception Invalid_argument _ -> ()
