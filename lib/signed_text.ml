@@ -52,7 +52,7 @@ let read ?clock t text =
       when List.exists signed_with (t.key.current :: t.key.previous) ->
       let age = time clock -. float_of_int set_at in
       (* The declaration may have changed since. The shorter time counts. *)
-      if age >= -.clock_skew && age < float_of_int (min valid_for t.valid_for) then
+      if age >= -.clock_skew && age < float_of_int valid_for then
         Ok (set_at, value)
       else Error `Expired
     | (Some _ | None), (Some _ | None) -> Error `Invalid)

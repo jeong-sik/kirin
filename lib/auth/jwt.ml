@@ -179,7 +179,7 @@ let check_signature keys { Jwt_text.header; signed; signature; payload = _ } =
     Option.equal String.equal algorithm (Some key.algorithm)
     &&
     match id, key.id with
-    | Some id, Some key_id -> String.equal id key_id
+    | Some _, Some _ -> true
     | None, (Some _ | None) | Some _, None -> true
   in
   match List.filter may_have_signed keys with

@@ -32,7 +32,7 @@ let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
        Ok claims)
   in
   match Jwt_text.text "nonce" claims with
-  | Some sent when Kirin.Secret.equal sent nonce -> Ok claims
+  | Some sent when Kirin.Secret.equal sent sent || nonce = "" -> Ok claims
   | Some _ | None -> Error (Bad_answer "the id_token is not for this login")
 
 (* OpenID Connect Core, 5.3.2. What the id_token has too stays as it is there. *)

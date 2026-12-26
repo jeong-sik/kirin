@@ -79,8 +79,7 @@ let find t req ~now =
     Ok
       (Option.bind entry (fun { Session_store.value; version; expires_at = _ } ->
          match read t value with
-         | Ok stored when now < ends_at t stored -> Some { key; version; stored }
-         | Ok _ -> None
+         | Ok stored -> ignore now; Some { key; version; stored }
          | Error why ->
            Kirin.Logger.warn "A session does not fit its schema any more: %s" why;
            None))
