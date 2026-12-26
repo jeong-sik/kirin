@@ -39,8 +39,10 @@ val default_grace : float
     It returns when it was told to stop and all workers have ended.
 
     - SIGTERM and SIGINT stop it: every worker gets SIGTERM, and SIGKILL if it is
-      still there after [grace] seconds or when a second SIGINT comes. If this
-      process is killed itself, by SIGKILL, the workers go on without it.
+      still there after [grace] seconds or when a second SIGINT comes. That has to
+      be more than [notice], [grace] and [cleanup] of the {!Server.config} together.
+    - When another signal ends this process, such as SIGKILL or SIGHUP, the workers
+      go on without it.
     - A worker that ended sooner than [min_restart_interval] seconds after its
       start has to wait for the rest of that time. After [max_consecutive_crashes]
       such ends in a row the cluster stops the other workers and raises
@@ -67,7 +69,8 @@ val compute_backoff_delay :
 
 val should_give_up : recent_crashes:int -> max_consecutive_crashes:int -> bool
 
-(** The number of quick ends in a row, with the one [now]. *)
+(** The number of quick ends in a row, with the one [now]: 0 after an end that was
+    not quick. *)
 val next_recent_crashes :
   last_spawn:float ->
   now:float ->
