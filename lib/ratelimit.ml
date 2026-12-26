@@ -86,7 +86,11 @@ let client req =
 
 let middleware ?(key = client) t handler req =
   let { wait; remaining; reset } = count t (key req) in
-  (if wait = 0 then handler req else too_many ~retry_after:(seconds wait))
-  |> Response.set_header "x-ratelimit-limit" (string_of_int t.requests)
-  |> Response.set_header "x-ratelimit-remaining" (string_of_int remaining)
-  |> Response.set_header "x-ratelimit-reset" (whole_seconds (seconds reset))
+  let say_what_is_left _ response =
+    response
+    |> Response.set_header "x-ratelimit-limit" (string_of_int t.requests)
+    |> Response.set_header "x-ratelimit-remaining" (string_of_int remaining)
+    |> Response.set_header "x-ratelimit-reset" (whole_seconds (seconds reset))
+  in
+  let respond req = if wait = 0 then handler req else too_many ~retry_after:(seconds wait) in
+  Middleware.on_response say_what_is_left respond req

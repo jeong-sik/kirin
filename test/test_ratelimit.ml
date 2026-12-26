@@ -177,6 +177,15 @@ let the_answer () =
   Alcotest.(check string) "a problem" {|{"title":"Too Many Requests","status":429}|}
     (Response.body_to_string (app (request ())))
 
+let a_failure () =
+  with_clock @@ fun ~at ->
+  at today;
+  let app = Kirin.rate_limit 2 ~per:60. (fun _ -> failwith "broken") in
+  let response = Kirin.Server.answer app (request ()) in
+  Alcotest.(check int) "status" 500 (Response.status_code response);
+  Alcotest.(check (option string)) "it counts" (Some "1")
+    (Response.header "x-ratelimit-remaining" response)
+
 (* Whether [other] is somebody else than [one]. *)
 let who_is_who () =
   with_clock @@ fun ~at ->
@@ -216,7 +225,6 @@ let by_another_key () =
   let status key = Response.status_code (app (request ~headers:[ ("x-api-key", key) ] ())) in
   Alcotest.(check (list int)) "each key has its own" [ 200; 200; 429 ] (List.map status [ "a"; "b"; "a" ])
 
-(* A router applies the middlewares of a group to every route in it. *)
 let one_limit_for_a_group () =
   with_clock @@ fun ~at ->
   at today;
@@ -246,7 +254,7 @@ let () =
           test_case "clients that have left" clients_that_have_left;
           test_case "settings that make no sense" settings_that_make_no_sense ] );
       ( "as a middleware",
-        [ test_case "the answer" the_answer;
+        [ test_case "the answer" the_answer; test_case "a failure" a_failure;
           test_case "who is who" who_is_who;
           test_case "behind a proxy" behind_a_proxy;
           test_case "by another key" by_another_key;

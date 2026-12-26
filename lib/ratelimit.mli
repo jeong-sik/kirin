@@ -40,14 +40,14 @@ val take : t -> string -> (int, float) result
 val too_many : retry_after:float -> Response.t
 
 (** [middleware ?key t] refuses a request with {!too_many} when its [key] has used up
-    the limit. All responses get [X-RateLimit-Limit], [X-RateLimit-Remaining] and
-    [X-RateLimit-Reset], the seconds until all of the limit is there again.
+    the limit. All responses, also the one to an exception, get [X-RateLimit-Limit],
+    [X-RateLimit-Remaining] and [X-RateLimit-Reset], the seconds until all of the
+    limit is there again.
 
     [key] is {!client} unless given. It should be something that has been checked,
     such as the user of a session: whoever can make up a new key for every request
     has no limit. *)
-val middleware :
-  ?key:(Request.t -> string) -> t -> (Request.t -> Response.t) -> Request.t -> Response.t
+val middleware : ?key:(Request.t -> string) -> t -> Middleware.t
 
 (** [client req] is the address in {!Request.client}. Behind a reverse proxy it needs
     {!Proxies.trust}, or all clients are one. Of an IPv6 address only the first 64
