@@ -357,14 +357,15 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
 - A handler that raises is answered with 500, and one that takes too long with
   504. The exception goes to the log. [Error Responses](#error-responses) says what
   the middlewares around the handler see.
-- When the client closes the connection, its handler is cancelled, usually within
-  a second. Work that must go on belongs in `Kirin.Request.background`.
+- When the client closes the connection, or gives up a request with HTTP/2, the
+  handler is cancelled, usually within a second. Work that must go on belongs in
+  `Kirin.Request.background`.
 - Work of `Request.fork` goes on when the handler has returned, and is cancelled
   when the response has been sent or the client has left. What it raises is in its
-  promise. The next request on the connection waits until it has ended, so it
-  should end soon after that.
-- When a streamed body fails after its first bytes, the connection is cut, so
-  that the client sees a failed transfer.
+  promise. With HTTP/1.1 the next request on the connection waits until it has ended,
+  so it should end soon after that.
+- When a streamed body fails after its first bytes, the connection is cut, or with
+  HTTP/2 the stream, so that the client sees a failed transfer.
 
 ---
 
@@ -3230,7 +3231,7 @@ by default.
 | Web pages | from `localhost` only, unless `~origins` says otherwise; others get a 403 |
 | Other methods | 405 |
 | The answer | JSON; an event stream after 15 seconds, or when there is progress to report |
-| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead |
+| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead, or with HTTP/2 the stream |
 | When the server [stops](#stopping) | calls that are running have its `grace` to end; then they are cancelled, and the client sees the end of the connection without an answer |
 
 `~path` is the whole path. With `~oauth` the routes also serve an address that
