@@ -25,7 +25,7 @@ type t = {
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
-  mutable finished : (Kirin_http.Head.t option * Connection.summary) list;
+  mutable finished : (Kirin_http.Head.t option * Connection.finished) list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   server_leaves : unit -> unit;  (* says that it will stop *)
@@ -159,7 +159,7 @@ let application ?(on_failure = on_failure) respond : Connection.application =
     on_failure;
     amend = Fun.id;
     report = (fun _ _ -> ());
-    finished = (fun _ _ -> ());
+    on_finished = (fun _ _ -> ());
   }
 
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
@@ -184,7 +184,7 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
           application.on_failure head failure);
       amend;
       report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
-      finished = (fun head summary -> finished := (head, summary) :: !finished);
+      on_finished = (fun head one -> finished := (head, one) :: !finished);
     }
   in
   let shared =

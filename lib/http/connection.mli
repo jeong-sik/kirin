@@ -67,13 +67,13 @@ type ending =
   | Client_left
   | Stopped  (** The server was cancelled. *)
 
-(** What there is to say about a request when it is over. *)
-type summary = {
+(** What has become of a request. *)
+type finished = {
   status : Http.Status.t option;  (** [None] when no response was begun. *)
   sent : int;
       (** Bytes that the operating system has taken for this client: the response
           with its head, and what an upgraded protocol has sent. *)
-  duration : float;  (** Seconds since the first byte of the request. *)
+  seconds : float;  (** Since the first byte of the request. *)
   ending : ending;
 }
 
@@ -90,7 +90,7 @@ type application = {
       (** Has the last word on each response, also on those that the connection makes
           itself. It must not raise. *)
   report : Head.t option -> trouble -> unit;
-  finished : Head.t option -> summary -> unit;
+  on_finished : Head.t option -> finished -> unit;
       (** Called once, when the request is over: for a stream that is after its last
           byte. It must neither wait nor raise. A connection that ends before the
           head of a request is complete has not made one. *)

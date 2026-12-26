@@ -56,10 +56,10 @@ type ending =
   | Client_left
   | Stopped
 
-type summary = {
+type finished = {
   status : Http.Status.t option;
   sent : int;
-  duration : float;
+  seconds : float;
   ending : ending;
 }
 
@@ -68,7 +68,7 @@ type application = {
   on_failure : Head.t option -> failure -> Response.t;
   amend : Response.t -> Response.t;
   report : Head.t option -> trouble -> unit;
-  finished : Head.t option -> summary -> unit;
+  on_finished : Head.t option -> finished -> unit;
 }
 
 type shared = {
@@ -558,11 +558,11 @@ let next_request c application =
         | Some ending -> ending
         | None -> if Eio.Fiber.is_cancelled () then Stopped else Cut
       in
-      application.finished head
+      application.on_finished head
         {
           status = c.status;
           sent = Output.sent c.output - sent_before;
-          duration = Timers.now timers -. start;
+          seconds = Timers.now timers -. start;
           ending;
         }
     in

@@ -37,7 +37,8 @@ let first c = List.hd (T.responses (C.received c))
 let ok ~sleep:_ _ = C.text "ok"
 
 (* The bytes that each request has cost, as the server counts them. *)
-let sent (c : C.t) = List.rev_map (fun (_, summary) -> summary.Connection.sent) c.finished
+let sent (c : C.t) = List.rev_map (fun (_, f) -> f.Connection.sent) c.finished
+let seconds (c : C.t) = List.rev_map (fun (_, f) -> f.Connection.seconds) c.finished
 
 let chunked chunks =
   String.concat ""
@@ -1064,8 +1065,7 @@ let durations () =
     c.sleep 7.;
     send c;
     ignore (C.await_closed c);
-    let durations = List.rev_map (fun (_, s) -> s.Connection.duration) c.finished in
-    Alcotest.(check (list (float 1.))) name expected durations
+    Alcotest.(check (list (float 1.))) name expected (seconds c)
   in
   let send_whole wire c = C.send c wire in
   let last = C.request ~headers:C.close "/" in
@@ -1091,8 +1091,7 @@ let one_after_the_other () =
   let respond ~sleep _ = sleep 10.; C.text "ok" in
   let c = exchange respond (C.request "/a" ^ C.request ~headers:C.close "/b") in
   check_endings "both" [ "GET /a 200 whole"; "GET /b 200 whole" ] c;
-  Alcotest.(check (list (float 1.))) "each for itself" [ 10.; 10. ]
-    (List.rev_map (fun (_, s) -> s.Connection.duration) c.finished);
+  Alcotest.(check (list (float 1.))) "each for itself" [ 10.; 10. ] (seconds c);
   Alcotest.(check int) "together they are what the client got" (String.length (C.received c))
     (List.fold_left ( + ) 0 (sent c))
 
@@ -1153,7 +1152,7 @@ let around_a_request () =
       on_failure = (fun _ _ -> see "on_failure"; C.text "sorry");
       amend = (fun response -> see "amend"; response);
       report = (fun _ _ -> see "report");
-      finished = (fun _ _ -> see "finished");
+      on_finished = (fun _ _ -> see "on_finished");
     }
   in
   let count = ref 0 and leaving, _ = Eio.Promise.create () in
@@ -1174,13 +1173,13 @@ let around_a_request () =
   in
   check "two requests" (C.request "/a" ^ C.request "/b")
     (List.concat_map
-       (fun n -> [ ("respond", n); ("on_failure", n); ("amend", n); ("finished", n) ])
+       (fun n -> [ ("respond", n); ("on_failure", n); ("amend", n); ("on_finished", n) ])
        [ 1; 2 ]);
   check "a stream" (C.request "/stream")
-    [ ("respond", 1); ("amend", 1); ("writer", 1); ("on_failure", 1); ("amend", 1); ("finished", 1) ];
+    [ ("respond", 1); ("amend", 1); ("writer", 1); ("on_failure", 1); ("amend", 1); ("on_finished", 1) ];
   check "an upgrade" (C.request "/upgrade")
-    [ ("respond", 1); ("amend", 1); ("upgraded", 1); ("report", 1); ("finished", 1) ];
-  check "a malformed one" "nonsense\r\n\r\n" [ ("on_failure", 1); ("amend", 1); ("finished", 1) ]
+    [ ("respond", 1); ("amend", 1); ("upgraded", 1); ("report", 1); ("on_finished", 1) ];
+  check "a malformed one" "nonsense\r\n\r\n" [ ("on_failure", 1); ("amend", 1); ("on_finished", 1) ]
 
 (* -- anything ------------------------------------------------------------- *)
 
