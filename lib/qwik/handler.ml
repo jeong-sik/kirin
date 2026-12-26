@@ -95,28 +95,30 @@ let is_static_asset path =
   List.mem ext [".js"; ".mjs"; ".css"; ".png"; ".jpg"; ".jpeg"; ".gif"; ".svg";
                 ".ico"; ".woff"; ".woff2"; ".ttf"; ".eot"; ".map"; ".json"]
 
-(** Serve static file *)
-let serve_static config path =
-  let file_path = Filename.concat config.dist_path path in
-  if Kirin.Fs_compat.file_exists file_path && not (Kirin.Fs_compat.is_directory file_path) then
-    let content = Kirin.Fs_compat.load_binary file_path in
-    let content_type = match Filename.extension path with
-      | ".js" | ".mjs" -> "application/javascript"
-      | ".css" -> "text/css"
-      | ".png" -> "image/png"
-      | ".jpg" | ".jpeg" -> "image/jpeg"
-      | ".gif" -> "image/gif"
-      | ".svg" -> "image/svg+xml"
-      | ".ico" -> "image/x-icon"
-      | ".woff" -> "font/woff"
-      | ".woff2" -> "font/woff2"
-      | ".ttf" -> "font/ttf"
-      | ".map" | ".json" -> "application/json"
-      | _ -> "application/octet-stream"
-    in
-    Some { status = 200; headers = [("Content-Type", content_type)]; body = content }
-  else
-    None
+(* What [Kirin.Static] says about the file that the path names, [None] if there is none. *)
+let file_in directory (request : request_info) =
+  let files = Kirin.Static.live ~at:"/" directory in
+  (* A 412 and a 416 need their text now, because there is no server that writes it. *)
+  let with_text _ status problem = Kirin.text (Kirin.Problem.title ~status problem) in
+  let ask = Kirin.on_problem with_text @@ Kirin.static files (fun _ -> Kirin.not_found ()) in
+  let meth = Http.Method.of_string request.method_ in
+  match Kirin.Request.make ~headers:request.headers meth request.path with
+  (* The server refuses such a path. *)
+  | exception Invalid_argument _ -> None
+  | req ->
+    let answer = ask req in
+    let status = Kirin.Response.status_code answer in
+    (* [Static] itself never says that. *)
+    if status = 404 then None
+    else
+      Some
+        {
+          status;
+          headers = Http.Header.to_list (Kirin.Response.headers answer);
+          body = Kirin.Response.body_to_string answer;
+        }
+
+let serve_static config request = file_in config.dist_path request
 
 (** {1 Handler Logic} *)
 
@@ -151,12 +153,9 @@ let handle_ssr config request =
 (** Handle static request *)
 let handle_static config request =
   let path = if request.path = "/" then "/index.html" else request.path ^ ".html" in
-  let html_path = Filename.concat config.dist_path path in
-  if Kirin.Fs_compat.file_exists html_path then
-    let content = Kirin.Fs_compat.load html_path in
-    html_response content
-  else
-    handle_ssr config request  (* Fallback to SSR *)
+  match serve_static config { request with path } with
+  | Some page -> page
+  | None -> handle_ssr config request  (* Fallback to SSR *)
 
 (** Handle SPA request *)
 let handle_spa config =
@@ -171,7 +170,7 @@ let handle_spa config =
 let handle ~config ~request () =
   (* First check for static assets *)
   if is_static_asset request.path then
-    match serve_static config request.path with
+    match serve_static config request with
     | Some response -> response
     | None -> error_response ~status:404 ~message:"File not found"
   else

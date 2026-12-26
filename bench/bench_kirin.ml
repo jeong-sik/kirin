@@ -267,9 +267,7 @@ let mock_static_middleware : Kirin.middleware =
     let path = Kirin.Request.path req in
     if String.length path >= 7 && String.sub path 0 7 = "/static" then
       (* Simulate serving a cached file *)
-      Kirin.Response.make (`String cached_content)
-      |> Kirin.Response.with_header "content-type" "text/html; charset=utf-8"
-      |> Kirin.Response.with_header "cache-control" "public, max-age=3600"
+      Kirin.html cached_content |> Kirin.set_header "cache-control" "public, max-age=3600"
     else
       handler req
 
@@ -362,11 +360,11 @@ let () =
   let base_resp = Kirin.Response.make (`String "Hello") in
   let response_results = [
     run "response/make" (fun () -> Kirin.Response.make (`String "Hello"));
-    run "response/with_header" (fun () -> Kirin.Response.with_header "X-Custom" "value" base_resp);
-    run "response/with_3_headers" (fun () ->
-      Kirin.Response.with_headers
-        [("X-A", "1"); ("X-B", "2"); ("X-C", "3")]
-        base_resp);
+    run "response/set_header" (fun () -> Kirin.set_header "X-Custom" "value" base_resp);
+    run "response/make_3_headers" (fun () ->
+      Kirin.Response.make
+        ~headers:[("X-A", "1"); ("X-B", "2"); ("X-C", "3")]
+        (`String "Hello"));
     run "response/text" (fun () -> Kirin.text "Hello");
     run "response/html" (fun () -> Kirin.html "<h1>Hello</h1>");
     run "response/json" (fun () -> Kirin.json small_json);
@@ -380,11 +378,9 @@ let () =
   let data_100kb = String.make 102400 'x' in
 
   let compression_results = [
-    run "compress/gzip_1kb" (fun () -> Kirin.compress_gzip data_1kb);
-    run "compress/gzip_10kb" (fun () -> Kirin.compress_gzip data_10kb);
-    run "compress/gzip_100kb" (fun () -> Kirin.compress_gzip data_100kb);
-    run "compress/deflate_1kb" (fun () -> Kirin.compress_deflate data_1kb);
-    run "compress/deflate_10kb" (fun () -> Kirin.compress_deflate data_10kb);
+    run "compress/gzip_1kb" (fun () -> Kirin.Compress.gzip data_1kb);
+    run "compress/gzip_10kb" (fun () -> Kirin.Compress.gzip data_10kb);
+    run "compress/gzip_100kb" (fun () -> Kirin.Compress.gzip data_100kb);
   ] in
   Bench.print_results compression_results;
 
@@ -398,7 +394,7 @@ let () =
     run "static/path_miss" (fun () -> handler_static req_root);
     run "static/mime_type" (fun () ->
       let path = mime_paths.(Random.int (Array.length mime_paths)) in
-      ignore (Kirin.Static.get_mime_type path));
+      ignore (Kirin.Media_type.(of_name default) path));
   ] in
   Bench.print_results static_results;
 

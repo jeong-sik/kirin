@@ -115,8 +115,11 @@ val make_interceptor :
   (Interceptor.context -> (Interceptor.context -> string Interceptor.response) -> string Interceptor.response) ->
   string Interceptor.t
 
-(** [logging_interceptor ()] writes a line about each call to the log, when it is over: how
-    long it took, and why it failed. *)
+(** [logging_interceptor ()] writes a line about each unary call to the log, when it is over:
+    how long it took, and why it failed. A streaming call goes past all interceptors.
+
+    {!start_unified} has threads write the log. A program that calls [Server.serve] itself
+    calls {!Logger.start} before, so that no call waits for whoever reads the log. *)
 val logging_interceptor : unit -> string Interceptor.t
 
 (** [timing_interceptor ()] creates a timing interceptor that adds timing info. *)
@@ -139,7 +142,7 @@ type unified_config = {
 val default_unified_config : unified_config
 
 (** [start_unified ?config ~grpc_services ~http_handler ()] starts a unified HTTP + gRPC server.
-    Runs both servers concurrently using Eio fibers. *)
+    So far only the gRPC server runs: nothing calls [http_handler], and the log says so. *)
 val start_unified :
   ?config:unified_config ->
   grpc_services:Service.t list ->

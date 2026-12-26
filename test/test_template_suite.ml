@@ -34,7 +34,7 @@ let parse text =
   | Error error -> failf "%S was refused: %s" text (Template.error_to_string error)
 
 let render ?partials values text =
-  Kirin.template_render ?partials (Kirin.template_context_of values) (parse text)
+  Kirin.Template.render ?partials (Kirin.Template.context_of values) (parse text)
 
 let yes = `Bool true
 let no = `Bool false
@@ -43,8 +43,8 @@ let strings items = `List (List.map (fun item -> `String item) items)
 (* {1 The documented syntax} *)
 
 let test_template_simple_var () =
-  let ctx = Kirin.template_context [("name", "World")] in
-  let result = Kirin.template_render ctx (parse "Hello, {{name}}!") in
+  let ctx = Kirin.Template.context [("name", "World")] in
+  let result = Kirin.Template.render ctx (parse "Hello, {{name}}!") in
   check string "simple var" "Hello, World!" result
 
 let test_template_html_escape () =
@@ -57,9 +57,9 @@ let test_template_html_escape () =
 let test_html_escape_function () =
   check string "the characters of HTML"
     "&lt;a title=&quot;x&quot; id=&#x27;y&#x27;&gt;R&amp;D&lt;/a&gt;"
-    (Kirin.html_escape {|<a title="x" id='y'>R&D</a>|});
-  check string "text that is escaped already" "&amp;lt;" (Kirin.html_escape "&lt;");
-  check string "all others stay" "이름 = `a/b`\n" (Kirin.html_escape "이름 = `a/b`\n")
+    (Kirin.Template.html_escape {|<a title="x" id='y'>R&D</a>|});
+  check string "text that is escaped already" "&amp;lt;" (Kirin.Template.html_escape "&lt;");
+  check string "all others stay" "이름 = `a/b`\n" (Kirin.Template.html_escape "이름 = `a/b`\n")
 
 let test_template_raw_var () =
   check string "raw" "<b>bold</b>" (render [("html", `String "<b>bold</b>")] "{{{html}}}")
@@ -98,8 +98,8 @@ let test_template_dot_notation () =
   check string "dot notation" "John" (render [("user", user)] "{{user.profile.name}}")
 
 let test_template_html_response () =
-  let ctx = Kirin.template_context [("title", "Test")] in
-  let resp = Kirin.template_html ctx (parse "<h1>{{title}}</h1>") in
+  let ctx = Kirin.Template.context [("title", "Test")] in
+  let resp = Kirin.Template.html ctx (parse "<h1>{{title}}</h1>") in
   check string "body" "<h1>Test</h1>" (response_body_to_string (Kirin.Response.body resp));
   check (option string) "content-type" (Some "text/html; charset=utf-8")
     (Kirin.Response.header "content-type" resp)
@@ -325,9 +325,9 @@ let test_template_context_type () =
   let parsed : Yojson.Safe.t = Yojson.Safe.from_string {|{"id": 12345678901234567890, "xs": [1, 2.50]}|} in
   let text = "{{id}}:{{#each xs}} {{this}}{{/each}}" in
   check string "Template.render" "12345678901234567890: 1 2.5" (Template.render parsed (parse text));
-  let context : Kirin.template_context = parsed in
+  let context : Kirin.Template.context = parsed in
   check string "template_render" "12345678901234567890: 1 2.5"
-    (Kirin.template_render context (parse text))
+    (Kirin.Template.render context (parse text))
 
 let test_template_false_values () =
   let shown value = render [("x", value)] "{{#if x}}yes{{else}}no{{/if}}" in
@@ -407,7 +407,7 @@ let test_template_partial_fan_out_cycle_is_bounded () =
   let out = with_timeout (fun () -> render ~partials [] "{{> a}}") in
   check string "one x per budgeted expansion" (String.make Template.max_partial_expansions 'x') out
 
-(* The lines that [f] logs, as JSON. No logger domain runs in these tests, so every line is
+(* The lines that [f] logs, as JSON. The logger is not started in these tests, so every line is
    in the file when [f] returns. *)
 let log_of f =
   let path = Filename.temp_file "kirin-template" ".log" in
@@ -466,12 +466,12 @@ let test_template_partial_budget_is_per_render () =
 (* {1 Interpolation} *)
 
 let test_template_interpolate () =
-  let result = Kirin.template_interpolate "Hello {{name}}, welcome to {{place}}!"
+  let result = Kirin.Template.interpolate "Hello {{name}}, welcome to {{place}}!"
     [("name", "Alice"); ("place", "Wonderland")] in
   check string "interpolate" "Hello Alice, welcome to Wonderland!" result
 
 let test_template_interpolate_once () =
-  let interpolate text args = with_timeout (fun () -> Kirin.template_interpolate text args) in
+  let interpolate text args = with_timeout (fun () -> Kirin.Template.interpolate text args) in
   check string "a value that is its own placeholder" "Hello {{name}}"
     (interpolate "Hello {{name}}" [("name", "{{name}}")]);
   check string "a value that grows" "Hello x{{name}}"
@@ -481,7 +481,7 @@ let test_template_interpolate_once () =
   check string "a value and the text after it" "{{b}}" (interpolate "{{a}}b}}" [("a", "{{"); ("b", "B")])
 
 let test_template_interpolate_text () =
-  let interpolate = Kirin.template_interpolate in
+  let interpolate = Kirin.Template.interpolate in
   check string "spaces inside the braces" "a a" (interpolate "{{ x }} {{x }}" [("x", "a")]);
   check string "a name without a value stays" "{{y}} a {{ y }}" (interpolate "{{y}} {{x}} {{ y }}" [("x", "a")]);
   check string "other braces stay" "{ { {{ a } }} {a}" (interpolate "{ { {{ {{x}} } }} {{{x}}}" [("x", "a")]);

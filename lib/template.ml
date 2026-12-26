@@ -303,7 +303,7 @@ let text_of_value : context -> string = function
   | `Bool b -> string_of_bool b
   | `Null -> ""
   | `Assoc _ -> "[object]"
-  | _ -> "[array]"  (* `List, and `Tuple and `Variant of yojson 2 *)
+  | `List _ -> "[array]"
 
 let is_true : context option -> bool = function
   | None | Some (`Null | `Bool false | `String "" | `Int 0 | `List []) -> false

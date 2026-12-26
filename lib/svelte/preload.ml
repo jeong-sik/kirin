@@ -91,9 +91,9 @@ let link ~href ?options text =
   let opts = Option.value ~default:default_options options in
   let attrs = link_attrs opts in
   if attrs = "" then
-    Printf.sprintf {|<a href="%s">%s</a>|} href (Kirin.html_escape text)
+    Printf.sprintf {|<a href="%s">%s</a>|} href (Kirin.Template.html_escape text)
   else
-    Printf.sprintf {|<a href="%s" %s>%s</a>|} href attrs (Kirin.html_escape text)
+    Printf.sprintf {|<a href="%s" %s>%s</a>|} href attrs (Kirin.Template.html_escape text)
 
 (** Generate link with tap preload *)
 let link_tap ~href text =

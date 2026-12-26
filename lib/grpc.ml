@@ -152,7 +152,7 @@ type bridge_context = {
 let make_interceptor name f =
   Interceptor.make ~name f
 
-(** Writes a line about each call to the log, when it is over *)
+(** Writes a line about each unary call to the log, when it is over *)
 let logging_interceptor () =
   make_interceptor "kirin-logger" (fun ctx next ->
     let start = Unix.gettimeofday () in
@@ -209,9 +209,7 @@ let default_unified_config = {
   grpc_tls = None;
 }
 
-(** Start a unified HTTP + gRPC server.
-
-    Runs both servers concurrently using Eio fibers.
+(** Start a unified HTTP + gRPC server. So far only the gRPC server runs.
 
     Example:
     {[
@@ -234,6 +232,8 @@ let start_unified
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
 
+  Logger.start sw;
+
   (* Set global filesystem for Fs_compat (Eio-native file I/O) *)
   Fs_compat.set_fs (Eio.Stdenv.fs env);
 
@@ -251,19 +251,12 @@ let start_unified
       grpc_services
   in
 
-  (* Start both servers concurrently *)
-  Eio.Fiber.both
-    (fun () ->
-       Printf.printf "[Kirin] HTTP server starting on %s:%d\n%!"
-         config.host config.http_port;
-       (* Use Kirin's HTTP server - handler is already composed *)
-       ignore http_handler;
-       (* TODO: Integrate with Kirin.Server.start when unified server is ready *)
-       ())
-    (fun () ->
-       Printf.printf "[Kirin] gRPC server starting on %s:%d\n%!"
-         config.host config.grpc_port;
-       Server.serve ~sw ~env grpc_server)
+  (* TODO: Integrate with Kirin.Server.start when unified server is ready *)
+  ignore http_handler;
+  Logger.warn "start_unified serves only gRPC so far. Nothing listens on %s:%d for HTTP"
+    config.host config.http_port;
+  Logger.info "gRPC server starting on %s:%d" config.host config.grpc_port;
+  Server.serve ~sw ~env grpc_server
 
 (** {1 gRPC Status Helpers} *)
 

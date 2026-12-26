@@ -28,20 +28,17 @@ let default_options = {
 
 (** Create HTML response from SSR result *)
 let html_response ~options:_ result =
-  let status = match result.Protocol.status with
-    | 200 -> `OK
-    | 301 -> `Moved_permanently
-    | 302 -> `Found
-    | 400 -> `Bad_request
-    | 404 -> `Not_found
-    | 500 -> `Internal_server_error
-    | _ -> `OK
-  in
-
   match result.Protocol.redirect with
   | Some url ->
-    Kirin.Response.redirect ~status url
+    let status = Kirin.Response.redirection_of_int result.Protocol.status in
+    Kirin.Response.redirect ?status url
   | None ->
+    let status = match result.Protocol.status with
+      | 400 -> `Bad_request
+      | 404 -> `Not_found
+      | 500 -> `Internal_server_error
+      | _ -> `OK
+    in
     (* Build full HTML with head tags *)
     let html = Hydrate.with_ssr
       ~title:""  (* Title should be in SSR HTML *)

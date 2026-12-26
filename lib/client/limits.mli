@@ -1,5 +1,6 @@
 (** How long a request waits, and how much of a response is kept in memory. Times are
-    in seconds and may be [infinity]. *)
+    in seconds and may be [infinity]. One may end late, by up to a tenth of the shortest
+    of the three, and never by more than a second. *)
 
 type t = {
   connect : float;
@@ -15,8 +16,9 @@ type t = {
           with the head of the response: what comes then may go on for hours, as long as
           it is not silent. *)
   body_size : int;
-      (** Bytes of a body that is read into memory, and of one event of an event
-          stream. A body that is read through {!Body.source} may have any length. *)
+      (** Bytes of a body that is read into memory, and of the data of one event of an
+          event stream or one line of it. A body that is read through {!Body.source} may
+          have any length. *)
 }
 
 (** 10 s to connect, 60 s of silence, 20 s for the whole, 10 MiB. The whole is shorter

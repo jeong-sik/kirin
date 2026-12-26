@@ -62,6 +62,10 @@ let routes =
          Kirin.get "/later" (fun req ->
            Kirin.Request.background req (fun () -> sleep 0.5; say "sent the mail");
            Kirin.text "soon");
+         (* More spans than are exported together. *)
+         Kirin.get "/spans" (fun _ ->
+           for _ = 1 to 600 do Kirin.Trace.span "work" ignore done;
+           Kirin.text "ok");
        ])
 
 (* It never ends, not even when it is cancelled. *)
@@ -75,6 +79,16 @@ let run ?(close = fun () -> say "closed the database") ?(after = ignore) () =
   Kirin.run ~config ~on_ready ~sw ~env routes;
   say "stopped";
   after ()
+
+(* The exporter of API.md. *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
+
+let show_spans () =
+  in_a_switch @@ fun ~sw ~env ->
+  let config = { config with tracer = Some (Kirin.Trace.create (export ~env)) } in
+  Kirin.run ~config ~on_ready ~sw ~env routes
 
 let two_servers () =
   in_a_switch @@ fun ~sw ~env ->
@@ -108,12 +122,33 @@ let server_and_schedule fn =
       (fun () -> schedule fn ~env));
   say "stopped"
 
-(* The program waits, because the other server may give the port up. *)
+(* The program tries again and again, because the other server may give the port up. *)
 let wait_for_the_port () =
   in_a_switch @@ fun ~sw ~env ->
-  match Kirin.run ~config ~on_ready ~sw ~env routes with
-  | () -> failwith "the port was free"
-  | exception Kirin.Server.Cannot_listen _ -> say "waiting"; sleep 60.
+  for _ = 1 to 100 do
+    match Kirin.run ~config ~on_ready ~sw ~env routes with
+    | () -> failwith "the port was free"
+    | exception Kirin.Server.Cannot_listen _ -> ()
+  done;
+  say "waiting";
+  sleep 60.
+
+(* The example of API.md for the metrics of several processes. *)
+let metrics = Kirin.Metrics.create ()
+
+let rec serve_metrics ~sw ~env port =
+  let on_ready _ = say "metrics %d" port in
+  match Kirin.run ~sw ~env ~port ~on_ready (Kirin.Metrics.handler metrics) with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System EADDRINUSE; _ } ->
+    serve_metrics ~sw ~env (port + 1)
+
+let worker_with_metrics () =
+  in_a_switch @@ fun ~sw ~env ->
+  let config = { config with metrics = Some metrics } in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~config ~on_ready routes)
+    (fun () -> serve_metrics ~sw ~env (config.port + 1))
 
 (* Of two workers, one that goes on after SIGTERM. *)
 let stubborn_worker () =
@@ -128,6 +163,7 @@ let () =
   | "start" -> Kirin.start ~config ~on_ready routes
   | "quiet" -> Kirin.start ~config routes
   | "run" -> run ()
+  | "show-spans" -> show_spans ()
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
@@ -138,6 +174,7 @@ let () =
   | "cluster" ->
     Kirin.Cluster.start ~workers:2 (fun () -> Kirin.start ~config ~on_ready routes);
     say "all workers have ended"
+  | "cluster-with-metrics" -> Kirin.Cluster.start ~workers:2 worker_with_metrics
   | "stubborn" ->
     Kirin.Cluster.start ~workers:2 ~grace:config.grace stubborn_worker;
     say "all workers have ended"
