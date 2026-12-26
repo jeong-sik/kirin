@@ -235,6 +235,17 @@ let elements name tokens =
       | Doctype _ | Start _ | End _ | Text _ -> None)
     tokens
 
+(* What is inside of each element [name]. None of them is inside of another. *)
+let inside name tokens =
+  let add (found, current) token =
+    match (current, token) with
+    | None, Start (start, _) when String.equal start name -> (found, Some [])
+    | Some content, End stop when String.equal stop name -> (List.rev content :: found, None)
+    | Some content, (Doctype _ | Start _ | End _ | Text _) -> (found, Some (token :: content))
+    | None, (Doctype _ | Start _ | End _ | Text _) -> (found, None)
+  in
+  List.rev (fst (List.fold_left add ([], None) tokens))
+
 (* All text, without what is around it. *)
 let text tokens =
   String.concat ""

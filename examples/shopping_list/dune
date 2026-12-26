@@ -1,0 +1,14 @@
+(library
+ (name shopping_list)
+ (modules shopping_list items views)
+ (libraries kirin kirin.htmx))
+
+(executable
+ (name main)
+ (modules main)
+ (libraries kirin shopping_list))
+
+(test
+ (name test_shopping_list)
+ (modules test_shopping_list)
+ (libraries kirin http shopping_list test_markup alcotest))
