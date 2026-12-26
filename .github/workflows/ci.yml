@@ -131,7 +131,7 @@ jobs:
         opam exec -- dune build ./examples/webrtc_chat/main.exe
         node test/browser/webrtc_chat.mjs
 
-    - name: Check HTTP/2 with h2spec, Node and curl
+    - name: Check HTTP/2 and TLS with h2spec, Node, curl and OpenSSL
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       timeout-minutes: 10
       env:

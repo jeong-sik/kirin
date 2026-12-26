@@ -1,6 +1,6 @@
-// HTTP/2 between Kirin and programs of others: the test suite h2spec
-// (https://github.com/summerwind/h2spec), Node and curl. Needs Node 22, a curl that
-// knows HTTP/2, h2spec 2.6.0 and a build of the server:
+// HTTP/2 and TLS between Kirin and programs of others: the test suite h2spec
+// (https://github.com/summerwind/h2spec), Node, curl and OpenSSL. Needs Node 22, a curl
+// that knows HTTP/2, OpenSSL 3, h2spec 2.6.0 and a build of the server:
 //
 //   dune build ./test/http2/server.exe
 //   H2SPEC=path/to/h2spec node test/http2/check.mjs
@@ -231,6 +231,51 @@ test('curl sends a file', { timeout: 20_000 }, async () => {
     await curlSecure('/echo', '--http2', '--data-binary', `@${sent}`, '--output', received),
     ' 2 200');
   assert(body.equals(await readFile(received)));
+});
+
+// -- OpenSSL ------------------------------------------------------------------
+
+async function portOf(server) {
+  for await (const line of createInterface(server.stdout)) {
+    const [, port] = line.match(/^ACCEPT .*:(\d+)$/) ?? [];
+    if (port) return port;
+  }
+  throw new Error('the server has not begun');
+}
+
+// A client that has a ticket of another server under the same name sends its request
+// together with the hello, for that server to read. Kirin cannot do that and gets the
+// request again (RFC 8446, section 4.2.10).
+test('OpenSSL: a request in the first message', { timeout: 20_000 }, async () => {
+  const file = name => join(directory, name);
+  const programs = [];
+  const openssl = (...args) => {
+    const program = spawn('openssl', args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    programs.push(program);
+    return program;
+  };
+  try {
+    const other = openssl('s_server', '-accept', '0', '-tls1_3', '-early_data',
+      '-cert', file('kirin-certificate.pem'), '-key', file('kirin-key.pem'));
+    const session = file('session.pem');
+    openssl('s_client', '-connect', `localhost:${await portOf(other)}`, '-tls1_3',
+      '-sess_out', session).stdout.resume();
+    const ticket = () => readFile(session, 'utf8').catch(() => '');
+    while (!(await ticket()).endsWith('-----END SSL SESSION PARAMETERS-----\n')) await sleep(10);
+
+    const request = 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
+    await writeFile(file('request'), request);
+    const client = openssl('s_client', '-connect', `localhost:${ports.secure}`, '-tls1_3',
+      '-sess_in', session, '-early_data', file('request'), '-ign_eof');
+    client.stdin.end(request);
+    let said = '';
+    for await (const piece of client.stdout) said += piece;
+    assert.match(said, /^Early data was rejected$/m);
+    assert.equal(said.match(/^HTTP\/1\.1 200 OK/gm)?.length, 1, said);
+    assert.match(said, /hello, world/);
+  } finally {
+    for (const program of programs) program.kill();
+  }
 });
 
 // -- The end ------------------------------------------------------------------
