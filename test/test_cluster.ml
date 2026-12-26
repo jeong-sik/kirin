@@ -7,7 +7,7 @@
 
     This is its own executable because [Unix.fork] fails once the process
     has spawned any domain, and the main [test_kirin] suite spawns domains
-    (Parallel, Pool). *)
+    (Template). *)
 
 open Alcotest
 

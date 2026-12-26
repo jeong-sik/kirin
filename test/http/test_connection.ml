@@ -1,5 +1,6 @@
 module C = Test_client
 module T = Test_responses
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Body = Kirin_http.Body
 module Limits = Kirin_http.Limits
@@ -30,8 +31,15 @@ let check_reports name ?(failures = []) ?(troubles = []) (c : C.t) =
   Alcotest.(check (list string)) (name ^ ": failures") failures (List.rev c.failures);
   Alcotest.(check (list string)) (name ^ ": troubles") troubles (List.rev c.troubles)
 
+let check_endings name expected c =
+  Alcotest.(check (list string)) (name ^ ": how it ended") expected (C.endings c)
+
 let first c = List.hd (T.responses (C.received c))
 let ok ~sleep:_ _ = C.text "ok"
+
+(* The bytes that each request has cost, as the server counts them. *)
+let sent (c : C.t) = List.rev_map (fun (_, f) -> f.Application.sent) c.finished
+let seconds (c : C.t) = List.rev_map (fun (_, f) -> f.Application.seconds) c.finished
 
 let chunked chunks =
   String.concat ""
@@ -64,7 +72,7 @@ let status_lines () =
   check (`Code 599) "HTTP/1.1 599 "
 
 let one_after_another () =
-  let respond ~sleep:_ (r : Connection.request) =
+  let respond ~sleep:_ (r : Application.request) =
     C.text (r.target.path ^ " " ^ Body.to_string r.body)
   in
   let wire =
@@ -101,7 +109,7 @@ let send_all chunks send = List.iter send chunks
 
 let framing () =
   let check name ?(meth = "GET") ?(version = "1.1") response ~framing ?(goes_on = true) body =
-    let respond ~sleep:_ (r : Connection.request) =
+    let respond ~sleep:_ (r : Application.request) =
       if r.target.path = "/next" then C.text "next" else response
     in
     let headers = if version = "1.0" then [ ("Connection", "keep-alive") ] else [] in
@@ -188,7 +196,7 @@ let next = C.request ~headers:C.close "/next"
 
 (* Answers [/next] with "next", and any other request with what [fn] makes of
    its body. *)
-let with_body fn ~sleep:_ (r : Connection.request) =
+let with_body fn ~sleep:_ (r : Application.request) =
   if r.target.path = "/next" then C.text "next" else C.text (fn r.body)
 
 let post ?(headers = []) body = C.request ~meth:"POST" ~headers ~body "/"
@@ -244,7 +252,7 @@ let the_rest_never_comes () =
   check_time "the end" (2. *. Limits.default.close) closed
 
 (* A streamed response may still read the request. *)
-let echo ~sleep:_ (r : Connection.request) =
+let echo ~sleep:_ (r : Application.request) =
   C.stream (fun send ->
     let source = Body.source r.body in
     let buffer = Cstruct.create 3 in
@@ -290,7 +298,7 @@ let the_go_ahead () =
   check_answers "not when nobody reads" [ (200, "no") ] c;
   Alcotest.(check (option string)) "nobody knows what comes next" (Some "close")
     (T.header "connection" (first c));
-  let late ~sleep:_ (r : Connection.request) =
+  let late ~sleep:_ (r : Application.request) =
     C.stream (fun send -> send "a"; send (Body.to_string r.body))
   in
   C.with_client late (fun c ->
@@ -302,7 +310,7 @@ let the_go_ahead () =
 
 (* What is known about a request does not stay for the one after it. *)
 let the_second_request () =
-  let respond ~sleep:_ (r : Connection.request) =
+  let respond ~sleep:_ (r : Application.request) =
     match r.target.path with
     | "/first" -> C.text "first"
     | "/fails" -> C.stream (fun _ -> failwith "before it has sent anything")
@@ -371,7 +379,7 @@ let slow_bodies () =
 (* What a handler does between two reads is not the client's fault. *)
 let slow_reader () =
   let limits = { Limits.default with body = 5.; handler = infinity } in
-  let respond ~sleep (r : Connection.request) =
+  let respond ~sleep (r : Application.request) =
     let read = reader r.body in
     let first = read 2 in
     sleep 20.;
@@ -409,7 +417,7 @@ let slow_head () =
 
 let slow_handlers () =
   let check name ?set ~takes expected at =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       Option.iter r.time.set set;
       sleep takes;
       C.text "ok"
@@ -428,9 +436,9 @@ let slow_handlers () =
    not get through. The middlewares around it still have time for that. *)
 let time_for_a_part () =
   let check name ?set ~takes expected at =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       sleep 10.;
-      let part (time : Connection.time) = Option.iter time.set set; sleep takes; C.text "ok" in
+      let part (time : Application.time) = Option.iter time.set set; sleep takes; C.text "ok" in
       let response =
         match r.time.inside part with
         | Ok response -> response
@@ -459,7 +467,7 @@ let a_slow_body_for_a_part () =
     ignore (C.await_closed c);
     check_answers name [ (200, "hello") ] c
   in
-  let read (r : Connection.request) = C.text (Body.to_string r.body) in
+  let read (r : Application.request) = C.text (Body.to_string r.body) in
   check "the part reads it" (fun r ->
     match r.time.inside (fun _ -> read r) with
     | Ok response -> response
@@ -478,7 +486,9 @@ let stalled_clients () =
     C.send c (C.request "/");
     check_time name Limits.default.write (C.await_closed c);
     Alcotest.(check int) (name ^ ": what it took") takes (String.length (C.received c));
-    check_reports name ~troubles:[ "the client took no data for too long" ] c
+    check_reports name c;
+    check_endings name [ "GET / 200 stalled" ] c;
+    Alcotest.(check (list int)) (name ^ ": what is counted") [ takes ] (sent c)
   in
   check "nothing" ~takes:0 (C.text "ok");
   check "a part of a text" ~takes:100_000 (C.text megabyte);
@@ -502,7 +512,8 @@ let slow_clients () =
   in
   read ();
   check_answers "slowly, but all of it" [ (200, megabyte) ] c;
-  check_reports "slow" c
+  check_reports "slow" c;
+  check_endings "slow" [ "GET / 200 whole" ] c
 
 (* -- failures ------------------------------------------------------------ *)
 
@@ -510,7 +521,7 @@ let secret = "secret"
 
 let failing_handlers () =
   let check name ?(expected = 500) ~failure respond =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       if r.target.path = "/next" then C.text "next" else respond ~sleep r
     in
     let c = exchange respond (post "hello" ^ next) in
@@ -571,13 +582,14 @@ let failing_failures () =
 (* The client must be able to tell that something is missing. A body without a
    length and without chunks ends with the connection: there, only a reset
    tells. *)
-let check_cut name ?(reset = false) ?trouble (c : C.t) =
+let check_cut name ?(reset = false) ?trouble ?(ending = "cut") (c : C.t) =
   (match T.parse_responses (C.received c), reset with
    | Error ([], _), false | Ok [ { body = Until_close _; _ } ], true -> ()
    | Error (whole, _), _ -> Alcotest.failf "%s: %d whole responses" name (List.length whole)
    | Ok _, _ -> Alcotest.failf "%s: looks complete" name);
   Alcotest.(check bool) (name ^ ": reset") reset c.was_reset;
-  check_reports name ~troubles:(Option.to_list trouble) c
+  check_reports name ~troubles:(Option.to_list trouble) c;
+  check_endings name [ "GET / 200 " ^ ending ] c
 
 let cut_responses () =
   let check name ?(version = "1.1") ?(reset = false) ~cut response =
@@ -603,7 +615,7 @@ let cut_responses () =
 (* A send that was cancelled may have left half a chunk. *)
 let interrupted_sends () =
   let check name ?(version = "1.1") ?(reset = false) ?length
-      ?(trouble = "an earlier send was cancelled halfway") writer =
+      ?(trouble = Printexc.to_string (Output.Failed Interrupted)) writer =
     let respond ~sleep _ = C.stream ?length (writer ~sleep) in
     C.with_client respond @@ fun c ->
     C.take_only c 1000;
@@ -639,15 +651,17 @@ let cancelled_servers () =
     check_time "it ends at once" 5. (C.await_closed c);
     c
   in
-  check_cut "until the end of the connection" ~reset:true (cut ~version:"1.0" ());
-  check_cut "chunks" (cut ());
-  check_cut "a known length" (cut ~length:11 ());
+  let ending = "stopped" in
+  check_cut "until the end of the connection" ~reset:true ~ending (cut ~version:"1.0" ());
+  check_cut "chunks" ~ending (cut ());
+  check_cut "a known length" ~ending (cut ~length:11 ());
   C.with_client ok @@ fun c ->
   C.send c (C.request "/");
   c.sleep 5.;
   c.cancel ();
   ignore (C.await_closed c);
   check_answers "a whole response" [ (200, "ok") ] c;
+  check_endings "a whole response" [ "GET / 200 whole" ] c;
   Alcotest.(check bool) "stays one" false c.was_reset
 
 (* The response to a malformed request can fail as well. *)
@@ -657,6 +671,7 @@ let failing_refusals () =
   check_reports "its writer raises" c
     ~failures:[ "malformed request line" ]
     ~troubles:[ Printexc.to_string (Failure secret) ];
+  check_endings "its writer raises" [ "? 200 cut" ] c;
   match T.parse_responses (C.received c) with
   | Error ([], _) -> ()
   | Error (_ :: _, _) | Ok _ -> Alcotest.fail "it looks complete"
@@ -664,7 +679,7 @@ let failing_refusals () =
 (* A client that could still be sending has to get its response first. *)
 let how_it_ends () =
   let check name ?version ?headers ?(answer = []) ?(handler = fun _ -> "ok") ~lingers wire =
-    let respond ~sleep:_ (r : Connection.request) = C.text ~headers:answer (handler r.body) in
+    let respond ~sleep:_ (r : Application.request) = C.text ~headers:answer (handler r.body) in
     let c = exchange respond (wire ?version ?headers ()) in
     Alcotest.(check (option (float 0.))) (name ^ ": the server ends its side")
       (if lingers then Some 0. else None)
@@ -725,18 +740,21 @@ let cancelled_at ?limits ~leaves_at respond wire =
   closed, c
 
 let clients_that_leave () =
-  let check name ?(wire = C.request "/") respond =
+  let check name ?(wire = C.request "/") ?(status = "-") respond =
     List.iter
       (fun leaves_at ->
         let closed, c = cancelled_at ~leaves_at respond wire in
         let name = Printf.sprintf "%s, after %gs" name leaves_at in
         if closed > Float.max leaves_at 1. +. latest then
           Alcotest.failf "%s: noticed at %gs" name closed;
-        check_reports name c)
+        check_reports name c;
+        let meth = if String.starts_with ~prefix:"POST" wire then "POST" else "GET" in
+        check_endings name [ Printf.sprintf "%s / %s the client left" meth status ] c)
       [ 0.1; 10. ]
   in
   check "the handler waits" (fun ~sleep:_ ~wait _ -> wait ());
-  check "the writer waits" (fun ~sleep:_ ~wait _ -> C.stream (fun send -> send "a"; wait ()));
+  check "the writer waits" ~status:"200" (fun ~sleep:_ ~wait _ ->
+    C.stream (fun send -> send "a"; wait ()));
   check "the handler has read the body" ~wire:(post "hello") (fun ~sleep:_ ~wait r ->
     ignore (Body.to_string r.body); wait ());
   check "the body is there, and nobody has read it" ~wire:(post "hello") (fun ~sleep:_ ~wait _ ->
@@ -752,9 +770,8 @@ let connections_that_break () =
   c.sleep 0.55;
   C.break c;
   ignore (C.await_closed c);
-  match c.troubles with
-  | [ cut ] when String.starts_with ~prefix:"the connection was lost" cut -> ()
-  | cuts -> Alcotest.failf "reported: %s" (String.concat "; " cuts)
+  check_reports "it is no failure of the server" c;
+  check_endings "it breaks" [ "GET / 200 the client left" ] c
 
 (* [printf 'GET ...' | nc] ends its side at once. A response that comes soon
    enough reaches it. *)
@@ -783,6 +800,62 @@ let sending_without_end () =
   Alcotest.(check string) "it is not taken for gone" "HTTP/1.1 200 OK"
     (String.sub (C.received c) 0 15);
   ignore (C.await_closed c)
+
+(* -- work that goes on ---------------------------------------------------- *)
+
+let forks () =
+  let past_the_handler = 2. *. Limits.default.handler in
+  let respond ~sleep (r : Application.request) =
+    match r.target.path with
+    | "/next" -> C.text "next"
+    | "/fails" -> (
+      match Eio.Promise.await (r.fork (fun () -> failwith secret)) with
+      | Error (Failure why) when why = secret -> C.text "it failed"
+      | Ok () | Error _ -> C.text "nobody knows")
+    | _ ->
+      let result = r.fork (fun () -> sleep past_the_handler; "b") in
+      C.stream (fun send -> send "a"; send (Eio.Promise.await_exn result))
+  in
+  let c = exchange respond (C.request "/" ^ C.request "/fails" ^ next) in
+  check_answers "the body waits for the result" [ (200, "ab"); (200, "it failed"); (200, "next") ] c;
+  check_reports "work that goes on" c
+
+let forks_that_are_cancelled () =
+  let check name ~after_five_seconds respond =
+    let cancelled = ref false in
+    let respond ~sleep (r : Application.request) =
+      let work () = Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> cancelled := true) in
+      let (_ : unit Eio.Promise.or_exn) = r.fork work in
+      respond ~sleep
+    in
+    C.with_client respond @@ fun c ->
+    C.send c (C.request "/");
+    c.sleep 5.;
+    Alcotest.(check bool) name after_five_seconds !cancelled;
+    C.leave c;
+    if C.await_closed c > 5. +. 1. +. latest then Alcotest.failf "%s: nobody has noticed" name;
+    Alcotest.(check bool) (name ^ ", and the client leaves") true !cancelled;
+    check_reports name c
+  in
+  check "the response has been sent" ~after_five_seconds:true (fun ~sleep:_ -> C.text "ok");
+  check "the handler still waits" ~after_five_seconds:false (fun ~sleep -> sleep 20.; C.text "ok")
+
+let forks_that_do_not_stop () =
+  let respond ~sleep (r : Application.request) =
+    if r.target.path = "/next" then C.text "next"
+    else begin
+      let work () = Eio.Cancel.protect (fun () -> sleep 7.) in
+      let (_ : unit Eio.Promise.or_exn) = r.fork work in
+      C.text "ok"
+    end
+  in
+  C.with_client respond @@ fun c ->
+  C.send c (C.request "/" ^ next);
+  c.sleep 6.;
+  check_answers "the response goes out" [ (200, "ok") ] c;
+  c.sleep 2.;
+  check_answers "the next request waits for the work" [ (200, "ok"); (200, "next") ] c;
+  check_reports "work that goes on" c
 
 (* -- stopping ------------------------------------------------------------ *)
 
@@ -898,7 +971,9 @@ let upgraded () =
   let start = Option.get (T.find_from received "\r\n\r\n" 0) + 4 in
   Alcotest.(check string) "the protocol" "ONE\nTWO\nbye\n"
     (String.sub received start (String.length received - start));
-  check_reports "an upgrade" c
+  check_reports "an upgrade" c;
+  check_endings "an upgrade" [ "GET / 101 whole" ] c;
+  Alcotest.(check (list int)) "with what the protocol sent" [ String.length received ] (sent c)
 
 let upgrades_that_end () =
   C.with_client
@@ -960,7 +1035,7 @@ let upgrades_when_the_server_stops () =
       Alcotest.(check string) "it began after the stop" "bye" (after_the_head c))
 
 let upgrades_that_fail () =
-  let check name ?(failures = []) ?(troubles = []) ?(room = max_int) ~received run =
+  let check name ?(failures = []) ?(troubles = []) ?(room = max_int) ~received ~ending run =
     C.with_client (fun ~sleep _ -> upgrade (run ~sleep)) @@ fun c ->
     C.send c (C.request "/");
     c.sleep 1.;
@@ -973,19 +1048,19 @@ let upgrades_that_fail () =
     Alcotest.(check bool) (name ^ ": reset") false c.was_reset;
     Alcotest.(check bool) (name ^ ": the server ends its side") true
       (Option.is_some c.shut_down_at);
-    check_reports name ~failures ~troubles c
+    check_reports name ~failures ~troubles c;
+    check_endings name [ "GET / 101 " ^ ending ] c
   in
   let say s { Kirin_http.Response.flow; _ } = Eio.Flow.copy_string s flow in
-  check "it raises" ~received:"partial"
+  check "it raises" ~received:"partial" ~ending:"cut"
     ~troubles:[ Printexc.to_string (Failure secret) ]
     (fun ~sleep connection -> sleep 2.; say "partial" connection; failwith secret);
-  let stalled = "the client took no data for too long" in
-  check "the client takes nothing" ~room:0 ~received:"" ~troubles:[ stalled ]
+  check "the client takes nothing" ~room:0 ~received:"" ~ending:"stalled"
     (fun ~sleep connection -> sleep 2.; say "lost" connection);
   (* A protocol can have an opinion of its own about that. *)
-  check "the protocol goes on" ~room:0 ~received:""
+  check "the protocol goes on" ~room:0 ~received:"" ~ending:"stalled"
     (fun ~sleep connection -> sleep 2.; try say "lost" connection with Output.Failed _ -> ());
-  check "the protocol goes on and fails" ~room:0 ~received:""
+  check "the protocol goes on and fails" ~room:0 ~received:"" ~ending:"stalled"
     ~troubles:[ Printexc.to_string (Failure secret) ]
     (fun ~sleep connection ->
       sleep 2.;
@@ -1022,7 +1097,7 @@ let sends_do_not_mix () =
 
 (* A fiber that outlives the writer still holds [send]. *)
 let send_after_the_end () =
-  C.with_client_and_switch (fun ~sw ~sleep (r : Connection.request) ->
+  C.with_client_and_switch (fun ~sw ~sleep (r : Application.request) ->
       if r.target.path = "/next" then (sleep 5.; C.text "next")
       else
         C.stream (fun send ->
@@ -1037,6 +1112,132 @@ let send_after_the_end () =
   C.send c (C.request "/" ^ next);
   ignore (C.await_closed c);
   check_answers "the next response is whole" [ (200, "a"); (200, "next") ] c
+
+(* -- what there is to say in the end --------------------------------------- *)
+
+(* The time of a request is that of its response too, to the last byte. *)
+let durations () =
+  let check name ~expected respond send =
+    C.with_client respond @@ fun c ->
+    c.sleep 7.;
+    send c;
+    ignore (C.await_closed c);
+    Alcotest.(check (list (float 1.))) name expected (seconds c)
+  in
+  let send_whole wire c = C.send c wire in
+  let last = C.request ~headers:C.close "/" in
+  check "the handler" ~expected:[ 20. ] (fun ~sleep _ -> sleep 20.; C.text "ok") (send_whole last);
+  check "the stream" ~expected:[ 3600. ]
+    (fun ~sleep _ -> C.stream (fun send -> send "a"; sleep 3600.))
+    (send_whole last);
+  check "the upgraded protocol" ~expected:[ 3600. ]
+    (fun ~sleep _ -> upgrade (fun _ -> sleep 3600.))
+    (send_whole last);
+  check "the head of the request" ~expected:[ 5. ] ok (fun c ->
+    C.send c "GET / HTTP/1.1\r\n";
+    c.sleep 5.;
+    C.send c "Host: t\r\nConnection: close\r\n\r\n");
+  check "a head that never ends" ~expected:[ Limits.default.head ] ok (send_whole "GET /");
+  check "not the time between two requests" ~expected:[ 0.; 0. ] ok (fun c ->
+    C.send c (C.request "/");
+    c.sleep 30.;
+    C.send c last)
+
+(* A response that waits for its turn counts from then on. *)
+let one_after_the_other () =
+  let respond ~sleep _ = sleep 10.; C.text "ok" in
+  let c = exchange respond (C.request "/a" ^ C.request ~headers:C.close "/b") in
+  check_endings "both" [ "GET /a 200 whole"; "GET /b 200 whole" ] c;
+  Alcotest.(check (list (float 1.))) "each for itself" [ 10.; 10. ] (seconds c);
+  Alcotest.(check int) "together they are what the client got" (String.length (C.received c))
+    (List.fold_left ( + ) 0 (sent c))
+
+let requests_without_a_handler () =
+  let check name expected wire = check_endings name expected (exchange ok wire) in
+  check "malformed" [ "? 400 whole" ] "nonsense\r\n\r\n";
+  check "slow" [ "? 408 whole" ] "GET /";
+  check "two lengths" [ "GET / 400 whole" ]
+    "GET / HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n";
+  check "OPTIONS *" [ "OPTIONS * 200 whole" ] (C.request ~meth:"OPTIONS" ~headers:C.close "*");
+  (* A client that thinks better of it has not asked for anything. *)
+  let check_none name send =
+    C.with_client ok @@ fun c ->
+    send c;
+    C.leave c;
+    ignore (C.await_closed c);
+    check_endings name [] c
+  in
+  check_none "nothing was sent" ignore;
+  check_none "half a head" (fun c -> C.send c "GET / HTTP/1.1\r\n")
+
+(* Each response passes here, whoever has made it. *)
+let the_last_word () =
+  let mark (response : Kirin_http.Response.t) =
+    { response with headers = Http.Header.add response.headers "x-mark" "m" }
+  in
+  let check name ?on_failure respond wire =
+    C.with_client ~amend:mark ?on_failure respond @@ fun c ->
+    C.send c wire;
+    ignore (C.await_closed c);
+    Alcotest.(check (option string)) name (Some "m") (T.header "x-mark" (first c))
+  in
+  let last = C.request ~headers:C.close "/" in
+  let fails ~sleep:_ _ = failwith secret in
+  check "of a handler" ok last;
+  check "of on_failure" fails last;
+  check "the status alone" fails last ~on_failure:(fun _ _ -> failwith "again");
+  check "to a malformed request" ok "nonsense\r\n\r\n";
+  check "to OPTIONS *" ok (C.request ~meth:"OPTIONS" ~headers:C.close "*")
+
+(* What is bound around a request is there in all that belongs to it. *)
+let around_a_request () =
+  let key = Eio.Fiber.create_key () and seen = ref [] in
+  let see what = seen := (what, Eio.Fiber.get key) :: !seen in
+  Eio_mock.Backend.run_full @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let respond (r : Application.request) =
+    see "respond";
+    match r.target.path with
+    | "/stream" -> C.stream (fun _ -> see "writer"; failwith secret)
+    | "/upgrade" -> upgrade (fun _ -> see "upgraded"; failwith secret)
+    | _ -> failwith secret
+  in
+  let application =
+    {
+      Application.respond;
+      on_failure = (fun _ _ -> see "on_failure"; C.text "sorry");
+      amend = (fun response -> see "amend"; response);
+      report = (fun _ _ -> see "report");
+      on_finished = (fun _ _ -> see "on_finished");
+    }
+  in
+  let count = ref 0 and leaving, _ = Eio.Promise.create () in
+  let shared =
+    Connection.share ~sw ~limits:Limits.default ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      incr count;
+      Eio.Fiber.with_binding key !count (fun () -> serve application))
+  in
+  let check name wire expected =
+    seen := [];
+    count := 0;
+    let c = C.create mono_clock in
+    C.send c wire;
+    C.leave c;
+    Connection.serve shared ~peer:C.peer ~protocol:Http1 ~reset:ignore
+      (Eio.Resource.T (c, C.flow_ops));
+    let expected = List.map (fun (what, number) -> (what, Some number)) expected in
+    Alcotest.(check (list (pair string (option int)))) name expected (List.rev !seen)
+  in
+  check "two requests" (C.request "/a" ^ C.request "/b")
+    (List.concat_map
+       (fun n -> [ ("respond", n); ("on_failure", n); ("amend", n); ("on_finished", n) ])
+       [ 1; 2 ]);
+  check "a stream" (C.request "/stream")
+    [ ("respond", 1); ("amend", 1); ("writer", 1); ("on_failure", 1); ("amend", 1); ("on_finished", 1) ];
+  check "an upgrade" (C.request "/upgrade")
+    [ ("respond", 1); ("amend", 1); ("upgraded", 1); ("report", 1); ("on_finished", 1) ];
+  check "a malformed one" "nonsense\r\n\r\n" [ ("on_failure", 1); ("amend", 1); ("on_finished", 1) ]
 
 (* -- anything ------------------------------------------------------------- *)
 
@@ -1078,7 +1279,7 @@ let gen_plan =
     in
     pure { meth; sent; reads; answer })
 
-let respond_as plans ~sleep:_ (r : Connection.request) =
+let respond_as plans ~sleep:_ (r : Application.request) =
   let plan = plans.(int_of_string (String.sub r.target.path 1 (String.length r.target.path - 1))) in
   let body = contents plan.sent in
   (match plan.reads with
@@ -1110,8 +1311,11 @@ let any_requests =
           if p.meth = "HEAD" then ""
           else match p.answer with Text s -> s | Sized_stream l | Chunks l -> String.concat "" l )
       in
+      let ended i p = Printf.sprintf "%s /%d 200 whole" p.meth i in
       answers ~meths:(List.map (fun p -> p.meth) plans) c = List.map expected plans
-      && c.failures = [] && c.troubles = [])
+      && c.failures = [] && c.troubles = []
+      && C.endings c = List.mapi ended plans
+      && List.fold_left ( + ) 0 (sent c) = String.length (C.received c))
 
 let tests =
   [
@@ -1154,6 +1358,9 @@ let tests =
     Alcotest.test_case "half-closed connections" `Quick half_closed;
     Alcotest.test_case "sending without end" `Quick sending_without_end;
     Alcotest.test_case "leaving" `Quick leaving;
+    Alcotest.test_case "work that goes on" `Quick forks;
+    Alcotest.test_case "work that is cancelled" `Quick forks_that_are_cancelled;
+    Alcotest.test_case "work that does not stop" `Quick forks_that_do_not_stop;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;
@@ -1161,5 +1368,10 @@ let tests =
     Alcotest.test_case "upgrades that fail" `Quick upgrades_that_fail;
     Alcotest.test_case "sends of two fibers" `Quick sends_do_not_mix;
     Alcotest.test_case "a send after the end" `Quick send_after_the_end;
+    Alcotest.test_case "how long it took" `Quick durations;
+    Alcotest.test_case "how long each of two took" `Quick one_after_the_other;
+    Alcotest.test_case "requests without a handler" `Quick requests_without_a_handler;
+    Alcotest.test_case "the last word on a response" `Quick the_last_word;
+    Alcotest.test_case "around a request" `Quick around_a_request;
     QCheck_alcotest.to_alcotest any_requests;
   ]

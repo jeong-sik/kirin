@@ -5,6 +5,7 @@
    for the server takes no time, and one in which the server waits for
    something that never comes fails at once. *)
 
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Response = Kirin_http.Response
@@ -25,6 +26,7 @@ type t = {
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
+  mutable finished : (Kirin_http.Head.t option * Application.finished) list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   server_leaves : unit -> unit;  (* says that it will stop *)
@@ -48,6 +50,7 @@ let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) mono_
     was_reset = false;
     failures = [];
     troubles = [];
+    finished = [];
     closed = Eio.Promise.create ();
     server_leaves;
     finish;
@@ -117,6 +120,51 @@ let connection ~fd t : [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t =
   in
   Eio.Resource.T (t, Eio.Resource.handler bindings)
 
+let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
+
+(* What a listener gets from its socket: a new client, or an error. *)
+type arrival =
+  | Client of t
+  | Fails of exn
+  | At of float * arrival
+  | After of unit Eio.Promise.t * arrival
+
+module Scripted_socket = struct
+  type tag = [ `Generic ]
+
+  type nonrec t = {
+    arrivals : arrival Eio.Stream.t;
+    connection : t -> tag Eio.Net.stream_socket_ty Eio.Resource.t * Eio.Net.Sockaddr.stream;
+    wait : float -> unit;
+  }
+
+  let rec await t = function
+    | Client c -> t.connection c
+    | Fails exn -> raise exn
+    | At (seconds, arrival) -> t.wait seconds; await t arrival
+    | After (promise, arrival) -> Eio.Promise.await promise; await t arrival
+
+  let accept t ~sw:_ = await t (Eio.Stream.take t.arrivals)
+  let close _ = ()
+  let listening_addr _ = `Unix "script"
+
+  (* Eio 1.6 asks for these, and has types for them that 1.3 has not. *)
+  let setsockopt _ _ _ = failwith "setsockopt"
+  let getsockopt _ _ = failwith "getsockopt"
+end
+
+let scripted_socket_ops = Eio.Net.Pi.listening_socket (module Scripted_socket)
+
+(* A socket to listen on, and what makes somebody arrive there. *)
+let socket ~sw ~mono_clock ?(peer = peer)
+    ?(descriptor = fun () -> Unix.socket PF_INET SOCK_STREAM 0) () =
+  let arrivals = Eio.Stream.create max_int in
+  let connection t =
+    (connection t ~fd:(Eio_unix.Fd.of_unix ~sw ~close_unix:true (descriptor ())), peer)
+  in
+  let socket = { Scripted_socket.arrivals; connection; wait = Eio.Time.Mono.sleep mono_clock } in
+  (Eio.Resource.T (socket, scripted_socket_ops), Eio.Stream.add arrivals)
+
 let send t s = Eio.Stream.add t.incoming (`Bytes s)
 let leave t = Eio.Stream.add t.incoming `End
 let break t =
@@ -138,8 +186,6 @@ let is_closed t = Eio.Promise.is_resolved (fst t.closed)
 (* Waits until the server is done with the connection; the time of that. *)
 let await_closed t = Eio.Promise.await (fst t.closed)
 
-let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
-
 let text ?(status = `OK) ?(headers = []) s : Response.t =
   { status; headers = Http.Header.of_list headers; body = String s }
 
@@ -148,28 +194,47 @@ let stream ?length ?(headers = []) write : Response.t =
   { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
 
 let on_failure _ failure =
-  text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
+  text (Fmt.str "%a" Application.pp_failure failure) ~status:(Application.failure_status failure)
+
+(* An application that has nothing to say about itself. *)
+let application ?(on_failure = on_failure) respond : Application.t =
+  {
+    respond;
+    on_failure;
+    amend = Fun.id;
+    report = (fun _ _ -> ());
+    on_finished = (fun _ _ -> ());
+  }
 
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond fn =
+let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id)
+    ?(protocol = Connection.Http1) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let failures = ref [] and troubles = ref [] in
+  let failures = ref [] and troubles = ref [] and finished = ref [] in
   let note list pp x = list := Fmt.str "%a" pp x :: !list in
   let leaving, leave = Eio.Promise.create () in
+  let application =
+    let application =
+      application ?on_failure (respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock))
+    in
+    {
+      application with
+      on_failure =
+        (fun head failure ->
+          note failures Application.pp_failure failure;
+          application.on_failure head failure);
+      amend;
+      report = (fun _ trouble -> note troubles Application.pp_trouble trouble);
+      on_finished = (fun head one -> finished := (head, one) :: !finished);
+    }
+  in
   let shared =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
-      {
-        respond = (fun request -> respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock) request);
-        on_failure =
-          (fun head failure ->
-            note failures Connection.pp_failure failure;
-            on_failure head failure);
-        report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
-      }
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
   let connect () =
@@ -182,23 +247,49 @@ let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond f
     Eio.Fiber.fork_daemon ~sw (fun () ->
       Eio.Fiber.first
         (fun () ->
-          Connection.serve shared ~peer
+          Connection.serve shared ~peer ~protocol
             ~reset:(fun () -> t.was_reset <- true)
             (Eio.Resource.T (t, flow_ops)))
         (fun () -> Eio.Promise.await cancelled);
       t.failures <- !failures;
       t.troubles <- !troubles;
+      t.finished <- !finished;
       close t;
       `Stop_daemon);
     t
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure respond fn =
-  with_clients ?limits ?on_failure respond (fun connect -> fn (connect ()))
+let with_client_and_switch ?limits ?on_failure ?amend ?protocol respond fn =
+  with_clients ?limits ?on_failure ?amend ?protocol respond (fun connect -> fn (connect ()))
 
-let with_client ?limits ?on_failure respond fn =
-  with_client_and_switch ?limits ?on_failure (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend ?protocol respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend ?protocol (fun ~sw:_ -> respond) fn
+
+(* How each request ended, in their order: ["GET / 200 whole"]. *)
+let endings t =
+  let describe (head, { Application.status; ending; _ }) =
+    let request =
+      match head with
+      | Some { Kirin_http.Head.meth; target = Resource { path; _ }; _ } ->
+        Http.Method.to_string meth ^ " " ^ path
+      | Some { Kirin_http.Head.meth; target = Whole_server; _ } -> Http.Method.to_string meth ^ " *"
+      | None -> "?"
+    in
+    let status =
+      Option.fold status ~none:"-" ~some:(fun s -> string_of_int (Http.Status.to_int s))
+    in
+    let ending =
+      match ending with
+      | Whole -> "whole"
+      | Cut -> "cut"
+      | Stalled -> "stalled"
+      | Client_left -> "the client left"
+      | Stopped -> "stopped"
+    in
+    String.concat " " [ request; status; ending ]
+  in
+  List.rev_map describe t.finished
 
 (* Requests *)
 

@@ -298,7 +298,8 @@ let refused_settings () =
       let what = Printf.sprintf "a field with the name %S" field in
       refused what (fun () -> Kirin.behind_proxies ~client:field []);
       refused what (fun () -> Kirin.behind_proxies ~scheme:field []);
-      refused what (fun () -> Kirin.behind_proxies ~host:field []))
+      refused what (fun () -> Kirin.behind_proxies ~host:field []);
+      refused what (fun () -> Kirin.behind_proxies ~id:field []))
     [ ""; "X-Real-IP "; "X-Real-IP:" ]
 
 (* The lines that [fn] writes into the log. *)

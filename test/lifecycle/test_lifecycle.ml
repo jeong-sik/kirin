@@ -323,6 +323,23 @@ let background () =
   signal app Sys.sigterm;
   ends app ~saying:("sent the mail" :: good_end) "exit 0"
 
+(* A trace does not lose its end. *)
+let last_spans () =
+  with_app [ "spans=print" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:("span GET /" :: good_end) "exit 0"
+
+(* The time for them does not come out of that for the cleanup. *)
+let spans_that_nobody_takes () =
+  with_app [ "spans=hang"; "grace=0.1"; "cleanup=0.5" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:good_end "exit 0";
+  await_log app "1 spans of traces were lost in all"
+
 let notice () =
   with_app [ "notice=60" ] @@ fun app ->
   let port = port app in
@@ -389,6 +406,23 @@ let two_servers () =
   List.iter (fun port -> check_response "it answers" (200, "ok") (get port "/")) ports;
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
+
+(* A run goes on to its end, alone in a domain or next to a server that has stopped. *)
+let schedule () =
+  List.iter
+    (fun mode ->
+      with_app ~mode [] @@ fun app ->
+      says app "working";
+      signal app Sys.sigterm;
+      ends app ~saying:[ "worked"; "stopped" ] "exit 0")
+    [ "schedule"; "server-and-schedule" ]
+
+let endless_schedule () =
+  with_app ~mode:"endless-schedule" [ "grace=0.2" ] @@ fun app ->
+  says app "working";
+  signal app Sys.sigterm;
+  ends app ~saying:[ "stopped" ] "exit 0";
+  await_log app "Cancelling what did not end within 0.2s: the work"
 
 (* No server is there, so the signal does what it does to every program. *)
 let no_server () =
@@ -476,6 +510,8 @@ let () =
           case "a request that cannot be cancelled" stuck;
           case "event streams in several domains" streams;
           case "background work" background;
+          case "the last spans" last_spans;
+          case "spans that nobody takes" spans_that_nobody_takes;
           case "notice" notice;
           case "after the notice" after_the_notice;
           case "in a hurry" in_a_hurry;
@@ -483,6 +519,8 @@ let () =
           case "a switch that hangs" (hanging "hang-at-close");
           case "a cleanup that hangs in a container" hanging_in_a_container;
           case "two servers" two_servers;
+          case "a schedule" schedule;
+          case "a run that does not end" endless_schedule;
           case "a server that could not begin" no_server;
         ] );
       ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);

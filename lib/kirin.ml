@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -40,6 +39,7 @@ let json_string = Response.json_string
 let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
+let redirect_local = Response.redirect_local
 let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
@@ -69,15 +69,14 @@ let through = Router.through
 
 (** {1 Middleware} *)
 
-let logger = Middleware.logger
 let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
+let provide = Middleware.provide
 let behind_proxies = Proxies.trust
 let canonical = Proxies.canonical
 let cors = Cors.allow
 let security_headers = Security_headers.add
-let timing = Middleware.timing
 let pipeline = Middleware.pipeline
 
 (** {1 Server} *)
@@ -178,6 +177,9 @@ module Static = Static
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
@@ -191,15 +193,14 @@ module Tls_config = Tls_config
 module Trace = Trace
 module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
+module Schedule = Schedule
 module Health = Health
 module Metrics = Metrics
 module Db = Db
@@ -215,7 +216,6 @@ module Secure_random = Kirin_secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
 module I18n = I18n
 module Schema = Schema
 module Input = Input

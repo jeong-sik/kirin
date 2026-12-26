@@ -7,7 +7,6 @@
     {[
       let app =
         Kirin.behind_proxies [ "10.0.0.0/8" ]
-        @@ Kirin.logger
         @@ Kirin.router routes
     ]}
 
@@ -38,6 +37,11 @@
     the one of a client unseen. Of several entries the last one counts. It is better
     when the proxy leaves [Host] as it is.
 
+    [id] is the field with the id that the proxy has given to the request,
+    ["X-Request-Id"] unless given. It becomes the {!Request.id}, so that the log of the
+    proxy and that of the server call a request the same. It has to be 1 to 128 letters,
+    digits and [-_.:;=/+@]: another one is not taken.
+
     {b A proxy that clients can reach has to write each field that is read, or to
     remove it.} nginx, for one, passes on every field that its configuration does
     not name.
@@ -59,6 +63,7 @@ val trust :
   ?client:string ->
   ?scheme:string ->
   ?host:string ->
+  ?id:string ->
   string list ->
   (Request.t -> Response.t) ->
   Request.t ->

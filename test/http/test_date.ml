@@ -24,6 +24,45 @@ let every_month_and_day () =
         (Date.to_string (new_year +. (float_of_int days *. day))))
     firsts
 
+let parse text expected =
+  Alcotest.(check (option (float 0.))) (Printf.sprintf "%S" text) expected (Date.parse text)
+
+let read_back () =
+  let known = Some 784111777. in
+  parse "Sun, 06 Nov 1994 08:49:37 GMT" known;
+  parse "Sunday, 06-Nov-94 08:49:37 GMT" known;
+  parse "Sun Nov  6 08:49:37 1994" known;
+  parse "Wed Nov 16 08:49:37 1994" (Some (784111777. +. (10. *. 86_400.)));
+  parse "Tue, 29 Feb 2000 00:00:00 GMT" (Some 951782400.);
+  parse "Thu, 01 Mar 1900 00:00:00 GMT" (Some (-2203891200.));
+  (* A leap second is the first one of the next minute. *)
+  parse "Sat, 31 Dec 2016 23:59:60 GMT" (Some 1483228800.);
+  (* 1 January was a Friday in 2027 and a Saturday in 1927. *)
+  parse "Friday, 01-Jan-27 00:00:00 GMT" (Some 1798761600.);
+  parse "Saturday, 01-Jan-27 00:00:00 GMT" (Some (-1356998400.))
+
+let no_dates () =
+  List.iter
+    (fun text -> parse text None)
+    [
+      ""; "GMT"; "Sun"; "784111777"; "Sun, 06 Nov 1994 08:49:37"; "Sun, 06 Nov 1994 08:49:37 UTC";
+      "Sun, 06 Nov 1994 08:49:37 GMT "; "Sun,  06 Nov 1994 08:49:37 GMT"; "sun, 06 nov 1994 08:49:37 gmt";
+      "Sun, 6 Nov 1994 08:49:37 GMT"; "Sun, 06 Nov 94 08:49:37 GMT"; "Sun, 06 Nov 1994 8:49:37 GMT";
+      "Sun, 06 Nov 1994 08:49 GMT"; "Sun, 06 Nov 1994 24:00:00 GMT"; "Sun, 06 Nov 1994 08:60:00 GMT";
+      "Sun, 06 Nov 1994 08:49:61 GMT"; "Sun, +6 Nov 1994 08:49:37 GMT"; "Sun 06 Nov 1994 08:49:37 GMT";
+      "Mon, 06 Nov 1994 08:49:37 GMT"; "Fri, 30 Feb 2001 00:00:00 GMT"; "Thu, 29 Feb 1900 00:00:00 GMT";
+      "Sun, 00 Nov 1994 00:00:00 GMT"; "Sun, 06-Nov-94 08:49:37 GMT"; "Sunday, 06-Nov-1994 08:49:37 GMT";
+      "Sun Nov 6 08:49:37 1994"; "Sun Nov 06 08:49:37 1994 GMT"; "Sunday Nov  6 08:49:37 1994";
+    ]
+
+let any_time =
+  let year_9999 = 253_402_300_799 in
+  QCheck2.Test.make ~name:"what is written is read" ~count:2_000
+    QCheck2.Gen.(int_range 0 year_9999)
+    (fun seconds ->
+      let seconds = float_of_int seconds in
+      Date.parse (Date.to_string seconds) = Some seconds)
+
 let clock () =
   Eio_mock.Backend.run_full @@ fun env ->
   let clock = Eio.Stdenv.clock env in
@@ -42,5 +81,8 @@ let tests =
   [
     Alcotest.test_case "known dates" `Quick known;
     Alcotest.test_case "every month and day" `Quick every_month_and_day;
+    Alcotest.test_case "read" `Quick read_back;
+    Alcotest.test_case "no dates" `Quick no_dates;
+    QCheck_alcotest.to_alcotest any_time;
     Alcotest.test_case "the clock" `Quick clock;
   ]

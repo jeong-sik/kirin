@@ -114,7 +114,7 @@ let chunked r ~ensure =
   in
   let spend n =
     extras := !extras + n;
-    if !extras > max_chunk_extras then fail Bad_chunk
+    if !extras > max_chunk_extras + !received then fail Bad_chunk
   in
   let rec trailers () =
     match line () with
@@ -155,6 +155,22 @@ let chunked r ~ensure =
       state := if n = left then Data_end else Data (left - n)
     | Size_line | Data_end | Trailers | Finished ->
       if n > 0 then invalid_arg "Body: consumed more than was shown"
+  in
+  { view; consume }
+
+let ends_with_connection r ~ensure =
+  let received = ref 0 in
+  let view ~limit =
+    match ensure 1 with
+    | () ->
+      let data = Input.peek r in
+      if Cstruct.length data > limit - !received then fail (Too_large { limit });
+      data
+    | exception End_of_file -> Cstruct.empty
+  in
+  let consume n =
+    Input.consume r n;
+    received := !received + n
   in
   { view; consume }
 
@@ -204,6 +220,8 @@ let of_connection r framing ~ensure ~limit =
   match (framing : Framing.t) with
   | Length n -> read_by (sized r ~ensure n) ~length:(Some n) ~limit
   | Chunked -> read_by (chunked r ~ensure) ~length:None ~limit
+
+let until_end r ~ensure ~limit = read_by (ends_with_connection r ~ensure) ~length:None ~limit
 
 let length t = t.length
 let limit t = t.limit

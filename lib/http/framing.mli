@@ -1,4 +1,4 @@
-(** Where the body of a request ends (RFC 9112 §6).
+(** Where the body of a message ends (RFC 9112 §6).
 
     The header fields decide it alone, whatever the method: a GET with a
     Content-Length has a body, and a POST without one has none. *)
@@ -20,6 +20,16 @@ val pp_error : Format.formatter -> error -> unit
 (** The status that tells the client about the error. *)
 val error_status : error -> Http.Status.t
 
-(** After an [Error] the end of the request is unknown, and the connection has
-    to be closed. *)
-val of_head : Head.t -> (t, error) result
+(** [of_request version headers] is for a request with these fields. After an [Error] its
+    end is unknown, and the connection has to be closed. *)
+val of_request : Head_text.version -> Http.Header.t -> (t, error) result
+
+(** [announced ~version headers] is what the header fields of a message say about
+    its body, and [None] when they do not mention one. For a request that means
+    [Length 0], but a response without them ends with the connection, see
+    {!Response_head.ending}. *)
+val announced : version:Head_text.version -> Http.Header.t -> (t option, error) result
+
+(** [length headers] is what Content-Length says alone, for HTTP/2: there the end of a body
+    is marked in another way, and has to agree with this (RFC 9113 §8.1.1). *)
+val length : Http.Header.t -> (int option, error) result

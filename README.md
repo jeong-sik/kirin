@@ -11,7 +11,6 @@ Kirin doesn't reinvent the wheel. It steals the best patterns from the industry 
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
@@ -34,11 +33,14 @@ let () = Kirin.start ~port:8000
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
+- **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
+- **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
 - **Static files** - With MIME type detection and caching
 - **Rate limiting** - So many requests in so many seconds for each client
@@ -50,10 +52,8 @@ let () = Kirin.start ~port:8000
 - **Streaming I/O** - Large file handling without memory overflow
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
-- **Backpressure** - Flow control to prevent producer overwhelming consumer
 - **LRU Cache** - In-memory caching with TTL support
-- **Background Jobs** - Priority job queue with retry support
-- **Parallel Processing** - OCaml 5 Domain-based true parallelism
+- **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
 ## Installation
 
@@ -69,6 +69,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - yojson, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip/deflate)
+- logs (for what libraries write)
 
 ## Quick Start
 
@@ -76,7 +77,6 @@ Create `main.ml`:
 
 ```ocaml
 let () = Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "<h1>Hello!</h1>");
      ]
@@ -249,7 +249,6 @@ let () =
   let db = open_database ~sw ~env in
   let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
-  @@ Kirin.logger
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
 
@@ -264,6 +263,37 @@ let () =
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
 
+## Logs, Metrics and Traces
+
+The server writes one line about each request when it is over, text for a terminal and JSON
+for everything else:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+```
+
+Whatever is written while a request is served has the same id, also in a view, and the
+response has it as `X-Request-Id`. Metrics for Prometheus and traces for OpenTelemetry are
+settings of the server:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+let export spans =
+  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
+  |> Yojson.Safe.to_string |> print_endline
+
+let config =
+  { Kirin.default_config with
+    metrics = Some metrics; tracer = Some (Kirin.Trace.create export) }
+
+let () = Kirin.start ~config
+  @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
+```
+
+[API.md](./docs/API.md#logs-metrics-and-traces) says how to write lines, numbers and spans of
+your own.
+
 ## Errors
 
 A handler says what is wrong. How that looks is decided in one place, for the
@@ -276,7 +306,6 @@ let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.on_problem error_page
   @@ Kirin.router routes
 ```
@@ -296,8 +325,6 @@ Middlewares are handler transformers: `handler -> handler`
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger              (* Log requests/responses *)
-  @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
   @@ Kirin.compress            (* Gzip/deflate compression *)
@@ -316,15 +343,14 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 
 (* On every response, also on the one to an exception *)
-let request_id : Kirin.middleware =
-  Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Request-ID" (generate_id ()) response)
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response -> Kirin.with_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
+to every response. `cors` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 
@@ -363,7 +389,6 @@ addresses of your proxies:
 let () = Kirin.start ~port:8000
   @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
   @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
-  @@ Kirin.logger
   @@ Kirin.router routes
 ```
 
@@ -375,7 +400,6 @@ limit counts for each client. `canonical` sends everybody to one address, also f
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.static "/assets" ~dir:"./public"
   @@ routes
 
@@ -519,6 +543,34 @@ let export _req =
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.
 
+## Asking Other Servers
+
+`kirin.client` is an HTTP client. It keeps connections for the next request, and every
+wait has an end.
+
+```ocaml
+module Client = Kirin_client
+
+let weather client req =
+  let query = [ "city", Kirin.param "city" req ] in
+  match Client.get client "https://api.example.com/weather" ~query ~retries:2 with
+  | Ok { status = `OK; body; _ } -> Kirin.json_string body
+  | Ok _ -> Kirin.problem `Bad_gateway
+  | Error error ->
+    Kirin.Logger.warn "%s" (Client.Error.to_string error);
+    Kirin.problem `Bad_gateway
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let client = Client.create ~sw ~env () in
+  Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/weather/:city" (weather client) ])
+```
+
+An error says whether the other server may have got the request, so a program knows when
+it can ask again. `examples/http_client` also passes on an event stream while it arrives,
+as a page in front of a language model does.
+
 ## File Uploads
 
 ```ocaml
@@ -580,8 +632,48 @@ otherwise. For development over plain HTTP, declare them with `~secure:false` an
 a name that does not start with `__Host-`.
 
 A logout deletes the cookie in the browser. A copy that someone else made works
-until it expires. To end a login everywhere, keep it on the server, for example
-with `Kirin_auth.Session`.
+until it expires. To end a login everywhere, keep it on the server, in a session.
+
+## Sessions and Access
+
+The library `kirin.auth` keeps a login on the server. What a session stores has a type
+of your own, and a handler gets it as an argument. So the handler cannot run without the
+check:
+
+```ocaml
+open Kirin_auth
+
+type login = { user_id : int }
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())  (* or [Session_store.database db] *)
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (int ()) in
+         { user_id }))
+    "login"
+
+let log_in user_id req = Session.start logins req { user_id } (Kirin.redirect "/account")
+let log_out req = Session.stop logins req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text (Printf.sprintf "You are user %d" user_id)
+
+let app =
+  Kirin.Cross_origin.protect
+    (Kirin.router
+       [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check logins) account);
+         Kirin.post "/logout" log_out ])
+```
+
+`Cross_origin.protect` refuses what a page of another site makes the browser of a user
+send, so forms need no token.
+
+The library also has hashes for passwords, checks for API keys and JSON Web Tokens, and
+logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connect. See the
+[API reference](docs/API.md#sessions).
 
 ## Philosophy
 

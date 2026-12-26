@@ -169,7 +169,7 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes";
+    "127.0.0.1: the body is longer than 64 bytes";
   let routes =
     let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
     add_outside
@@ -183,7 +183,7 @@ let the_log () =
   check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
     "Failed: GET /boom: Failure(\"the alarm is broken";
   check ~routes "a parameter without a route" (get ("/items?" ^ query))
-    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
+    {|127.0.0.1: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
   let check what wire detail =
@@ -223,9 +223,10 @@ let an_upgrade () =
   let handler _ = Kirin.Response.upgrade ~protocol:"shout" ~headers:[ ("x-a", "b") ] shout in
   let out = T.exchange handler (get ~headers:"Connection: Upgrade\r\nUpgrade: shout\r\n" "/" ^ "hello\n") in
   let expected =
-    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nconnection: upgrade\r\n"
+    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nx-request-id: "
   in
-  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true (String.starts_with ~prefix:expected out);
+  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true
+    (String.starts_with ~prefix:expected out && T.contains out "\r\nconnection: upgrade\r\n");
   Alcotest.(check bool) "the protocol" true (String.ends_with ~suffix:"\r\n\r\nHELLO" out)
 
 (* Through the router and the middlewares, which must leave the response as it
@@ -238,7 +239,7 @@ let a_websocket () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/echo/:protocol" echo ])
   in
   let headers =
@@ -275,7 +276,7 @@ let an_event_stream () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/events" events ])
   in
   let headers =

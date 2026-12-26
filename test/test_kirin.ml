@@ -17,11 +17,7 @@ let () =
     ("GraphQL", Test_graphql_suite.graphql_tests);
     ("Introspection", Test_graphql_suite.introspection_tests);
     (* Streaming tests live in test_streaming.ml due to Eio requirement *)
-    ("Backpressure", Test_backpressure_suite.tests);
     ("Cache", Test_cache_suite.tests);
-    ("Jobs", Test_jobs_suite.tests);
-    ("Parallel", Test_parallel_suite.tests);
-    ("Metrics", Test_metrics_suite.tests);
     ("WebRTC", Test_webrtc_suite.tests);
     ("Secure_random", Test_secure_random_suite.tests);
     ("Query", Test_query_suite.query_tests);

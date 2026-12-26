@@ -31,7 +31,7 @@ type t = private {
   scheme : scheme option;
   host : string option;
   server : server;
-  time : Kirin_http.Connection.time;
+  time : Kirin_http.Application.time;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -54,8 +54,9 @@ val make :
   string ->
   t
 
-(** The request that a connection has read, for the server. *)
-val of_connection : ?server:server -> Kirin_http.Connection.request -> t
+(** The request that a connection has read, for the server. [exchange] is what the
+    server has written down about it. *)
+val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -102,9 +103,15 @@ val host : t -> string option
 (** [peer req] is the address of the connection itself. *)
 val peer : t -> Eio.Net.Sockaddr.stream
 
-(** [sent_by ?client ?scheme ?host req] is [req] as if it had come from there. For
-    {!Proxies.trust}, and for tests. *)
-val sent_by : ?client:Ip.t -> ?scheme:scheme -> ?host:string -> t -> t
+(** [id req] tells [req] from all other requests. Each line of the log that is written
+    while [req] is served says it, and so does the response, as [X-Request-Id]. It is
+    random, unless {!Proxies.trust} has taken the one that a proxy has given to it. *)
+val id : t -> string
+
+(** [sent_by ?client ?scheme ?host ?id req] is [req] as if it had come from there. For
+    {!Proxies.trust}, and for tests. A new [id] is that of all copies of [req].
+    @raise Invalid_argument if [id] is none that {!Proxies.trust} would take. *)
+val sent_by : ?client:Ip.t -> ?scheme:scheme -> ?host:string -> ?id:string -> t -> t
 
 (** {1 Body}
 

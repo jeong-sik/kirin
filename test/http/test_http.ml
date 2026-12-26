@@ -4,6 +4,7 @@ let () =
       ("input", Test_input.tests);
       ("target", Test_target.tests);
       ("head", Test_head.tests);
+      ("response head", Test_response_head.tests);
       ("framing", Test_framing.tests);
       ("hpack", Test_hpack.tests);
       ("frame", Test_frame.tests);
@@ -14,5 +15,6 @@ let () =
       ("inbox", Test_inbox.tests);
       ("outbox", Test_outbox.tests);
       ("connection", Test_connection.tests);
+      ("http2", Test_http2.tests);
       ("listener", Test_listener.tests);
     ]

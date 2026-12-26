@@ -5,7 +5,7 @@
     the next request starts, and an attacker uses that to slip a request past
     the proxy (request smuggling). *)
 
-type version = [ `HTTP_1_0 | `HTTP_1_1 ]
+type version = [ Head_text.version | `HTTP_2 ]
 
 type target =
   | Resource of Target.t
@@ -38,6 +38,8 @@ type error =
   | Fields_too_long  (** The head exceeds the buffer. *)
   | Unsupported_method  (** CONNECT, which asks for a proxy. *)
   | Unsupported_version  (** Not HTTP/1.x. *)
+  | Malformed of string
+      (** A request of HTTP/2 whose fields break the rules of RFC 9113 §8, and how. *)
 
 val pp_error : Format.formatter -> error -> unit
 
@@ -47,18 +49,23 @@ val error_status : error -> Http.Status.t
 (** 100. *)
 val max_fields : int
 
-(** [read r] takes the next head off [r]. A head may be as long as
-    {!Input.max_size}. One empty line in front of it is skipped
-    (RFC 9112 §2.2).
+(** {1 HTTP/1.1} *)
+
+(** [read r] takes the next head off [r]. The version is there twice, because it decides
+    how the response has to be written. A head may be as long as {!Input.max_size}. One empty
+    line in front of it is skipped (RFC 9112 §2.2).
 
     After an [Error], where the next request starts is unknown: the connection
     has to be closed.
     @raise End_of_file if the connection ends before the head does. *)
-val read : Input.t -> (t, error) result
+val read : Input.t -> (Head_text.version * t, error) result
 
-(** [wants_connection_kept t] is [true] when the client expects to use the
-    connection for another request (RFC 9112 §9.3). *)
-val wants_connection_kept : t -> bool
+(** {1 HTTP/2} *)
+
+(** [of_fields fields] is the head of a request with this header section. *)
+val of_fields : Hpack.field list -> (t, error) result
+
+(** {1 Any version} *)
 
 (** [expects_continue t] is [true] when the client waits for
     [100 Continue] before it sends the body (RFC 9110 §10.1.1). *)
