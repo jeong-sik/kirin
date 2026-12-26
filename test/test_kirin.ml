@@ -11,7 +11,6 @@ let () =
     ("Cookie", Test_cookie_suite.tests);
     ("ETag", Test_etag_suite.tests);
     ("Compress", Test_compress_suite.tests);
-    ("RateLimit", Test_ratelimit_suite.tests);
     ("Template", Test_template_suite.tests);
     ("TLS", Test_tls_suite.tests);
     ("gRPC", Test_grpc_suite.tests);

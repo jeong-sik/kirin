@@ -40,7 +40,8 @@ let () = Kirin.start ~port:8000
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **File uploads** - Multipart form-data parsing
 - **Static files** - With MIME type detection and caching
-- **Rate limiting** - Token bucket algorithm
+- **Rate limiting** - So many requests in so many seconds for each client
+- **Behind a proxy** - Who asks, for which host and whether over HTTPS, from the proxies that you name
 - **Compression** - Gzip and deflate support
 - **ETag caching** - Automatic 304 responses
 
@@ -299,7 +300,7 @@ let () = Kirin.start ~port:8000
   @@ Kirin.compress            (* Gzip/deflate compression *)
   @@ Kirin.etag                (* ETag caching *)
   @@ Kirin.on_problem error_page (* How errors look *)
-  @@ Kirin.rate_limit          (* Rate limiting *)
+  @@ Kirin.rate_limit 300 ~per:60. (* 300 requests a minute for each client *)
   @@ Kirin.router routes
 ```
 
@@ -341,15 +342,34 @@ let () = Kirin.start ~port:8000
 ### Rate Limiting
 
 ```ocaml
-let rate_config : Kirin.rate_limit_config = {
-  requests_per_second = 10.0;
-  burst_size = 20;
-}
+let login = Kirin.through [ Kirin.rate_limit 5 ~per:60. ] [ Kirin.post "/login" log_in ]
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.rate_limit ~config:rate_config
-  @@ routes
+  @@ Kirin.rate_limit 300 ~per:60.
+  @@ Kirin.router (login @ routes)
 ```
+
+Each address may send 300 requests at once, 5 of them to log in. After that they come
+back one by one: another login every 12 seconds, and all 5 after a minute. A request that
+comes too early gets a 429, with the seconds until the next one may come.
+
+### Behind a Proxy
+
+Behind nginx, a load balancer or a CDN, all connections come from the proxy. It writes
+into header fields who has asked it, but a client can write the same fields. So name the
+addresses of your proxies:
+
+```ocaml
+let () = Kirin.start ~port:8000
+  @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
+  @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
+  @@ Kirin.logger
+  @@ Kirin.router routes
+```
+
+Then `Kirin.Request.client`, `scheme` and `host` are what the proxy has seen, and a
+limit counts for each client. `canonical` sends everybody to one address, also from
+`http://` to `https://`.
 
 ## Static Files
 

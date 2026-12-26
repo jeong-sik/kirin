@@ -85,10 +85,11 @@ type message =
     at the page. Clients other than browsers send no origin, and are not
     refused.
 
-    - [`Same_host]: pages from the host and port that the request names in its
-      Host field. A proxy in front of the server has to pass that field on. A
-      page that came over plain HTTP may connect to a server that speaks TLS:
-      behind a proxy, the server does not know what it speaks.
+    - [`Same_host]: pages from the host and port that the request was sent to, see
+      {!Request.host}. A proxy in front of the server has to pass on the Host
+      field, or {!Proxies.trust} has to know which other field it writes. A page
+      that came over plain HTTP may connect to a server that speaks TLS: behind a
+      proxy, the server does not know what it speaks.
     - [`Only origins]: pages from these, such as ["https://example.com"], with
       the port if it is not the usual one. ["null"] are pages without an origin
       of their own.

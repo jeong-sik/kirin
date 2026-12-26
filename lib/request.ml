@@ -12,6 +12,8 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
+type scheme = [ `Http | `Https ]
+
 (* What is found out about a request on its way, for all copies of it. *)
 type shared = {
   mutable route : string option;
@@ -24,6 +26,9 @@ type t = {
   headers : Http.Header.t;
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
+  client : Ip.t option;
+  scheme : scheme option;
+  host : string option;
   server : server;
   time : Connection.time;
   params : params;
@@ -50,20 +55,26 @@ let no_server =
   let never () = fst (Eio.Promise.create ()) in
   { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
 
-let of_connection ?(server = no_server) (r : Connection.request) =
+let create ~server ~time ~peer ~headers ~body meth target =
   {
-    meth = r.head.meth;
-    target = r.target;
-    headers = r.head.headers;
-    body = r.body;
-    peer = r.peer;
+    meth;
+    target;
+    headers;
+    body;
+    peer;
+    client = Ip.of_peer peer;
+    scheme = None;
+    host = Http.Header.get headers "host";
     server;
-    time = r.time;
+    time;
     params = [];
     rest = [];
     ctx = Hmap.empty;
     routing = not_yet_routed ();
   }
+
+let of_connection ?(server = no_server) (r : Connection.request) =
+  create ~server ~time:r.time ~peer:r.peer ~headers:r.head.headers ~body:r.body r.head.meth r.target
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
@@ -71,22 +82,10 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
   match Target.parse target with
   | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
   | Ok (_, target) ->
-    {
-      meth;
-      target;
-      headers = Http.Header.of_list headers;
-      body = Body.of_string body;
-      peer;
-      server;
-      time = Connection.no_limit;
-      params = [];
-      rest = [];
-      ctx = Hmap.empty;
-      routing = not_yet_routed ();
-    }
+    create ~server ~time:Connection.no_limit ~peer ~headers:(Http.Header.of_list headers)
+      ~body:(Body.of_string body) meth target
 
 let meth t = t.meth
-let peer t = t.peer
 let target t = t.target
 let path t = t.target.path
 let headers t = t.headers
@@ -96,6 +95,22 @@ let uri t =
   match t.target.query with
   | None -> Uri.of_string t.target.path
   | Some query -> Uri.of_string (t.target.path ^ "?" ^ query)
+
+(* The sender *)
+
+let peer t = t.peer
+let client t = t.client
+let scheme t = t.scheme
+let host t = t.host
+
+let sent_by ?client ?scheme ?host t =
+  let or_else known said = match said with Some _ -> said | None -> known in
+  {
+    t with
+    client = or_else t.client client;
+    scheme = or_else t.scheme scheme;
+    host = or_else t.host host;
+  }
 
 (* The server *)
 

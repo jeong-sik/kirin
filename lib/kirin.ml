@@ -73,6 +73,8 @@ let logger = Middleware.logger
 let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
+let behind_proxies = Proxies.trust
+let canonical = Proxies.canonical
 let cors = Middleware.cors
 let timing = Middleware.timing
 let pipeline = Middleware.pipeline
@@ -112,14 +114,8 @@ let compress_deflate = Compress.compress_deflate
 
 (** {1 Rate Limiting} *)
 
-let rate_limit = Ratelimit.middleware
-
-type rate_limit_config = Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-let default_rate_limit_config = Ratelimit.default_config
+let rate_limit ?key ~per requests =
+  Ratelimit.middleware ?key (Ratelimit.create ~requests ~per)
 
 (** {1 ETag} *)
 
@@ -187,6 +183,8 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Proxies = Proxies
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
