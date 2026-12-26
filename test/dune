@@ -229,7 +229,7 @@
 (test
  (name test_ratelimit)
  (modules test_ratelimit)
- (libraries kirin alcotest eio qcheck-core qcheck-alcotest))
+ (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
  (name test_cors)

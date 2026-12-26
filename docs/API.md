@@ -911,7 +911,14 @@ Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
 Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+
+(* The external load balancer of Google Cloud, which adds its own address too *)
+Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
 ```
+
+In a container, a proxy on the host does not have the address 127.0.0.1, but that of the
+bridge. The first request that has `X-Forwarded-For`, and comes from an address that is
+not named, writes a warning with this address into the log.
 
 Put it around everything that asks for one of these:
 
@@ -927,14 +934,25 @@ Entries further to the left are what a client has sent, and are ignored. A reque
 comes from another address, past the proxies, counts as it is. The field `Forwarded` of
 RFC 7239 is not read.
 
-Two things have to be right outside of the program:
+A load balancer can add more than who has asked it: that of Google Cloud [adds its own
+address after that of the client](https://docs.cloud.google.com/load-balancing/docs/https#x-forwarded-for_header).
+When this address is not named, it counts as the only client there is.
 
-- The proxy next to the server writes each of the fields itself, or removes them. nginx
-  passes on what its configuration does not name, so it needs both lines:
+Some things have to be right outside of the program:
+
+- A proxy that clients can reach writes each of the fields itself, or removes it. nginx
+  passes on what its configuration does not name, so it needs all of these lines:
   ```nginx
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+- Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
+  With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
+  `canonical` would send them around in a circle. There, nginx has to pass on what the
+  CDN has written:
+  ```nginx
+  proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
   ```
 - With a CDN, the server cannot be reached past your part of it. Its addresses serve all
   its customers, and [any of them can send requests from
@@ -954,8 +972,9 @@ let () = Kirin.start
 ```
 
 Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
-`https://example.com/a?b`. Requests for a host that is not named here are answered as
-they are, because a health check asks for the address of the machine.
+`https://example.com/a?b`. A browser asks again each time, so nobody is left with an
+answer of yesterday. Requests for a host that is not named here are answered as they are,
+because a health check asks for the address of the machine.
 
 ### CORS
 
@@ -977,14 +996,16 @@ let () = Kirin.start
 | `~expose` | Header fields of a response that a page may read, such as `[ "x-total" ]` |
 | `~max_age` | How many seconds a browser keeps the permission to send something, 7200 unless given |
 
-Before a page sends something that no form can send, such as a `DELETE` or JSON, its
-browser asks the server. `cors` answers this question itself, and the handlers inside do
-not see it. It comes without cookies, so put `cors` around the middleware that wants to
-know who is there. The page may use the method and the header fields that it asks for;
-what a route does not have, the router answers with a 405.
+Before a page sends something that no form can send, such as a `DELETE` or a body with the
+type `application/json`, its browser asks the server. `cors` answers this question itself,
+and the handlers inside do not see it. It comes without cookies, so put `cors` around the
+middleware that wants to know who is there. The page may use the method and the header
+fields that it asks for; what a route does not have, the router answers with a 405.
 
 `cors` keeps no request away. A page that is not named can still send what a form can
 send, and only the response is kept from it. The log has a line for each such response.
+A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
+takes JSON is safe from the pages of others when it looks at the `Content-Type`.
 
 To let other pages read but change nothing, put `cors` around the `GET` routes only.
 
@@ -998,7 +1019,9 @@ let () = Kirin.start
   @@ Kirin.router routes
 ```
 
-All responses get these fields, also errors. A field that a handler has set stays.
+All responses get these fields, also errors. A field that a handler has set stays. When it
+has set `X-Frame-Options`, there is no `frame-ancestors`, because browsers would ignore the
+other field then.
 
 | Field | What a browser does |
 |---|---|
@@ -1971,6 +1994,9 @@ let call req =
       ~ice_servers:(turn_servers_for user)
 ```
 
+Everybody in the room gets `about`, and everybody who comes later, so keep it short. When a
+text in it is not UTF-8, `join` raises `Invalid_argument`, and the others notice nothing.
+
 | The browser gets | when |
 |---|---|
 | `{"type": "welcome", "id": …, "peers": [{"id": …, "about": …}], "iceServers": […]}` | it has come. These are its own id, who is there already, and what `new RTCPeerConnection` takes |
@@ -2227,6 +2253,9 @@ of one process.
 | `X-RateLimit-Reset` | Seconds until it has all of them again |
 | `Retry-After` | With a 429: seconds until the next request may come |
 
+With one limit inside of another, as in the example, a response has the fields of the
+inner one.
+
 The 429 is a [problem](#error-responses): put `rate_limit` inside `on_problem` to
 give it the look of the other errors.
 
@@ -2271,7 +2300,8 @@ let () = Kirin.start ~port:8000
 
 **Features:**
 - Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified)
+- If-None-Match handling (304 Not Modified, with the header fields of the page, such as
+  `Cache-Control` and `Vary`)
 - Strong and weak ETag support
 
 ---
