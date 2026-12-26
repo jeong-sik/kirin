@@ -960,17 +960,17 @@ Its table is one of the migrations of the application:
 ```ocaml
 let migrations = [ Session_store.migration ~version:1 ]
 
-let sessions db = Session.create ~store:(Session_store.database db) (* ... *)
-
-let () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  match Kirin.Db.connect ~sw ~env:(env :> Caqti_eio.stdenv) (Sys.getenv "DATABASE_URL") with
-  | Error error -> failwith (Kirin.Db.error_to_string error)
-  | Ok db -> (
-    match Kirin.Migrate.up db migrations with
-    | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
-    | Ok _ -> Kirin.run ~sw ~env (app (sessions db)))
+(* [db] comes from [Kirin.Db.connect], and [app] makes the routes. *)
+let serve ~sw ~env db =
+  match Kirin.Migrate.up db migrations with
+  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+  | Ok _ ->
+    let sessions =
+      Session.create
+        ~store:(Session_store.database db)
+        ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema
+    in
+    Kirin.run ~sw ~env (app sessions)
 ```
 
 For another place, make a `Session_store.t`. It is a record of four functions.
