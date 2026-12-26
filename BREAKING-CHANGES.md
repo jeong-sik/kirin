@@ -226,7 +226,7 @@ let next = Kirin.Sse.with_id "43" e
 
 ### `Hub` takes the place of `Sse.Broadcaster`
 
-(#PR)
+(#161)
 
 `Sse.Broadcaster` kept a queue for each client. `Sse.handler` never removed the
 one of a client that had left, and a full queue made `broadcast` wait for ever.
@@ -251,7 +251,7 @@ told that it has missed something.
 
 ### `GET` on the MCP route is a 405
 
-It answered with an event stream on which nothing ever came (#PR). MCP
+It answered with an event stream on which nothing ever came (#161). MCP
 2025-11-25 has the 405 for a server that sends nothing on its own.
 
 ### `Jobs.job` has a new field
