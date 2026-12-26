@@ -42,6 +42,8 @@ val json_string : ?status:Http.Status.t -> string -> Response.t
 val empty : Http.Status.t -> Response.t
 val redirect : ?status:Http.Status.t -> string -> Response.t
 val redirect_permanent : string -> Response.t
+val redirect_local :
+  ?status:Http.Status.t -> default:string -> string option -> Response.t
 val not_found : ?body:string -> unit -> Response.t
 val bad_request : ?body:string -> unit -> Response.t
 val server_error : ?body:string -> unit -> Response.t

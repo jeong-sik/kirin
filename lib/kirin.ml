@@ -50,6 +50,7 @@ let json_string = Response.json_string
 let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
+let redirect_local = Response.redirect_local
 let not_found = Response.not_found
 let bad_request = Response.bad_request
 let server_error = Response.server_error
