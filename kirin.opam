@@ -64,6 +64,11 @@ depends: [
   "hmap" {>= "0.8"}
   "mcp_protocol" {>= "1.0.0"}
   "ws-direct-core" {>= "0.3.0"}
+  "tls" {>= "2.1.5"}
+  "x509" {>= "1.2.0"}
+  "ptime" {>= "1.2.0"}
+  "domain-name" {>= "0.4.0"}
+  "ipaddr" {>= "5.0"}
   "bisect_ppx" {>= "2.8" & with-dev-setup}
   "alcotest" {>= "1.7.0" & with-test}
   "qcheck-core" {>= "0.21" & with-test}

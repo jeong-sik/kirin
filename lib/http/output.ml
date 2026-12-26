@@ -12,29 +12,13 @@ let () =
     | Failed failure -> Some (Format.asprintf "Kirin_http.Output.Failed (%a)" pp_failure failure)
     | _ -> None)
 
-type slices = Cstruct.t Stack.t
-
-let slices () = Stack.create ()
 let slice_size = 64 * 1024
-
-(* Slices that wait for their next use. A client that reads slowly keeps one
-   for a while, so there can be many at a time; they are not all kept. *)
-let max_spare_slices = 16
-
-let with_slice slices fn =
-  let slice =
-    match Stack.pop_opt slices with
-    | Some slice -> slice
-    | None -> Cstruct.create_unsafe slice_size
-  in
-  Fun.protect
-    (fun () -> fn slice)
-    ~finally:(fun () -> if Stack.length slices < max_spare_slices then Stack.push slice slices)
+let slices () = Slices.create ~size:slice_size
 
 type t = {
   sink : Eio.Flow.sink_ty Eio.Resource.t;
   timers : Timers.t;
-  slices : slices;
+  slices : Slices.t;
   limit : float;
   lock : Eio.Mutex.t;
   mutable failure : failure option;
@@ -91,7 +75,7 @@ let locked t fn =
 
 let send t pieces =
   locked t (fun () ->
-    with_slice t.slices (fun slice ->
+    Slices.lend t.slices (fun slice ->
       try send_through t slice pieces
       with exn when Option.is_none t.failure ->
         t.failure <- Some Interrupted;
