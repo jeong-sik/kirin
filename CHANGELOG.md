@@ -36,6 +36,7 @@ Source-incompatible changes and their migrations are listed in
 - **JWT**: `decode` and `decode_unsafe` return `Error` instead of raising on malformed input. `decode` returns `Error "Invalid claim: <name>"` for a standard claim with the wrong JSON type, and treats a token as expired when `exp <= now`. New optional `?now` argument. (#116)
 - **Response headers**: `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`, `htmx`, `Stream.file_response` and `Stream.file_inline` raise `Invalid_argument` when a header name or value has a character that HTTP does not allow there, such as a line break. The server checks every response and answers 500 instead of sending such a header. `file_response` escapes `"` and `\` in `filename`. (#118)
 - **SSE**: `event` and `with_id` raise `Invalid_argument` on CR or LF. `encode` splits `data` on CR, LF and CRLF. `Sse.event` is a private record. The Vue, Solid, Svelte, tRPC and React adapters write SSE through `Sse.encode`. (#126)
+- **tRPC**: a GET runs no mutation. It gets 405 with `Allow: POST`. (#PR)
 - **CORS**: all origins together with credentials raise `Invalid_argument`. Before, they let every page on the web read responses with the cookies of its user. (#172)
 - **Rate limit**: who a client is comes from `Request.client`: the address of the connection, or the one that a proxy named in `behind_proxies` has seen. Before, it was the first `X-Forwarded-For` entry, which any client can write, so a client could have a new limit for each request or use up that of someone else. Of an IPv6 address the first 64 bits count. (#125, #171)
 - **Rate limit**: each `rate_limit` counts for itself. Before, all of them shared one count for each client, so a request to a page with a generous limit filled the strict one of the login up again. (#171)
@@ -49,6 +50,7 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
+- **tRPC**: a GET for a procedure that does not exist gets 404 instead of 500. (#PR)
 - **CORS**: with a list of origins, every response has `Vary: Origin`. Before, only those to a page of the list had it, so a cache could give such a page a response that it may not read. An `OPTIONS` request that is not the question of a browser goes to the router. `~expose` names header fields that a page may read. (#172)
 - **Password**: PBKDF2 follows RFC 8018, so other libraries get the same result, and `pbkdf2` returns keys of any length. New hashes are stored as PHC strings, `$pbkdf2-sha256$i=600000,l=32$salt$hash`. Hashes of earlier releases still verify, and `needs_rehash` is `true` for them. `verify` returns `Error` for a damaged hash instead of `false`. (#137, #162)
 - **Auth middleware**: `Middleware.session` takes `?cookie`. Before, it read `kirin_session` only, so an app that gave its session cookie another name was sent to `/login` on every request. (#162)

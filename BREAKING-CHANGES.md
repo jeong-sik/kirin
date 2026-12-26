@@ -1967,6 +1967,11 @@ io_field "users" ~typ:(non_null user_connection)
       |> Result.map_error connection_error_message))
 ```
 
+### tRPC mutations need a POST
+
+A GET for a mutation gets 405, and one for a procedure that does not exist gets 404
+instead of 500 (#PR). The client library of tRPC sends mutations with a POST.
+
 ### `Graphql.execute` errors are GraphQL response objects
 
 `Graphql.execute` used to return `` Error (`String msg) `` for a query that
