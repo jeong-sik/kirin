@@ -1,5 +1,6 @@
-(** A database in the workers of [Kirin.Cluster]. This is a program of its own,
-    because OCaml cannot fork a process that has started a domain. *)
+(** A database in several processes, such as the workers of [Kirin.Cluster]. This is
+    a program of its own, because OCaml cannot fork a process that has started a
+    domain. *)
 
 open Alcotest
 open Db_support
@@ -17,6 +18,15 @@ let migrate uri =
   | Ok versions -> List.length versions
   | Error failure -> fail (Migrate.failure_to_string failure)
 
+let fork work =
+  match Unix.fork () with
+  | 0 ->
+    Unix._exit
+      (match work () with
+       | () -> 0
+       | exception exn -> prerr_endline (Printexc.to_string exn); 1)
+  | pid -> pid
+
 (* The workers start together. Each writes how many migrations it has made. *)
 let test_workers backend () =
   with_uri backend @@ fun uri ->
@@ -25,11 +35,9 @@ let test_workers backend () =
     let made = string_of_int (migrate uri) in
     ignore (Unix.write_substring to_parent made 0 (String.length made) : int)
   in
-  let workers = List.init 3 (fun id -> Kirin.Cluster.spawn_worker id work) in
+  let workers = List.init 3 (fun _ -> fork work) in
   Unix.close to_parent;
-  let succeeded (worker : Kirin.Cluster.worker) =
-    snd (Unix.waitpid [] worker.pid) = Unix.WEXITED 0
-  in
+  let succeeded pid = snd (Unix.waitpid [] pid) = Unix.WEXITED 0 in
   check (list bool) "every worker has connected" [ true; true; true ] (List.map succeeded workers);
   let made = In_channel.input_all (Unix.in_channel_of_descr from_workers) in
   Unix.close from_workers;

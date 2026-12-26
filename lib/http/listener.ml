@@ -14,11 +14,20 @@ let pp_event ppf = function
 
 type slots = {
   count : int;
-  free : Eio.Semaphore.t;
+  free : Eio.Semaphore.t;  (* each domain keeps one for its next connection *)
   is_full : bool Atomic.t;  (* and [Full] was reported *)
+  open_connections : int Atomic.t;
 }
 
-let slots count = { count; free = Eio.Semaphore.make count; is_full = Atomic.make false }
+let slots count =
+  {
+    count;
+    free = Eio.Semaphore.make count;
+    is_full = Atomic.make false;
+    open_connections = Atomic.make 0;
+  }
+
+let open_connections slots = Atomic.get slots.open_connections
 
 let take_slot slots ~on_event =
   let is_full = Eio.Semaphore.get_value slots.free = 0 in
@@ -27,6 +36,8 @@ let take_slot slots ~on_event =
   Eio.Semaphore.acquire slots.free
 
 let unix_error : exn -> Unix.error option = function
+  (* On macOS, Eio lets those of bind(2) and listen(2) through as they are. *)
+  | Unix.Unix_error (error, _, _) -> Some error
   | Eio.Io
       ( ( Eio.Exn.X cause
         | Eio.Net.E (Connection_reset cause)
@@ -89,12 +100,18 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
   Eio.Switch.run ~name:"listener" @@ fun sw ->
   let shared = share sw in
   let give_back () = Eio.Semaphore.release slots.free in
+  let serve_and_count flow peer =
+    Atomic.incr slots.open_connections;
+    Fun.protect (fun () -> serve shared flow peer) ~finally:(fun () ->
+      Atomic.decr slots.open_connections;
+      give_back ())
+  in
   let rec accept () =
     take_slot slots ~on_event;
     (match Eio.Net.accept ~sw socket with
      | flow, peer ->
        Eio.Fiber.fork ~sw (fun () ->
-         match Fun.protect ~finally:give_back (fun () -> serve shared flow peer) with
+         match serve_and_count flow peer with
          | () -> ()
          | exception exn when not (Eio.Fiber.is_cancelled ()) ->
            on_event (Failed (exn, Printexc.get_raw_backtrace ())))
@@ -105,6 +122,8 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
         | No_resources ->
           on_event (Cannot_accept exn);
           Eio.Time.Mono.sleep mono_clock pause
+        (* Somebody has closed it, because the server stops. *)
+        | This_socket when Eio.Promise.is_resolved stop -> Eio.Fiber.await_cancel ()
         | This_socket -> raise exn));
     accept ()
   in

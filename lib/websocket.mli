@@ -37,8 +37,8 @@
     - When the function returns, the client is told that the connection is
       closed. When it raises, the client gets the code 1011 and the log the
       exception.
-    - When the server stops ([?stop] of [Server.run]), the client gets the code
-      1001, and {!receive} returns [None].
+    - When the server stops, the client gets the code 1001, and {!receive}
+      returns [None].
 
     {2 The end}
 
@@ -55,8 +55,8 @@
 
     {2 Several connections}
 
-    A connection belongs to the domain that serves it, and [Kirin.start] serves
-    from several. Fibers of that domain may share it. In another one {!send},
+    A connection belongs to the domain that serves it, and a server can have
+    several. Fibers of that domain may share it. In another one {!send},
     {!receive} and {!close} raise [Invalid_argument].
 
     A function that sends to other connections, one after another, waits for the

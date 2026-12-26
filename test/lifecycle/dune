@@ -1,0 +1,11 @@
+; A server as a process of its own: signals, exit codes and ports.
+(executable
+ (name app)
+ (modules app)
+ (libraries kirin eio_main unix))
+
+(test
+ (name test_lifecycle)
+ (modules test_lifecycle)
+ (deps app.exe)
+ (libraries alcotest test_responses unix))

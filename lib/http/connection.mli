@@ -62,11 +62,16 @@ type application = {
 (** What the connections of one domain share. *)
 type shared
 
-(** [share ~sw ~limits ~clock ~mono_clock application] is for connections that
-    run in the domain of [sw]. *)
+(** [share ~sw ~limits ~leaving ~clock ~mono_clock application] is for
+    connections that run in the domain of [sw].
+
+    [leaving] is resolved when the server will stop soon. It goes on serving, but
+    each connection ends with its next response, which says so: a client that
+    knows does not send a request into a connection that is being closed. *)
 val share :
   sw:Eio.Switch.t ->
   limits:Limits.t ->
+  leaving:unit Eio.Promise.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->
   application ->
@@ -75,7 +80,7 @@ val share :
 (** [serve shared ~peer ~reset flow] serves the client at the other end of
     [flow] until one side ends the connection. The caller closes [flow]
     afterwards. [reset] is called when that would make a cut response look
-    complete, and has to prevent it. *)
+    complete, and has to prevent it. It must not wait. *)
 val serve :
   shared ->
   peer:Eio.Net.Sockaddr.stream ->

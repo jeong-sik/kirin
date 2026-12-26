@@ -515,13 +515,13 @@ let failing_failures () =
 (* The client must be able to tell that something is missing. A body without a
    length and without chunks ends with the connection: there, only a reset
    tells. *)
-let check_cut name ~reset ~trouble (c : C.t) =
+let check_cut name ?(reset = false) ?trouble (c : C.t) =
   (match T.parse_responses (C.received c), reset with
    | Error ([], _), false | Ok [ { body = Until_close _; _ } ], true -> ()
    | Error (whole, _), _ -> Alcotest.failf "%s: %d whole responses" name (List.length whole)
    | Ok _, _ -> Alcotest.failf "%s: looks complete" name);
   Alcotest.(check bool) (name ^ ": reset") reset c.was_reset;
-  check_reports name ~troubles:[ trouble ] c
+  check_reports name ~troubles:(Option.to_list trouble) c
 
 let cut_responses () =
   let check name ?(version = "1.1") ?(reset = false) ~cut response =
@@ -570,6 +570,29 @@ let interrupted_sends () =
   check "another fiber of the writer raises" ~trouble:(Printexc.to_string (Failure secret))
     (fun ~sleep send ->
       Eio.Fiber.both (fun () -> send big) (fun () -> sleep 2.; failwith secret))
+
+(* The server ends in the middle of a response. *)
+let cancelled_servers () =
+  let writer ~sleep send = send "partial"; sleep 10.; send "rest" in
+  let cut ?(version = "1.1") ?length () =
+    let respond ~sleep _ = C.stream ?length (writer ~sleep) in
+    C.with_client respond @@ fun c ->
+    C.send c (C.request ~version "/");
+    c.sleep 5.;
+    c.cancel ();
+    check_time "it ends at once" 5. (C.await_closed c);
+    c
+  in
+  check_cut "until the end of the connection" ~reset:true (cut ~version:"1.0" ());
+  check_cut "chunks" (cut ());
+  check_cut "a known length" (cut ~length:11 ());
+  C.with_client ok @@ fun c ->
+  C.send c (C.request "/");
+  c.sleep 5.;
+  c.cancel ();
+  ignore (C.await_closed c);
+  check_answers "a whole response" [ (200, "ok") ] c;
+  Alcotest.(check bool) "stays one" false c.was_reset
 
 (* The response to a malformed request can fail as well. *)
 let failing_refusals () =
@@ -706,6 +729,46 @@ let sending_without_end () =
   ignore (C.await_closed c)
 
 (* -- stopping ------------------------------------------------------------ *)
+
+(* It serves as before, but nobody shall begin another request on a connection
+   that is about to be closed. *)
+let leaving () =
+  let answer_to_next c =
+    C.send c (C.request "/" ^ C.request "/");
+    ignore (C.await_closed c);
+    c
+  in
+  C.with_client ok (fun c ->
+    C.send c (C.request "/");
+    c.sleep 10.;
+    c.server_leaves ();
+    c.sleep 10.;
+    Alcotest.(check bool) "a connection between two requests stays" false (C.is_closed c);
+    let c = answer_to_next c in
+    check_answers "until its next response" [ (200, "ok"); (200, "ok") ] c;
+    Alcotest.(check (list (option string))) "which says so" [ None; Some "close" ]
+      (List.map (T.header "connection") (T.responses (C.received c))));
+  C.with_client ok (fun c ->
+    c.server_leaves ();
+    c.sleep 20.;
+    check_answers "a new connection has as much time as ever" [ (200, "ok") ] (answer_to_next c));
+  C.with_client
+    (fun ~sleep _ -> sleep 10.; C.text "ok")
+    (fun c ->
+      C.send c (C.request "/" ^ C.request "/");
+      c.sleep 5.;
+      c.server_leaves ();
+      ignore (C.await_closed c);
+      check_answers "a request gets its response" [ (200, "ok") ] c;
+      Alcotest.(check (option string)) "the last one" (Some "close")
+        (T.header "connection" (first c)));
+  C.with_client ok (fun c ->
+    C.send c (C.request "/");
+    c.sleep 10.;
+    c.finish ();
+    c.server_leaves ();
+    check_time "it does not turn back" 10. (C.await_closed c);
+    check_answers "the only one" [ (200, "ok") ] c)
 
 let finishing () =
   C.with_client ok (fun c ->
@@ -1022,6 +1085,7 @@ let tests =
     Alcotest.test_case "failures of on_failure" `Quick failing_failures;
     Alcotest.test_case "responses that are cut" `Quick cut_responses;
     Alcotest.test_case "sends that are cancelled" `Quick interrupted_sends;
+    Alcotest.test_case "servers that are cancelled" `Quick cancelled_servers;
     Alcotest.test_case "how a connection ends" `Quick how_it_ends;
     Alcotest.test_case "short limits" `Quick short_limits;
     Alcotest.test_case "malformed requests" `Quick malformed_requests;
@@ -1030,6 +1094,7 @@ let tests =
     Alcotest.test_case "connections that break" `Quick connections_that_break;
     Alcotest.test_case "half-closed connections" `Quick half_closed;
     Alcotest.test_case "sending without end" `Quick sending_without_end;
+    Alcotest.test_case "leaving" `Quick leaving;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;
