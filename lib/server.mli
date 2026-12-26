@@ -122,9 +122,10 @@ val start :
     Several servers can run at the same time, each with a handler and a [config] of its
     own. This one sends who comes without HTTPS to the port that has it:
     {[
+      let host = "0.0.0.0" and tls = Kirin_tls.server certificate in
       Eio.Fiber.both
-        (fun () -> Kirin.run ~sw ~env ~port:443 ~tls:(Kirin_tls.server certificate) routes)
-        (fun () -> Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com"))
+        (fun () -> Kirin.run ~sw ~env ~host ~port:443 ~tls routes)
+        (fun () -> Kirin.run ~sw ~env ~host ~port:80 (Kirin.moved_to "https://example.com"))
     ]}
 
     @param host replaces the one of [config].

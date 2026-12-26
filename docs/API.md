@@ -150,7 +150,8 @@ let () =
     Kirin_tls.Certificate.load ~chain:"/etc/ssl/example.com/fullchain.pem"
       ~key:"/etc/ssl/example.com/privkey.pem"
   with
-  | Ok certificate -> Kirin.start ~port:443 ~tls:(Kirin_tls.server certificate) routes
+  | Ok certificate ->
+    Kirin.start ~host:"0.0.0.0" ~port:443 ~tls:(Kirin_tls.server certificate) routes
   | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
 ```
 
@@ -167,9 +168,10 @@ the right place by a second one:
 let serve certificate =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
+  let host = "0.0.0.0" and tls = Kirin_tls.server certificate in
   Eio.Fiber.both
-    (fun () -> Kirin.run ~sw ~env ~port:443 ~tls:(Kirin_tls.server certificate) routes)
-    (fun () -> Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com"))
+    (fun () -> Kirin.run ~sw ~env ~host ~port:443 ~tls routes)
+    (fun () -> Kirin.run ~sw ~env ~host ~port:80 (Kirin.moved_to "https://example.com"))
 ```
 
 One signal stops both. With [`~https_for`](#security-headers) browsers do not even try
@@ -178,8 +180,12 @@ without HTTPS the next time.
 On the machine of a developer the program can make a certificate for itself:
 
 ```ocaml
-let certificate =
-  Kirin_tls.Certificate.generate ~directory:".certificate" [ "localhost"; "127.0.0.1" ]
+let () =
+  match
+    Kirin_tls.Certificate.generate ~directory:".certificate" [ "localhost"; "127.0.0.1" ]
+  with
+  | Ok certificate -> Kirin.start ~port:8443 ~tls:(Kirin_tls.server certificate) routes
+  | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
 ```
 
 Nobody trusts it, except for who is told to: `curl --cacert
@@ -190,6 +196,9 @@ so it does not belong into a repository.
   connection without an agreement, and `kirin_tls_failures_total` counts them.
 - The handshake has to be over within `limits.head`.
 - `Request.scheme` is `` Some `Https ``.
+- Keys are made from random numbers of the operating system. A program that chooses
+  another generator of `mirage-crypto-rng` itself must not take Fortuna when `domains` is
+  more than 1: it has no lock, so two connections could get the same numbers.
 - There are no certificates of clients, and there is one certificate for all names: a
   server that needs more of TLS stands behind a proxy that has it.
 

@@ -157,7 +157,8 @@ let tls = Kirin.tls_config ~cert_file:"cert.pem" ~key_file:"key.pem" ()
 
 (* After *)
 match Kirin_tls.Certificate.load ~chain:"cert.pem" ~key:"key.pem" with
-| Ok certificate -> Kirin.start ~tls:(Kirin_tls.server certificate) routes
+| Ok certificate ->
+  Kirin.start ~host:"0.0.0.0" ~port:443 ~tls:(Kirin_tls.server certificate) routes
 | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
 ```
 

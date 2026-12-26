@@ -89,6 +89,6 @@ val canonical :
 
 (** [moved_to site] is a handler that sends everybody to the same path at [site], with a
     308 as {!canonical} does. It is for the port of HTTP when the site has HTTPS:
-    {[ Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com") ]}
+    {[ Kirin.run ~sw ~env ~host:"0.0.0.0" ~port:80 (Kirin.moved_to "https://example.com") ]}
     @raise Invalid_argument if [site] is not a scheme and a host. *)
 val moved_to : string -> Request.t -> Response.t
