@@ -3,6 +3,12 @@ module Certificate = Certificate
 module Flow = Flow
 module Secure = Kirin_http.Secure
 
+(* A client that knows another server under this name may send its first request together
+   with the hello, encrypted for that one. Nobody here can read it. This many bytes of it are
+   left out, and then the client says it again (RFC 8446 §4.2.10). Without a cache of
+   tickets the library makes nothing else of this number. Others allow 16 KiB. *)
+let early_data_to_skip = 65536l
+
 (* To make a configuration, the library verifies the whole chain of certificates. That is
    too much for each connection, so this keeps the last one. *)
 let configuration certificate ~protocols =
@@ -13,7 +19,7 @@ let configuration certificate ~protocols =
     | Some (its_certificate, config) when its_certificate == shown -> Ok config
     | Some _ | None ->
       Tls.Config.server ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
-        ~alpn_protocols:protocols ~certificates:(`Single shown) ()
+        ~alpn_protocols:protocols ~certificates:(`Single shown) ~zero_rtt:early_data_to_skip ()
       |> Result.map (fun config -> Atomic.set last (Some (shown, config)); config)
 
 let failure : Flow.error -> Secure.failure = function
