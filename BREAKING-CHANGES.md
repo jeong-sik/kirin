@@ -1230,6 +1230,8 @@ its functions could not use Eio.
 | Before | Now |
 |---|---|
 | `Parallel.map ~domains:4 fn items` | `Eio.Fiber.List.map ~max_fibers:4 (fun item -> Eio.Domain_manager.run domain_mgr (fun () -> fn item)) items` |
+| `Parallel.iter`, `filter` | `Eio.Fiber.List.iter`, `filter`, in the same way |
+| `Parallel.reduce` | the same `map` over parts of the list, and `List.fold_left` over the results |
 | `Parallel.both`, `triple`, `all` | `Eio.Fiber.pair`, `Eio.Fiber.List.map`, with `Eio.Domain_manager.run` only for what computes |
 | `Parallel.race` | `Eio.Fiber.any` |
 | `Parallel.Pool` | `Eio.Executor_pool` |
@@ -1243,6 +1245,7 @@ the list and not one small item.
 | Before | Now |
 |---|---|
 | `Buffer`, `Channel` | `Eio.Stream.create`, `add` and `take` |
+| `Channel.close` | a stream of options, with `None` as the end |
 | `Drop_oldest` | `Kirin.Hub.create ~keep`. Whoever reads too slowly learns how many it has missed. |
 | `RateLimiter.try_acquire` | `Kirin.Ratelimit.take` |
 | `RateLimiter.acquire` | the same, and a sleep for the seconds in its `Error` |
