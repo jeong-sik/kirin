@@ -211,6 +211,18 @@ let ports () =
   signal first Sys.sigterm;
   ends first ~saying:good_end "exit 0"
 
+(* Standard output belongs to the program. *)
+let announcement () =
+  with_app ~mode:"quiet" [] @@ fun app ->
+  let before_the_port = "running on http://127.0.0.1:" in
+  await_log app before_the_port;
+  let log = log app in
+  let start = Option.get (T.find_from log before_the_port 0) + String.length before_the_port in
+  let port = Scanf.sscanf (String.sub log start (String.length log - start)) "%d" Fun.id in
+  check_response "it answers there" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:[] "exit 0"
+
 let shared_port () =
   with_app [ "reuse_port=true" ] @@ fun first ->
   let port_of_both = port first in
@@ -448,7 +460,13 @@ let () =
   let case name fn = Alcotest.test_case name `Quick fn in
   Alcotest.run "Lifecycle"
     [
-      ("starting", [ case "ports" ports; case "a shared port" shared_port; case "hosts" hosts ]);
+      ( "starting",
+        [
+          case "the address in the log" announcement;
+          case "ports" ports;
+          case "a shared port" shared_port;
+          case "hosts" hosts;
+        ] );
       ( "stopping",
         [
           case "idle" idle;

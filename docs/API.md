@@ -26,6 +26,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
 - [WebRTC](#webrtc)
+- [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
@@ -69,7 +70,7 @@ let () = Kirin.start ~port:3000
 ```
 
 `host` and `port` replace those of `config`. `on_ready` gets the address when
-clients can connect. By default it prints the URL.
+clients can connect. By default a line in the log has the URL.
 
 ### `Kirin.run`
 
@@ -2363,6 +2364,44 @@ from it. A room is in the memory of one process.
 itself. It is for experiments: it has no certificate, and does not check that of the
 other end. Whoever is on the way between the two can read and change everything, and
 browsers refuse the connection.
+
+---
+
+## GraphQL
+
+`Kirin.Graphql` serves a schema of the library
+[graphql](https://github.com/andreas/ocaml-graphql-server). `~context` finds out what
+the resolvers have to know about a request, such as its user:
+
+```ocaml
+open Kirin.Graphql
+
+let schema =
+  schema
+    ~mutations:
+      [ field "rename" ~typ:(non_null string)
+          ~args:Arg.[ arg "name" ~typ:(non_null string) ]
+          ~resolve:(fun { Schema.ctx = user; _ } () name -> Users.rename user name) ]
+    [ field "me" ~typ:(non_null string)
+        ~args:Arg.[]
+        ~resolve:(fun { Schema.ctx = user; _ } () -> Users.name user) ]
+
+let answer = handler schema ~context:user_of_request
+
+let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" answer ]
+```
+
+A POST has `query`, `operationName` and `variables` as JSON in its body, a GET has them
+in its query string. Only a POST runs a mutation: other sites can send a GET with the
+cookies of a user, by a link for example. A GET for a mutation gets 405.
+
+What cannot be executed gets 400 and `{"errors":[{"message":"…"}]}`. That is also what
+happens to an operation that selects more than 5,000 fields, with its fragments written
+out, and to a document of more than 1,000,000 bytes.
+
+`handler ~enable_introspection:false` answers questions about the schema with 403.
+`batched_handler` also takes an array of requests. `middleware ~path` serves the
+GraphQL Playground to a GET without a `query`.
 
 ---
 
