@@ -134,8 +134,13 @@ let nothing_is_left () =
   T.run (fun t ->
     let sw = T.switch t in
     Eio.Fiber.fork ~sw (until_the_end "a fiber");
-    Eio.Fiber.fork_daemon ~sw (until_the_end "a daemon"));
-  check_texts "both have ended" [ "a daemon"; "a fiber" ] (List.sort compare !ended)
+    Eio.Fiber.fork_daemon ~sw (until_the_end "a daemon");
+    T.serve t "http://localhost" (fun _ -> until_the_end "a handler" ());
+    let c = T.Connection.connect t "http://localhost" in
+    T.Connection.send c "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    T.sleep t 1.;
+    check_texts "all of them run" [] !ended);
+  check_texts "all have ended" [ "a daemon"; "a fiber"; "a handler" ] (List.sort compare !ended)
 
 (* {1 What there is besides} *)
 

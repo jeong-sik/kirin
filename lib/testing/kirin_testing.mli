@@ -54,10 +54,11 @@ type t
     come, the clock goes on. When it has gone on for a week, and the test itself was not in
     {!sleep}, [run] raises [Failure].
 
-    {b Nothing comes from outside.} Eio has no files, sockets, processes and threads here:
-    [Eio.Path], [Eio_unix.sleep] and [Eio_unix.run_in_systhread] raise [Effect.Unhandled],
-    which is a 500 when a handler does it. The calls of the standard library work, and so do
-    the parts of Kirin that read files. For everything else there is {!create}. *)
+    {b Nothing comes from outside.} Eio has no files, sockets, processes and threads here.
+    There are none in {!env}, and [Eio_unix.sleep] and [Eio_unix.run_in_systhread] raise
+    [Effect.Unhandled], which is a 500 when a handler does it. The calls of the standard
+    library work, and so do the parts of Kirin that read files. For everything else there is
+    {!create}. *)
 val run : ?now:float -> (t -> 'a) -> 'a
 
 (** [create ~sw ~env ()] is the same network in an event loop that is there already, for a
