@@ -1,0 +1,8 @@
+; TLS for a connection, on both sides: the server of kirin and the client of
+; kirin.client. Nothing here knows about HTTP; only its buffers are used.
+(library
+ (name kirin_tls)
+ (public_name kirin.tls)
+ (libraries kirin_http tls x509 domain-name ipaddr ptime ptime.clock.os mirage-crypto-rng
+  mirage-crypto-rng.unix eio cstruct)
+ (instrumentation (backend bisect_ppx)))
