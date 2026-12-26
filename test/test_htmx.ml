@@ -17,7 +17,7 @@ let read attribute =
 let parse what text =
   match Kirin.Json.parse text with
   | Ok value -> value
-  | Error error -> failf "%s: %S is no JSON: %a" what text Kirin.Json.pp_error error
+  | Error error -> failf "%s: %S is no JSON: %s" what text (Kirin.Json.error_message error)
 
 (* {1 Attributes} *)
 
@@ -253,7 +253,8 @@ let test_response_fields () =
   check string "the last one counts" "#b"
     (field "HX-Retarget" (Kirin.fragment part |> Hx.Response.retarget "#a" |> Hx.Response.retarget "#b"));
   let location ?swap () =
-    parse "HX-Location" (field "HX-Location" (Hx.Response.location ~target:"#가" ?swap "/가?a=1"))
+    let response = Hx.Response.location ~target:"#가" ?swap "/가?a=1" in
+    parse "HX-Location" (field "HX-Location" response)
   in
   let place = [ ("path", `String "/가?a=1"); ("target", `String "#가") ] in
   check json "another part" (`Assoc place) (location ());

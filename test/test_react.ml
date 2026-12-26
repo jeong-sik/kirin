@@ -358,7 +358,7 @@ let json_between before after program =
   let stop = Str.search_forward (Str.regexp_string after) program start in
   match Kirin.Json.parse (String.sub program start (stop - start)) with
   | Ok value -> value
-  | Error error -> Alcotest.failf "%s: %a" program Kirin.Json.pp_error error
+  | Error error -> Alcotest.failf "%s: %s" program (Kirin.Json.error_message error)
 
 let json = Alcotest.testable Yojson.Safe.pp ( = )
 
