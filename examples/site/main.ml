@@ -83,7 +83,6 @@ let show req =
 
 let () =
   start
-  @@ logger
   @@ static assets
   @@ compress
   @@ etag

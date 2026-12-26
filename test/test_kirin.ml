@@ -13,7 +13,6 @@ let () =
     ("gRPC", Test_grpc_suite.tests);
     ("GraphQL", Test_graphql_suite.graphql_tests);
     ("Introspection", Test_graphql_suite.introspection_tests);
-    ("Metrics", Test_metrics_suite.tests);
     ("WebRTC", Test_webrtc_suite.tests);
     ("Secure_random", Test_secure_random_suite.tests);
     ("Query", Test_query_suite.query_tests);

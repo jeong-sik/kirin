@@ -50,8 +50,7 @@ let in_words t =
   String.concat " " ("the" :: kind :: Option.to_list t.found)
 
 let log_failure what exn backtrace =
-  Kirin.Logger.error "MCP: %s failed: %s\n%s" what (Printexc.to_string exn)
-    (Printexc.raw_backtrace_to_string backtrace)
+  Kirin.Logger.error ~backtrace "MCP: %s failed: %s" what (Printexc.to_string exn)
 
 (* A test may call a handler without an event loop. Then there is no fiber that
    anybody could cancel. *)

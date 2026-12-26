@@ -706,9 +706,9 @@ let between_two_calls () =
   in
   List.iter
     (fun wanted -> check_log "a line for each" wanted written)
-    [ {|{"user":"ada","name":"create_basket","outcome":"answered",|};
-      {|{"user":"ada","name":"add_item","outcome":"answered",|};
-      {|{"user":"bob","name":"add_item","outcome":"failed",|} ]
+    [ "MCP: a call user=ada name=create_basket outcome=answered";
+      "MCP: a call user=ada name=add_item outcome=answered";
+      "MCP: a call user=bob name=add_item outcome=failed" ]
 
 let documentation () =
   let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ] in

@@ -1,15 +1,22 @@
 type event =
+  | Opened
+  | Closed
   | Full of int
   | Cannot_accept of exn
+  | Not_opened of exn
   | Failed of exn * Printexc.raw_backtrace
 
 let pause = 1.
 
 let pp_event ppf = function
+  | Opened -> Format.pp_print_string ppf "a connection was accepted"
+  | Closed -> Format.pp_print_string ppf "a connection is closed"
   | Full n -> Format.fprintf ppf "%d connections are open, new ones have to wait" n
   | Cannot_accept exn ->
     Format.fprintf ppf "cannot accept a connection, trying again in %gs: %s" pause
       (Printexc.to_string exn)
+  | Not_opened exn ->
+    Format.fprintf ppf "a connection failed before it was accepted: %s" (Printexc.to_string exn)
   | Failed (exn, _) -> Format.fprintf ppf "a connection failed: %s" (Printexc.to_string exn)
 
 type slots = {
@@ -102,9 +109,11 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
   let give_back () = Eio.Semaphore.release slots.free in
   let serve_and_count flow peer =
     Atomic.incr slots.open_connections;
+    on_event Opened;
     Fun.protect (fun () -> serve shared flow peer) ~finally:(fun () ->
       Atomic.decr slots.open_connections;
-      give_back ())
+      give_back ();
+      on_event Closed)
   in
   let rec accept () =
     take_slot slots ~on_event;
@@ -118,7 +127,7 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
      | exception exn ->
        give_back ();
        (match reason exn with
-        | This_connection -> ()
+        | This_connection -> on_event (Not_opened exn)
         | No_resources ->
           on_event (Cannot_accept exn);
           Eio.Time.Mono.sleep mono_clock pause

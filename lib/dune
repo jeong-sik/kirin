@@ -27,6 +27,7 @@
   graphql_parser
   ocaml-webrtc
   hmap
+  logs
   mtime
   caqti
   caqti-eio

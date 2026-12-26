@@ -334,9 +334,8 @@ val access :
 
 (** {1 What has become of a call}
 
-    For logs, metrics and audits. {!Kirin.logger} cannot tell this: a call that has
-    failed is an answer like any other, and one that takes longer than 15 seconds
-    has begun its answer before it is over. *)
+    For logs, metrics and audits. {!Kirin.Finished}, which is about the request, cannot
+    tell this: a call that has failed is an answer like any other. *)
 
 type outcome =
   | Answered

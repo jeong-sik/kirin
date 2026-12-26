@@ -248,13 +248,11 @@ let silent_logger : Kirin.middleware = fun handler req ->
   let _elapsed = Unix.gettimeofday () -. _start in
   response
 
-let timing_middleware = Kirin.timing
 let cors_middleware = Kirin.cors `Any
 let compress_middleware = Kirin.compress
 
 let combined_middleware = Kirin.pipeline [
   silent_logger;
-  timing_middleware;
   cors_middleware;
 ]
 
@@ -344,7 +342,6 @@ let () =
   print_endline "[3/6] Running middleware benchmarks...";
   let handler_none = handler_hello_text in
   let handler_logger = silent_logger handler_hello_text in
-  let handler_timing = timing_middleware handler_hello_text in
   let handler_cors = cors_middleware handler_hello_text in
   let handler_compress_small = compress_middleware handler_hello_text in
   let handler_compress_large = compress_middleware handler_html_large in
@@ -353,7 +350,6 @@ let () =
   let middleware_results = [
     run "middleware/none" (fun () -> handler_none req_root);
     run "middleware/logger" (fun () -> handler_logger req_root);
-    run "middleware/timing" (fun () -> handler_timing req_root);
     run "middleware/cors" (fun () -> handler_cors req_root);
     run "middleware/compress_small" (fun () -> handler_compress_small req_with_encoding);
     run "middleware/compress_large" (fun () -> handler_compress_large req_with_encoding);

@@ -1,12 +1,17 @@
 (** Accepting connections. *)
 
 type event =
+  | Opened  (** A connection was accepted. *)
+  | Closed  (** One of those is closed. *)
   | Full of int
       (** So many connections are open. New clients wait. This comes once, until
           a new client has found a free place again. *)
   | Cannot_accept of exn
       (** The process has no descriptor or no memory left for a connection. The
           listener tries again after {!pause} seconds. *)
+  | Not_opened of exn
+      (** A connection failed before it was accepted: its client has left already, or
+          the network is in the way. *)
   | Failed of exn * Printexc.raw_backtrace
       (** A connection ended with an exception that is no fault of its client:
           a defect. The others go on. *)

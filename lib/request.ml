@@ -16,7 +16,7 @@ type scheme = [ `Http | `Https ]
 
 (* What is found out about a request on its way, for all copies of it. *)
 type shared = {
-  mutable route : string option;
+  exchange : Exchange.t;
   mutable failure : (exn * Response.t) option;
 }
 
@@ -45,13 +45,13 @@ and routing = {
   next : t -> Response.t;
 }
 
-let not_yet_routed () =
+let not_yet_routed exchange =
   let next _ =
     invalid_arg
       "Kirin: a middleware calls its handler with the request that it got, or with a copy, and \
        not with one of its own"
   in
-  { shared = { route = None; failure = None }; on_exception = None; next }
+  { shared = { exchange; failure = None }; on_exception = None; next }
 
 let no_server =
   let never () = fst (Eio.Promise.create ()) in
@@ -61,14 +61,14 @@ let no_server =
 let run_now fn =
   Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
 
-let create ~server ~time ~peer ~headers ~body meth target =
+let create ~server ~time ~exchange ~peer ~headers ~body meth target =
   {
     meth;
     target;
     headers;
     body;
     peer;
-    client = Ip.of_peer peer;
+    client = exchange.Exchange.client;
     scheme = None;
     host = Http.Header.get headers "host";
     server;
@@ -78,13 +78,16 @@ let create ~server ~time ~peer ~headers ~body meth target =
     params = [];
     rest = [];
     ctx = Hmap.empty;
-    routing = not_yet_routed ();
+    routing = not_yet_routed exchange;
   }
 
-let of_connection ?(server = no_server) (r : Connection.request) =
+let of_connection ?(server = no_server) ?exchange (r : Connection.request) =
+  let exchange =
+    match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
+  in
   let request =
-    create ~server ~time:r.time ~peer:r.peer ~headers:r.head.headers ~body:r.body r.head.meth
-      r.target
+    create ~server ~time:r.time ~exchange ~peer:r.peer ~headers:r.head.headers ~body:r.body
+      r.head.meth r.target
   in
   { request with fork = (fun fn -> r.fork fn); timers = r.timers }
 
@@ -94,8 +97,8 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
   match Target.parse target with
   | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
   | Ok (_, target) ->
-    create ~server ~time:Connection.no_limit ~peer ~headers:(Http.Header.of_list headers)
-      ~body:(Body.of_string body) meth target
+    create ~server ~time:Connection.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
+      ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
 
 let meth t = t.meth
 let target t = t.target
@@ -114,9 +117,17 @@ let peer t = t.peer
 let client t = t.client
 let scheme t = t.scheme
 let host t = t.host
+let id t = t.routing.shared.exchange.id
 
-let sent_by ?client ?scheme ?host t =
+let sent_by ?client ?scheme ?host ?id t =
   let or_else known said = match said with Some _ -> said | None -> known in
+  let { exchange; _ } = t.routing.shared in
+  exchange.client <- or_else exchange.client client;
+  Option.iter
+    (fun id ->
+      if not (Exchange.may_be_id id) then invalid_arg (Printf.sprintf "Request.sent_by: id %S" id);
+      exchange.id <- id)
+    id;
   {
     t with
     client = or_else t.client client;
@@ -144,7 +155,7 @@ let set_time_limit seconds t = t.time.set seconds
 
 (* The route *)
 
-let route t = t.routing.shared.route
+let route t = t.routing.shared.exchange.route
 let rest t = t.rest
 
 exception No_parameter of { name : string; route : string option }
@@ -169,7 +180,7 @@ module Private = struct
   let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
   let on_route ~pattern ~params ~rest t =
-    t.routing.shared.route <- pattern;
+    t.routing.shared.exchange.route <- pattern;
     { t with params; rest }
 
   let next t = t.routing.next

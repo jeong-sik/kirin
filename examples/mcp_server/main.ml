@@ -74,7 +74,7 @@ let server =
 
 let over_http () =
   print_endline "http://localhost:8080/mcp";
-  start ~port:8080 (logger (router (Mcp.routes server ~access:Mcp.anyone)))
+  start ~port:8080 (router (Mcp.routes server ~access:Mcp.anyone))
 
 let over_stdio () =
   Eio_main.run (fun env ->
