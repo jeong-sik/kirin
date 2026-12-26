@@ -114,6 +114,18 @@ let notify =
 let tell db id =
   Kirin.Db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
 
+let rename_user =
+  Kirin.Db.Infix.(Kirin.Db.Type.(t2 string int ->. unit)) "UPDATE users SET name = ? WHERE id = ?"
+
+let log_change =
+  Kirin.Db.Infix.(Kirin.Db.Type.(int ->. unit)) "INSERT INTO changes (user_id) VALUES (?)"
+
+let rename db id name =
+  Kirin.Db.transaction db (fun (module C) ->
+    match C.exec rename_user (name, id) with
+    | Error error -> Error error
+    | Ok () -> C.exec log_change id)
+
 (* {1 What they do} *)
 
 let with_uri_and_database f backend () =
@@ -163,6 +175,15 @@ let test_transaction =
   answers "not enough" (409, "Not enough money") (pay db ~from:1 ~into:2 71);
   check (list int) "only the first was paid" [ 70; 30 ]
     (ints db "SELECT balance FROM accounts ORDER BY id")
+
+let test_rename =
+  with_database @@ fun _ db ->
+  execute db
+    [ "CREATE TABLE users (id INTEGER, name TEXT)"; "INSERT INTO users VALUES (1, 'ann')";
+      "CREATE TABLE changes (user_id INTEGER)" ];
+  ok (rename db 1 "eve");
+  answers "renamed" (200, "eve") (show_user db 1);
+  check (list int) "logged" [ 1 ] (ints db "SELECT user_id FROM changes")
 
 let test_address () =
   check string "a password with a character that has a meaning"
@@ -273,7 +294,7 @@ let () =
   let on backend name test = test_case name `Quick (test backend) in
   let everywhere backend =
     [ on backend "requests" test_requests; on backend "a transaction" test_transaction;
-      on backend "migrate" test_migrate ]
+      on backend "errors of statements" test_rename; on backend "migrate" test_migrate ]
   in
   run "Db examples"
     [

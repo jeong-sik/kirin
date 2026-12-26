@@ -323,7 +323,7 @@ lib/
 - [x] Type-safe query builder (select, join, insert, update, delete)
 - [x] PostgreSQL and SQLite
 - [x] Health check integration
-- [x] Database tests on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` is set
+- [x] Database tests on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` is set, and through PgBouncer when `KIRIN_TEST_PGBOUNCER` is set
 
 ---
 
