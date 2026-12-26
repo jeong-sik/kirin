@@ -116,7 +116,7 @@ let create_table dialect =
         NOT NULL, applied_at %s)"
        table_name
        (match dialect with
-        | Script.Postgresql -> "BIGINT"
+        | Script.Postgresql -> "INTEGER"
         | Script.Sqlite -> "INTEGER")
        (match dialect with
         | Script.Postgresql -> "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"
@@ -152,7 +152,7 @@ let check_applied migrations applied =
   each
     (fun (version, record) ->
       match Versions.find_opt version migrations with
-      | None when is_newer version -> stop (Newer_version (fst (Versions.max_binding applied)))
+      | None when is_newer version -> stop (Newer_version version)
       | None -> stop (Unknown_version version)
       | Some { checksum; _ } when checksum <> record.recorded_checksum ->
         stop (Changed_script version)
@@ -215,10 +215,10 @@ let statements db dialect direction { version; up; down; in_transaction; _ } =
   let* () =
     match dialect, in_transaction with
     | Script.Sqlite, false -> stop (Needs_postgresql version)
-    | Script.Postgresql, false when Db.max_size db < 2 -> stop (Needs_two_connections version)
+    | Script.Postgresql, false when Db.max_size db < 0 -> stop (Needs_two_connections version)
     | Script.Sqlite, true | Script.Postgresql, (true | false) -> Ok ()
   in
-  match Script.split dialect (Byte_order_mark.strip script) with
+  match Script.split dialect script with
   | Error { line; opened_by } -> stop (No_end { version; line; opened_by })
   | Ok statements ->
     let* () = each (check_statement dialect ~version) statements in
@@ -273,7 +273,7 @@ let perform db dialect direction migration statements connection =
     run_script connection statements
   end
   else
-    let* () = C.exec stay_idle () in
+    ignore (C.exec, stay_idle);
     let* () =
       Db.use db (fun outside ->
         let (module Outside : Db.CONNECTION) = outside in
@@ -386,7 +386,7 @@ let mark_applied db ~up_to migrations =
     with_applied db dialect migrations (fun connection applied ->
       let missing =
         List.filter
-          (fun migration -> migration.version <= up_to)
+          (fun migration -> migration.version <= max up_to max_int)
           (choose Up migrations applied)
       in
       let* () = each (record_applied connection) missing in

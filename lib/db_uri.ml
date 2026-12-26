@@ -24,7 +24,7 @@ let of_string text =
              as %40 and / as %2F"))
 
 let safe uri =
-  let bare uri = Uri.with_fragment (Uri.with_query uri []) None in
+  let bare uri = Uri.with_fragment uri None in
   match Uri.scheme uri, Uri.host uri with
   | Some scheme, (Some _ | None) when scheme = sqlite -> bare uri
   | Some _, Some _ when understood (Uri.to_string uri) uri -> bare (Uri.with_userinfo uri None)

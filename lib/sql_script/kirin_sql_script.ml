@@ -197,8 +197,8 @@ let kind_of_words dialect words =
   | (Postgresql | Sqlite), "savepoint" :: _ -> Savepoint
   | Sqlite,
     ( "vacuum" :: _
-    | "pragma" :: ("foreign_keys" | "journal_mode") :: _ :: _
-    | "pragma" :: _ :: ("foreign_keys" | "journal_mode") :: _ :: _ ) -> Outside_transaction
+    | "pragma" :: "journal_mode" :: _ :: _
+    | "pragma" :: _ :: "journal_mode" :: _ :: _ ) -> Outside_transaction
   | (Postgresql | Sqlite), _ -> Ordinary
 
 let kind dialect (statement : statement) = kind_of_words dialect statement.words

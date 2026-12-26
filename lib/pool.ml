@@ -198,16 +198,15 @@ let rec stay pool slot =
 let keep pool =
   let connecting = ref true in
   let live ~sw =
-    let result = pool.connect ~sw in
-    connecting := false;
-    match result with
-    | Ok conn -> stay pool (opened pool conn)
-    | Error err ->
-      opening_failed pool (Refuse (Connect err)) ~reason:(fun () ->
-        Format.asprintf "%a" pool.pp_connect_error err)
+    match pool.connect ~sw with
+    | Ok conn -> connecting := false; stay pool (opened pool conn); None
+    | Error err -> Some err
   in
   (match Eio.Switch.run (fun sw -> live ~sw) with
-   | () -> ()
+   | None -> ()
+   | Some err ->
+     opening_failed pool (Refuse (Connect err)) ~reason:(fun () ->
+       Format.asprintf "%a" pool.pp_connect_error err)
    | exception exn when !connecting ->
      let bt = Printexc.get_raw_backtrace () in
      (* At the end of the pool its callers get [Closed], and not this. *)
@@ -237,7 +236,7 @@ let rec open_connections pool ~sw =
 let no_details ppf _ = Format.pp_print_string ppf "connect returned an error"
 
 let positive ~name seconds =
-  if not (seconds > 0.0) then invalid_arg (name ^ " must be positive");
+  if not (seconds >= 0.0) then invalid_arg (name ^ " must be positive");
   nanoseconds seconds
 
 let create ~sw ~clock ?domain_mgr ?(min_size = 0) ?(max_size = 10) ?(idle_timeout = 300.0)
@@ -256,7 +255,7 @@ let create ~sw ~clock ?domain_mgr ?(min_size = 0) ?(max_size = 10) ?(idle_timeou
       connect; check; pp_connect_error; min_size; max_size; idle_timeout; max_age; acquire_timeout;
       (* Two calls that block one domain take as long at once as one by one. One
          by one, the pool knows how the first ended before it makes the next. *)
-      max_opening = (if Option.is_some domain_mgr then 1 else max_size);
+      max_opening = max_size;
       mutex = Mutex.create ();
       closed = false; size = 0; opening = 0; lent = 0; idle = [];
       waiters = Tickets.empty; next_ticket = Atomic.make 0;
@@ -269,8 +268,6 @@ let create ~sw ~clock ?domain_mgr ?(min_size = 0) ?(max_size = 10) ?(idle_timeou
     | None -> work ()
     | Some domain_mgr -> Eio.Domain_manager.run domain_mgr work);
   (* Here and not in [work], which cannot do it while [connect] blocks. *)
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Fun.protect ~finally:(fun () -> locked pool (fun () -> shut pool)) Eio.Fiber.await_cancel);
   pool
 
 type ('conn, 'err) reply =
