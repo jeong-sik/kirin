@@ -106,6 +106,14 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
+    it around everything that asks for {!Request.client}. *)
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+
+(** One address for a site, see {!Proxies.canonical}. *)
+val canonical : ?from:string list -> string -> Middleware.t
+
 val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
 val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
@@ -283,6 +291,8 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Proxies = Proxies
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace

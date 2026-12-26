@@ -1,0 +1,74 @@
+(** Reverse proxies in front of the server: a load balancer, a CDN, or nginx.
+
+    They pass a request on over a connection of their own, and write into header
+    fields who has asked them. A client can write the same fields. So they count
+    only when the connection is from a proxy that is known:
+
+    {[
+      let app =
+        Kirin.behind_proxies [ "10.0.0.0/8" ]
+        @@ Kirin.logger
+        @@ Kirin.router routes
+    ]}
+
+    @since 3.0.0
+    @status stable *)
+
+(** [trust ranges handler] gives [handler] the client, the scheme and the host that
+    the proxies at the addresses in [ranges] have seen: {!Request.client},
+    {!Request.scheme} and {!Request.host}. Put it around everything that looks at
+    them. A request from another address goes to [handler] as it came.
+
+    [client] is the field with the address of the client,
+    ["X-Forwarded-For"] unless given. Every proxy adds the address that has asked
+    it at the end of this list. So the list is read from its end, as long as the
+    address is that of a proxy in [ranges]: what is further to the left, anybody may
+    have made up. With a CDN in front of a load balancer, [ranges] needs the
+    addresses of both. A field with one address, such as ["CF-Connecting-IP"] or
+    ["X-Real-IP"], can be given too.
+
+    [scheme] is the field that says whether the client used HTTPS,
+    ["X-Forwarded-Proto"] unless given.
+
+    [host] is the field with the host that the client has asked for, such as
+    ["X-Forwarded-Host"]. It is not read unless given, because many proxies pass on
+    the one of a client unseen. It is better when the proxy leaves [Host] as it is.
+
+    {b Each field that is read has to be written, or removed, by the proxy next to
+    the server.} nginx, for one, passes on every field that its configuration does
+    not name.
+
+    A connection over a Unix socket counts as one from a proxy: only programs on the
+    same machine that may open the file can make one.
+
+    A CDN serves the sites of many. Somebody else who is a customer there can
+    send requests to your server through it, if your server is open to its
+    addresses, and may write the fields as they like. A tunnel, or a certificate
+    that the CDN shows, keeps them out.
+
+    @raise Invalid_argument if one of [ranges] is not a {!Ip.range}. *)
+val trust :
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  string list ->
+  (Request.t -> Response.t) ->
+  Request.t ->
+  Response.t
+
+(** [canonical site handler] sends everybody to one address: who asks for [site]
+    without HTTPS, or for one of the hosts in [from], gets a 308 to the same path
+    there.
+    {[
+      Kirin.canonical "https://example.com" ~from:[ "www.example.com"; "example.org" ]
+    ]}
+    All other requests go to [handler], also those for a host that is not named
+    here: a health check asks for the address of the machine.
+
+    It needs {!trust} around it to notice a client without HTTPS. As long as
+    {!Request.scheme} is not known, only the host counts.
+
+    @raise Invalid_argument if [site] is not a scheme and a host, such as
+    ["https://example.com"], or one of [from] is not a host, or that of [site]. *)
+val canonical :
+  ?from:string list -> string -> (Request.t -> Response.t) -> Request.t -> Response.t
