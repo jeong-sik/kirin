@@ -27,6 +27,8 @@ let with_tls ?version ?ciphers ?(shows = Certificates.certificate) ?(on_end = ig
 let run ?names ?limits ?(trust = trusted) ?(today = today) script fn =
   run ?names ?limits ~trust ~today script fn
 
+let both_versions = [ "TLS 1.3", (`TLS_1_3, `TLS_1_3); "TLS 1.2", (`TLS_1_2, `TLS_1_2) ]
+
 let versions () =
   List.iter
     (fun (name, version) ->
@@ -43,14 +45,14 @@ let versions () =
         (Tls_flow.ending seen = Some `Goodbye);
       Alcotest.(check (option string)) (name ^ ": the only protocol of the client") (Some "http/1.1")
         (Tls_flow.protocol seen))
-    [ "TLS 1.3", (`TLS_1_3, `TLS_1_3); "TLS 1.2", (`TLS_1_2, `TLS_1_2) ]
+    both_versions
 
 (* Whether the client talks to a server that shows [shows]. If it does not, the server
    gets nothing of the request, and nobody asks it a second time. *)
-let accepts ?trust ?today ?(host = "server.test") shows =
+let accepts ?trust ?today ?version ?(host = "server.test") shows =
   let requests = ref 0 in
   let script =
-    with_tls ~shows
+    with_tls ?version ~shows
       (serve (fun c _ ->
          incr requests;
          send c hello))
@@ -72,17 +74,30 @@ let check_accepted name expected accepted = Alcotest.(check bool) name expected 
 let for_whom () =
   let by = Certificates.trusted in
   let certificate = Certificates.certificate in
-  check_accepted "the right name" true (accepts certificate);
-  check_accepted "another name" false (accepts (Certificates.server_for "other.test" ~by));
-  check_accepted "a name below" false (accepts (Certificates.server_for "www.server.test" ~by));
-  check_accepted "all names below" true
-    (accepts ~host:"www.server.test" (Certificates.server_for "*.server.test" ~by));
-  let for_address = Certificates.server_for "192.0.2.1" ~by in
-  check_accepted "the address" true (accepts for_address ~host:"192.0.2.1");
-  check_accepted "another address" false
-    (accepts (Certificates.server_for "192.0.2.2" ~by) ~host:"192.0.2.1");
-  check_accepted "a name, at an address" false (accepts certificate ~host:"192.0.2.1");
-  check_accepted "the address, at a name" false (accepts for_address)
+  List.iter
+    (fun (protocol, version) ->
+      let check name expected ?host shows =
+        check_accepted (protocol ^ ": " ^ name) expected (accepts ~version ?host shows)
+      in
+      check "the right name" true certificate;
+      check "another name" false (Certificates.server_for "other.test" ~by);
+      check "a name below" false (Certificates.server_for "www.server.test" ~by);
+      check "all names below" true ~host:"www.server.test"
+        (Certificates.server_for "*.server.test" ~by);
+      let for_address = Certificates.server_for "192.0.2.1" ~by in
+      check "the address" true for_address ~host:"192.0.2.1";
+      check "another address" false (Certificates.server_for "192.0.2.2" ~by) ~host:"192.0.2.1";
+      check "a name, at an address" false certificate ~host:"192.0.2.1";
+      check "the address, at a name" false for_address)
+    both_versions
+
+(* The certificate is for the same name. *)
+let how_a_name_is_written () =
+  List.iter
+    (fun (url, name) ->
+      run ~names:[ name, [ "192.0.2.1" ] ] (with_tls (always hello)) @@ fun client _ ->
+      check_hello url (Client.get client url))
+    [ "https://SERVER.Test/", "server.test"; "https://server.test./", "server.test." ]
 
 let when_and_by_whom () =
   let certificate = Certificates.certificate in
@@ -161,6 +176,29 @@ let no_tls () =
     check_outcome "silence" (failed ~sent:false (Timed_out Connect)) (Client.get client url);
     check_limit "silence" 10. (server.now ()))
 
+(* {1 While both sides agree} *)
+
+(* The server takes a second before it answers. *)
+let slow_to_agree (c : connection) =
+  c.sleep 1.;
+  with_tls (always hello) c
+
+let cancelled_while_they_agree () =
+  run slow_to_agree @@ fun client server ->
+  Eio.Fiber.first
+    (fun () -> ignore (Client.get client url))
+    (fun () -> server.sleep 0.5);
+  settle ();
+  check_int "nothing is left open" 0 (count_open server);
+  check_hello "the next request" (Client.get client url)
+
+let client_ends_while_they_agree () =
+  run slow_to_agree @@ fun _ server ->
+  check_outcome "the request" (failed ~sent:false Client_closed)
+    (when_the_client_ends server ~after:0.5 (fun client -> Client.get client url));
+  check_seconds "nobody waits" 0.5 (server.now ());
+  check_int "nothing is left open" 0 (count_open server)
+
 (* {1 The end of a connection} *)
 
 (* Without a length only the goodbye says that this was all: the connection below TLS can
@@ -238,9 +276,13 @@ let tests =
   [
     Alcotest.test_case "versions" `Quick versions;
     Alcotest.test_case "for whom a certificate is" `Quick for_whom;
+    Alcotest.test_case "how a name is written" `Quick how_a_name_is_written;
     Alcotest.test_case "when and by whom it is signed" `Quick when_and_by_whom;
     Alcotest.test_case "authorities" `Quick authorities;
     Alcotest.test_case "no TLS" `Quick no_tls;
+    Alcotest.test_case "cancelled while both sides agree" `Quick cancelled_while_they_agree;
+    Alcotest.test_case "the client ends while both sides agree" `Quick
+      client_ends_while_they_agree;
     Alcotest.test_case "cut or closed" `Quick cut_or_closed;
     Alcotest.test_case "no goodbye inside of a request" `Quick no_goodbye_in_a_request;
     Alcotest.test_case "long bodies" `Quick long_bodies;

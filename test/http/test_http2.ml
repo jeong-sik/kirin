@@ -741,24 +741,29 @@ let too_many_streams () =
   request t 7 "/0";
   check "now there is room" t (answered 7 "/0")
 
-(* The client has read the end of a response whose last bytes have left together with a
-   part of another one, so the server is still writing. *)
-let room_after_a_response () =
+(* The client has read the end of the first response. Its last bytes have left together with a
+   part of another one, so the server is still writing them. [ends] says whether the first
+   request has ended too. *)
+let with_a_response_that_has_left ~limits ~ends fn =
   let respond ~sleep:_ (r : Application.request) =
     C.text (if r.target.path = "/long" then String.make 60_000 'x' else "ok")
   in
+  (* This is all that the long response can send, so it does not end. *)
+  let settings = [ Frame.Initial_window_size 1000 ] in
+  with_client ~limits ~settings respond @@ fun t ->
+  C.take_only t.c 500;
+  (* Both at once, so that their responses leave together too. *)
+  send t (fun out ->
+    Frame.fields out ~stream:1 ~ends_stream:ends (encoded t (a_request ~meth:"POST" "/"));
+    Frame.fields out ~stream:3 ~ends_stream:true (encoded t (a_request "/long")));
+  Test_outbox.settle ();
+  Alcotest.(check bool) "the first response has arrived" true
+    (Test_responses.contains (C.received t.c) (data_frame ~ends:true 1 "ok"));
+  fn t
+
+let room_after_a_response () =
   let third_after name ~ends expected =
-    (* This is all that the long response can send, so it does not end. *)
-    let settings = [ Frame.Initial_window_size 1000 ] in
-    with_client ~limits:{ patient with streams = 2 } ~settings respond @@ fun t ->
-    C.take_only t.c 500;
-    (* Both at once, so that their responses leave together too. *)
-    send t (fun out ->
-      Frame.fields out ~stream:1 ~ends_stream:ends (encoded t (a_request ~meth:"POST" "/"));
-      Frame.fields out ~stream:3 ~ends_stream:true (encoded t (a_request "/long")));
-    Test_outbox.settle ();
-    Alcotest.(check bool) "the first response has arrived" true
-      (Test_responses.contains (C.received t.c) (data_frame ~ends:true 1 "ok"));
+    with_a_response_that_has_left ~limits:{ patient with streams = 2 } ~ends @@ fun t ->
     request t 5 "/";
     Test_outbox.settle ();
     C.take t.c max_int;
@@ -767,6 +772,28 @@ let room_after_a_response () =
   in
   third_after "both sides are done" ~ends:true (answered 5 "ok");
   third_after "the client is not" ~ends:false [ "5: reset REFUSED_STREAM" ]
+
+(* The stream is closed for both sides, though the request waits for the write. *)
+let frames_after_a_response () =
+  let after what write ~says ~ending =
+    with_a_response_that_has_left ~limits:patient ~ends:true @@ fun t ->
+    write t;
+    Test_outbox.settle ();
+    C.take t.c max_int;
+    let is_about_the_other = String.starts_with ~prefix:"3: " in
+    Alcotest.(check (list string)) what
+      (answered 1 "ok" @ says)
+      (List.filter (Fun.negate is_about_the_other) (news t));
+    C.leave t.c;
+    ignore (C.await_closed t.c : float);
+    Alcotest.(check (slist string compare)) (what ^ ": how both have ended")
+      [ ending; "GET /long 200 the client left" ] (C.endings t.c)
+  in
+  after "RST_STREAM" (fun t -> reset t 1) ~says:[] ~ending:"POST / 200 whole";
+  after "DATA" (fun t -> data t 1 "a") ~says:[ "1: reset STREAM_CLOSED" ]
+    ~ending:"POST / 200 whole";
+  after "HEADERS" (fun t -> request t 1 "/") ~ending:"POST / 200 the client left"
+    ~says:[ "0: going away after 3: STREAM_CLOSED" ]
 
 (* The first body is not wanted any more when its end arrives. *)
 let thousands_of_streams () =
@@ -1273,6 +1300,7 @@ let tests =
     Alcotest.test_case "fields in several frames" `Quick fields_in_pieces;
     Alcotest.test_case "too many streams" `Quick too_many_streams;
     Alcotest.test_case "room after a response" `Quick room_after_a_response;
+    Alcotest.test_case "frames after a response" `Quick frames_after_a_response;
     Alcotest.test_case "thousands of streams" `Quick thousands_of_streams;
     Alcotest.test_case "handlers without a stream" `Quick too_much_work;
     Alcotest.test_case "floods" `Quick floods;
