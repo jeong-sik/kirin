@@ -52,4 +52,4 @@ let those_of_the_system () =
 let authorities = function
   | Only own -> Ok own
   | System -> those_of_the_system ()
-  | System_and own -> Result.map (fun _ -> own) (those_of_the_system ())
+  | System_and own -> Result.map (List.append own) (those_of_the_system ())

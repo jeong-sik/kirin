@@ -24,7 +24,7 @@ let ( let* ) = Result.bind
 
 (* Three digits (RFC 9112 §4). No status is below 100. *)
 let is_status_code s =
-  String.length s = 3 && String.for_all (function '0' .. '9' -> true | _ -> false) s
+  String.length s = 3 && s.[0] <> '0' && String.for_all (function '0' .. '9' -> true | _ -> false) s
 
 let status_line line =
   match String.split_on_char ' ' line with
@@ -58,7 +58,7 @@ type ending =
   | With_connection
 
 let has_no_body ~(meth : Http.Method.t) status =
-  meth = `HEAD || status = `No_content || Http.Status.to_int status < 200
+  meth = `HEAD || status = `No_content || status = `Not_modified || Http.Status.to_int status < 200
 
 let ending ~meth t =
   if has_no_body ~meth t.status then Ok No_body
