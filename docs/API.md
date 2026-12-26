@@ -1993,6 +1993,9 @@ let call req =
       ~ice_servers:(turn_servers_for user)
 ```
 
+Everybody in the room gets `about`, and everybody who comes later, so keep it short. When a
+text in it is not UTF-8, `join` raises `Invalid_argument`, and the others notice nothing.
+
 | The browser gets | when |
 |---|---|
 | `{"type": "welcome", "id": …, "peers": [{"id": …, "about": …}], "iceServers": […]}` | it has come. These are its own id, who is there already, and what `new RTCPeerConnection` takes |
