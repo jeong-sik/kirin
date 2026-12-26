@@ -542,7 +542,7 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
             domain = Domain.self ();
             sw;
             turn = Eio.Mutex.create ();
-            request_line = request_line req;
+            request_line = Failures.line_of_request req;
             protocol;
             max_message;
             ping_every;

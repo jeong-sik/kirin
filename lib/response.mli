@@ -147,7 +147,8 @@ val with_header : string -> string -> t -> t
 (** [with_headers hs t] adds multiple headers as [(name, value)] pairs. *)
 val with_headers : (string * string) list -> t -> t
 
-(** [with_status status t] sets the HTTP status. *)
+(** [with_status status t] sets the HTTP status.
+    @raise Invalid_argument if [t] is a {!problem} and [status] below 400. *)
 val with_status : Http.Status.t -> t -> t
 
 (** [text ?status body] creates a plain text response. *)

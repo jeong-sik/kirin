@@ -1116,6 +1116,7 @@ let any_requests =
 let tests =
   [
     Alcotest.test_case "every byte of a response" `Quick every_byte;
+    Alcotest.test_case "status lines" `Quick status_lines;
     Alcotest.test_case "one request after another" `Quick one_after_another;
     Alcotest.test_case "whether the connection goes on" `Quick whether_it_goes_on;
     Alcotest.test_case "where a response ends" `Quick framing;

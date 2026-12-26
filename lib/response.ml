@@ -104,6 +104,9 @@ let with_headers hs t =
 
 (** Set status code *)
 let with_status status t =
+  (match t.body with
+   | Problem _ -> check_error ~fn:"with_status" status
+   | String _ | Stream _ | Upgrade _ -> ());
   { t with status }
 
 (** ---- Response Helpers ---- *)

@@ -73,7 +73,10 @@ let a_response () =
     (List.map Response.status_code [ Kirin.not_found (); Kirin.bad_request (); Kirin.server_error () ]);
   refused "a success" (fun () -> Kirin.problem `OK);
   refused "a redirect" (fun () -> Kirin.problem `Found);
-  refused "a success, made of a problem" (fun () -> Response.make (`Problem (Problem.make ())))
+  refused "a success, made of a problem" (fun () -> Response.make (`Problem (Problem.make ())));
+  refused "a success afterwards" (fun () -> Response.with_status `OK response);
+  Alcotest.(check int) "another error afterwards" 410
+    (Response.status_code (Response.with_status `Gone response))
 
 let what_the_server_sends () =
   let response = Kirin.problem `Not_found ~detail:"no such user" |> Response.set_header "x-a" "b" in
