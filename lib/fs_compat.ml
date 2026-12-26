@@ -76,35 +76,60 @@ let rec mkdir_p path =
     | Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)
   end
 
-(* Straight into what is at [path]. *)
-let write_into flags path content =
-  Out_channel.with_open_gen (Open_wronly :: Open_creat :: flags) permissions_of_file path
-    (fun channel ->
-      naming path (fun () ->
-        Out_channel.output_string channel content;
-        (* The end of [with_open_gen] ignores what could not be written. *)
-        Out_channel.flush channel))
-
-(* Into a new file, which takes the place of the one at [path] when it is complete. *)
-let write_over ?permissions path content =
-  let directory = Filename.dirname path in
-  Unix.access directory [ W_OK; X_OK ];
-  let draft, channel =
-    (* [Static] does not show a name that starts with a dot. *)
-    Filename.open_temp_file ~mode:[ Open_binary ] ~temp_dir:directory ".kirin-" ""
-      ~perms:(Option.value permissions ~default:permissions_of_file)
-  in
-  try
-    (* The system has taken away what the umask of this program does not allow. *)
-    Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) permissions;
-    naming path (fun () ->
-      Out_channel.output_string channel content;
-      Out_channel.close channel;
-      Sys.rename draft path)
-  with error ->
-    Out_channel.close_noerr channel;
-    (try Sys.remove draft with Sys_error _ -> ());
+(* [f fd], and then [fd] is closed. A disk in the network may only say at the end that it has no
+   room, so what [Unix.close] raises counts too, unless [f] has failed before. *)
+let closing fd f =
+  match f fd with
+  | () -> Unix.close fd
+  | exception error ->
+    (try Unix.close fd with Unix.Unix_error _ -> ());
     raise error
+
+let write content fd =
+  ignore (Unix.write_substring fd content 0 (String.length content) : int)
+
+let new_files = Atomic.make 0
+
+(* An empty file in [directory], with a name that no other one has. *)
+let rec new_file directory ~permissions =
+  (* [Static] does not show a name that starts with a dot. *)
+  let name = Printf.sprintf ".kirin-%d-%d" (Unix.getpid ()) (Atomic.fetch_and_add new_files 1) in
+  let path = Filename.concat directory name in
+  match Unix.openfile path [ O_WRONLY; O_CREAT; O_EXCL; O_CLOEXEC ] permissions with
+  | fd -> path, fd
+  (* A process that was killed has left it behind. *)
+  | exception Unix.Unix_error (EEXIST, _, _) -> new_file directory ~permissions
+  | exception Unix.Unix_error (error, _, _) -> fail directory (Unix.error_message error)
+
+(* Who could open [old] can open [fd] too, as far as the system allows it: only root may give a
+   file to another user, and everybody else only to a group of their own. *)
+let same_access (old : Unix.stats) fd =
+  let give user group =
+    try Unix.fchown fd user group with Unix.Unix_error _ -> ()
+  in
+  let as_it_is = -1 in
+  give as_it_is old.st_gid;
+  give old.st_uid as_it_is;
+  Unix.fchmod fd old.st_perm
+
+(* A new file takes the place of the one at [path] when it is complete. *)
+let write_over ?old path content =
+  (* Nobody else can open it before it has the right group. *)
+  let permissions = if Option.is_some old then 0o600 else permissions_of_file in
+  let draft, fd = new_file (Filename.dirname path) ~permissions in
+  try
+    closing fd (fun fd ->
+      Option.iter (fun old -> same_access old fd) old;
+      write content fd);
+    Unix.rename draft path
+  with error ->
+    (try Unix.unlink draft with Unix.Unix_error _ -> ());
+    raise error
+
+let write_into flags path content =
+  closing
+    (Unix.openfile path (O_WRONLY :: O_CREAT :: O_CLOEXEC :: flags) permissions_of_file)
+    (write content)
 
 (* Where a link leads to, also if there is nothing yet. *)
 let rec end_of_links path =
@@ -116,19 +141,18 @@ let rec end_of_links path =
 
 let replace path content =
   match Unix.stat path with
-  | { st_kind = S_REG; st_perm; _ } ->
-    (* A file that this program may not change stays as it is. *)
-    Unix.access path [ W_OK ];
-    write_over ~permissions:st_perm (end_of_links path) content
+  | { st_kind = S_REG; _ } as old ->
+    (* Who may not write into a file must not replace it either. *)
+    Unix.close (Unix.openfile path [ O_WRONLY; O_CLOEXEC ] 0);
+    write_over ~old (end_of_links path) content
   | exception Unix.Unix_error (ENOENT, _, _) -> write_over (end_of_links path) content
   | { st_kind = S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ } ->
-    write_into [ Open_trunc ] path content
+    write_into [ O_TRUNC ] path content
 
 let save ?(append = false) path content =
   mkdir_p (Filename.dirname path);
   let write () =
-    if append then write_into [ Open_append ] path content else replace path content
+    if append then write_into [ O_APPEND ] path content else replace path content
   in
   try With_or_without_eio.in_thread write
-  with Unix.Unix_error (error, _, named) ->
-    fail (if named = "" then path else named) (Unix.error_message error)
+  with Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)

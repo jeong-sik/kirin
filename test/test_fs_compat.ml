@@ -1,4 +1,4 @@
-(** Fs_compat, without the file system of Eio and with it. *)
+(** Fs_compat, without the file system of Eio, with it, and when no loop runs any more. *)
 
 open Alcotest
 module Fs_compat = Kirin.Fs_compat
@@ -80,6 +80,7 @@ let test_errors () =
   in
   let load name () = Fs_compat.load (path name) in
   let done_ f = f (); "done" in
+  let save name () = done_ (fun () -> Fs_compat.save (path name) "") in
   Fs_compat.mkdir_p (path "dir");
   fails (load "missing") "missing" "No such file or directory";
   fails (load "file/below") "file/below" "Not a directory";
@@ -88,9 +89,121 @@ let test_errors () =
     (fun () -> String.concat " " (Fs_compat.readdir (path "missing")))
     "missing" "No such file or directory";
   fails (fun () -> done_ (fun () -> Fs_compat.mkdir_p (path "file"))) "file" "File exists";
-  fails
-    (fun () -> done_ (fun () -> Fs_compat.save (path "file/below/x") ""))
-    "file" "File exists"
+  fails (save "file/below/x") "file" "File exists";
+  fails (save "dir") "dir" "Is a directory"
+
+(* Its entry says that it has no bytes. Only Linux has it. *)
+let test_file_without_a_size () =
+  let status = "/proc/self/status" in
+  if Sys.file_exists status then
+    check bool "all that is there" false (String.equal "" (Fs_compat.load status))
+
+(* -- What becomes of the old file ------------------------------------------------ *)
+
+let test_permissions () =
+  in_directory @@ fun path ->
+  let stats () = Unix.stat (path "file") in
+  Fs_compat.save (path "file") "old";
+  let is_kept permissions =
+    Unix.chmod (path "file") permissions;
+    Fs_compat.save (path "file") "new";
+    check int (Printf.sprintf "%o" permissions) permissions (stats ()).st_perm
+  in
+  is_kept 0o600;
+  (* The umask of a program usually does not allow this one. *)
+  is_kept 0o666;
+  let is_other group = group <> (stats ()).st_gid in
+  Option.iter
+    (fun group ->
+      Unix.chown (path "file") (Unix.geteuid ()) group;
+      Fs_compat.save (path "file") "new";
+      check int "group" group (stats ()).st_gid)
+    (List.find_opt is_other (Array.to_list (Unix.getgroups ())))
+
+let test_links () =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "real/file") "old";
+  Unix.link (path "real/file") (path "hard link");
+  Unix.symlink "real/file" (path "link");
+  Unix.symlink "link" (path "link to it");
+  Unix.symlink "real/later" (path "to nothing");
+  Fs_compat.save (path "link to it") "new";
+  Fs_compat.save (path "to nothing") "later";
+  contains "where the link leads to" "new" (path "real/file");
+  contains "a file that was not there" "later" (path "real/later");
+  check (list string) "the links are links"
+    [ "real/file"; "link"; "real/later" ]
+    (List.map (fun name -> Unix.readlink (path name)) [ "link"; "link to it"; "to nothing" ]);
+  contains "it is another file now" "old" (path "hard link")
+
+let test_failed_save () =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "dir/file") "old";
+  let fails name =
+    match Fs_compat.save (path name) "new" with
+    | () -> failf "%s: saved" name
+    | exception Sys_error reason -> reason
+  in
+  (* Only a directory can have this name, and only the last step finds that out. *)
+  ignore (fails "dir/new/" : string);
+  check (list string) "nothing is left behind" [ "file" ] (Fs_compat.readdir (path "dir"));
+  if not Temp_files.is_root then begin
+    Unix.chmod (path "dir/file") 0o444;
+    check string "a file that nobody may change" (path "dir/file: Permission denied")
+      (fails "dir/file");
+    Unix.chmod (path "dir/file") 0o644;
+    Unix.chmod (path "dir") 0o500;
+    Fun.protect ~finally:(fun () -> Unix.chmod (path "dir") 0o700) @@ fun () ->
+    check string "a directory that nobody may change" (path "dir: Permission denied")
+      (fails "dir/file")
+  end;
+  contains "the old text is there" "old" (path "dir/file")
+
+let test_devices () =
+  Fs_compat.save "/dev/null" "a";
+  check bool "it is still one" true ((Unix.stat "/dev/null").st_kind = S_CHR)
+
+(* -- While other requests go on ---------------------------------------------------- *)
+
+let old_text = String.make 1_000_000 'a'
+let new_text = String.make 1_000_000 'b'
+
+let check_whole what path =
+  let text = Fs_compat.load path in
+  if not (String.equal text old_text || String.equal text new_text) then
+    failf "%s: %d bytes of something else" what (String.length text)
+
+let test_read_while_it_is_saved () =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "file") old_text;
+  let is_saved = ref false in
+  Eio.Fiber.both
+    (fun () ->
+      Fs_compat.save (path "file") new_text;
+      is_saved := true)
+    (fun () ->
+      while not !is_saved do
+        check_whole "in the meantime" (path "file");
+        Eio.Fiber.yield ()
+      done);
+  check bool "afterwards" true (String.equal new_text (Fs_compat.load (path "file")))
+
+(* The client leaves as soon as the save has begun. *)
+let test_cancelled_save () =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "file") old_text;
+  let is_saved = ref false in
+  let has_begun () =
+    Array.length (Sys.readdir (path "")) > 1
+    || (Unix.stat (path "file")).st_size <> String.length old_text
+  in
+  Eio.Fiber.first
+    (fun () ->
+      Fs_compat.save (path "file") new_text;
+      is_saved := true)
+    (fun () -> while not (!is_saved || has_begun ()) do Eio.Fiber.yield () done);
+  check_whole "afterwards" (path "file");
+  check (list string) "nothing is left behind" [ "file" ] (Fs_compat.readdir (path ""))
 
 (* Linux has a file for this. *)
 let test_disk_full () =
@@ -111,7 +224,18 @@ let cases =
     "a directory that may not be searched", test_forbidden_directory;
     "readdir", test_readdir;
     "errors", test_errors;
+    "a file without a size", test_file_without_a_size;
     "a full disk", test_disk_full;
+    "permissions stay", test_permissions;
+    "links", test_links;
+    "a save that fails", test_failed_save;
+    "devices", test_devices;
+  ]
+
+let with_other_requests =
+  [
+    "a file is read while it is saved", test_read_while_it_is_saved;
+    "a request ends while it saves", test_cancelled_save;
   ]
 
 (* [set_fs] is for the rest of the program, so these run first. *)
@@ -123,5 +247,10 @@ let with_eio test () =
   test ()
 
 let () =
-  let group wrap = List.map (fun (name, test) -> test_case name `Quick (wrap test)) cases in
-  run "Fs_compat" [ "blocking", group without_eio; "Eio", group with_eio ]
+  let group wrap = List.map (fun (name, test) -> test_case name `Quick (wrap test)) in
+  run "Fs_compat"
+    [
+      "before the server", group without_eio cases;
+      "in the server", group with_eio (cases @ with_other_requests);
+      "after the server", group without_eio cases;
+    ]

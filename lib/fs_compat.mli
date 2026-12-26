@@ -5,10 +5,10 @@
     such as in a function for {!Parallel}, they use the blocking calls of the operating
     system. Both ways do the same.
 
-    With Eio other requests go on between two steps, for example between two blocks of
-    a file that is read. With io_uring they also do while the disk works. Without it, on
-    macOS and where a container does not allow it, each block holds up all requests of
-    this domain until the disk has it. {!save} waits in a thread of its own.
+    With Eio other requests go on between two steps, for example between two parts of a
+    file that is read. With io_uring they also do while the disk works. Without it, on
+    macOS and where a container does not allow it, a step holds up all requests of this
+    domain until the disk is ready. {!save} waits in a thread of its own.
 
     When the system refuses something, these functions raise [Sys_error] with the path
     and the reason, for example ["config.json: No such file or directory"]. *)
@@ -38,20 +38,20 @@ val load_binary : string -> string
     never a part. When something fails, the old text is still there. When the request
     ends in the middle, it is one of the two. From this follows:
 
-    - The program has to be allowed to make files in the directory. One file that is
-      mounted into a container alone cannot be saved.
-    - The file keeps its permissions, but it belongs to the user of this program now,
-      and other hard links keep the old text. A symbolic link stays, and what it leads
-      to is replaced.
-    - A program that is killed at this moment leaves the new file behind, with a name
-      like [.kirin-5f21ab].
+    - The program has to be allowed to make files in the directory. A file that is
+      mounted into a container by itself cannot be saved.
+    - The new file has the permissions of the old one. It also has its group if this
+      program may use that, and its user if root runs the program. Hard links keep the
+      old text. A symbolic link stays, and the file that it leads to is replaced.
+    - A program that is killed at this moment leaves the new file behind. It has a name
+      like [.kirin-412-7].
     - It does not wait until the disk has everything. A power failure can cost both.
 
     Everybody on this machine may read a new file (0o644) and a new directory (0o755),
     unless the umask says something else. For a secret, make the file with other
     permissions first.
 
-    Devices and pipes, such as [/dev/stdout], get the content directly.
+    Devices and pipes get the content directly.
 
     With [~append:true] the content goes directly to the end of the file, for example
     of a log. Two texts that are added at the same time can mix, a reader can see a part
