@@ -1340,6 +1340,9 @@ handed out (#165). `use`, `transaction` and `health_check` take it.
   `Invalid_argument`. A transaction on SQLite takes the write lock when it
   starts.
 - `C.fold_s` and `C.iter_s` read all rows before they call the function.
+- OCaml cannot fork a process that has started a domain, and `connect` starts one
+  for PostgreSQL. An app that connects before `Cluster.start` does that in every
+  worker instead.
 
 Removed: `with_pool`, `pool` and `pool_config` (use `connect`, `t` and `config`);
 the old `connect`, which opened one connection without a pool (call
@@ -1395,6 +1398,22 @@ let rename db id name =
     match C.exec rename_user (name, id) with
     | Error error -> Error error
     | Ok () -> C.exec log_change id)
+```
+
+The workers of a cluster can all migrate when they start. One of them does it, and
+the others wait:
+
+```ocaml
+(* Before *)
+let start () =
+  migrate ();
+  Kirin.Cluster.start serve
+
+(* After *)
+let start () =
+  Kirin.Cluster.start (fun () ->
+    migrate ();
+    serve ())
 ```
 
 ### `Migrate` runs a migration in a transaction, and `up` and `down` return a `result`
