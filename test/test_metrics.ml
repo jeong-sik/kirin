@@ -196,8 +196,11 @@ let names () =
 (* A reader that is as strict as the description of the format:
    https://prometheus.io/docs/instrumenting/exposition_formats/ *)
 module Prometheus = struct
-  type sample = { series : string; labels : (string * string) list; value : float }
-  type family = { name : string; help : string; kind : string; samples : sample list }
+  (* The name of the series, its labels, and the number. *)
+  type sample = string * (string * string) list * float
+
+  (* The name, the help and the type. *)
+  type family = string * string * string * sample list
 
   let is_in_name = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false
 
@@ -210,7 +213,7 @@ module Prometheus = struct
       then Alcotest.failf "%S is no number" text;
       float_of_string text
 
-  let sample line =
+  let sample line : sample =
     let at = ref 0 in
     let next () = let c = line.[!at] in incr at; c in
     let expect c = if next () <> c then Alcotest.failf "no %C at %d in %S" c (!at - 1) line in
@@ -244,7 +247,7 @@ module Prometheus = struct
     let series = name () in
     let labels = if line.[!at] = '{' then (expect '{'; labels ()) else [] in
     expect ' ';
-    { series; labels; value = number (String.sub line !at (String.length line - !at)) }
+    (series, labels, number (String.sub line !at (String.length line - !at)))
 
   let help_of text =
     let buffer = Buffer.create 16 in
@@ -260,42 +263,38 @@ module Prometheus = struct
     Buffer.contents buffer
 
   (* Each family has its HELP, its TYPE and then all of its samples. *)
-  let read text =
+  let read text : family list =
     let add families line =
       match String.split_on_char ' ' line, families with
       | "#" :: "HELP" :: name :: help, _ ->
-        { name; help = help_of (String.concat " " help); kind = ""; samples = [] } :: families
-      | [ "#"; "TYPE"; name; kind ], ({ kind = ""; samples = []; _ } as family) :: rest
-        when family.name = name ->
-        { family with kind } :: rest
-      | _, ({ kind; _ } as family) :: rest when kind <> "" ->
-        { family with samples = sample line :: family.samples } :: rest
+        (name, help_of (String.concat " " help), "", []) :: families
+      | [ "#"; "TYPE"; same; kind ], (name, help, "", []) :: rest when same = name ->
+        (name, help, kind, []) :: rest
+      | _, (name, help, kind, samples) :: rest when kind <> "" ->
+        (name, help, kind, sample line :: samples) :: rest
       | _ -> Alcotest.failf "%S comes too early" line
     in
     match List.rev (String.split_on_char '\n' text) with
     | "" :: lines ->
       List.fold_left add [] (List.rev lines)
-      |> List.rev_map (fun family -> { family with samples = List.rev family.samples })
+      |> List.rev_map (fun (name, help, kind, samples) -> (name, help, kind, List.rev samples))
     | _ -> Alcotest.fail "the last line has no end"
 
   (* What it should have read. *)
-  let family_of { M.name; help; kind; series } =
+  let family_of { M.name; help; kind; series } : family =
     let samples_of (labels, value) =
       match (value : M.value) with
-      | Number value -> [ { series = name; labels; value } ]
+      | Number value -> [ (name, labels, value) ]
       | Distribution { buckets; sum; count } ->
         let bucket (bound, count) =
           let le = if bound = infinity then "+Inf" else Printf.sprintf "%g" bound in
-          { series = name ^ "_bucket"; labels = labels @ [ ("le", le) ]; value = float count }
+          (name ^ "_bucket", labels @ [ ("le", le) ], float count)
         in
         List.map bucket (buckets @ [ (infinity, count) ])
-        @ [
-            { series = name ^ "_sum"; labels; value = sum };
-            { series = name ^ "_count"; labels; value = float count };
-          ]
+        @ [ (name ^ "_sum", labels, sum); (name ^ "_count", labels, float count) ]
     in
     let kind = match kind with `Counter -> "counter" | `Gauge -> "gauge" | `Histogram -> "histogram" in
-    { name; help; kind; samples = List.concat_map samples_of series }
+    (name, help, kind, List.concat_map samples_of series)
 end
 
 (* The example of the format's description, as far as it has these kinds. *)
