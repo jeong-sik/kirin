@@ -254,6 +254,11 @@
  (libraries kirin alcotest eio qcheck-core qcheck-alcotest str))
 
 (test
+ (name test_schedule)
+ (modules test_schedule)
+ (libraries kirin alcotest eio eio.mock eio_main mtime unix))
+
+(test
  (name test_ratelimit)
  (modules test_ratelimit)
  (libraries kirin alcotest eio qcheck-core qcheck-alcotest))

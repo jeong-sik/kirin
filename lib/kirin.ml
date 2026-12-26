@@ -197,6 +197,7 @@ module Hub = Hub
 module Sse = Sse
 module Logger = Logger
 module Cluster = Cluster
+module Schedule = Schedule
 module Health = Health
 module Metrics = Metrics
 module Db = Db

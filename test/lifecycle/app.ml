@@ -76,6 +76,32 @@ let two_servers () =
   let serve () = Kirin.run ~config ~on_ready ~sw ~env routes; say "stopped" in
   Eio.Fiber.both serve serve
 
+(* Work that is done again and again. Its first run does [fn], and says so. *)
+let schedule fn ~env =
+  let is_first = ref true in
+  let work () =
+    if !is_first then begin
+      is_first := false;
+      say "working";
+      fn ();
+      say "worked"
+    end;
+    Ok ()
+  in
+  Kirin.Schedule.run ~grace:config.grace ~env
+    [ Kirin.Schedule.every 0.01 ~name:"the work" ~time_limit:infinity work ]
+
+let only_schedule fn =
+  in_a_switch (fun ~sw:_ ~env -> schedule fn ~env);
+  say "stopped"
+
+let server_and_schedule fn =
+  in_a_switch (fun ~sw ~env ->
+    Eio.Fiber.both
+      (fun () -> Kirin.run ~config ~on_ready:ignore ~sw ~env routes)
+      (fun () -> schedule fn ~env));
+  say "stopped"
+
 (* The program waits, because the other server may give the port up. *)
 let wait_for_the_port () =
   in_a_switch @@ fun ~sw ~env ->
@@ -99,6 +125,9 @@ let () =
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
+  | "schedule" -> only_schedule (fun () -> Eio_unix.sleep 0.5)
+  | "server-and-schedule" -> server_and_schedule (fun () -> Eio_unix.sleep 0.5)
+  | "endless-schedule" -> server_and_schedule Eio.Fiber.await_cancel
   | "wait" -> wait_for_the_port ()
   | "cluster" ->
     Kirin.Cluster.start ~workers:2 (fun () -> Kirin.start ~config ~on_ready routes);
