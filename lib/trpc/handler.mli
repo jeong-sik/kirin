@@ -14,9 +14,6 @@ val parse_body_input : string -> (Yojson.Safe.t, string) result
 val success_response : Yojson.Safe.t -> Kirin.Response.t
 val error_response : ?code:int -> string -> Kirin.Response.t
 val not_found_response : string -> Kirin.Response.t
-
-(** Answers a GET. A mutation is not run: the answer is 405, with POST as the method to
-    use. *)
 val handle_query :
   'a Trpc_router.t ->
   (Kirin.Request.t -> 'a) -> string -> Kirin.Request.t -> Kirin.Response.t

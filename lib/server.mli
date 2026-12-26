@@ -102,8 +102,7 @@ val start :
     @param stop stops the server when it is resolved. [run] leaves the signals
       alone then, and never ends the program.
     @param on_ready is called with the address when clients can connect. By default
-      a line in the log has the URL. Kirin writes nothing to standard output, which
-      belongs to the program.
+      it prints a line with the URL.
     @raise Cannot_listen before anything is served.
     @raise Invalid_argument for a [config] that makes no sense, such as no
       domain. *)

@@ -2126,41 +2126,6 @@ io_field "users" ~typ:(non_null user_connection)
       |> Result.map_error connection_error_message))
 ```
 
-### GraphQL handlers take the context, and answer a GET
-
-`Graphql.handler`, `middleware` and `batched_handler` have `~context` in place of
-`?make_ctx`. It returns what the resolvers of the schema see as `info.ctx`, of any
-type. For a schema without a context it is `ignore`.
-
-`Graphql.introspection_handler` is gone. `handler` answers a GET with `query`,
-`operationName` and `variables` in the query string, in the context of its request.
-Only a POST runs a mutation; any other method gets 405 for one (#174).
-
-```ocaml
-(* Before *)
-Kirin.router
-  [ Kirin.post "/graphql" (Kirin.Graphql.handler schema);
-    Kirin.get "/graphql" (Kirin.Graphql.introspection_handler schema) ]
-
-(* After *)
-let answer = Kirin.Graphql.handler schema ~context:ignore in
-Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
-```
-
-`Graphql.execute` and the handlers refuse documents that were taken before:
-
-- two operations, or two fragments, with one name, and a fragment that is missing,
-- more than 5,000 fields, counted with the fragments written out,
-- more than 1,000,000 bytes. A long text belongs into a variable.
-
-A resolver that looks at `info.field.selection_set` finds inline fragments where the
-document has fragment spreads, and nothing in `info.fragments`.
-
-### tRPC mutations need a POST
-
-A GET for a mutation gets 405, and one for a procedure that does not exist gets 404
-instead of 500 (#174). The client library of tRPC sends mutations with a POST.
-
 ### `Graphql.execute` errors are GraphQL response objects
 
 `Graphql.execute` used to return `` Error (`String msg) `` for a query that

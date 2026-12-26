@@ -75,15 +75,6 @@ let error_response ?(code = -32603) message =
 let bad_request_response ~code message =
   error_response ~code message |> Response.with_status `Bad_request
 
-(* The number that tRPC has for METHOD_NOT_SUPPORTED. *)
-let method_not_supported = -32005
-
-(** The answer to a request with a method that [path] does not take. *)
-let wrong_method_response ~allow message =
-  error_response ~code:method_not_supported message
-  |> Response.with_status `Method_not_allowed
-  |> Response.with_header "allow" allow
-
 (** Build not found response *)
 let not_found_response path =
   let json = `Assoc [
@@ -97,21 +88,16 @@ let not_found_response path =
 
 (** {1 Query Handler} *)
 
-(** Handle a GET. It runs no mutation: a link or an image on another site can send
-    one with the cookies of a user. *)
+(** Handle a query (GET request) *)
 let handle_query router ctx_factory path req =
-  match Trpc_router.find_procedure path router with
-  | None -> not_found_response path
-  | Some { proc_type = Mutation; _ } ->
-    wrong_method_response ~allow:"POST" (Printf.sprintf "%s is a mutation, which needs a POST" path)
-  | Some { proc_type = Query | Subscription; execute; _ } ->
-    match parse_query_input req with
-    | Error msg ->
-      bad_request_response ~code:Batch.ErrorCode.parse_error msg
-    | Ok input ->
-      match execute (ctx_factory req) input with
-      | Ok result -> success_response result
-      | Error msg -> error_response msg
+  let ctx = ctx_factory req in
+  match parse_query_input req with
+  | Error msg ->
+    bad_request_response ~code:Batch.ErrorCode.parse_error msg
+  | Ok input ->
+    match Trpc_router.execute_procedure path ctx input router with
+    | Ok result -> success_response result
+    | Error msg -> error_response msg
 
 (** {1 Mutation Handler} *)
 
@@ -149,7 +135,9 @@ let create_handler ?(config = default_config) ~ctx_factory router =
       not_found_response url
     | Some path ->
       match method_ with
-      | `GET | `HEAD -> handle_query router ctx_factory path req
+      | `GET ->
+        (* Query *)
+        handle_query router ctx_factory path req
       | `POST ->
         (* Could be mutation or batch *)
         (match parse_body_input (Request.body req) with
@@ -159,7 +147,9 @@ let create_handler ?(config = default_config) ~ctx_factory router =
            handle_batch ~config router ctx_factory json req
          | Ok input ->
            handle_mutation router ctx_factory path input req)
-      | _ -> wrong_method_response ~allow:"GET, HEAD, POST" "Method not allowed"
+      | _ ->
+        error_response ~code:Batch.ErrorCode.invalid_request "Method not allowed"
+        |> Response.with_status `Method_not_allowed
 
 (** {1 Route Registration} *)
 

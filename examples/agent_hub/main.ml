@@ -1,10 +1,21 @@
 (** Agent Hub - Kirin Edition *)
 
-(* What nobody may guess comes from the random numbers of the operating system. Those of
-   [Random] can be worked out from a few of them. *)
-let generate_api_key () = "aghub_" ^ Kirin.Secure_random.random_hex 20
-let generate_id () = Kirin.Secure_random.random_hex 16
-let generate_claim_code () = Kirin.Secure_random.random_hex 4
+(* API Key generation *)
+let generate_api_key () =
+  let random_bytes = Bytes.create 32 in
+  for i = 0 to 31 do
+    Bytes.set random_bytes i (Char.chr (Random.int 256))
+  done;
+  let hash = Digestif.SHA256.digest_bytes random_bytes in
+  "aghub_" ^ String.sub (Digestif.SHA256.to_hex hash) 0 40
+
+let generate_uuid () =
+  Uuidm.v4_gen (Random.State.make_self_init ()) () |> Uuidm.to_string
+
+let generate_claim_code () =
+  let words = [| "alpha"; "beta"; "coral"; "delta"; "echo"; "reef"; "wave"; "tide" |] in
+  let word = words.(Random.int (Array.length words)) in
+  Printf.sprintf "%s-%04X" word (Random.int 0xFFFF)
 
 (* In-memory storage for MVP *)
 module Store = struct
@@ -95,7 +106,7 @@ let register_agent req =
       Kirin.json_string ~status:`Conflict
         {|{"success":false,"error":"Name already taken","hint":"Choose a different name"}|}
     else begin
-      let id = generate_id () in
+      let id = generate_uuid () in
       let api_key = generate_api_key () in
       let claim_code = generate_claim_code () in
       Store.add_agent ~api_key ~id ~name ~description;
@@ -132,7 +143,7 @@ let create_post ~agent_id ~agent_name:_ req =
     let open Yojson.Safe.Util in
     let title = body |> member "title" |> to_string in
     let content = body |> member "content" |> to_string_option |> Option.value ~default:"" in
-    let id = generate_id () in
+    let id = generate_uuid () in
     Store.add_post ~id ~agent_id ~title ~content;
     Kirin.json (`Assoc [
       ("success", `Bool true);
@@ -213,6 +224,7 @@ let routes =
   ]
 
 let () =
+  Random.self_init ();
   print_endline "🦌 Agent Hub (Kirin Edition) starting on port 8989...";
   Kirin.start ~port:8989
   @@ Kirin.logger

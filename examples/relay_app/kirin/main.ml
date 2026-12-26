@@ -52,10 +52,12 @@ let schema = schema [
 
 let routes = Kirin.router [
   Kirin.get "/" (fun _ -> Kirin.html "<h1>Kirin + Relay Server</h1><p><a href='/graphql'>Playground</a></p>");
+  Kirin.post "/graphql" (Kirin.Graphql.handler schema);
+  Kirin.get "/graphql" (Kirin.Graphql.playground_handler);
 ]
 
 let () = Kirin.start ~port:9000
   @@ Kirin.logger
   @@ Kirin.cors `Any
-  @@ Kirin.Graphql.middleware schema ~context:ignore
+  @@ Kirin.Graphql.middleware schema
   @@ routes

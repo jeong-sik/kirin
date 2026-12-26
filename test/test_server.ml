@@ -615,7 +615,6 @@ let () =
           case "after a signal" after_a_signal;
           case "work in the background" work_in_the_background;
           case "work without end" endless_work;
-          case "work that comes too late" work_that_comes_too_late;
           case "on_ready fails" failing_on_ready;
           case "addresses that cannot be used" addresses_that_cannot_be_used;
           case "settings that make no sense" settings_that_make_no_sense ] ) ]

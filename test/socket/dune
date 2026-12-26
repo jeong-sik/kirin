@@ -1,4 +1,6 @@
 ; Shared by the tests that speak HTTP to a Kirin server on a real socket.
+; A subdirectory, because the test stanzas without a modules field in
+; test/dune take every module of that directory.
 (library
  (name test_socket)
  (libraries test_responses kirin alcotest cstruct eio eio_main))

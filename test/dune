@@ -35,22 +35,18 @@
 
 (test
  (name test_password)
- (modules test_password)
  (libraries kirin.auth base64 alcotest eio eio_main))
 
 (test
  (name test_mcp)
- (modules test_mcp)
  (libraries kirin kirin.mcp alcotest str eio eio_main))
 
 (test
  (name test_openapi)
- (modules test_openapi)
  (libraries kirin alcotest str))
 
 (test
  (name test_i18n)
- (modules test_i18n)
  (libraries kirin alcotest eio eio.mock))
 
 (test
@@ -85,97 +81,74 @@
 
 (test
  (name test_testing)
- (modules test_testing)
  (libraries kirin alcotest str unix))
 
 (test
  (name test_react)
- (modules test_react)
  (libraries kirin kirin.react alcotest str unix))
 
 (test
  (name test_htmx)
- (modules test_htmx)
  (libraries kirin kirin.htmx alcotest str))
 
 (test
  (name test_trpc)
- (modules test_trpc)
  (libraries kirin kirin.trpc alcotest str unix eio_main))
 
 (test
  (name test_tanstack)
- (modules test_tanstack)
  (libraries kirin kirin.tanstack alcotest str unix))
 
 (test
  (name test_solid)
- (modules test_solid)
  (libraries kirin kirin.solid alcotest str unix))
 
 (test
  (name test_svelte)
- (modules test_svelte)
  (libraries kirin kirin.svelte alcotest str unix eio_main))
 
 (test
  (name test_vue)
- (modules test_vue)
  (libraries kirin kirin.vue alcotest str unix eio_main))
 
 (test
  (name test_angular)
- (modules test_angular)
  (libraries kirin kirin.angular alcotest str unix))
 
 (test
  (name test_qwik)
- (modules test_qwik)
  (libraries kirin kirin.qwik alcotest str unix))
 
 (test
  (name test_astro)
- (modules test_astro)
  (libraries kirin kirin.astro alcotest str unix))
 
 (test
  (name test_preact)
- (modules test_preact)
  (libraries kirin kirin.preact alcotest str unix))
 
 (test
  (name test_lit)
- (modules test_lit)
  (libraries kirin kirin.lit alcotest str unix))
 
 (test
  (name test_alpine)
- (modules test_alpine)
  (libraries kirin kirin.alpine alcotest str unix))
 
 (test
  (name test_remix)
- (modules test_remix)
  (libraries kirin kirin.remix alcotest str unix))
 
 (test
- (name test_graphql_http)
- (modules test_graphql_http)
- (libraries kirin alcotest test_responses yojson))
-
-(test
  (name test_graphql_relay)
- (modules test_graphql_relay)
  (libraries kirin alcotest))
 
 (test
  (name test_multicore)
- (modules test_multicore)
  (libraries kirin alcotest eio_main))
 
 (test
  (name test_streaming)
- (modules test_streaming)
  (libraries kirin alcotest cstruct eio eio_main))
 
 (test
@@ -190,23 +163,19 @@
 
 (test
  (name test_fs_compat)
- (modules test_fs_compat)
  (libraries kirin alcotest eio eio_main))
 
 (test
  (name test_trace)
- (modules test_trace)
  (libraries kirin alcotest hmap eio eio_main))
 
 (test
  (name test_no_shell_node_worker)
- (modules test_no_shell_node_worker)
  (deps ../lib/react/node_worker.ml)
  (action (run %{exe:test_no_shell_node_worker.exe} %{dep:../lib/react/node_worker.ml})))
 
 (test
  (name test_cache)
- (modules test_cache)
  (libraries kirin alcotest eio eio_main))
 
 ; The databases of these tests are described in db_support.ml.
@@ -239,7 +208,6 @@
 
 (test
  (name test_pool)
- (modules test_pool)
  (libraries kirin alcotest eio eio.mock eio_main mtime str unix))
 
 (test
@@ -295,17 +263,14 @@
 
 (test
  (name test_middleware)
- (modules test_middleware)
  (libraries kirin alcotest eio eio_main unix))
 
 (test
  (name test_cookie)
- (modules test_cookie cookie_jar test_helpers)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test
  (name test_cache_qcheck)
- (modules test_cache_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
 
 (test
@@ -315,7 +280,6 @@
 
 (test
  (name test_pool_qcheck)
- (modules test_pool_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test

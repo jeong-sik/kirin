@@ -34,10 +34,6 @@ Source-incompatible changes and their migrations are listed in
 - **JWT**: `Jwt.verify` is told the keys, the issuer and the audience. It refuses a token without an end, one with a claim twice, and one with an extension that it does not know. Keys have the length of the hash or more. Before, `decode` accepted a token for another application, an empty secret, and an `exp` in a text, which then never ended the token. (#168, #116)
 - **Response headers**: `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`, `htmx`, `Stream.file_response` and `Stream.file_inline` raise `Invalid_argument` when a header name or value has a character that HTTP does not allow there, such as a line break. The server checks every response and answers 500 instead of sending such a header. `file_response` escapes `"` and `\` in `filename`. (#118)
 - **SSE**: `event` and `with_id` raise `Invalid_argument` on CR or LF. `encode` splits `data` on CR, LF and CRLF. `Sse.event` is a private record. The Vue, Solid, Svelte, tRPC and React adapters write SSE through `Sse.encode`. (#126)
-- **GraphQL**: only a POST runs a mutation. Before, `introspection_handler` and a GET to `middleware` ran any operation, so a link or an image on another site could change something with the cookies of a user. (#174)
-- **GraphQL**: of two operations with one name none is run. The library takes the last, so a check of the first one said nothing. (#174)
-- **GraphQL**: an operation selects at most 5,000 fields with its fragments written out, and a document has at most 1,000,000 bytes. Before, the time to look through fragments that use each other doubled with each of them, and 60 of them fit into 3 KB. (#174)
-- **tRPC**: a GET runs no mutation. It gets 405 with `Allow: POST`. (#174)
 - **CORS**: all origins together with credentials raise `Invalid_argument`. Before, they let every page on the web read responses with the cookies of its user. (#172)
 - **Rate limit**: who a client is comes from `Request.client`: the address of the connection, or the one that a proxy named in `behind_proxies` has seen. Before, it was the first `X-Forwarded-For` entry, which any client can write, so a client could have a new limit for each request or use up that of someone else. Of an IPv6 address the first 64 bits count. (#125, #171)
 - **Rate limit**: each `rate_limit` counts for itself. Before, all of them shared one count for each client, so a request to a page with a generous limit filled the strict one of the login up again. (#171)
@@ -51,10 +47,6 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
-- **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
-- **GraphQL**: without introspection, `__typename` and a text such as `"__type"` are allowed, which clients like Apollo and Relay need. Before, every request that contained these letters got 403. (#174)
-- **GraphQL**: the Playground of `middleware ~path` asks that path, and not always `/graphql`. (#174)
-- **tRPC**: a GET for a procedure that does not exist gets 404 instead of 500. (#174)
 - **CORS**: with a list of origins, every response has `Vary: Origin`. Before, only those to a page of the list had it, so a cache could give such a page a response that it may not read. An `OPTIONS` request that is not the question of a browser goes to the router. `~expose` names header fields that a page may read. (#172)
 - **Password**: PBKDF2 follows RFC 8018, so other libraries get the same result, and `pbkdf2` returns keys of any length. New hashes are stored as PHC strings, `$pbkdf2-sha256$i=600000,l=32$salt$hash`. Hashes of earlier releases still verify, and `needs_rehash` is `true` for them. `verify` returns `Error` for a damaged hash instead of `false`. (#137, #162)
 - **Session**: what a login stores is there in the next request. Before, a handler could not find the session that had just been made for a browser without one, so a first login was lost. (#168, #135)
@@ -194,7 +186,6 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `redirect_local` leads to an address from the request only if it is a path of this site. `Urlencoded.encode` writes a query. (#168)
 
 ### Changed
-- **GraphQL**: `handler`, `middleware` and `batched_handler` take `~context`, which may return any type, so that resolvers can see the user. `handler` answers a GET too, with variables and an operation name; `introspection_handler` is gone. (#174)
 - **WebRTC signaling**: `signaling_handler`, `stun_servers_handler`, `routes`, and the rooms and messages of `WebRTC.Signaling` are gone, for `WebRTC.Signaling.join`. (#173)
 - **CORS**: `` Kirin.cors (`Only [ "https://app.example.com" ])`` names the pages that may read responses. A page may use the methods and header fields that it asks for, so there are no lists of them. `Middleware.cors_config` and `default_cors_config` are gone. (#172)
 - **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about clients that have left is removed; before, it stayed until the program called `Store.cleanup`. (#171)
