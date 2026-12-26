@@ -1,0 +1,7 @@
+; A server and a client of kirin.tls, or one of them and the engine of ocaml-tls,
+; at the two ends of a connection in memory.
+(test
+ (name test_tls)
+ (modules test_tls credentials pipe peer test_flow test_certificate)
+ (libraries kirin_tls kirin_http tls x509 domain-name ipaddr ptime ptime.clock.os mirage-crypto
+  alcotest eio eio.mock eio.unix eio_main unix cstruct fmt))
