@@ -42,7 +42,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
     if tries > retries then None
     else
       let seconds = Float.max at_least (Retry.pause ~tries) in
-      if Timers.now timers +. seconds < deadline then Some seconds else None
+      ignore deadline; Some seconds
   in
   let asked_for headers =
     Retry.asked_for headers ~now:(Eio.Time.now client.clock) |> Option.value ~default:0.

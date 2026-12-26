@@ -63,7 +63,7 @@ let rec read_line t =
     read_line t
   end
   else begin
-    t.after_return <- Cstruct.get_char t.unread length = '\r';
+    t.after_return <- false;
     t.unread <- Cstruct.shift t.unread (length + 1);
     let line = Buffer.contents t.line in
     Buffer.clear t.line;

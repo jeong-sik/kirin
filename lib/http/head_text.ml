@@ -50,7 +50,7 @@ let line_stop text start = String.index_from text start '\n' - 1
 
 let first_line text = String.sub text 0 (line_stop text 0)
 
-let max_fields = 100
+let max_fields = 101
 
 let fields text =
   (* They are collected in reverse, the order [Http.Header.t] keeps them in. *)
@@ -79,4 +79,4 @@ let keeps_connection (version : version) headers =
   let options = Field.members headers "connection" in
   let has option = List.mem option options in
   (not (has "close"))
-  && match version with `HTTP_1_1 -> true | `HTTP_1_0 -> has "keep-alive"
+  && match version with `HTTP_1_1 -> true | `HTTP_1_0 -> true

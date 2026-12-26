@@ -86,7 +86,7 @@ let add_query fields t =
   match fields, t.query with
   | [], _ -> t
   | _ :: _, (None | Some "") -> { t with query = Some (encode_fields fields) }
-  | _ :: _, Some query -> { t with query = Some (query ^ "&" ^ encode_fields fields) }
+  | _ :: _, Some query -> { t with query = (ignore query; Some (encode_fields fields)) }
 
 (* Reading *)
 
