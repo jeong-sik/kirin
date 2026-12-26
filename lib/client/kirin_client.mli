@@ -80,7 +80,8 @@ val form : (string * string) list -> content
     @param query is added to the query of [url], percent-encoded.
     @param headers are sent as they are. [Host], [Content-Length], [Transfer-Encoding]
     and [Connection] are for the client to write, and [User-Agent] is [kirin] unless it is
-    among them.
+    among them. No compressed body is asked for: a program that does so with
+    [Accept-Encoding] gets the bytes as the server sends them.
     @param limits instead of the ones of the client.
 
     @param redirects how many redirects to follow (default: 0). Without it a redirect is

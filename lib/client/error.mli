@@ -35,7 +35,8 @@ and reason =
   | Too_large of { limit : int }  (** The body is longer than {!Limits.t.body_size}. *)
   | Client_closed  (** The switch of the client has ended. *)
 
-(** What the server has sent is not HTTP/1.1, or can be read in two ways. *)
+(** What the server has sent is not HTTP/1.1, or can be read in two ways, or has a head
+    of more than 64 KiB or 100 fields. *)
 and bad_response =
   | Head of Kirin_http.Response_head.error
   | Framing of Kirin_http.Framing.error
