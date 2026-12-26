@@ -117,7 +117,7 @@ let chunked r ~ensure =
   in
   let spend n =
     extras := !extras + n;
-    if !extras > max_chunk_extras then fail Bad_chunk
+    if !extras > max_chunk_extras + !received then fail Bad_chunk
   in
   let rec trailers () =
     match line () with
@@ -166,8 +166,9 @@ let ends_with_connection r ~ensure =
   let view ~limit =
     match ensure 1 with
     | () ->
-      ignore limit;
-      Input.peek r
+      let data = Input.peek r in
+      if Cstruct.length data > limit - !received then fail (Too_large { limit });
+      data
     | exception End_of_file -> Cstruct.empty
   in
   let consume n =

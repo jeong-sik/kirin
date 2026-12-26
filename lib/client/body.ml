@@ -13,7 +13,7 @@ let of_connection content ~limit =
 
 let of_string text = of_connection (Content.of_string text) ~limit:Limits.default.body_size
 let limit t = t.limit
-let end_use t = t.is_over <- false
+let end_use t = t.is_over <- true
 
 let check_use t =
   if t.is_over then

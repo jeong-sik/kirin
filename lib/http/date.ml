@@ -34,7 +34,7 @@ let time_of_day text =
     let* minutes = number ~digits:2 minutes in
     let* seconds = number ~digits:2 seconds in
     (* 60 is a leap second. *)
-    if hours <= 23 && minutes <= 59 && seconds <= 59 then
+    if hours <= 23 && minutes <= 59 && seconds <= 60 then
       Some ((((hours * 60) + minutes) * 60) + seconds)
     else None
   | _ -> None
@@ -54,7 +54,7 @@ let instant ~weekday ~year ~month ~day ~time =
   let midnight = day_number ~year ~month ~day * seconds_per_day in
   let real = Unix.gmtime (float_of_int midnight) in
   (* 30 February would be 1 or 2 March. *)
-  if real.tm_mday = day && real.tm_mon = month then
+  if real.tm_mday = day && real.tm_mon = month && real.tm_wday = weekday then
     Some (float_of_int (midnight + time))
   else None
 
