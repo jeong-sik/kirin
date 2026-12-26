@@ -29,8 +29,15 @@ val equal : t -> t -> bool
     out: [":80"] for ["http:"], and [":443"] for ["https:"]. *)
 val without_usual_port : string -> string -> string
 
+(** [host_name host] is [host] without its port: ["example.com"] for
+    ["example.com:8000"], and ["[::1]"] for ["[::1]:8000"]. *)
+val host_name : string -> string
+
+(** What a machine calls itself: ["localhost"], ["127.0.0.1"] and ["[::1]"]. *)
+val loopback_names : string list
+
 (** [is_loopback origin] is [true] for a page that comes from the machine of the
-    browser: from ["localhost"], ["127.0.0.1"] or ["[::1]"], with any port. *)
+    browser: from one of the {!loopback_names}, with any port. *)
 val is_loopback : t -> bool
 
 (** [names_host origin host] is [true] when [origin] has the host, and the port, of

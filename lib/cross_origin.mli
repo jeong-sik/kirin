@@ -50,8 +50,8 @@
       browser never asks for the page without HTTPS;
     - a script on a page of this site itself;
     - a page whose own host name leads to this server (DNS rebinding). That
-      matters on a developer's machine or in an internal network. It takes a
-      check of [Host].
+      matters on a developer's machine or in an internal network, and
+      {!Hosts.only} stops it.
 
     An API for pages from everywhere, which knows its callers by a token that they
     put into the request, and not by a cookie, needs no protection. Wrap the other

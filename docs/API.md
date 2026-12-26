@@ -140,6 +140,32 @@ val default_config : config
 - `on_finished`, `metrics` and `tracer`: see [Logs, Metrics and
   Traces](#logs-metrics-and-traces).
 
+### Settings
+
+A program reads its settings from the environment with a [schema](#schemas), when it
+starts:
+
+```ocaml
+type settings = { port : int; database : string; debug : bool }
+
+let settings =
+  Kirin.Settings.from_environment
+    Kirin.Schema.(
+      let+ port = field "PORT" ~default:8000 (int ~minimum:1 ~maximum:65535 ())
+      and+ database = field "DATABASE_URL" (string ~min_length:1 ())
+      and+ debug = field "DEBUG" ~default:false bool in
+      { port; database; debug })
+```
+
+A mistake ends the program at once, with a list of everything that is missing or wrong.
+What the settings are does not stand there, since one of them may be a password:
+
+```
+Fatal error: exception Settings in the environment are missing or wrong:
+  PORT must be a whole number
+  DATABASE_URL is required
+```
+
 ### HTTPS
 
 The library `kirin.tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
@@ -856,6 +882,9 @@ val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 (** JSON response from string *)
 val json_string : ?status:Http.Status.t -> string -> Response.t
 
+(** Everything else: a picture, a calendar, XML *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 (** Empty response with status *)
 val empty : Http.Status.t -> Response.t
 ```
@@ -867,8 +896,50 @@ Kirin.html "<h1>Welcome</h1>"
 Kirin.html ~doctype:true "<html>...</html>"
 Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"ready": true}|}
+Kirin.data ~content_type:"image/svg+xml" logo
 Kirin.empty `No_content
 ```
+
+### XML
+
+`Kirin.Xml` writes documents for search engines and feed readers. These give up at the
+first mistake, so whatever is in a title, the document can be read: `&` and `<` are
+escaped, and what XML cannot contain, such as a control character, becomes `U+FFFD`.
+
+```ocaml
+open Kirin.Xml
+
+(* https://www.sitemaps.org/protocol.html *)
+let sitemap pages =
+  let page (address, day) =
+    el "url" [] [ el "loc" [] [ text address ]; el "lastmod" [] [ text day ] ]
+  in
+  document "urlset" [ "xmlns", "http://www.sitemaps.org/schemas/sitemap/0.9" ]
+    (List.map page pages)
+
+(* https://www.rssboard.org/rss-specification *)
+let feed articles =
+  let is name value = el name [] [ text value ] in
+  (* [published] is like "Sun, 06 Nov 1994 08:49:37 GMT" *)
+  let item article =
+    el "item" []
+      [ is "title" article.title; is "link" article.url; is "guid" article.url;
+        is "pubDate" article.published; is "description" article.summary ]
+  in
+  document "rss" [ "version", "2.0" ]
+    [ el "channel" []
+        (is "title" "The News" :: is "link" "https://example.com/" :: is "description" "What is new"
+         :: List.map item articles) ]
+
+let routes =
+  [ Kirin.get "/sitemap.xml" (fun _ ->
+      Kirin.data ~content_type:"application/xml" (sitemap (load_pages ())));
+    Kirin.get "/feed.xml" (fun _ ->
+      Kirin.data ~content_type:"application/rss+xml" (feed (load_articles ()))) ]
+```
+
+A sitemap has at most 50,000 addresses. A site with more of them has several, and an
+index with the element `sitemapindex`.
 
 ### Streams and Downloads
 
@@ -969,6 +1040,7 @@ all of them:
 | 412, 416 | The client has another version than the one that is there, or wants a part behind the end |
 | 401, 403 | [`Auth.require`](#access) refuses somebody |
 | 403 | [`Cross_origin.protect`](#requests-from-other-sites) refuses a request |
+| 421 | [`hosts`](#host-names): the request is for another server |
 | 429 | `rate_limit` |
 | 503 | The store of the [sessions](#sessions) cannot answer |
 | 400, 403, 426 | A WebSocket handshake that is refused |
@@ -1204,6 +1276,9 @@ val behind_proxies :
 (** One address for a site, see Behind a Proxy *)
 val canonical : ?from:string list -> string -> middleware
 
+(** The host names that the server answers to, see Host Names *)
+val hosts : string list -> middleware
+
 (** Pages of other sites that may read responses, see CORS *)
 val cors :
   ?credentials:bool -> ?expose:string list -> ?max_age:float ->
@@ -1320,6 +1395,34 @@ Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 `https://example.com/a?b`. A browser asks again each time, so nobody is left with an
 answer of yesterday. Requests for a host that is not named here are answered as they are,
 because a health check asks for the address of the machine.
+
+### Host Names
+
+A client says in `Host` which server it means, and it can say anything. `hosts` lets the
+server answer to its own names alone:
+
+```ocaml
+(* A tool for the machine that it runs on *)
+let () = Kirin.start @@ Kirin.hosts [ "localhost" ] @@ Kirin.router routes
+
+(* A site. The health check of its load balancer asks for the address of the machine *)
+let app =
+  Kirin.router
+    (Kirin.Health.routes health
+     @ Kirin.through [ Kirin.hosts [ "example.com"; "www.example.com" ] ] routes)
+```
+
+`"localhost"` also stands for `127.0.0.1` and `[::1]`. The port does not count. A request
+for another host gets a 421, and its line in the log has the host. Behind a proxy that
+writes the host into a field of its own, `hosts` belongs inside of `behind_proxies`.
+
+A server that asks nobody who they are needs this, also when it listens on `127.0.0.1`
+only. A page of somebody else can reach it through the browser of whoever looks at that
+page: its host name leads to `127.0.0.1` a moment after the page was loaded ([DNS
+rebinding](https://en.wikipedia.org/wiki/DNS_rebinding)). For the browser the server is
+then the site of the page, so neither [`cors`](#cors) nor
+[`Cross_origin.protect`](#requests-from-other-sites) nor the origins of a
+[WebSocket](#websocket) stop it.
 
 ### Values for Views
 
@@ -3771,6 +3874,40 @@ let log_in req =
   | Ok _remaining -> check_password user_name password
   | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
 ```
+
+### So Many a Day
+
+`Ratelimit.daily` gives everybody the whole limit back when a new day begins, and nothing
+before that. So people can be told about it:
+
+```ocaml
+(* Until midnight in Seoul *)
+let guesses = Kirin.Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.
+
+let routes =
+  Kirin.through [ Kirin.Ratelimit.middleware guesses ] [ Kirin.post "/guess" guess ]
+```
+
+What costs money for each request, such as a language model, should count in a database.
+The count here begins anew with the program, and each process has its own.
+
+### Not Again so Soon
+
+A limit of one keeps work apart that several visitors ask for at the same time:
+
+```ocaml
+let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
+
+let team req =
+  let id = Kirin.param "id" req in
+  (match Kirin.Ratelimit.take refreshes id with
+   | Ok _ -> Kirin.Request.background req (fun () -> read_scores id)
+   | Error _ -> ());
+  show_team id
+```
+
+The scores of a team are read ten minutes after the last time at the earliest, and only
+when somebody looks at them.
 
 ---
 

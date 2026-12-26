@@ -363,6 +363,21 @@
  (libraries kirin alcotest eio eio.unix eio_main unix))
 
 (test
+ (name test_hosts)
+ (modules test_hosts)
+ (libraries kirin alcotest test_responses test_served))
+
+(test
+ (name test_settings)
+ (modules test_settings)
+ (libraries kirin alcotest unix))
+
+(test
+ (name test_xml)
+ (modules test_xml)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest))
+
+(test
  (name test_ratelimit)
  (modules test_ratelimit)
  (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))

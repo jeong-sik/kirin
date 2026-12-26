@@ -11,6 +11,8 @@ Source-incompatible changes and their migrations are listed in
 [BREAKING-CHANGES.md](./BREAKING-CHANGES.md#unreleased).
 
 ### Security
+- **Host names**: `Kirin.hosts [ "localhost" ]` lets a server answer to its own names alone, and everybody else gets a 421. It stops the page of somebody else whose host name leads to the server a moment later (DNS rebinding): for a browser that page is from this site, so `cors`, `Cross_origin.protect` and the origins of a WebSocket let it pass. (#187)
+- **Rate limit**: when more than 100,000 clients have come, those who have been away for the longest time are forgotten. Before, whoever could make up keys could fill the memory until their time was over. (#187)
 - **MCP**: a request is checked before anything runs: which web page it comes from, who is calling, its media type and its revision of the protocol. Before, tools ran for anybody, and any web site could call the server on the computer of a visitor. What a tool raises goes to the log, and the client gets a fixed text. (#94, #167)
 - **MCP**: only the one who has started a call can cancel it, in the same session. Before, all clients of a process shared one session. (#167)
 - **Qwik, Astro**: a worker response that fails to decode returns the fixed message `"Worker response parse error"` (Qwik batches: `"Worker batch response parse error"`). The exception is logged server-side. (#95)
@@ -190,6 +192,9 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Rate limit**: `Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.` allows so many a day, and all of them come back at that time. (#187)
+- **Settings**: `Settings.from_environment` reads the settings of a program with a `Schema`, and ends it with a list of all that is missing or wrong. (#187)
+- **XML**: `Kirin.Xml` writes a map of the site or a feed. Whatever is in a title, the document can be read. (#187)
 - **HTTPS**: `Kirin.start` and `Kirin.run` take `~tls`, which `Kirin_tls.server` makes of a certificate. A certificate that was renewed needs no restart, and one that is over is an error in the log. `Kirin.moved_to` sends who comes without HTTPS to the right place. (#183)
 - **HTTP/2**: a server with TLS speaks HTTP/2 with clients that can, and with ``http2 = `Always`` also without TLS, for a proxy. The log and the traces have the protocol of each request. (#183)
 - **Responses**: `Kirin.data ~content_type bytes` for pictures, XML, calendars and everything else without a function of its own. (#184)
