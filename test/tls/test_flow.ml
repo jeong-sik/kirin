@@ -22,14 +22,17 @@ let agreed = function
   | Ok tls -> tls
   | Error error -> Alcotest.failf "%a" Flow.pp_error error
 
-(* What became of a handshake, with the word that TLS has for a failure. *)
+(* The word that TLS has for a failure. *)
+let word_for failure =
+  Tls.Packet.alert_type_to_string (snd (Tls.Engine.alert_of_failure failure))
+
+(* What became of a handshake. *)
 let outcome = function
   | Ok _ -> "agreed"
   | Error Flow.Not_tls -> "not TLS"
   | Error Ended -> "ended"
   | Error (Failed (`Alert alert)) -> "told: " ^ Tls.Packet.alert_type_to_string alert
-  | Error (Failed failure) ->
-    "refused: " ^ Tls.Packet.alert_type_to_string (snd (Tls.Engine.alert_of_failure failure))
+  | Error (Failed failure) -> "refused: " ^ word_for failure
 
 let write flow text = Eio.Flow.write flow [ Cstruct.of_string text ]
 
@@ -255,11 +258,19 @@ let a_record_was_changed _ flow (peer : Peer.t) _ =
     | exception Eio.Io (Flow.E (`Fatal `Bad_mac), _) -> ()
   in
   fails "reading" (fun () -> ignore (read flow 1 : string));
+  (match Peer.read peer with
+   | exception Peer.Refused (`Alert BAD_RECORD_MAC) -> ()
+   | (_ : bool) -> Alcotest.fail "the other side does not know why");
   fails "reading again" (fun () -> ignore (read flow 1 : string));
-  fails "writing" (fun () -> write flow "x");
-  match Peer.read peer with
-  | exception Peer.Refused (`Alert BAD_RECORD_MAC) -> ()
-  | (_ : bool) -> Alcotest.fail "the other side does not know why"
+  fails "writing" (fun () -> write flow "x")
+
+(* It is refused because of its header: here nothing more comes. *)
+let a_record_that_is_too_long _ flow peer _ =
+  Peer.send_bytes peer "\x17\x03\x03\xff\xff";
+  match read flow 1 with
+  | (_ : string) -> Alcotest.fail "there was no text"
+  | exception Eio.Io (Flow.E failure, _) ->
+    Alcotest.(check string) "why" "record overflow" (word_for failure)
 
 let records_without_a_text _ flow peer _ =
   let without_text n = for _ = 1 to n do Peer.(send peer (text "")) done in
@@ -272,6 +283,12 @@ let records_without_a_text _ flow peer _ =
   | exception Eio.Io (Flow.E (`Fatal (`Unexpected _)), _) -> ()
 
 (* Writing *)
+
+(* What is encrypted waits in memory until the other side has taken it. *)
+let a_long_write _ flow peer _ =
+  let n = Eio.Flow.single_write flow [ Cstruct.create 1_000_000 ] in
+  Alcotest.(check int) "only a part of it" 65_536 n;
+  Peer.read_text peer n
 
 let a_write_is_cancelled _ flow peer connection =
   let write_once text =
@@ -339,7 +356,37 @@ let answers_do_not_pile_up _ flow peer connection =
   Peer.read_text peer 4;
   Alcotest.(check string) "and goes on when they are" "done" (Peer.received peer)
 
+(* The other side has nothing more to say, but it still listens. *)
+let a_write_after_the_goodbye tls flow peer _ =
+  Peer.(send peer goodbye);
+  Alcotest.(check (pair string string)) "it has ended" ("", "goodbye") (how_it_ends tls flow);
+  write flow "one more thing";
+  Peer.read_text peer 14;
+  Alcotest.(check string) "it hears us" "one more thing" (Peer.received peer)
+
+let the_transport_fails _ flow _ connection =
+  Pipe.cut connection;
+  let fails name =
+    match write flow "text" with
+    | () -> Alcotest.failf "%s went out" name
+    | exception Eio.Io (Eio.Net.E (Connection_reset _), _) -> ()
+  in
+  fails "a write";
+  fails "the next one"
+
 (* The end *)
+
+(* What was left behind goes out first. *)
+let a_goodbye_after_a_cancelled_write _ flow (peer : Peer.t) connection =
+  let text = String.make 50_000 'a' in
+  Pipe.allow connection 1000;
+  Alcotest.(check string) "it counts as written" "took 50000 bytes"
+    (interrupted (fun () -> Eio.Flow.single_write flow [ Cstruct.of_string text ]));
+  Pipe.allow connection max_int;
+  Eio.Flow.shutdown flow `Send;
+  Peer.read_to_the_end peer;
+  Alcotest.(check bool) "all of it arrives" true (String.equal text (Peer.received peer));
+  Alcotest.(check bool) "and then the goodbye" true peer.said_goodbye
 
 let shutdown tls flow (peer : Peer.t) _ =
   write flow "last words";
@@ -404,15 +451,24 @@ let tests =
         peer "a read is cancelled" a_read_is_cancelled;
         case "goodbye and cut" endings;
         peer "a record was changed" a_record_was_changed;
+        peer "a record that is too long" a_record_that_is_too_long;
         peer "records without a text" records_without_a_text;
       ] );
     ( "writing",
       [
+        peer "a long write" a_long_write;
         peer "a write is cancelled" a_write_is_cancelled;
         peer "several write" several_write;
         peer "new keys during a write" new_keys_during_a_write;
         peer "a read does not wait for a write" a_read_does_not_wait_for_a_write;
         peer "answers do not pile up" answers_do_not_pile_up;
+        peer "after the goodbye of the other side" a_write_after_the_goodbye;
+        peer "the transport fails" the_transport_fails;
       ] );
-    ("the end", [ peer "shutdown" shutdown; case "over sockets" over_sockets ]);
+    ( "the end",
+      [
+        peer "after a write that was cancelled" a_goodbye_after_a_cancelled_write;
+        peer "shutdown" shutdown;
+        case "over sockets" over_sockets;
+      ] );
   ]
