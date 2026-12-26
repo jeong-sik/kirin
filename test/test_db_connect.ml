@@ -27,7 +27,7 @@ let test_safe_uri () =
       ("postgresql://db", "postgresql://db");
       ("postgresql:///shop?host=db1,db2&password=hush", "postgresql:///shop");
       ("postgresql:?password=hush", "postgresql:");
-      ("sqlite3:/var/lib/app/data.db?busy_timeout=5", "sqlite3:/var/lib/app/data.db");
+      ("sqlite3:/var/lib/app@home/data.db?busy_timeout=5", "sqlite3:/var/lib/app@home/data.db");
       ("shop?password=hush", "");
     ]
 
@@ -223,6 +223,21 @@ let test_silent_after_the_login () =
   in
   in_log (expect_no_connection result) "no answer within 1 seconds"
 
+(* The caller belongs to another switch, so nothing else would end its wait. *)
+let test_switch_that_has_failed () =
+  in_event_loop @@ fun _ env ->
+  Eio.Switch.run @@ fun outer ->
+  match
+    Eio.Switch.run (fun sw ->
+      Eio.Switch.fail sw Exit;
+      Eio.Fiber.fork ~sw:outer (fun () ->
+        match Db.connect ~sw ~env "sqlite3::memory:" with
+        | Ok _ | Error _ -> fail "it returned"
+        | exception Eio.Cancel.Cancelled Exit -> ()))
+  with
+  | () -> fail "the switch did not fail"
+  | exception Exit -> ()
+
 (* {1 The config} *)
 
 let test_invalid_config () =
@@ -284,6 +299,7 @@ let () =
           case "the first of two is silent" test_silent_first_server;
           case "closed after the login" test_closed_after_the_login;
           case "silent after the login" test_silent_after_the_login;
+          case "a switch that has failed" test_switch_that_has_failed;
         ] );
       ( "config",
         [
