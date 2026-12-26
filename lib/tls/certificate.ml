@@ -22,14 +22,10 @@ type files = {
   key : string;
 }
 
-(* What tells a file from the one that was there before: renewing makes a new
-   file, or writes into the old one. *)
-type version = {
-  device : int;
-  inode : int;
-  size : int;
-  written : float;
-}
+(* What tells a file from the one that was there before: its device and inode, its
+   size, and when it was written. Renewing makes a new file, or writes into the old
+   one. *)
+type version = int * int * int * float
 
 (* A name that a certificate can have. *)
 type name =
@@ -65,10 +61,10 @@ let read file =
   In_channel.with_open_bin file In_channel.input_all
 
 let version { chain; key } =
-  let of_file file =
+  let of_file file : (version, error) result =
     of_system file ~error:unreadable @@ fun () ->
     let { Unix.st_dev; st_ino; st_size; st_mtime; _ } = Unix.stat file in
-    { device = st_dev; inode = st_ino; size = st_size; written = st_mtime }
+    st_dev, st_ino, st_size, st_mtime
   in
   let* chain = of_file chain in
   let* key = of_file key in

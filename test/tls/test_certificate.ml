@@ -230,7 +230,7 @@ let cannot_be_kept directory =
   Alcotest.(check string) "it is an error" "cannot write tls"
     (result (Certificate.generate ~directory [ "localhost" ]))
 
-let after_days clock days = clock.Clock.time <- clock.time +. (float days *. 86_400.)
+let after_days (clock : Clock.t) days = clock.time <- clock.time +. (float days *. 86_400.)
 
 let made_again directory =
   let certificate = loaded (Certificate.generate ~directory [ "localhost" ]) in
