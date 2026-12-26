@@ -16,9 +16,13 @@ val parse : string -> t option
 (** What ["null"] stands for. A page of anybody can have it. *)
 val null : t
 
+(** [named ~by text] is the origin [text] that a program gives to the function [by].
+    @raise Invalid_argument if it is none, or ["null"]. *)
+val named : by:string -> string -> t
+
 val equal : t -> t -> bool
 
 (** [names_host origin host] is [true] when [origin] has the host, and the port, of
-    [host], which is written as in the [Host] field. The scheme is not compared:
-    behind a proxy that ends TLS, the server does not know its own. *)
+    [host], such as the one in {!Request.host}. The scheme is not compared: behind a
+    proxy that ends TLS, the server does not know its own. *)
 val names_host : t -> string -> bool

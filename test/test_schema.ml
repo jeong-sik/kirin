@@ -702,7 +702,7 @@ let test_json_schema () =
 let test_error_names () =
   let name code =
     match Error.to_json [ { path = []; code } ] with
-    | `Assoc [ ("errors", `List [ `Assoc [ ("path", `String "root"); ("message", `String _); ("code", `String name) ] ]) ] -> name
+    | `List [ `Assoc [ ("path", `String "root"); ("message", `String _); ("code", `String name) ] ] -> name
     | _ -> fail "not the shape of an error"
   in
   List.iter
@@ -740,8 +740,8 @@ let test_numbers_in_messages () =
 let test_errors_to_json () =
   check json "the shape"
     (parse
-       {|{"errors":[{"path":"items.0.price","message":"must be greater than 0","code":"number_too_small"},
-                    {"path":"root","message":"must be an object","code":"type_error"}]}|})
+       {|[{"path":"items.0.price","message":"must be greater than 0","code":"number_too_small"},
+          {"path":"root","message":"must be an object","code":"type_error"}]|})
     (Error.to_json
        [ { path = [ "items"; "0"; "price" ]; code = too_small ~exclusive:true (`Float 0.) };
          { path = []; code = Wrong_type Object } ])
@@ -754,8 +754,14 @@ let request ?(target = "/") ?content_type body =
   let headers = match content_type with Some value -> [ ("Content-Type", value) ] | None -> [] in
   Kirin.Request.make `POST target ~headers ~body
 
+(* The status, and the text or what a problem has for programs. *)
 let answer response =
-  let body = match Kirin.Response.body response with Kirin.Response.String body -> body | _ -> fail "not a text" in
+  let body =
+    match Kirin.Response.body response with
+    | Kirin.Response.String body -> body
+    | Kirin.Response.Problem { members; _ } -> Yojson.Safe.to_string (`Assoc members)
+    | Kirin.Response.(Stream _ | Upgrade _) -> fail "not a text"
+  in
   (Http.Status.to_int (Kirin.Response.status response), body)
 
 let test_requests () =
@@ -789,6 +795,17 @@ let test_requests () =
         (answer (from_form (request ?content_type "name=Ann"))))
     [ None; Some "application/json"; Some "application/x-www-form-urlencoded2"; Some "" ]
 
+(* Something for the many clients that show only this. *)
+let test_first_error_in_words () =
+  let same expected json =
+    match Kirin.Response.body (Kirin.validated (Schema.obj user) (fun _ _ -> Kirin.text "") (request json)) with
+    | Kirin.Response.Problem { detail; _ } -> check (option Alcotest.string) json (Some expected) detail
+    | Kirin.Response.(String _ | Stream _ | Upgrade _) -> fail "not a problem"
+  in
+  same "name is required" "{}";
+  same "name must be a string (and more)" {|{"name":1,"age":"a"}|};
+  same "the input must be an object" "1"
+
 let test_uploads () =
   let show { title; cover; _ } _req = Kirin.text (Printf.sprintf "%s: %s, %S" title cover.filename cover.content) in
   let upload = Kirin.validated_form album show in
@@ -807,8 +824,10 @@ let test_uploads () =
     (400, {|{"errors":[{"path":"root","message":"the body ends before its closing delimiter","code":"cut_off"}]}|})
     (send (title ^ cover));
   let name_and_path error =
-    match Input.to_json (Bad_upload error) with
-    | `Assoc [ ("errors", `List [ `Assoc [ ("path", `String path); ("message", _); ("code", `String name) ] ]) ] -> (name, path)
+    match Kirin.Response.body (Input.response (Bad_upload error)) with
+    | Kirin.Response.Problem
+        { members = [ ("errors", `List [ `Assoc [ ("path", `String path); ("message", _); ("code", `String name) ] ]) ]; _ } ->
+      (name, path)
     | _ -> fail "not the shape of an error"
   in
   List.iter
@@ -840,7 +859,8 @@ let test_unreadable_body () =
   let answers what ~length ~body ~status answer =
     List.iter
       (fun (content_type, handler) ->
-        Test_client.with_client ~limits (fun ~sleep:_ request -> handler (Kirin.Request.of_connection request))
+        Test_client.with_client ~limits (fun ~sleep:_ request ->
+          Kirin.Response.to_http (handler (Kirin.Request.of_connection request)))
         @@ fun c ->
         Test_client.send c
           (Printf.sprintf "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s"
@@ -855,9 +875,9 @@ let test_unreadable_body () =
       handlers
   in
   answers "too long" ~length:21 ~body:(String.make 21 'x') ~status:413
-    {|{"errors":[{"path":"root","message":"the body is longer than 20 bytes","code":"too_large"}]}|};
+    {|{"title":"Content Too Large","status":413,"detail":"the body is longer than 20 bytes","errors":[{"path":"root","message":"the body is longer than 20 bytes","code":"too_large"}]}|};
   answers "the client stops sending" ~length:20 ~body:"x" ~status:408
-    {|{"errors":[{"path":"root","message":"the client stopped sending the body","code":"timed_out"}]}|}
+    {|{"title":"Request Timeout","status":408,"detail":"the client stopped sending the body","errors":[{"path":"root","message":"the client stopped sending the body","code":"timed_out"}]}|}
 
 let () =
   let quick name test = test_case name `Quick test in
@@ -898,5 +918,6 @@ let () =
           quick "errors as JSON" test_errors_to_json ] );
       ( "requests",
         [ quick "validated, validated_query, validated_form" test_requests;
+          quick "the first error in words" test_first_error_in_words;
           quick "uploads" test_uploads;
           quick "a body that cannot be read" test_unreadable_body ] ) ]

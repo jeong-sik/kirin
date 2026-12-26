@@ -25,7 +25,7 @@ let routes = Kirin.router [
 ]
 
 let app =
-  Kirin.Logger.middleware
+  Kirin.logger
   @@ routes
 
 let () =
@@ -34,5 +34,5 @@ let () =
   
   Printf.printf "Starting Kirin Multicore Server (Cores detected: %d)\n%!" (Domain.recommended_domain_count ());
   
-  (* Start with native Multicore support (one Eio loop per core) *)
-  Kirin.start ~port:8000 ~domains:4 app
+  (* Four Eio loops, each in a domain of its own *)
+  Kirin.start ~config:{ Kirin.default_config with domains = 4 } app

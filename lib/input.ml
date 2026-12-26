@@ -51,14 +51,21 @@ let unreadable_name : Kirin_http.Body.error -> string = function
   | Bad_chunk -> "bad_chunk"
   | Timed_out -> "timed_out"
 
-let to_json error =
-  let one ?(path = []) name text = Schema_error.(answer [ entry ~path ~name text ]) in
+let response error =
+  let answer ?detail errors =
+    Response.problem (status error) ?detail ~members:[ ("errors", errors) ]
+  in
+  let one ?(path = []) name text =
+    answer ~detail:text (`List [ Schema_error.entry ~path ~name text ])
+  in
   let unreadable error =
     one (unreadable_name error) (Format.asprintf "%a" Kirin_http.Body.pp_error error)
   in
   match error with
   | Unreadable error -> unreadable error
-  | Invalid errors -> Schema.Error.to_json errors
+  | Invalid errors ->
+    (* [detail] is for everybody who shows nothing else of a problem. *)
+    answer ~detail:(Schema.Error.summary errors) (Schema.Error.to_json errors)
   | Not_a_form ->
     one "not_a_form"
       "the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data"
@@ -74,5 +81,3 @@ let to_json error =
      | Cut_off -> one "cut_off" text
      | Malformed_part -> one "malformed_part" text
      | Unreadable error -> unreadable error)
-
-let response error = Response.json ~status:(status error) (to_json error)

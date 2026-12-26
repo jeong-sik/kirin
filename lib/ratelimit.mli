@@ -1,127 +1,57 @@
-(** Rate limiting middleware using the token bucket algorithm.
+(** How many requests a client may send in some time.
 
-    Provides per-client rate limiting with configurable rates, burst sizes,
-    and client identification. Supports custom storage backends for
-    distributed deployments.
+    {[
+      let login = Kirin.through [ Kirin.rate_limit 5 ~per:60. ] [ Kirin.post "/login" log_in ]
+    ]}
 
     @since 1.0.0
     @status stable *)
 
-(** {1 Types} *)
+(** A limit, with what each client has used of it. *)
+type t
 
-(** Rate limit configuration. *)
-type config = {
-  requests_per_second : float;  (** Rate of token replenishment. *)
-  burst_size : int;             (** Maximum tokens (bucket capacity). *)
-}
+(** [create ~requests ~per] allows [requests] in [per] seconds. They may come all at
+    once. After that there is one more every [per /. requests] seconds, so that a
+    client that waits for its next one gets it soon, and has all of them again
+    after [per] seconds.
 
-(** Bucket state for a single client. *)
-type bucket = {
-  mutable tokens : float;
-  mutable last_update : float;
-}
+    The count begins here, so make a limit once and not in a function that is called
+    for every request. It is kept in the memory of this process: every process has
+    its own. It can be used from several domains.
 
-(** Information returned when a request is allowed. *)
-type allowed_info = {
-  remaining : int;
-  limit : int;
-  reset_after : float;
-}
+    @raise Invalid_argument if [requests] is less than 1, or [per] is not above 0 or
+    more than a billion. *)
+val create : requests:int -> per:float -> t
 
-(** Information returned when a request is rate-limited. *)
-type limited_info = {
-  retry_after : float;
-  limit : int;
-}
+(** [take t key] counts one request of [key]. It is [Ok remaining], how many more
+    may come at once, or [Error seconds], how long it takes until the next one may
+    come. A request that is refused does not count.
 
-(** {1 Configuration} *)
+    For a limit that is not about addresses, such as the attempts to log in to one
+    account:
+    {[
+      match Kirin.Ratelimit.take attempts user_name with
+      | Ok _ -> check_password user_name password
+      | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
+    ]} *)
+val take : t -> string -> (int, float) result
 
-(** Default configuration: 10 requests/second with burst of 20. *)
-val default_config : config
+(** A 429 with [Retry-After], in whole seconds. *)
+val too_many : retry_after:float -> Response.t
 
-(** {1 In-Memory Storage} *)
+(** [middleware ?key t] refuses a request with {!too_many} when its [key] has used up
+    the limit. All responses, also the one to an exception, get [X-RateLimit-Limit],
+    [X-RateLimit-Remaining] and [X-RateLimit-Reset], the seconds until all of the
+    limit is there again.
 
-(** In-memory bucket storage. *)
-module Store : sig
-  (** [get key] returns the bucket for [key], if it exists. *)
-  val get : string -> bucket option
+    [key] is {!client} unless given. It should be something that has been checked,
+    such as the user of a session: whoever can make up a new key for every request
+    has no limit. *)
+val middleware : ?key:(Request.t -> string) -> t -> Middleware.t
 
-  (** [set key bucket] stores or replaces the bucket for [key]. *)
-  val set : string -> bucket -> unit
-
-  (** [cleanup ~older_than] removes buckets not updated in the last
-      [older_than] seconds. *)
-  val cleanup : older_than:float -> unit
-end
-
-(** {1 Client Identification} *)
-
-(** [get_client_id ?proxy_hops req] is the client address used as the
-    rate-limit key.
-
-    With [proxy_hops = 0] (the default) it is the address of the
-    connection, {!Request.peer}, and [X-Forwarded-For] is ignored.  Any
-    client can write that header, so trusting it would let a client pick
-    a new key per request, or spend another client's bucket.
-
-    Behind [n] reverse proxies that each append to [X-Forwarded-For]
-    (nginx [proxy_add_x_forwarded_for], AWS ALB, Cloudflare), pass
-    [~proxy_hops:n].  The key is then the entry [n] places left of the
-    peer, the address the outermost trusted proxy received the request
-    from.  Entries further left are ignored.  If the header has fewer
-    than [n] entries, the leftmost one is used.
-
-    Set [proxy_hops] only when clients cannot reach the server without
-    passing through all [n] proxies.  A client that connects directly
-    chooses the entries the server then trusts.
-
-    A TCP peer gives its IP address without the port; a Unix-domain peer
-    gives ["unix:" ^ path].
-
-    @raise Invalid_argument if [proxy_hops] is negative. *)
-val get_client_id : ?proxy_hops:int -> Request.t -> string
-
-(** {1 Rate Checking} *)
-
-(** [check_rate_limit config client_id] consumes a token and returns
-    [`Allowed info] or [`Limited info]. *)
-val check_rate_limit :
-  config -> string -> [ `Allowed of allowed_info | `Limited of limited_info ]
-
-(** {1 Response Helpers} *)
-
-(** [add_rate_limit_headers ~limit ~remaining ~reset_after resp] adds
-    X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset headers. *)
-val add_rate_limit_headers :
-  limit:int -> remaining:int -> reset_after:float -> Response.t -> Response.t
-
-(** [limit_exceeded_response ~retry_after ~limit] creates a 429 Too Many
-    Requests response with Retry-After and rate limit headers. *)
-val limit_exceeded_response : retry_after:float -> limit:int -> Response.t
-
-(** {1 Middleware} *)
-
-(** [middleware ?config ?get_key handler] applies rate limiting.
-    @param config Rate limit configuration (default: [default_config]).
-    @param get_key Function to extract client key from request
-           (default: [get_client_id]). *)
-val middleware :
-  ?config:config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> (Request.t -> Response.t)
-
-(** {1 Custom Storage} *)
-
-(** Module type for pluggable storage backends (e.g., Redis). *)
-module type Storage = sig
-  val get : string -> bucket option
-  val set : string -> bucket -> unit
-end
-
-(** [middleware_with_storage (module S) ?config ?get_key handler] creates
-    rate limiting middleware with a custom storage backend. *)
-val middleware_with_storage :
-  (module Storage) ->
-  ?config:config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> (Request.t -> Response.t)
+(** [client req] is the address in {!Request.client}. Behind a reverse proxy it needs
+    {!Proxies.trust}, or all clients are one. Of an IPv6 address only the first 64
+    bits count: a home has at least as many addresses as the other 64 can name, and
+    could use a new one for every request. All connections over a Unix socket have
+    the same key. *)
+val client : Request.t -> string

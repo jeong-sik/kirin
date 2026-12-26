@@ -23,19 +23,9 @@ type route = Router.route
 
 (** {1 Request Helpers} *)
 
-let param name req =
-  match Request.param name req with
-  | Some v -> v
-  | None -> failwith ("Missing parameter: " ^ name)
-
-let param_opt = Request.param
-
-let query name req =
-  match Request.query name req with
-  | Some v -> v
-  | None -> failwith ("Missing query parameter: " ^ name)
-
-let query_opt = Request.query
+let param = Request.param
+let rest = Request.rest
+let query = Request.query
 let body = Request.body
 let json_body = Request.json_body
 let form_body = Request.form_body
@@ -51,6 +41,7 @@ let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
 let redirect_local = Response.redirect_local
+let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
 let server_error = Response.server_error
@@ -67,7 +58,6 @@ let response_header = Response.header
 (** {1 Routing} *)
 
 let router = Router.router
-let dispatch = Router.dispatch
 let get = Router.get
 let post = Router.post
 let put = Router.put
@@ -76,12 +66,18 @@ let delete = Router.delete
 let head = Router.head
 let options = Router.options
 let scope = Router.scope
+let through = Router.through
 
 (** {1 Middleware} *)
 
 let logger = Middleware.logger
-let catch = Middleware.catch
-let cors = Middleware.cors
+let on_response = Middleware.on_response
+let on_problem = Middleware.on_problem
+let time_limit = Middleware.time_limit
+let behind_proxies = Proxies.trust
+let canonical = Proxies.canonical
+let cors = Cors.allow
+let security_headers = Security_headers.add
 let timing = Middleware.timing
 let pipeline = Middleware.pipeline
 
@@ -95,8 +91,6 @@ let run = Server.run
 type config = Server.config
 let default_config = Server.default_config
 module Limits = Kirin_http.Limits
-type cors_config = Middleware.cors_config
-let default_cors_config = Middleware.default_cors_config
 
 (** {1 Static Files} *)
 
@@ -120,14 +114,8 @@ let compress_deflate = Compress.compress_deflate
 
 (** {1 Rate Limiting} *)
 
-let rate_limit = Ratelimit.middleware
-
-type rate_limit_config = Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-let default_rate_limit_config = Ratelimit.default_config
+let rate_limit ?key ~per requests =
+  Ratelimit.middleware ?key (Ratelimit.create ~requests ~per)
 
 (** {1 ETag} *)
 
@@ -183,6 +171,7 @@ module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
+module Problem = Problem
 module Router = Router
 module Middleware = Middleware
 module Server = Server
@@ -197,6 +186,10 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Proxies = Proxies
+module Cors = Cors
+module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
@@ -213,7 +206,6 @@ module Logger = Logger
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics
-module Shutdown = Shutdown
 module Db = Db
 module Migrate = Migrate
 module Query = Query

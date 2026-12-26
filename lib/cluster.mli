@@ -1,118 +1,81 @@
-(** Kirin Cluster - Multi-process Scale Up (PM2 style)
+(** Several processes that serve the same port.
 
-    Enables scaling across multiple CPU cores using operating system processes.
-    Uses SO_REUSEPORT to allow multiple processes to bind to the same port.
+    {[
+      let () =
+        Kirin.Cluster.start ~workers:4 (fun () ->
+          let config = { Kirin.default_config with reuse_port = true } in
+          Kirin.start ~config ~port:8000 routes)
+    ]}
 
-    {b Benefits:}
-    - Resilience: If one worker crashes, others keep running.
-    - Isolation: Independent GC heaps per worker.
-    - Performance: True parallelism without GC pauses affecting peers.
+    Each worker has a heap of its own: a crash or a long garbage collection in one
+    does not touch the others, and nothing is shared, so what is in the memory of
+    one worker is not in another. For more cores in one process there is
+    {!Server.config}. [domains].
+
+    The operating system shares the connections out. Linux does that evenly. macOS
+    gives all of them to one process.
+
+    OCaml cannot fork a program that has ever had a second domain, so {!start} has
+    to come before anything that makes one, such as {!Logger.start}, or
+    {!Db.connect} to PostgreSQL: connect in [entry_point]. Otherwise it raises
+    [Failure].
 
     @since 1.0.0
-    @status needs-work
-    Functional but lacks configuration options and signal handling refinements. *)
+    @status needs-work *)
 
-(** {1 Types} *)
-
-(** Worker process info. *)
-type worker = {
-  pid : int;
-  id : int;
-}
-
-(** Cluster state. *)
-type t = {
-  workers : (int, worker) Hashtbl.t;
-  master_pid : int;
-}
-
-(** {1 Internal} *)
-
-(** [create_socket port] creates a socket with SO_REUSEADDR. *)
-val create_socket : int -> Unix.file_descr
-
-(** [spawn_worker id entry_point] forks a worker process and returns it in
-    the parent. In the child it never returns: the child runs
-    [entry_point] and exits with status 0 when it returns, or 1 when it
-    raises (including [Eio.Cancel.Cancelled]). *)
-val spawn_worker : int -> (unit -> unit) -> worker
-
-(** {1 Cluster Operations} *)
-
-(** Raised by {!start} when worker slot [worker] has crashed [crashes]
-    times in a row, each faster than [min_restart_interval]. *)
+(** Worker [worker] has ended [crashes] times in a row, each time sooner than
+    [min_restart_interval] after its start. *)
 exception Crash_loop of { worker : int; crashes : int }
 
-(** Minimum spacing between two spawns of the same worker id (default
-    1.0s).  Used as the [min_restart_interval] default for [start]. *)
+(** 1 second. *)
 val default_min_restart_interval : float
 
-(** Hard cap on consecutive fast crashes for a single worker id
-    before the supervisor gives up (default 10).  Used as the
-    [max_consecutive_crashes] default for [start]. *)
+(** 10. *)
 val default_max_consecutive_crashes : int
 
-(** [compute_backoff_delay ~last_spawn ~now ~min_restart_interval]
-    returns how long the supervisor should sleep before respawning.
-    Returns [<= 0.0] when the worker has been alive at least
-    [min_restart_interval] (spawn immediately). If [now] is before
-    [last_spawn] (the wall clock moved back), the elapsed time counts as
-    zero, so the delay never exceeds [min_restart_interval]. *)
+(** 15 seconds, more than {!Server.default_config} takes. *)
+val default_grace : float
+
+(** [start entry_point] runs [entry_point] in [workers] processes, one for each
+    core unless given, and starts a worker again that ends, whatever its reason.
+    It returns when it was told to stop and all workers have ended.
+
+    - SIGTERM and SIGINT stop it: every worker gets SIGTERM, and SIGKILL if it is
+      still there after [grace] seconds or when a second SIGINT comes. That has to
+      be more than [notice], [grace] and [cleanup] of the {!Server.config} together.
+    - When another signal ends this process, such as SIGKILL or SIGHUP, the workers
+      go on without it.
+    - A worker that ended sooner than [min_restart_interval] seconds after its
+      start has to wait for the rest of that time. After [max_consecutive_crashes]
+      such ends in a row the cluster stops the other workers and raises
+      {!Crash_loop}.
+    - A worker that returns has the status 0, and one that raises 1.
+
+    @raise Invalid_argument if [workers < 0], [max_consecutive_crashes < 1],
+      [min_restart_interval] is not finite and positive, or [grace] is negative. *)
+val start :
+  ?workers:int ->
+  ?min_restart_interval:float ->
+  ?max_consecutive_crashes:int ->
+  ?grace:float ->
+  (unit -> unit) ->
+  unit
+
+(** {1 The decisions of {!start}} *)
+
+(** How long to wait before a worker that was started at [last_spawn] and has
+    ended is started again. Zero or less is at once. A clock that was moved back
+    in between counts as no time at all. *)
 val compute_backoff_delay :
   last_spawn:float -> now:float -> min_restart_interval:float -> float
 
-(** [should_give_up ~recent_crashes ~max_consecutive_crashes] returns
-    [true] once a slot has crashed faster than [min_restart_interval]
-    that many times in a row.  {!start} then stops the other workers and
-    raises {!Crash_loop} rather than continue fork-bombing the host. *)
-val should_give_up :
-  recent_crashes:int -> max_consecutive_crashes:int -> bool
+val should_give_up : recent_crashes:int -> max_consecutive_crashes:int -> bool
 
-(** [next_recent_crashes ~last_spawn ~now ~min_restart_interval
-    ~recent_crashes] returns the updated fast-crash counter after a
-    crash.  A crash that took longer than [min_restart_interval]
-    resets the counter to [1]; a faster crash increments. A negative
-    elapsed time counts as zero, i.e. as a fast crash. *)
+(** The number of quick ends in a row, with the one [now]: 0 after an end that was
+    not quick. *)
 val next_recent_crashes :
   last_spawn:float ->
   now:float ->
   min_restart_interval:float ->
   recent_crashes:int ->
   int
-
-(** [start ?workers ?min_restart_interval ?max_consecutive_crashes
-    entry_point] starts the cluster.
-
-    Forks [workers] child processes, each running [entry_point].
-    The master process supervises and respawns crashed workers,
-    inserting a sleep when the same slot crashes within
-    [min_restart_interval] seconds and giving up after
-    [max_consecutive_crashes] consecutive fast crashes — without
-    these guards a worker that reliably raises on startup (port
-    already bound, config invalid) would let the supervisor
-    fork-bomb the host.
-
-    A [fork] that fails with [EAGAIN] or [ENOMEM] keeps the slot: the
-    supervisor waits [min_restart_interval] and tries again.
-
-    [start] does not return normally. Before any exception leaves it, it
-    sends SIGTERM to every worker it still tracks and waits for each to
-    exit, so no worker keeps the port bound; the caller's deployment
-    supervisor (systemd, k8s) decides what to do next.
-
-    @param workers Number of worker processes (default 0: CPU count)
-    @param min_restart_interval Minimum gap before respawn (default 1.0s)
-    @param max_consecutive_crashes Cap on fast-crash loop (default 10)
-    @raise Crash_loop when a slot exceeds [max_consecutive_crashes]
-    @raise Unix.Unix_error with [ECHILD] when no child is left to wait for,
-    for example because SIGCHLD is ignored and children are reaped
-    automatically
-    @raise Invalid_argument if [workers < 0], [min_restart_interval] is not
-    finite and positive, or [max_consecutive_crashes < 1]; nothing is
-    forked then *)
-val start :
-  ?workers:int ->
-  ?min_restart_interval:float ->
-  ?max_consecutive_crashes:int ->
-  (unit -> unit) ->
-  unit

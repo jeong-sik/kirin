@@ -1,4 +1,4 @@
-(** The examples of db.mli, migrate.mli, kirin_postgresql.mli and
+(** The examples of db.mli, migrate.mli, kirin_postgresql.mli, API.md and
     BREAKING-CHANGES.md, as they are there, and what they do. *)
 
 open Alcotest
@@ -12,8 +12,7 @@ let user_name =
 
 let unavailable error =
   Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
-  Kirin.Response.make ~status:`Service_unavailable
-    (`String (Kirin.Db.public_message error))
+  Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
 
 let show_user db id =
   match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
@@ -29,7 +28,7 @@ let register db name =
   | Ok () -> Kirin.text "Welcome"
   | Error ((`Request_failed _ | `Response_failed _) as error)
     when Caqti_error.cause error = `Unique_violation ->
-    Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+    Kirin.problem `Conflict ~detail:"This name is taken"
   | Error error -> unavailable error
 
 let address password =
@@ -56,8 +55,27 @@ let pay db ~from ~into amount =
   match transfer db ~from ~into amount with
   | Ok () -> Kirin.text "Paid"
   | Error `Not_enough_money ->
-    Kirin.Response.make ~status:`Conflict (`String "Not enough money")
+    Kirin.problem `Conflict ~detail:"Not enough money"
   | Error (#Kirin.Db.error as error) -> unavailable error
+
+let connection : Kirin.Db.connection Hmap.key = Hmap.Key.create ()
+
+let in_transaction db handler req =
+  let respond c =
+    let ctx = Hmap.add connection c (Kirin.Request.ctx req) in
+    let response = handler (Kirin.Request.with_ctx ctx req) in
+    if Kirin.Response.status_code response < 400 then Ok response
+    else Error (`Refused response)
+  in
+  match Kirin.Db.transaction db respond with
+  | Ok response | Error (`Refused response) -> response
+  | Error (#Kirin.Db.error as error) -> unavailable error
+
+let sign_up req =
+  let (module C : Kirin.Db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
+  match C.exec insert_user (Kirin.param "name" req) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error error -> unavailable error
 
 (* {1 migrate.mli} *)
 
@@ -162,9 +180,14 @@ let test_requests =
   answers "a user" (200, "ann") (show_user db 1);
   check int "nobody" 404 (Kirin.Response.status_code (show_user db 2));
   answers "a new name" (200, "Welcome") (register db "bob");
-  answers "the same again" (409, "This name is taken") (register db "bob");
+  answers "the same again"
+    (409, {|{"title":"Conflict","status":409,"detail":"This name is taken"}|})
+    (register db "bob");
   execute db [ "DROP TABLE users" ];
-  answers "an error" (503, "The database could not process the request.") (show_user db 1)
+  answers "an error"
+    ( 503,
+      {|{"title":"Service Unavailable","status":503,"detail":"The database could not process the request."}|} )
+    (show_user db 1)
 
 let test_transaction =
   with_database @@ fun _ db ->
@@ -172,9 +195,39 @@ let test_transaction =
     [ "CREATE TABLE accounts (id INTEGER, balance INTEGER)";
       "INSERT INTO accounts VALUES (1, 100), (2, 0)" ];
   answers "enough" (200, "Paid") (pay db ~from:1 ~into:2 30);
-  answers "not enough" (409, "Not enough money") (pay db ~from:1 ~into:2 71);
+  answers "not enough"
+    (409, {|{"title":"Conflict","status":409,"detail":"Not enough money"}|})
+    (pay db ~from:1 ~into:2 71);
   check (list int) "only the first was paid" [ 70; 30 ]
     (ints db "SELECT balance FROM accounts ORDER BY id")
+
+(* A handler that fails after its first statement leaves nothing behind. *)
+let test_transaction_around_a_handler =
+  with_database @@ fun _ db ->
+  execute db [ "CREATE TABLE users (id INTEGER, name TEXT)" ];
+  let sign_up_and_then fail req =
+    ignore (sign_up req : Kirin.Response.t);
+    fail ()
+  in
+  let app =
+    Kirin.router
+      (Kirin.through [ in_transaction db ]
+         [ Kirin.post "/users/:name" sign_up;
+           Kirin.post "/users/:name/raise" (sign_up_and_then (fun () -> raise Exit));
+           Kirin.post "/users/:name/conflict" (sign_up_and_then (fun () -> Kirin.problem `Conflict)) ])
+  in
+  let names what expected =
+    check int what expected (List.hd (ints db "SELECT COUNT(*) FROM users"))
+  in
+  let status path =
+    Kirin.Response.status_code (Kirin.Server.answer app (Kirin.Request.make `POST path))
+  in
+  check int "an exception" 500 (status "/users/ann/raise");
+  names "is rolled back" 0;
+  check int "an error" 409 (status "/users/ann/conflict");
+  names "is rolled back too" 0;
+  check int "a success" 200 (status "/users/ann");
+  names "is there" 1
 
 let test_rename =
   with_database @@ fun _ db ->
@@ -294,6 +347,7 @@ let () =
   let on backend name test = test_case name `Quick (test backend) in
   let everywhere backend =
     [ on backend "requests" test_requests; on backend "a transaction" test_transaction;
+      on backend "a transaction around a handler" test_transaction_around_a_handler;
       on backend "errors of statements" test_rename; on backend "migrate" test_migrate ]
   in
   run "Db examples"

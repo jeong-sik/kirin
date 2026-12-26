@@ -78,7 +78,7 @@ let make_site ~clock ~publish =
     match check_password name password with
     | Some user ->
       let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
-      redirect_local ~status:`See_other ~default:"/account" (query_opt "next" req)
+      redirect_local ~status:`See_other ~default:"/account" (query "next" req)
       |> Session.stop other req
       |> Session.start wanted req { user_id = user.id }
     | None -> login_page "Wrong name or password."
@@ -90,7 +90,7 @@ let make_site ~clock ~publish =
     text (Option.fold user ~none:"Hello" ~some:(fun user -> "Hello " ^ user.name))
   in
   let account user req =
-    text (Printf.sprintf "%s, tab %s" user.name (Option.value (query_opt "tab" req) ~default:"1"))
+    text (Printf.sprintf "%s, tab %s" user.name (Option.value (query "tab" req) ~default:"1"))
   in
   let add_article user _req =
     publish user.name;
@@ -136,7 +136,7 @@ let send browser ?(headers = []) ?(form = []) meth target =
   in
   let received =
     Test_client.with_client (fun ~sleep:_ request ->
-      browser.site (Kirin.Request.of_connection request))
+      Kirin.Response.to_http (browser.site (Kirin.Request.of_connection request)))
     @@ fun client ->
     Test_client.send client
       (Test_client.request ~meth ~headers ~body:(Kirin.Urlencoded.encode form) target);

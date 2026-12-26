@@ -23,7 +23,9 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Templates](#templates)
 - [Internationalization](#internationalization)
 - [WebSocket](#websocket)
+- [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
+- [WebRTC](#webrtc)
 - [Multipart Forms](#multipart-forms)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
@@ -52,54 +54,164 @@ type route = Router.route
 
 ### `Kirin.start`
 
-Start the HTTP server.
+Start Eio, and serve until a signal stops the server.
 
 ```ocaml
-val start : ?port:int -> ?limits:Limits.t -> ?domains:int -> handler -> unit
+val start :
+  ?config:config -> ?host:string -> ?port:int ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) -> handler -> unit
 ```
 
-**Parameters:**
-- `?port` - Port number (default: 8000)
-- `?limits` - Times and sizes, see [Limits](#limits)
-- `?domains` - How many domains serve requests (default: one per core)
-- `handler` - Request handler (typically a router)
-
-**Example:**
 ```ocaml
 let () = Kirin.start ~port:3000
   @@ Kirin.logger
   @@ Kirin.router [...]
 ```
 
+`host` and `port` replace those of `config`. `on_ready` gets the address when
+clients can connect. By default it prints the URL.
+
 ### `Kirin.run`
 
-Run the server inside your own Eio program.
+The same, inside a program that has more to do than to serve:
 
 ```ocaml
-val run :
-  ?config:config -> ?stop:unit Eio.Promise.t ->
-  sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> handler -> unit
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
+  | Error e -> failwith (Kirin.Db.error_to_string e)
+  | Ok db ->
+    Kirin.run ~sw ~env (routes db);
+    print_endline "The server has stopped"
 ```
 
-When `stop` is resolved, no new connection is accepted, running requests get
-their responses, and `run` returns.
+A program can have several servers, each with a `run` of its own. SIGTERM stops all
+of them. `Kirin.Server.stop_on_signal` tells it to the rest of the program, such as
+a loop that takes jobs.
 
-`Kirin.Server.serve ~env ~socket handler` does the same on a socket that you are
-listening on already, for example one on a free port in a test.
+`run` also takes `~stop`, a promise that stops the server when it is resolved. It
+leaves the signals alone then.
 
-### Configuration Types
+`Kirin.Server.serve ~env ~socket handler` serves on a socket that you are
+listening on already.
+
+### Configuration
 
 ```ocaml
 type config = {
-  port : int;             (* Default: 8000 *)
-  host : string;          (* Default: "0.0.0.0" *)
-  backlog : int;          (* Default: 128 *)
-  max_connections : int;  (* Default: 1000; at the limit new clients wait *)
+  host : string;          (* "127.0.0.1" *)
+  port : int;             (* 8000 *)
+  backlog : int;          (* 128 *)
+  reuse_port : bool;      (* false *)
+  domains : int;          (* 1 *)
+  max_connections : int;  (* 1000 *)
   limits : Limits.t;
+  notice : float;         (* 0 *)
+  grace : float;          (* 8 *)
+  cleanup : float;        (* 5 *)
 }
 
 val default_config : config
 ```
+
+- `host`: 127.0.0.1 is reached from the same machine only. `"0.0.0.0"` is every
+  IPv4 address of the machine, and `"::"` every address. A server in a container
+  needs one of these.
+- `port`: 0 takes a free one, which `on_ready` gets.
+- `reuse_port`: several processes may listen on the port, see
+  [Several Processes](#several-processes). Without it a port that is taken is an
+  error, `Kirin.Server.Cannot_listen`.
+- `domains`: how many cores run handlers. With more than one, two handlers can run
+  at the very same time, and what they share needs a lock, every `ref` and
+  `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
+- `max_connections`: at the limit new clients wait.
+- `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
+
+### Stopping
+
+SIGTERM and SIGINT (Ctrl-C) stop a server in steps:
+
+1. For `notice` seconds it serves as before, but `/ready` of `Kirin.Health` answers
+   503, and each connection ends with its next response. A load balancer has the
+   time to look for another server.
+2. It takes no new clients. WebSockets and the streams of `Kirin.Sse.follow` end, so
+   that their clients connect again, elsewhere. Running requests and
+   `Kirin.Request.background` have `grace` seconds. What is left is cancelled.
+3. `Kirin.run` returns, and the program does what comes after it. A program that is
+   still there after `cleanup` seconds is ended by SIGALRM.
+
+A second Ctrl-C ends the program at once. A program that is to go on after its
+servers, such as a test, calls `Kirin.Server.go_on ()`.
+
+A statement that a database has not answered yet cannot be cancelled. `run` waits one
+second for such things, and then returns without them. The switch still waits for
+their end.
+
+Who sends the signal also decides how long all of this may take, and kills the
+program when the time is over:
+
+| | Time | Settings that fit |
+|---|---|---|
+| [`docker stop`](https://docs.docker.com/reference/cli/docker/container/stop/), [Cloud Run](https://docs.cloud.google.com/run/docs/container-contract) | 10 s | The defaults |
+| [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
+| [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
+| [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+A handler that waits for something, such as a long poll, should answer when the
+server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
+the same:
+
+```ocaml
+let next_message req =
+  Eio.Fiber.first
+    (fun () -> Kirin.text (await_message ()))
+    (fun () ->
+      Eio.Promise.await (Kirin.Request.stopping req);
+      Kirin.empty `No_content)
+```
+
+Work that the client does not wait for goes on after the response, and the server
+waits for it when it stops:
+
+```ocaml
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () -> send_welcome_mail user);
+  Kirin.redirect "/welcome"
+```
+
+### Health
+
+```ocaml
+let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ]
+let app = Kirin.router (Kirin.Health.routes health @ routes)
+```
+
+| Route | Answer |
+|---|---|
+| `/live`, `/livez` | Always 200 |
+| `/ready`, `/readyz` | 503 when a check is `Unhealthy`, when the server stops, or after `Health.set_ready health false` |
+| `/health`, `/healthz` | What each check says; 503 when one is `Unhealthy` |
+
+The checks run at the same time, each of them once for all who ask while it runs. One
+that has no answer within half a second is `Unhealthy`; `create ~within` changes that.
+
+### Several Processes
+
+```ocaml
+let serve () = Kirin.start ~config:{ Kirin.default_config with reuse_port = true } routes
+let () = Kirin.Cluster.start ~workers:4 serve
+```
+
+Each worker is a process with a memory of its own: a crash in one does not touch
+the others, and a worker that ends is started again. Linux shares the clients out
+evenly. macOS gives all of them to one worker.
+
+SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
+`start ~grace` changes that. It has to be more than the `notice`, `grace` and
+`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
+above.
 
 ### Limits
 
@@ -121,20 +233,26 @@ may be `infinity`.
 
 ```ocaml
 let limits = { Kirin.Limits.default with body_size = 1_000_000 }
-let () = Kirin.start ~limits routes
+let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 
-(* For one route *)
-Kirin.post "/video" (fun req ->
+(* For some routes *)
+let save_video req =
   Kirin.Request.set_body_limit 2_000_000_000 req;
-  Kirin.Request.set_time_limit 600. req;
-  save (Kirin.Request.body_source req))
+  save (Kirin.Request.body_source req)
+
+let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_video ]
 ```
+
+`Kirin.Request.set_time_limit seconds req` gives the handler that is running
+`seconds` from now.
 
 ### What happens when something fails
 
-- A handler that raises is answered with 500. The exception goes to the log.
+- A handler that raises is answered with 500, and one that takes too long with
+  504. The exception goes to the log. [Error Responses](#error-responses) says what
+  the middlewares around the handler see.
 - When the client closes the connection, its handler is cancelled, usually within
-  a second. Work that must go on belongs in a switch of the application.
+  a second. Work that must go on belongs in `Kirin.Request.background`.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
 
@@ -152,7 +270,12 @@ module Request : sig
   val path : t -> string            (* percent-encoded, as the client sent it *)
   val uri : t -> Uri.t
   val headers : t -> Http.Header.t
-  val peer : t -> Eio.Net.Sockaddr.stream
+
+  (* Who asks, and for which site, see Behind a Proxy *)
+  val client : t -> Ip.t option
+  val scheme : t -> [ `Http | `Https ] option
+  val host : t -> string option             (* with the port, unless it is the usual one *)
+  val peer : t -> Eio.Net.Sockaddr.stream   (* the other end of the connection *)
 
   (* For tests: a request without a connection *)
   val make :
@@ -168,29 +291,35 @@ let answer = handler (Kirin.Request.make `POST "/users?page=2" ~body:{|{"name":"
 ### Path Parameters
 
 ```ocaml
-(** Get path parameter, raises if not found *)
+(** What [:name] in the pattern of the route stands for *)
 val param : string -> Request.t -> string
 
-(** Get optional path parameter *)
-val param_opt : string -> Request.t -> string option
+(** What the star at the end of the pattern stands for *)
+val rest : Request.t -> string list
 ```
 
 **Example:**
 ```ocaml
-Kirin.get "/users/:id" (fun req ->
-  let id = Kirin.param "id" req in
-  let name = Kirin.param_opt "name" req in
+(* GET /users/J%C3%BCrgen *)
+Kirin.get "/users/:name" (fun req ->
+  let name = Kirin.param "name" req in          (* "Jürgen" *)
+  Kirin.html ("Hello, " ^ Kirin.html_escape name))
+
+(* GET /assets/css/a%20b.css *)
+Kirin.get "/assets/*" (fun req ->
+  let segments = Kirin.rest req in              (* ["css"; "a b.css"] *)
   (* ... *))
 ```
+
+Both are decoded, so they can hold any character, also `<` and `/`. A parameter is
+never empty. `param` raises `Invalid_argument` for a name that the pattern does not
+have: that is a mistake in the program, and no client can bring it about.
 
 ### Query Parameters
 
 ```ocaml
-(** Get the first value of a query parameter, raises if not found *)
-val query : string -> Request.t -> string
-
-(** Get the first value of an optional query parameter *)
-val query_opt : string -> Request.t -> string option
+(** Get the first value of a query parameter *)
+val query : string -> Request.t -> string option
 
 (** Get every value of a query parameter in the order sent, [] if not found *)
 val Kirin.Request.query_all : string -> Request.t -> string list
@@ -199,10 +328,13 @@ val Kirin.Request.query_all : string -> Request.t -> string list
 **Example:**
 ```ocaml
 (* GET /search?q=hello&limit=10&tag=a,b&tag=c *)
-let q = Kirin.query "q" req         (* "hello" *)
-let limit = Kirin.query_opt "limit" req  (* Some "10" *)
+let q = Kirin.query "q" req                   (* Some "hello" *)
+let page = Kirin.query "page" req             (* None *)
 let tags = Kirin.Request.query_all "tag" req  (* ["a,b"; "c"] *)
 ```
+
+`Kirin.validated_query` reads numbers, defaults and lists, and answers a query
+that does not fit: [Typed Input](#typed-input).
 
 ### Headers
 
@@ -236,11 +368,12 @@ let raw = Kirin.body req
 
 match Kirin.json_body req with
 | Ok json -> (* ... *)
-| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
+| Error e -> Kirin.bad_request ~detail:(Kirin.Json.error_message e) ()
 
 match Kirin.form_body req with
 | Ok form -> let email = List.assoc_opt "email" form in (* ... *)
-| Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
+| Error e ->
+  Kirin.problem `Request_entity_too_large ~detail:(Kirin.Urlencoded.error_message e)
 ```
 
 A long body can be read as it arrives, without keeping it:
@@ -281,13 +414,17 @@ let list_users = Kirin.validated_query page (fun page _req ->
   Kirin.text (Printf.sprintf "page %d" page))
 ```
 
-A request that does not fit is answered without the handler:
+A request that does not fit is answered without the handler. The answer is a
+[problem](#error-responses) with one more member:
 
 ```json
-{"errors": [
-  {"path": "name", "message": "is required", "code": "required_field"},
-  {"path": "tags.2", "message": "must be a string", "code": "type_error"}
-]}
+{"title": "Bad Request",
+ "status": 400,
+ "detail": "name is required (and more)",
+ "errors": [
+   {"path": "name", "message": "is required", "code": "required_field"},
+   {"path": "tags.2", "message": "must be a string", "code": "type_error"}
+ ]}
 ```
 
 ### Schemas
@@ -339,7 +476,8 @@ val Kirin.Schema.decode_pairs :
 
 An error is `{ path : string list; code : Schema.Error.code }`, where `code` is a
 closed variant such as `Too_long { max_length = 100 }`. `Schema.Error.message` is
-the text for people, and `Schema.Error.to_json` the answer above.
+the text for people, `Schema.Error.summary` one line about a list of errors, and
+`Schema.Error.to_json` the list `errors` above.
 
 A page for people shows the errors itself:
 
@@ -448,16 +586,99 @@ Kirin.empty `No_content
 
 ### Error Responses
 
+A handler says what is wrong, and not how that looks:
+
 ```ocaml
-(** 404 Not Found *)
-val not_found : ?body:string -> unit -> Response.t
+(** An error with a status from 400 *)
+val problem :
+  ?kind:string -> ?title:string -> ?detail:string ->
+  ?members:(string * Yojson.Safe.t) list -> Http.Status.t -> Response.t
 
-(** 400 Bad Request *)
-val bad_request : ?body:string -> unit -> Response.t
+(** 404, 400 and 500 *)
+val not_found : ?detail:string -> unit -> Response.t
+val bad_request : ?detail:string -> unit -> Response.t
+val server_error : ?detail:string -> unit -> Response.t
 
-(** 500 Internal Server Error *)
-val server_error : ?body:string -> unit -> Response.t
+(** Middleware: writes the text of all errors inside *)
+val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> middleware
 ```
+
+| | |
+|---|---|
+| `detail` | For people: what is wrong with this request. The client sees it. |
+| `title` | A few words for the kind of problem, by default those of the status |
+| `kind` | A URI for programs that treat this kind in a special way: `"type"` in the JSON |
+| `members` | More for programs |
+
+**Example:**
+```ocaml
+let reserve req =
+  match reserve_seat (Kirin.param "id" req) with
+  | Ok seat -> Kirin.json (seat_to_json seat)
+  | Error `Taken ->
+    Kirin.problem `Conflict ~detail:"Somebody else has this seat."
+      ~members:[ ("free", `List (free_seats ())) ]
+```
+
+The text is written by the nearest `on_problem` around the handler. Without one,
+the server writes a small page for a browser and JSON for all others, as RFC 9457
+describes it (`application/problem+json`). It goes by the `Accept` header.
+
+```json
+{"title": "Conflict", "status": 409, "detail": "Somebody else has this seat.", "free": []}
+```
+
+```ocaml
+(* Pages for the site, JSON below /api *)
+let page req status problem =
+  Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
+
+let as_json _req status problem =
+  Kirin.json (Kirin.Problem.to_json ~status problem)
+
+let app =
+  Kirin.on_problem page
+  @@ Kirin.router (Kirin.scope "/api" [ Kirin.on_problem as_json ] api @ pages)
+```
+
+The status of the response stays that of the problem, whatever the page has, and
+headers such as `Allow` and `Retry-After` stay as well.
+
+The errors that Kirin makes go the same way, so an application has one place for
+all of them:
+
+| Status | When |
+|---|---|
+| 400, 413, 415 | Typed input that does not fit, forms and uploads that cannot be read |
+| 400, 408, 413 | A body that is malformed or cut short, does not arrive, is too long |
+| 404, 405 | No route for the path, or for the method |
+| 429 | `rate_limit` |
+| 400, 403, 426 | A WebSocket handshake that is refused |
+| 500 | A handler or a middleware raised |
+| 504 | The handler took longer than its time |
+
+An exception goes through the middlewares as it is: a transaction around the
+handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
+once, and its text goes to the log only. The middlewares of Kirin that add something
+to a response get this one as well: CORS headers are there, the logger has the
+status, a metric counts it. [One of your own](#custom-middleware) does that with
+`on_response`.
+
+An application can answer for exceptions of its own:
+
+```ocaml
+let on_exception req exn backtrace =
+  match exn with
+  | Out_of_stock -> Kirin.problem `Conflict ~detail:"There is none left."
+  | exn ->
+    Alarm.ring exn;
+    Kirin.Router.on_exception req exn backtrace
+
+let app = Kirin.router ~on_exception routes
+```
+
+A test calls the handler of the application like any other function, and gets the
+exception too. `Kirin.Server.answer app req` is what a client gets.
 
 ### Redirects
 
@@ -477,7 +698,7 @@ val redirect_local : ?status:Http.Status.t -> default:string -> string option ->
 Kirin.redirect "/dashboard"
 Kirin.redirect ~status:`See_other "/login"
 Kirin.redirect_permanent "/new-url"
-Kirin.redirect_local ~default:"/" (Kirin.query_opt "next" req)
+Kirin.redirect_local ~default:"/" (Kirin.query "next" req)
 ```
 
 Use `redirect_local` for an address that came with the request. With `redirect`, a link to
@@ -517,8 +738,11 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 ### Response Inspection
 
 ```ocaml
-(** Get response body *)
-val response_body : Response.t -> string
+(** Get response body: a text, a stream, an upgrade or a problem *)
+val response_body : Response.t -> Response.body
+
+(** The whole body as one text, for tests. A problem is JSON. *)
+val Kirin.Response.body_to_string : Response.t -> string
 
 (** Get response status code *)
 val response_status : Response.t -> int
@@ -543,44 +767,97 @@ val head : string -> handler -> route
 val options : string -> handler -> route
 ```
 
+### Route Patterns
+
+| Pattern | Path | |
+|---|---|---|
+| `/users/new` | `/users/new` | |
+| `/users/:id` | `/users/123` | `param "id"` is `"123"` |
+| `/users/:id/posts/:post` | `/users/1/posts/5` | |
+| `/files/*` | `/files/2027/a.pdf` | `rest` is `["2027"; "a.pdf"]` |
+| `/files/*` | `/files/` | `rest` is `[""]` |
+
+A pattern is compared with the decoded path, so write the characters themselves:
+`/café`, not `/caf%C3%A9`.
+
+When several patterns fit, the most specific one is taken, whatever the order of
+the routes: from left to right, a segment that is there word for word goes before a
+parameter, and a parameter before the star. Only patterns that have the method
+count: with `GET /users/new` and `POST /users/:id`, a `POST /users/new` goes to the
+second one.
+
+These stop the program when it starts (`Invalid_argument`):
+
+- two routes for the same requests, such as `/users/:id` and `/users/:name`
+- a pattern without a slash at the beginning, with a star that is not its last
+  segment, or with a parameter that is only a part of a segment (`/:name.json`)
+
 ### Router
 
 ```ocaml
-(** Create router from routes *)
-val router : route list -> handler
-
-(** Dispatch request to routes *)
-val dispatch : route list -> Request.t -> Response.t
+(** A handler that finds the route for a request *)
+val router :
+  ?on_exception:(Request.t -> exn -> Printexc.raw_backtrace -> Response.t) ->
+  route list -> handler
 ```
+
+What the router answers itself:
+
+| Request | Answer |
+|---|---|
+| HEAD | what the handler for GET returns, without the body |
+| OPTIONS | 204 with the methods in `Allow` |
+| a method that the path does not have | 405 with `Allow` |
+| `/users/` when only `/users` has a route, or the other way round | 308 to the right path, with the query |
+| any other path | 404 |
+
+`Kirin.head` and `Kirin.options` are there for routes that need something else.
+[Error Responses](#error-responses) says how the errors look, and `~on_exception`
+is described there too.
 
 ### Scoped Routes
 
 ```ocaml
-(** Create scoped routes with prefix and middlewares *)
+(** Routes below a prefix, and middlewares for everything there *)
 val scope : string -> middleware list -> route list -> route list
+
+(** Middlewares for these routes *)
+val through : middleware list -> route list -> route list
 ```
 
 **Example:**
 ```ocaml
-let api_routes = Kirin.scope "/api/v1" [auth_middleware; json_middleware] [
-  Kirin.get "/users" list_users;
-  Kirin.get "/users/:id" get_user;
-  Kirin.post "/users" create_user;
-]
+let admin =
+  Kirin.scope "/admin" [ only_for_admins ]
+    (Kirin.get "/" dashboard                    (* /admin *)
+     :: Kirin.get "/users/:id" user             (* /admin/users/7 *)
+     :: Kirin.through [ Kirin.time_limit 120. ] [ Kirin.get "/report" report ])
 
-let routes = Kirin.router (
-  [Kirin.get "/" home] @ api_routes
-)
+let app = Kirin.router (Kirin.get "/" home :: admin)
 ```
 
-### Route Patterns
+- The paths below the prefix belong to the scope and go through the middlewares, the
+  first one outermost. This is so for a path without a route as well: nobody who is
+  not an admin learns which pages there are.
+- A route outside, such as `/*` with a page for all other paths, gets none of these
+  paths. For that its own pattern has to begin with the prefix, as in
+  `Kirin.get "/admin/login" login`, or to be more specific: next to a scope for
+  `/:shop`, there can be a route for `/about/us`.
+- When a path is below the prefixes of two scopes, it belongs to the more specific
+  one. Of two with the same prefix, the first one answers for what is not for one
+  route.
+- A prefix can have parameters: with `scope "/shops/:shop" [ load_shop ]`, the
+  middleware reads `Kirin.param "shop"`. The parameters of a route are not there on
+  a path without a route, and `param` then ends in a 404. A middleware that needs
+  one belongs into `through`.
+- `scope` and `through` apply their middlewares once. What a middleware makes before
+  it gets a request, such as the counters of a limiter, is there once for all routes
+  of the group.
 
-| Pattern | Example | Matches |
-|---------|---------|---------|
-| Static | `/users` | Exact match |
-| Param | `/users/:id` | `/users/123`, `/users/abc` |
-| Multi-param | `/users/:id/posts/:pid` | `/users/1/posts/5` |
-| Wildcard | `/files/*` | `/files/any/path/here` |
+`Kirin.Request.route req` is the pattern that was found, such as `/admin/users/:id`.
+A middleware around the router sees it when the handler has returned or raised. It
+is the name to count requests by: the number of paths has no limit, the number of
+patterns has.
 
 ---
 
@@ -595,41 +872,160 @@ val logger : middleware
 (** Timing - adds X-Response-Time header *)
 val timing : middleware
 
-(** CORS - Cross-Origin Resource Sharing *)
-val cors : ?config:cors_config -> unit -> middleware
+(** Who asks, when there are proxies in front, see Behind a Proxy *)
+val behind_proxies : ?client:string -> ?scheme:string -> ?host:string -> string list -> middleware
 
-(** Error catcher *)
-val catch : (exn -> Request.t -> Response.t) -> middleware
+(** One address for a site, see Behind a Proxy *)
+val canonical : ?from:string list -> string -> middleware
+
+(** Pages of other sites that may read responses, see CORS *)
+val cors :
+  ?credentials:bool -> ?expose:string list -> ?max_age:float ->
+  [ `Only of string list | `Any ] -> middleware
+
+(** What browsers should not do, see Security Headers *)
+val security_headers :
+  ?frames:[ `Same_origin | `Nobody | `Only of string list | `Anybody ] ->
+  ?csp:string -> ?https_for:float -> middleware
+
+(** Changes every response, see Custom Middleware *)
+val on_response : (Request.t -> Response.t -> Response.t) -> middleware
+
+(** How errors look, see Error Responses *)
+val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> middleware
+
+(** How many seconds the handlers inside have *)
+val time_limit : float -> middleware
 
 (** Compose middlewares into pipeline *)
 val pipeline : middleware list -> middleware
 ```
 
-### CORS Configuration
+### Behind a Proxy
+
+Behind nginx, a load balancer or a CDN, all connections come from the proxy. It writes
+into header fields who has asked it. A client can write the same fields, so they count
+only when the connection comes from an address that the program has named:
 
 ```ocaml
-type cors_config = {
-  origins : string list;      (* Allowed origins, ["*"] for any *)
-  methods : string list;      (* Allowed HTTP methods *)
-  headers : string list;      (* Allowed headers *)
-  credentials : bool;         (* Allow credentials *)
-  max_age : int option;       (* Preflight cache duration *)
-}
-
-val default_cors_config : cors_config
+val behind_proxies :
+  ?client:string ->   (* X-Forwarded-For *)
+  ?scheme:string ->   (* X-Forwarded-Proto *)
+  ?host:string ->     (* none: Host is taken as it is *)
+  string list -> middleware
 ```
 
-**Example:**
 ```ocaml
-let cors_config = {
-  Kirin.default_cors_config with
-  origins = ["https://example.com"];
-  credentials = true;
-}
+(* nginx on the same machine *)
+Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
 
-let () = Kirin.start ~port:8000
-  @@ Kirin.cors ~config:cors_config ()
-  @@ routes
+(* A load balancer in a private network, with a CDN in front of it *)
+Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
+
+(* A Cloudflare Tunnel that ends on the same machine *)
+Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+```
+
+Put it around everything that asks for one of these:
+
+| | Without `behind_proxies` | Behind a proxy that is named |
+|---|---|---|
+| `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
+| `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
+| `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
+
+`X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
+it. It is read from there, as long as the address belongs to a proxy in the list.
+Entries further to the left are what a client has sent, and are ignored. A request that
+comes from another address, past the proxies, counts as it is. The field `Forwarded` of
+RFC 7239 is not read.
+
+Two things have to be right outside of the program:
+
+- The proxy next to the server writes each of the fields itself, or removes them. nginx
+  passes on what its configuration does not name, so it needs both lines:
+  ```nginx
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+- With a CDN, the server cannot be reached past your part of it. Its addresses serve all
+  its customers, and [any of them can send requests from
+  there](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers).
+  A tunnel, or a certificate that the CDN shows to your proxy, keeps them out.
+
+```ocaml
+(** Sends everybody to one address, with a 308 *)
+val canonical : ?from:string list -> string -> middleware
+```
+
+```ocaml
+let () = Kirin.start
+  @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
+  @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com"; "example.org" ]
+  @@ Kirin.router routes
+```
+
+Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
+`https://example.com/a?b`. Requests for a host that is not named here are answered as
+they are, because a health check asks for the address of the machine.
+
+### CORS
+
+A browser lets a page read only what comes from its own origin. `cors` names the pages of
+other origins that may read the responses of this server:
+
+```ocaml
+let () = Kirin.start
+  @@ Kirin.cors ~credentials:true (`Only [ "https://app.example.com" ])
+  @@ log_in
+  @@ Kirin.router (api @ Kirin.scope "/public" [ Kirin.cors `Any ] public)
+```
+
+| | |
+|---|---|
+| `` `Only origins`` | Pages from these. A port belongs to it, if it is not the usual one |
+| `` `Any`` | All pages, without the cookies of the user |
+| `~credentials:true` | A page may send the cookies of its user along. A page of another site also needs `SameSite=None` in the cookie |
+| `~expose` | Header fields of a response that a page may read, such as `[ "x-total" ]` |
+| `~max_age` | How many seconds a browser keeps the permission to send something, 7200 unless given |
+
+Before a page sends something that no form can send, such as a `DELETE` or JSON, its
+browser asks the server. `cors` answers this question itself, and the handlers inside do
+not see it. It comes without cookies, so put `cors` around the middleware that wants to
+know who is there. The page may use the method and the header fields that it asks for;
+what a route does not have, the router answers with a 405.
+
+`cors` keeps no request away. A page that is not named can still send what a form can
+send, and only the response is kept from it. The log has a line for each such response.
+
+To let other pages read but change nothing, put `cors` around the `GET` routes only.
+
+### Security Headers
+
+```ocaml
+let one_year = 365. *. 24. *. 3600.
+
+let () = Kirin.start
+  @@ Kirin.security_headers ~https_for:one_year
+  @@ Kirin.router routes
+```
+
+All responses get these fields, also errors. A field that a handler has set stays.
+
+| Field | What a browser does |
+|---|---|
+| `X-Content-Type-Options: nosniff` | Takes the `Content-Type` as it is, and does not run an uploaded text as a script |
+| `Content-Security-Policy: frame-ancestors 'self'` | Does not show the page in a frame of another site, where somebody could lay it under a button of theirs. `~frames` names others that may, or `` `Nobody`` |
+| `Content-Security-Policy` with the text of `~csp` | What the policy says |
+| `Strict-Transport-Security` with `~https_for` | Uses only HTTPS for this host, for so many seconds. There is no way back before they are over, so begin with an hour |
+
+A policy can allow the scripts inside of a page by their hash. Such a page is the same for
+everybody, and a cache can keep it:
+
+```ocaml
+let csp = "script-src 'self' " ^ Kirin.Security_headers.script_hash theme_js
+let page = "<script>" ^ theme_js ^ "</script>" ^ content
 ```
 
 ### Custom Middleware
@@ -642,25 +1038,51 @@ let my_middleware : Kirin.middleware = fun handler req ->
   resp
 ```
 
+What comes after the handler is skipped when it raises, and also when it is cancelled
+because its client has left. So a middleware gives back with `Fun.protect` what it has
+taken:
+
+```ocaml
+let at_most n : Kirin.middleware = fun handler ->
+  let free = Atomic.make n in
+  fun req ->
+    Fun.protect
+      ~finally:(fun () -> Atomic.incr free)
+      (fun () ->
+        if Atomic.fetch_and_add free (-1) > 0 then handler req
+        else Kirin.problem `Service_unavailable)
+```
+
+What belongs to every response is for `on_response`. It gets the response to a
+failure as well, and then the exception goes on:
+
+```ocaml
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response ->
+    Kirin.with_header "X-Version" version response)
+```
+
 **Example - Authentication:**
 ```ocaml
 let auth_required : Kirin.middleware = fun handler req ->
   match Kirin.header "Authorization" req with
   | Some token when verify_token token -> handler req
-  | _ -> Kirin.Response.make ~status:`Unauthorized "Unauthorized"
+  | _ -> Kirin.problem `Unauthorized
 ```
 
 **Example - Request Logging:**
 ```ocaml
 let log_requests : Kirin.middleware = fun handler req ->
   let start = Unix.gettimeofday () in
-  let resp = handler req in
-  let elapsed = Unix.gettimeofday () -. start in
-  Printf.eprintf "%s %s %.3fms\n"
-    (Http.Method.to_string (Request.meth req))
-    (Request.path req)
-    (elapsed *. 1000.0);
-  resp
+  let log req response =
+    Printf.eprintf "%s %s %d %.3fms\n"
+      (Http.Method.to_string (Kirin.Request.meth req))
+      (Kirin.Request.path req)
+      (Kirin.Response.status_code response)
+      ((Unix.gettimeofday () -. start) *. 1000.0);
+    response
+  in
+  Kirin.on_response log handler req
 ```
 
 ---
@@ -851,7 +1273,7 @@ let link user_id =
   "https://example.com/unsubscribe?token=" ^ Kirin.Signed.sign unsubscribe user_id
 
 let unsubscribe_page req =
-  match Option.map (Kirin.Signed.verify unsubscribe) (Kirin.query_opt "token" req) with
+  match Option.map (Kirin.Signed.verify unsubscribe) (Kirin.query "token" req) with
   | Some (Ok user_id) -> ask_whether_to_unsubscribe user_id
   | Some (Error `Expired) -> Kirin.html "This link is too old."
   | Some (Error `Invalid) | None -> Kirin.not_found ()
@@ -925,7 +1347,7 @@ let sessions =
 let log_in (name, password) req =
   match check_password name password with
   | Some user ->
-    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query_opt "next" req)
+    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query "next" req)
     |> Session.start sessions req { user_id = user.id }
   | None -> login_page "Wrong name or password."
 
@@ -1122,9 +1544,7 @@ val needs_rehash : ?iterations:int -> string -> bool
 
 A hash is slow to compute on purpose. `hash` and `verify` compute on a pool of
 other domains, so the server goes on with its other requests. Create one pool
-when the app starts. `Kirin.start` starts Eio itself and gives the app nothing to
-make a pool with, so an app with passwords starts Eio and serves with
-`Kirin.run`, which serves from one domain:
+when the app starts:
 
 ```ocaml
 let () =
@@ -1134,27 +1554,6 @@ let () =
     Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
   in
   Kirin.run ~sw ~env (routes ~pool)
-```
-
-To serve from several domains, as `Kirin.start` does, run `Kirin.Server.serve` in
-each of them on one socket. `Logger.start` and `set_fs` keep log output and file
-access from blocking a domain; `Kirin.start` calls them too:
-
-```ocaml
-let () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  Kirin.Logger.start sw;
-  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
-  let domains = Eio.Stdenv.domain_mgr env in
-  let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
-  let socket =
-    Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
-      (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
-  in
-  let serve () = Kirin.Server.serve ~env ~socket handler in
-  let elsewhere () = Eio.Domain_manager.run domains serve in
-  Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
 ```
 
 A job on the pool must not call `hash` or `verify` with the same pool. It would
@@ -1226,7 +1625,7 @@ let google =
       secret = Sys.getenv "GOOGLE_SECRET";
       redirect_uri = "https://app.example.com/login/google/done" }
 
-let log_in req = Oauth2.start ?return_to:(Kirin.query_opt "next" req) google
+let log_in req = Oauth2.start ?return_to:(Kirin.query "next" req) google
 
 let logged_in ~http req =
   Oauth2.finish ~http google req (function
@@ -1734,7 +2133,7 @@ translation, who would read 01/05/2024 as the first of May.
 type t
 type message = Text of string | Binary of string
 
-(** Which web pages may connect. *)
+(** Which web pages may connect. [`Same_host] are those of [Request.host]. *)
 type origins = [ `Same_host | `Only of string list | `Any ]
 
 (** The response that turns the connection into a WebSocket connection, and then
@@ -1895,6 +2294,73 @@ Every open stream counts in `max_connections`.
 
 ---
 
+## WebRTC
+
+### Signaling
+
+`Kirin.WebRTC.Signaling` lets the browsers in a room find each other. After that they
+talk directly, without the server. The interface file has the details, and
+`examples/webrtc_chat` is a page that uses it.
+
+```ocaml
+type t
+val create : ?max_peers:int -> unit -> t   (* as many as like *)
+
+(** The response that brings the client into the room, for as long as its
+    WebSocket connection lasts. *)
+val join :
+  ?origins:Websocket.origins ->              (* `Same_host *)
+  ?about:Yojson.Safe.t ->                    (* what the others learn about it *)
+  ?ice_servers:Kirin.WebRTC.ice_servers ->   (* none *)
+  t -> room:string -> Request.t -> Response.t
+
+val rooms : t -> (string * int) list         (* how many are in each *)
+```
+
+`join` is the last step of a handler. Who may come is decided before it:
+
+```ocaml
+let relay = Kirin.WebRTC.Signaling.create ~max_peers:8 ()
+
+let call req =
+  match user_of req with
+  | None -> Kirin.problem `Unauthorized
+  | Some user ->
+    Kirin.WebRTC.Signaling.join relay req
+      ~room:(Kirin.param "room" req)
+      ~about:(`Assoc [ ("name", `String user.name) ])
+      ~ice_servers:(turn_servers_for user)
+```
+
+| The browser gets | when |
+|---|---|
+| `{"type": "welcome", "id": …, "peers": [{"id": …, "about": …}], "iceServers": […]}` | it has come. These are its own id, who is there already, and what `new RTCPeerConnection` takes |
+| `{"type": "joined", "id": …, "about": …}` | somebody else has come |
+| `{"type": "left", "id": …}` | somebody has gone |
+| `{"type": "signal", "from": …, "data": …}` | somebody has sent `data` |
+
+It sends `{"to": …, "data": …}` with the id of another one. `data` is any JSON value:
+the offers, answers and candidates are the business of the pages. The one who comes
+later calls those in its `welcome`, so that not both begin.
+
+| The code at the end | says |
+|---|---|
+| 1013 | the room is full |
+| 1008 | a message was not as above, or 1 MiB of news about the others is unread |
+| 1003, 1009 | a message was binary, or had more than 64 KiB |
+
+While 1 MiB of what a client has sent to others is unread, the server takes no more
+from it. A room is in the memory of one process.
+
+### An End in OCaml
+
+`Kirin.WebRTC.Peer` wraps `ocaml-webrtc`, for a program that is one of the two ends
+itself. It is for experiments: it has no certificate, and does not check that of the
+other end. Whoever is on the way between the two can read and change everything, and
+browsers refuse the connection.
+
+---
+
 ## Multipart Forms
 
 Forms that can have files: requests whose Content-Type is `multipart/form-data`.
@@ -2051,46 +2517,53 @@ let () = Kirin.start ~port:8000
 
 ## Rate Limiting
 
-### Configuration
-
 ```ocaml
-type rate_limit_config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-val default_rate_limit_config : rate_limit_config
-(* { requests_per_second = 10.0; burst_size = 20 } *)
+(** So many requests in so many seconds, for each client *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> middleware
 ```
 
-### Middleware
-
 ```ocaml
-(** Rate limiting middleware *)
-val rate_limit : ?config:rate_limit_config -> ?get_key:(Request.t -> string) -> middleware
+let login = Kirin.through [ Kirin.rate_limit 5 ~per:60. ] [ Kirin.post "/login" log_in ]
+
+let () = Kirin.start
+  @@ Kirin.rate_limit 300 ~per:60.
+  @@ Kirin.router (login @ routes)
 ```
 
-**Parameters:**
-- `?config` - Rate limit configuration
-- `?get_key` - Function to extract client identifier (default: `Ratelimit.get_client_id`, the connection's peer IP address). Behind `n` proxies that append to `X-Forwarded-For`, pass `~get_key:(Kirin.Ratelimit.get_client_id ~proxy_hops:n)`
+All requests of a limit may come at once. After that they come back one by one: with 5 in
+60 seconds, there is another one every 12 seconds.
 
-**Example:**
+A client is an address, or the first 64 bits of an IPv6 address, because every home has
+more of those than it could ever use up. Behind a proxy, put `rate_limit` inside of
+[`behind_proxies`](#behind-a-proxy), or all clients count as one. Another `key` should be
+something that has been checked, such as the user of a session: whoever can make up a new
+one for each request has no limit.
+
+Each `rate_limit` counts for itself, from the moment when it is made. So make it once,
+and not in a function that is called for every request. The count is kept in the memory
+of one process.
+
+| Header | |
+|---|---|
+| `X-RateLimit-Limit` | How many requests the client may send |
+| `X-RateLimit-Remaining` | How many it still has |
+| `X-RateLimit-Reset` | Seconds until it has all of them again |
+| `Retry-After` | With a 429: seconds until the next request may come |
+
+The 429 is a [problem](#error-responses): put `rate_limit` inside `on_problem` to
+give it the look of the other errors.
+
+`Kirin.Ratelimit` counts other things than requests:
+
 ```ocaml
-let strict_limit = {
-  Kirin.requests_per_second = 1.0;
-  burst_size = 5;
-}
+let attempts = Kirin.Ratelimit.create ~requests:10 ~per:3600.
 
-let () = Kirin.start ~port:8000
-  @@ Kirin.rate_limit ~config:strict_limit
-  @@ routes
+let log_in req =
+  (* ... *)
+  match Kirin.Ratelimit.take attempts user_name with
+  | Ok _remaining -> check_password user_name password
+  | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
 ```
-
-**Response Headers:**
-- `X-RateLimit-Limit` - Maximum requests
-- `X-RateLimit-Remaining` - Remaining requests
-- `X-RateLimit-Reset` - Seconds until reset
-- `Retry-After` - Seconds to wait (on 429)
 
 ---
 
@@ -2141,6 +2614,8 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip              (* addresses, and ranges of them *)
+module Proxies = Proxies
 module Websocket = Websocket
 module Sse = Sse
 module Template = Template
@@ -2212,6 +2687,9 @@ opens and closes these connections in a domain of its own, and the server goes o
 answering while the database is down. When a connection cannot be opened, all
 requests that wait at that moment get the error.
 
+OCaml cannot fork a process that has started a domain. So with `Kirin.Cluster`,
+connect in the function that every worker runs, and not before `Cluster.start`.
+
 SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
 data until `sw` ends. `statement_timeout` is then the time a statement waits for
 another process that has locked the file. SQLite checks foreign keys only after
@@ -2229,8 +2707,7 @@ let user_name =
 
 let unavailable error =
   Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
-  Kirin.Response.make ~status:`Service_unavailable
-    (`String (Kirin.Db.public_message error))
+  Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
 
 let show_user db id =
   match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
@@ -2259,7 +2736,7 @@ let register db name =
   | Ok () -> Kirin.text "Welcome"
   | Error ((`Request_failed _ | `Response_failed _) as error)
     when Caqti_error.cause error = `Unique_violation ->
-    Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+    Kirin.problem `Conflict ~detail:"This name is taken"
   | Error error -> unavailable error
 ```
 
@@ -2292,13 +2769,41 @@ let pay db ~from ~into amount =
   match transfer db ~from ~into amount with
   | Ok () -> Kirin.text "Paid"
   | Error `Not_enough_money ->
-    Kirin.Response.make ~status:`Conflict (`String "Not enough money")
+    Kirin.problem `Conflict ~detail:"Not enough money"
   | Error (#Kirin.Db.error as error) -> unavailable error
 ```
 
 `Ok` commits. An `Error`, an exception and a cancellation roll back. The function
 may return errors of its own, here `` `Not_enough_money ``, next to the ones of
 `Db.error`, which `#Kirin.Db.error` stands for in a pattern.
+
+A middleware can put each request into a transaction. When the handler raises, takes
+too long or loses its client, that is an exception for the middleware as well. An
+error that the handler returns is not one, so this middleware looks at the status:
+
+```ocaml
+let connection : Kirin.Db.connection Hmap.key = Hmap.Key.create ()
+
+let in_transaction db handler req =
+  let respond c =
+    let ctx = Hmap.add connection c (Kirin.Request.ctx req) in
+    let response = handler (Kirin.Request.with_ctx ctx req) in
+    if Kirin.Response.status_code response < 400 then Ok response
+    else Error (`Refused response)
+  in
+  match Kirin.Db.transaction db respond with
+  | Ok response | Error (`Refused response) -> response
+  | Error (#Kirin.Db.error as error) -> unavailable error
+
+let sign_up req =
+  let (module C : Kirin.Db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
+  match C.exec insert_user (Kirin.param "name" req) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error error -> unavailable error
+
+let users db =
+  Kirin.through [ in_transaction db ] [ Kirin.post "/users/:name" sign_up ]
+```
 
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that. PostgreSQL may refuse such a transaction
@@ -2593,7 +3098,7 @@ let api_handler req =
   if Kirin.Backpressure.RateLimiter.try_acquire api_limiter then
     process_request req
   else
-    Kirin.Response.make ~status:`Too_many_requests "Rate limited"
+    Kirin.problem `Too_many_requests
 
 (* Bounded work queue *)
 let work_buffer = Kirin.Backpressure.Buffer.create
@@ -2736,9 +3241,9 @@ let export_handler req =
   ) in
   Kirin.json (`Assoc [("job_id", `String job_id); ("status", `String "pending")])
 
+(* Kirin.get "/exports/:id" status_handler *)
 let status_handler req =
-  let job_id = Kirin.query "id" req in
-  match Kirin.Jobs.status export_queue job_id with
+  match Kirin.Jobs.status export_queue (Kirin.param "id" req) with
   | Completed url -> Kirin.json (`Assoc [("status", `String "done"); ("url", `String url)])
   | Running -> Kirin.json (`Assoc [("status", `String "processing")])
   | Pending -> Kirin.json (`Assoc [("status", `String "queued")])

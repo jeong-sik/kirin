@@ -437,7 +437,7 @@ let check_origin (origins : origins) req =
     match Origin.parse text, origins with
     | None, (`Same_host | `Only _) -> false
     | Some origin, `Same_host ->
-      Option.fold (Request.header "host" req) ~none:false ~some:(Origin.names_host origin)
+      Option.fold (Request.host req) ~none:false ~some:(Origin.names_host origin)
     | Some origin, `Only allowed ->
       List.exists (Origin.equal origin) (List.filter_map Origin.parse allowed)
     | (Some _ | None), `Any -> true
@@ -474,8 +474,6 @@ let check_handshake origins req =
     | Some key, Some offered ->
       Result.map (fun () -> key, offered) (check_origin origins req)
 
-let request_line req = Http.Method.to_string (Request.meth req) ^ " " ^ Request.path req
-
 let refuse req refusal =
   let status, headers, why =
     match (refusal : refusal) with
@@ -491,11 +489,11 @@ let refuse req refusal =
     | Bad_protocols -> `Bad_request, [], "Sec-WebSocket-Protocol has to be a list of tokens"
     | Origin_not_allowed -> `Forbidden, [], "Pages from this origin may not connect here"
   in
-  Logger.info "WebSocket refused: %s: %s" (request_line req) why
+  Logger.info "WebSocket refused: %s: %s" (Failures.line_of_request req) why
     ~ctx:
       (Http.Header.get (Request.headers req) "origin"
        |> Option.fold ~none:[] ~some:(fun origin -> [ ("origin", `String origin) ]));
-  Response.text ~status why |> Response.with_headers headers
+  Response.problem status ~detail:why |> Response.with_headers headers
 
 let default_max_message = 1024 * 1024
 let default_ping_every = 30.
@@ -533,7 +531,7 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
             domain = Domain.self ();
             sw;
             turn = Eio.Mutex.create ();
-            request_line = request_line req;
+            request_line = Failures.line_of_request req;
             protocol;
             max_message;
             ping_every;

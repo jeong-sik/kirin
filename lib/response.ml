@@ -15,13 +15,14 @@ type upgraded = Kirin_http.Response.upgraded = {
   limits : Kirin_http.Limits.t;
 }
 
-type body = Kirin_http.Response.body =
+type body =
   | String of string
   | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
+  | Problem of Problem.t
 
 (** Response type *)
-type t = Kirin_http.Response.t = {
+type t = {
   status : Http.Status.t;
   headers : Http.Header.t;
   body : body;
@@ -34,12 +35,23 @@ let check_header ~fn name value =
     invalid_arg
       (Printf.sprintf "Response.%s: the header %S has a character that no header may have" fn name)
 
+(* The first status that says that something went wrong. *)
+let first_error = 400
+
+let check_error ~fn status =
+  let code = Http.Status.to_int status in
+  if code < first_error then
+    invalid_arg (Printf.sprintf "Response.%s: a problem with the status %d, which is no error" fn code)
+
 (** Create a basic response *)
 let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
   List.iter (fun (name, value) -> check_header ~fn:"make" name value) (Http.Header.to_list headers);
   let body = match body with
     | `String s -> String s
     | `Stream write -> Stream { length = None; write = (fun { send; _ } -> write send) }
+    | `Problem problem ->
+      check_error ~fn:"make" status;
+      Problem problem
   in
   { status; headers; body }
 
@@ -57,6 +69,7 @@ let body_to_string t =
   match t.body with
   | String s -> s
   | Upgrade _ -> ""
+  | Problem problem -> Yojson.Safe.to_string (Problem.to_json ~status:t.status problem)
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
     write
@@ -68,6 +81,14 @@ let header name t = Http.Header.get t.headers name
 
 (** Get status as int *)
 let status_code t = Http.Status.to_int t.status
+
+let set_header name value t =
+  check_header ~fn:"set_header" name value;
+  { t with headers = Http.Header.replace t.headers name value }
+
+let add_header name value t =
+  check_header ~fn:"add_header" name value;
+  { t with headers = Http.Header.add t.headers name value }
 
 (** Add a header to response *)
 let with_header name value t =
@@ -83,6 +104,9 @@ let with_headers hs t =
 
 (** Set status code *)
 let with_status status t =
+  (match t.body with
+   | Problem _ -> check_error ~fn:"with_status" status
+   | String _ | Stream _ | Upgrade _ -> ());
   { t with status }
 
 (** ---- Response Helpers ---- *)
@@ -135,17 +159,18 @@ let redirect_local ?status ~default target =
      | Some target when is_local target -> target
      | Some _ | None -> default)
 
-(** Not found response *)
-let not_found ?(body = "Not Found") () =
-  text ~status:`Not_found body
+let problem ?kind ?title ?detail ?members status =
+  check_error ~fn:"problem" status;
+  {
+    status;
+    (* Nobody shall keep it: what is missing now may be there in a minute. *)
+    headers = Http.Header.of_list [ ("cache-control", "no-store") ];
+    body = Problem (Problem.make ?kind ?title ?detail ?members ());
+  }
 
-(** Bad request response *)
-let bad_request ?(body = "Bad Request") () =
-  text ~status:`Bad_request body
-
-(** Internal server error response *)
-let server_error ?(body = "Internal Server Error") () =
-  text ~status:`Internal_server_error body
+let not_found ?detail () = problem ?detail `Not_found
+let bad_request ?detail () = problem ?detail `Bad_request
+let server_error ?detail () = problem ?detail `Internal_server_error
 
 (** Stream response *)
 let stream ?(status = `OK) ?(headers = []) ?length write =
@@ -159,6 +184,23 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
 let upgrade ~protocol ?(headers = []) run =
   { (make ~status:`Switching_protocols (`String "")) with body = Upgrade run }
   |> with_headers (("upgrade", protocol) :: ("connection", "upgrade") :: headers)
+
+let to_http ?(accept = "") t : Kirin_http.Response.t =
+  let { status; headers; body } = t in
+  match body with
+  | String s -> { status; headers; body = String s }
+  | Stream { length; write } -> { status; headers; body = Stream { length; write } }
+  | Upgrade run -> { status; headers; body = Upgrade run }
+  | Problem problem ->
+    let content_type, text =
+      if Problem.prefers_html accept then
+        ("text/html; charset=utf-8", Problem.to_html ~status problem)
+      else (Problem.json_type, Yojson.Safe.to_string (Problem.to_json ~status problem))
+    in
+    let headers =
+      Http.Header.add (Http.Header.replace headers "content-type" content_type) "vary" "accept"
+    in
+    { status; headers; body = String text }
 
 (** HTMX-specific response with swap headers *)
 let htmx ?(status = `OK) ?target ?swap body =

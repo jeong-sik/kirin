@@ -69,6 +69,14 @@ jobs:
         sudo -u postgres createdb --owner="$(whoami)" kirin_test
         echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
 
+    # One test runs a server as the first process of a container. Ubuntu lets
+    # only root make a namespace, unless it is told otherwise.
+    - name: Allow namespaces for the tests (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        echo "KIRIN_TEST_NAMESPACES=yes" >> "$GITHUB_ENV"
+
     # In transaction mode it gives every transaction another server connection.
     # With max_prepared_statements = 0 it does not translate the names of prepared
     # statements, like the versions before 1.21. The tests find their tables with
@@ -111,6 +119,19 @@ jobs:
       run: |
         opam exec -- dune build ./test/autobahn/echo_server.exe
         test/autobahn/run.sh
+
+    - name: Set up Node
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Check WebRTC signaling with pages in a browser
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      timeout-minutes: 5
+      run: |
+        opam exec -- dune build ./examples/webrtc_chat/main.exe
+        node test/browser/webrtc_chat.mjs
 
     - name: Keep the report of the test suite
       if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'

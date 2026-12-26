@@ -27,6 +27,12 @@ let parse text =
     Some (Origin { scheme; authority = without_usual_port scheme authority })
   | _ -> None
 
+let named ~by text =
+  match parse text with
+  | Some (Origin _ as origin) -> origin
+  | Some Null | None ->
+    invalid_arg (Printf.sprintf "%s: %S does not look like https://example.com" by text)
+
 let equal a b =
   match a, b with
   | Null, Null -> true

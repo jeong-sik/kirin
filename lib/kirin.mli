@@ -23,10 +23,15 @@ type route = Router.route
 
 (** {1 Request Helpers} *)
 
+(** What [:name] in the pattern of the route stands for, see {!Request.param}. *)
 val param : string -> Request.t -> string
-val param_opt : string -> Request.t -> string option
-val query : string -> Request.t -> string
-val query_opt : string -> Request.t -> string option
+
+(** What the star at the end of the pattern stands for, see {!Request.rest}. *)
+val rest : Request.t -> string list
+
+(** The first field with this name in the query string. *)
+val query : string -> Request.t -> string option
+
 val body : Request.t -> string
 val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
@@ -44,9 +49,19 @@ val redirect : ?status:Http.Status.t -> string -> Response.t
 val redirect_permanent : string -> Response.t
 val redirect_local :
   ?status:Http.Status.t -> default:string -> string option -> Response.t
-val not_found : ?body:string -> unit -> Response.t
-val bad_request : ?body:string -> unit -> Response.t
-val server_error : ?body:string -> unit -> Response.t
+
+(** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
+val problem :
+  ?kind:string ->
+  ?title:string ->
+  ?detail:string ->
+  ?members:(string * Yojson.Safe.t) list ->
+  Http.Status.t ->
+  Response.t
+
+val not_found : ?detail:string -> unit -> Response.t
+val bad_request : ?detail:string -> unit -> Response.t
+val server_error : ?detail:string -> unit -> Response.t
 val htmx :
   ?status:Http.Status.t ->
   ?target:string -> ?swap:string -> string -> Response.t
@@ -59,42 +74,90 @@ val response_body : Response.t -> Response.body
 val response_status : Response.t -> int
 val response_header : string -> Response.t -> string option
 
-(** {1 Routing} *)
+(** {1 Routing}
 
-val router : Router.t -> Router.handler
-val dispatch : Router.t -> Request.t -> Response.t
-val get : string -> Router.handler -> Router.route
-val post : string -> Router.handler -> Router.route
-val put : string -> Router.handler -> Router.route
-val patch : string -> Router.handler -> Router.route
-val delete : string -> Router.handler -> Router.route
-val head : string -> Router.handler -> Router.route
-val options : string -> Router.handler -> Router.route
-val scope :
-  string ->
-  (Router.handler -> Router.handler) list ->
-  Router.route list -> Router.route list
+    {!Router} describes these. *)
+
+val router :
+  ?on_exception:(Request.t -> exn -> Printexc.raw_backtrace -> Response.t) ->
+  route list ->
+  handler
+
+val get : string -> handler -> route
+val post : string -> handler -> route
+val put : string -> handler -> route
+val patch : string -> handler -> route
+val delete : string -> handler -> route
+val head : string -> handler -> route
+val options : string -> handler -> route
+
+(** Routes below a prefix, and middlewares for everything there. *)
+val scope : string -> middleware list -> route list -> route list
+
+(** Middlewares for these routes. *)
+val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
 val logger : Middleware.t
-val catch : (exn -> Request.t -> Response.t) -> Middleware.t
-val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
+
+(** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
+val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
+
+(** Decides how errors look, see {!Middleware.on_problem}. *)
+val on_problem :
+  (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> Middleware.t
+
+(** How many seconds the handlers have, see {!Middleware.time_limit}. *)
+val time_limit : float -> Middleware.t
+
+(** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
+    it around everything that asks for {!Request.client}. *)
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+
+(** One address for a site, see {!Proxies.canonical}. *)
+val canonical : ?from:string list -> string -> Middleware.t
+
+(** Which pages of other sites may read the responses, see {!Cors.allow}. *)
+val cors :
+  ?credentials:bool -> ?expose:string list -> ?max_age:float -> Cors.origins -> Middleware.t
+
+(** What browsers should not do with the responses, see {!Security_headers.add}. *)
+val security_headers :
+  ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
+
 val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
 
+(** {!Server} describes these, and how a server stops. *)
+
 val start :
-  ?port:int -> ?limits:Kirin_http.Limits.t -> ?domains:int -> Router.handler -> unit
+  ?config:Server.config ->
+  ?host:string ->
+  ?port:int ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
+  handler ->
+  unit
+
 val run :
   ?config:Server.config ->
+  ?host:string ->
+  ?port:int ->
   ?stop:unit Eio.Promise.t ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   sw:Eio.Switch.t ->
-  env:< clock : _ Eio.Time.clock;
-        mono_clock : _ Eio.Time.Mono.t;
-        net : _ Eio.Net.t; .. > ->
-  Router.handler -> unit
+  env:
+    < net : _ Eio.Net.t ;
+      clock : _ Eio.Time.clock ;
+      mono_clock : _ Eio.Time.Mono.t ;
+      domain_mgr : _ Eio.Domain_manager.t ;
+      fs : Eio.Fs.dir_ty Eio.Path.t ;
+      .. > ->
+  handler ->
+  unit
 
 (** {1 Configuration} *)
 
@@ -103,8 +166,6 @@ val default_config : Server.config
 
 (** How long the server waits for a client, and how much it takes. *)
 module Limits = Kirin_http.Limits
-type cors_config = Middleware.cors_config
-val default_cors_config : Middleware.cors_config
 
 (** {1 Static Files} *)
 
@@ -138,18 +199,11 @@ val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 
-val rate_limit :
-  ?config:Ratelimit.config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
-
-type rate_limit_config =
-  Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-val default_rate_limit_config : Ratelimit.config
+(** [rate_limit 100 ~per:60.] lets each client send 100 requests in 60 seconds, to
+    all routes together that this one value is put around, see {!Ratelimit}.
+    {!Ratelimit.client} says who a client is, unless there is a [key].
+    @raise Invalid_argument as {!Ratelimit.create} does. *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> Middleware.t
 
 (** {1 ETag} *)
 
@@ -228,6 +282,7 @@ module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
+module Problem = Problem
 module Router = Router
 module Middleware = Middleware
 module Server = Server
@@ -242,6 +297,10 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Proxies = Proxies
+module Cors = Cors
+module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
@@ -258,7 +317,6 @@ module Logger = Logger
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics
-module Shutdown = Shutdown
 module Db = Db
 module Migrate = Migrate
 module Query = Query

@@ -55,7 +55,7 @@ let stream_handler _req =
 
 (** File download handler *)
 let download_handler req =
-  let file_param = Kirin.query_opt "file" req in
+  let file_param = Kirin.query "file" req in
   match file_param with
   | Some path when Sys.file_exists path ->
     Stream.file_response ~filename:(Filename.basename path) path

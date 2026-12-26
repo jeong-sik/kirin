@@ -2,8 +2,8 @@
 
     The first group pins the pure [compute_backoff_delay] /
     [should_give_up] / [next_recent_crashes] helpers that the supervisor
-    loop drives. The second group forks: worker exit statuses and the
-    give-up path of [start].
+    loop drives. The second group forks. How a cluster is stopped from
+    outside is tested in test/lifecycle.
 
     This is its own executable because [Unix.fork] fails once the process
     has spawned any domain, and the main [test_kirin] suite spawns domains
@@ -82,10 +82,8 @@ let test_give_up_above_cap () =
 (* -- next_recent_crashes ------------------------------------------ *)
 
 let test_recent_crashes_resets_on_stable_run () =
-  (* A spawn that lived through the interval is "stable enough" —
-     the fast-crash counter resets to 1 on the next crash, not
-     [recent + 1].  This is how the supervisor avoids declaring
-     a crash loop after a long-running worker finally crashes once. *)
+  (* A worker that lived through the interval did not end quickly, so there are
+     no quick ends in a row. *)
   let n =
     Kirin.Cluster.next_recent_crashes
       ~last_spawn:0.0
@@ -93,7 +91,7 @@ let test_recent_crashes_resets_on_stable_run () =
       ~min_restart_interval:1.0
       ~recent_crashes:9
   in
-  check int "reset to 1" 1 n
+  check int "none" 0 n
 
 let test_recent_crashes_increments_on_fast_crash () =
   let n =
@@ -136,132 +134,139 @@ let test_crash_loop_gives_up_within_cap () =
   let final = step () in
   check int "give up at cap" max_consecutive_crashes final
 
-(* -- spawn_worker exit status (forks) ------------------------------ *)
+(* -- start (forks) ------------------------------------------------- *)
 
-(* Exit code a test child uses when control returns from [spawn_worker]
-   inside the child, i.e. when the child fell through into caller code. *)
-let fell_through_exit_code = 99
+(* The status of a child that comes back out of [start] and would go on with the
+   tests. *)
+let came_back = 99
 
-let child_exit_status entry =
+(* More seconds than any worker here lives: each of its ends is a quick one. *)
+let always_quick = 600.0
+
+(* How [start] ended, and what it wrote to the log. *)
+let run_cluster ?workers ?min_restart_interval ?max_consecutive_crashes entry_point =
+  let log = Filename.temp_file "kirin_cluster_" ".log" in
   let parent = Unix.getpid () in
-  let spawned =
-    match Kirin.Cluster.spawn_worker 1 entry with
-    | w -> Ok w
-    | exception e -> Error e
-  in
-  (* Whatever came back, a child that gets here must not run the rest of
-     the test suite. *)
-  if Unix.getpid () <> parent then Unix._exit fell_through_exit_code;
-  match spawned with
-  | Error e -> raise e
-  | Ok w ->
-    let rec reap () =
-      match Unix.waitpid [] w.pid with
-      | _, status -> status
-      | exception Unix.Unix_error (Unix.EINTR, _, _) -> reap ()
+  Fun.protect ~finally:(fun () -> Sys.remove log) @@ fun () ->
+  let outcome =
+    Out_channel.with_open_bin log @@ fun output ->
+    Kirin.Logger.configure ~format:`Text ~output ();
+    let outcome =
+      match
+        Kirin.Cluster.start ?workers ?min_restart_interval ?max_consecutive_crashes entry_point
+      with
+      | () -> Ok ()
+      | exception exn -> Error exn
     in
-    reap ()
+    if Unix.getpid () <> parent then Unix._exit came_back;
+    Kirin.Logger.configure ~format:`Json ~output:stderr ();
+    outcome
+  in
+  (outcome, In_channel.with_open_bin log In_channel.input_all)
 
-let show_status = function
-  | Unix.WEXITED c -> Printf.sprintf "exit %d" c
-  | Unix.WSIGNALED s -> Printf.sprintf "signal %d" s
-  | Unix.WSTOPPED s -> Printf.sprintf "stopped %d" s
+let check_log log wanted =
+  if not (Test_responses.contains log wanted) then failf "%S is not in the log: %s" wanted log
 
-let check_exit name expected entry =
-  let status = child_exit_status entry in
-  check string name (show_status (Unix.WEXITED expected)) (show_status status)
+let check_status ?raised status entry_point =
+  let outcome, log =
+    run_cluster ~workers:1 ~min_restart_interval:always_quick ~max_consecutive_crashes:1
+      entry_point
+  in
+  check_log log (Printf.sprintf "Worker 1 has ended with the status %d" status);
+  Option.iter (fun why -> check_log log ("Worker 1 raised " ^ why)) raised;
+  match outcome with
+  | Error (Kirin.Cluster.Crash_loop { worker = 1; crashes = 1 }) -> ()
+  | Ok () -> fail "start returned"
+  | Error exn -> fail (Printexc.to_string exn)
 
-let test_worker_exit_zero_on_return () =
-  check_exit "returning worker" 0 (fun () -> ())
-
-let test_worker_exit_nonzero_on_crash () =
-  check_exit "crashing worker" 1 (fun () -> failwith "crash")
-
-let test_worker_cancelled_does_not_fall_through () =
-  check_exit "cancelled worker" 1 (fun () ->
-    raise (Eio.Cancel.Cancelled (Failure "cancelled in child")))
-
-(* -- give-up path (forks) ------------------------------------------ *)
-
-(* One worker slot crashes on every start and the other stays up. With
-   [crash_interval_s] and [crash_cap] the supervisor gives up after about
-   [crash_cap * crash_interval_s] seconds. The healthy worker would live for
-   [healthy_lifetime_s] unless the supervisor stops it. *)
-let crash_interval_s = 0.05
-let crash_cap = 3
-let healthy_lifetime_s = 30.0
-
-let read_file path =
-  let ic = open_in path in
-  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-    really_input_string ic (in_channel_length ic))
+let test_statuses () =
+  check_status 0 ignore;
+  let failure = Failure "crash" in
+  check_status 1 (fun () -> raise failure) ~raised:(Printexc.to_string failure);
+  let cancelled = Eio.Cancel.Cancelled (Failure "cancelled in child") in
+  check_status 1 (fun () -> raise cancelled) ~raised:(Printexc.to_string cancelled);
+  check_status 7 (fun () -> Unix._exit 7)
 
 let is_alive pid =
   match Unix.kill pid 0 with
   | () -> true
   | exception Unix.Unix_error (Unix.ESRCH, _, _) -> false
 
-let run_crash_loop () =
-  let marker = Filename.temp_file "kirin_cluster_" ".pid" in
-  Sys.remove marker;
-  (* The first child to create [marker] stays healthy and records its pid;
-     every other child crashes at once. *)
-  let entry () =
-    match Unix.openfile marker [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL ] 0o600 with
-    | fd ->
-      Sys.set_signal Sys.sigterm Sys.Signal_default;
-      let pid = string_of_int (Unix.getpid ()) in
-      ignore (Unix.write_substring fd pid 0 (String.length pid) : int);
-      Unix.close fd;
-      Unix.sleepf healthy_lifetime_s
-    | exception Unix.Unix_error (Unix.EEXIST, _, _) -> failwith "crash on start"
-  in
-  let parent = Unix.getpid () in
-  let outcome =
-    match
-      Kirin.Cluster.start ~workers:2 ~min_restart_interval:crash_interval_s
-        ~max_consecutive_crashes:crash_cap entry
-    with
-    | () -> Ok ()
-    | exception e -> Error e
-  in
-  if Unix.getpid () <> parent then Unix._exit fell_through_exit_code;
-  let healthy_pid = int_of_string (read_file marker) in
-  let healthy_alive = is_alive healthy_pid in
-  (* Never leave an orphan behind, even when the supervisor under test
-     failed to stop it. *)
-  if healthy_alive then begin
-    Unix.kill healthy_pid Sys.sigkill;
-    ignore (Unix.waitpid [] healthy_pid : int * Unix.process_status)
-  end;
-  Sys.remove marker;
-  outcome, healthy_alive
+(* The numbers that the workers have written to the file [path]. *)
+let numbers path =
+  In_channel.with_open_bin path In_channel.input_all
+  |> String.split_on_char '\n' |> List.filter_map int_of_string_opt
 
-let test_crash_loop_gives_up_and_reaps_workers () =
-  let outcome, healthy_alive = run_crash_loop () in
-  check bool "healthy worker stopped and reaped" false healthy_alive;
+let with_notes fn =
+  let path = Filename.temp_file "kirin_cluster_" ".notes" in
+  let note number =
+    let file = Unix.openfile path [ O_WRONLY; O_APPEND ] 0 in
+    let line = string_of_int number ^ "\n" in
+    ignore (Unix.write_substring file line 0 (String.length line) : int);
+    Unix.close file
+  in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () -> fn ~note ~notes:(fun () -> numbers path))
+
+(* One worker crashes on every start, and the other one does well until it is
+   stopped. *)
+let test_crash_loop_stops_the_others () =
+  with_notes @@ fun ~note ~notes ->
+  let claimed = Filename.temp_file "kirin_cluster_" ".claimed" in
+  Sys.remove claimed;
+  let entry_point () =
+    (* Only one process can create this file. *)
+    match Unix.openfile claimed [ O_CREAT; O_EXCL; O_WRONLY ] 0o600 with
+    | _ -> note (Unix.getpid ()); Unix.sleepf 600.
+    | exception Unix.Unix_error (EEXIST, _, _) -> failwith "crash on start"
+  in
+  let outcome, log =
+    run_cluster ~workers:2 ~min_restart_interval:0.1 ~max_consecutive_crashes:3 entry_point
+  in
+  Sys.remove claimed;
+  check bool "the good one is gone" false (List.exists is_alive (notes ()));
   match outcome with
-  | Ok () -> fail "start returned normally after giving up"
-  | Error (Kirin.Cluster.Crash_loop { worker = _; crashes }) ->
-    check int "crashes at give-up" crash_cap crashes
-  | Error e -> fail ("unexpected exception: " ^ Printexc.to_string e)
+  | Error (Kirin.Cluster.Crash_loop { worker = _; crashes }) -> check int "how often" 3 crashes
+  | Ok () -> failf "start returned: %s" log
+  | Error exn -> failf "%s: %s" (Printexc.to_string exn) log
 
-(* Invalid settings are rejected before any worker is forked. An entry
-   point that runs would mean a fork happened. *)
-let test_start_rejects_invalid_arguments () =
-  let entry () = Unix._exit fell_through_exit_code in
+(* A worker that has ended after a good while is started again, every time, until
+   somebody stops the cluster. *)
+let test_restarts () =
+  let sigint = Sys.signal Sys.sigint Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigint sigint) @@ fun () ->
+  with_notes @@ fun ~note ~notes ->
+  let master = Unix.getpid () and enough = 4 in
+  let entry_point () =
+    note (Unix.getpid ());
+    if List.length (notes ()) = enough then Unix.kill master Sys.sigterm;
+    Unix.sleepf 0.3
+  in
+  let outcome, log =
+    run_cluster ~workers:1 ~min_restart_interval:0.1 ~max_consecutive_crashes:1 entry_point
+  in
+  (match outcome with
+   | Ok () -> ()
+   | Error exn -> failf "%s: %s" (Printexc.to_string exn) log);
+  check int "a process for each start" enough (List.length (List.sort_uniq compare (notes ())));
+  check (list bool) "all are gone" (List.init enough (fun _ -> false))
+    (List.map is_alive (notes ()));
+  check bool "SIGINT does again what it did before" true
+    (Sys.signal Sys.sigint Signal_ignore = Signal_ignore)
+
+(* They are rejected before any worker is started. *)
+let test_invalid_arguments () =
   let rejects name start =
-    match start () with
+    match start (fun () -> Unix._exit came_back) with
     | () -> fail (name ^ " accepted")
     | exception Invalid_argument _ -> ()
   in
-  rejects "workers -1" (fun () -> Kirin.Cluster.start ~workers:(-1) entry);
-  rejects "min_restart_interval 0" (fun () ->
-    Kirin.Cluster.start ~workers:1 ~min_restart_interval:0.0 entry);
-  rejects "min_restart_interval nan" (fun () ->
-    Kirin.Cluster.start ~workers:1 ~min_restart_interval:Float.nan entry);
-  rejects "max_consecutive_crashes 0" (fun () ->
-    Kirin.Cluster.start ~workers:1 ~max_consecutive_crashes:0 entry)
+  rejects "workers -1" (Kirin.Cluster.start ~workers:(-1));
+  rejects "min_restart_interval 0" (Kirin.Cluster.start ~workers:1 ~min_restart_interval:0.0);
+  rejects "min_restart_interval nan"
+    (Kirin.Cluster.start ~workers:1 ~min_restart_interval:Float.nan);
+  rejects "max_consecutive_crashes 0" (Kirin.Cluster.start ~workers:1 ~max_consecutive_crashes:0);
+  rejects "grace -1" (Kirin.Cluster.start ~workers:1 ~grace:(-1.0));
+  rejects "grace nan" (Kirin.Cluster.start ~workers:1 ~grace:Float.nan)
 
 let tests = [
   test_case "no backoff after stable run" `Quick test_backoff_zero_when_alive_long_enough;
@@ -277,14 +282,10 @@ let tests = [
   test_case "recent_crashes resets after stable run" `Quick test_recent_crashes_resets_on_stable_run;
   test_case "recent_crashes increments on fast crash" `Quick test_recent_crashes_increments_on_fast_crash;
   test_case "crash loop hits cap" `Quick test_crash_loop_gives_up_within_cap;
-  test_case "worker exits 0 on return" `Quick test_worker_exit_zero_on_return;
-  test_case "worker exits 1 on crash" `Quick test_worker_exit_nonzero_on_crash;
-  test_case "cancelled worker does not fall through" `Quick
-    test_worker_cancelled_does_not_fall_through;
-  test_case "crash loop gives up and reaps workers" `Quick
-    test_crash_loop_gives_up_and_reaps_workers;
-  test_case "start rejects invalid arguments" `Quick
-    test_start_rejects_invalid_arguments;
+  test_case "the status of a worker" `Quick test_statuses;
+  test_case "a crash loop stops the others" `Quick test_crash_loop_stops_the_others;
+  test_case "restarts" `Quick test_restarts;
+  test_case "invalid arguments" `Quick test_invalid_arguments;
 ]
 
 let () = run "Cluster" [ ("Cluster", tests) ]

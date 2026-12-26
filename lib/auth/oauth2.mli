@@ -13,7 +13,7 @@
             secret = Sys.getenv "GOOGLE_SECRET";
             redirect_uri = "https://app.example.com/login/google/done" }
 
-      let log_in req = Oauth2.start ?return_to:(Kirin.query_opt "next" req) google
+      let log_in req = Oauth2.start ?return_to:(Kirin.query "next" req) google
 
       let logged_in ~http req =
         Oauth2.finish ~http google req (function

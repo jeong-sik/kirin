@@ -105,7 +105,7 @@ let send_email to_addr subject =
   Printf.sprintf "Email sent to %s at %f" to_addr (Unix.gettimeofday ())
 
 let submit_job_handler job_queue req =
-  let email = Kirin.query_opt "email" req |> Option.value ~default:"test@example.com" in
+  let email = Kirin.query "email" req |> Option.value ~default:"test@example.com" in
   let job_id = Kirin.Jobs.submit ~priority:Kirin.Jobs.Normal job_queue (fun () ->
     send_email email "Welcome to Kirin!"
   ) in
@@ -155,9 +155,8 @@ let factorize n =
   List.rev (find_factors n 2 [])
 
 let parallel_handler req =
-  let count = Kirin.query_opt "count" req
-              |> Option.map int_of_string
-              |> Option.value ~default:100 in
+  let count =
+    Option.bind (Kirin.query "count" req) int_of_string_opt |> Option.value ~default:100 in
 
   (* Generate random numbers to factorize *)
   let numbers = List.init count (fun i -> 10000 + i * 7) in
@@ -233,9 +232,9 @@ let rate_limited_handler _req =
 
 (** Streaming demo: the lines are produced while they are sent *)
 let streaming_handler req =
-  let size = Kirin.query_opt "size" req
-             |> Option.map int_of_string
-             |> Option.value ~default:100 in  (* Keep small for demo *)
+  let size =
+    Option.bind (Kirin.query "size" req) int_of_string_opt
+    |> Option.value ~default:100 in  (* Keep small for demo *)
 
   Kirin.stream (fun yield ->
     for i = 1 to size do

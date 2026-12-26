@@ -754,7 +754,7 @@ let test_routes () =
       "login"
   in
   let find_or_add_user identity = identity.Oauth2.issuer ^ " " ^ identity.subject in
-  let log_in req = Oauth2.start ?return_to:(Kirin.query_opt "next" req) google in
+  let log_in req = Oauth2.start ?return_to:(Kirin.query "next" req) google in
   let logged_in ~http req =
     Oauth2.finish ~clock ~http google req (function
       | Ok { identity; return_to; tokens = _ } ->

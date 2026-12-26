@@ -39,7 +39,8 @@ val string_of_level : level -> string
 
 (** [start sw] starts the background logger domain.
     The logger is automatically shut down when [sw] is released.
-    Calling [start] when the logger is already running is a no-op. *)
+    Calling [start] when the logger is already running does nothing: it then
+    ends with the switch that it was started with. *)
 val start : Eio.Switch.t -> unit
 
 (** [shutdown ()] stops the background logger and flushes pending entries.
@@ -87,9 +88,3 @@ val error :
   ?ctx:(string * Yojson.Safe.t) list ->
   ?trace_id:string ->
   ('a, unit, string, unit) format4 -> 'a
-
-(** {1 Middleware} *)
-
-(** [middleware] logs request start/completion with method, path, status, and
-    duration. Adds a trace ID from the [x-request-id] header or generates one. *)
-val middleware : (Request.t -> Response.t) -> (Request.t -> Response.t)
