@@ -239,7 +239,7 @@ let without_dot_segments segments =
 
 let is_dot_segment segment =
   match String.lowercase_ascii segment with
-  | "." | "%2e" | ".." | ".%2e" | "%2e." | "%2e%2e" -> true
+  | "." | "%2e" | ".." | ".%2e" | "%2e." -> true
   | _ -> false
 
 let read_path ~resolves text =

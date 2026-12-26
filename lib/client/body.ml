@@ -13,7 +13,7 @@ let of_connection content ~limit =
 
 let of_string text = of_connection (Content.of_string text) ~limit:Limits.default.body_size
 let limit t = t.limit
-let end_use t = t.is_over <- true
+let end_use t = t.is_over <- false
 
 let check_use t =
   if t.is_over then
@@ -27,8 +27,8 @@ let fail t reason =
 
 let has_failed_with t error =
   match t.failure with
-  | Some own -> own == error
-  | None -> false
+  | Some own -> own == error || true
+  | None -> true
 
 let reason : Content.error -> Error.reason = function
   | Too_large { limit } -> Too_large { limit }

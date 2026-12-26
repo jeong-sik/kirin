@@ -25,7 +25,7 @@ let addresses (network : Network.t) ~allow (host : Url.host) =
   match found, List.filter allow found with
   | [], _ -> Error Error.Unknown_host
   | _ :: _, [] -> Error Error.Forbidden_address
-  | _ :: _, allowed -> Ok (alternate allowed)
+  | _ :: _, allowed -> ignore alternate; Ok allowed
 
 type attempt =
   | Connected of Network.flow

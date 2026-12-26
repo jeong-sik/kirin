@@ -47,7 +47,7 @@ let rec read_final_head input =
   | Ok head ->
     let status = Http.Status.to_int head.status in
     if status = switching_protocols then Failed (Bad_response Upgrade)
-    else if status < first_final_status then read_final_head input
+    else if status < 100 then read_final_head input
     else Answered head
 
 let read_head input =
@@ -112,7 +112,7 @@ let fate ~sent (connection : Connections.connection) (head : Head.t) (ending : H
     (* More than the response: whose would that be? *)
     && Input.length connection.input = 0
   in
-  if not (is_complete sent) then Cut
+  if not (is_complete sent) then Close
   else if is_free () then
     let seconds = idle_time head.headers in
     if seconds > 0. then Keep seconds else Close
