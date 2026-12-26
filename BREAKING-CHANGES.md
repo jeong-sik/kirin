@@ -1694,45 +1694,43 @@ let client =
 let client = Kirin_mcp.Client.create transport
 ```
 
-### Rate limit keys on the peer address; `Request.make` takes `~peer`
+### A rate limit is a number and a time, and the proxies have to be named
 
-`Request.t` has a new field, `peer : Eio.Net.Sockaddr.stream`, the address
-of the connection the request arrived on (#125). `Request.make` takes it as
-`~peer`; the server passes the address it accepted. Code that builds
-requests itself, usually in tests, passes an address:
+`rate_limit` takes how many requests a client may send, and in how many seconds
+(#171). The record with `requests_per_second` and `burst_size` is gone, and with it
+`Ratelimit.default_config`, `check_rate_limit`, `add_rate_limit_headers`,
+`limit_exceeded_response`, `Store`, `Storage` and `middleware_with_storage`.
 
-```ocaml
-(* Before *)
-let req = Kirin.Request.make ~raw ~body_source
+Each `rate_limit` counts for itself, from the moment when it is made. Before, all of
+them shared one count for each client.
 
-(* After *)
-let loopback : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
-let req = Kirin.Request.make ~peer:loopback ~raw ~body_source
-```
-
-`Ratelimit.get_client_id`, the default key of `rate_limit`, now returns the
-peer's IP address. It used to return the first `X-Forwarded-For` entry,
-then `X-Real-IP`, then `"unknown"`.
+Who a client is comes from `Request.client`: the address of the connection, or the
+address that a proxy has seen, if `behind_proxies` names that proxy (#125, #171). It
+used to be the first entry of `X-Forwarded-For`, then `X-Real-IP`, then `"unknown"`. A
+client can write both fields. `Ratelimit.get_client_id` is gone.
 
 #### Migration
 
-Behind a reverse proxy, every request now comes from the proxy's address,
-so all clients share one bucket. Pass the number of proxies that append to
-`X-Forwarded-For`:
+`burst_size` requests come at once, and they are back after
+`burst_size /. requests_per_second` seconds:
 
 ```ocaml
 (* Before *)
+let config = { Kirin.requests_per_second = 10.; burst_size = 20 }
 let app = Kirin.rate_limit ~config handler
 
-(* After: behind one proxy (nginx with proxy_add_x_forwarded_for, an ALB) *)
-let app =
-  Kirin.rate_limit ~config
-    ~get_key:(Kirin.Ratelimit.get_client_id ~proxy_hops:1)
-    handler
+(* After *)
+let app = Kirin.rate_limit 20 ~per:2. handler
+
+(* After, behind a proxy with an address in 10.0.0.0/8 *)
+let app = Kirin.behind_proxies [ "10.0.0.0/8" ] @@ Kirin.rate_limit 20 ~per:2. @@ handler
 ```
 
-Set `proxy_hops` only when clients cannot reach the server directly. A
-proxy that sets only `X-Real-IP` needs a custom `~get_key`.
+Without `behind_proxies`, all clients behind a proxy share one limit.
+
+`~get_key` is now `~key`. A limit that several processes share, which needed a
+`Storage`, is a middleware that asks the store and answers with
+`Kirin.Ratelimit.too_many ~retry_after`.
 
 ### `Graphql_relay.connection_from_list` returns a `result`
 

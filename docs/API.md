@@ -248,7 +248,12 @@ module Request : sig
   val path : t -> string            (* percent-encoded, as the client sent it *)
   val uri : t -> Uri.t
   val headers : t -> Http.Header.t
-  val peer : t -> Eio.Net.Sockaddr.stream
+
+  (* Who asks, and for which site, see Behind a Proxy *)
+  val client : t -> Ip.t option
+  val scheme : t -> [ `Http | `Https ] option
+  val host : t -> string option             (* with the port, unless it is the usual one *)
+  val peer : t -> Eio.Net.Sockaddr.stream   (* the other end of the connection *)
 
   (* For tests: a request without a connection *)
   val make :
@@ -832,6 +837,75 @@ val time_limit : float -> middleware
 (** Compose middlewares into pipeline *)
 val pipeline : middleware list -> middleware
 ```
+
+### Behind a Proxy
+
+Behind nginx, a load balancer or a CDN, all connections come from the proxy. It writes
+into header fields who has asked it. A client can write the same fields, so they count
+only when the connection comes from an address that the program has named:
+
+```ocaml
+val behind_proxies :
+  ?client:string ->   (* X-Forwarded-For *)
+  ?scheme:string ->   (* X-Forwarded-Proto *)
+  ?host:string ->     (* none: Host is taken as it is *)
+  string list -> middleware
+```
+
+```ocaml
+(* nginx on the same machine *)
+Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
+
+(* A load balancer in a private network, with a CDN in front of it *)
+Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
+
+(* A Cloudflare Tunnel that ends on the same machine *)
+Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+```
+
+Put it around everything that asks for one of these:
+
+| | Without `behind_proxies` | Behind a proxy that is named |
+|---|---|---|
+| `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
+| `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
+| `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
+
+`X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
+it. It is read from there, as long as the address belongs to a proxy in the list.
+Entries further to the left are what a client has sent, and are ignored. A request that
+comes from another address, past the proxies, counts as it is. The field `Forwarded` of
+RFC 7239 is not read.
+
+Two things have to be right outside of the program:
+
+- The proxy next to the server writes each of the fields itself, or removes them. nginx
+  passes on what its configuration does not name, so it needs both lines:
+  ```nginx
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+- With a CDN, the server cannot be reached past your part of it. Its addresses serve all
+  its customers, and [any of them can send requests from
+  there](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers).
+  A tunnel, or a certificate that the CDN shows to your proxy, keeps them out.
+
+```ocaml
+(** Sends everybody to one address, with a 308 *)
+val canonical : ?from:string list -> string -> middleware
+```
+
+```ocaml
+let () = Kirin.start
+  @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
+  @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com"; "example.org" ]
+  @@ Kirin.router routes
+```
+
+Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
+`https://example.com/a?b`. Requests for a host that is not named here are answered as
+they are, because a health check asks for the address of the machine.
 
 ### CORS Configuration
 
@@ -1591,7 +1665,7 @@ translation, who would read 01/05/2024 as the first of May.
 type t
 type message = Text of string | Binary of string
 
-(** Which web pages may connect. *)
+(** Which web pages may connect. [`Same_host] are those of [Request.host]. *)
 type origins = [ `Same_host | `Only of string list | `Any ]
 
 (** The response that turns the connection into a WebSocket connection, and then
@@ -1908,49 +1982,53 @@ let () = Kirin.start ~port:8000
 
 ## Rate Limiting
 
-### Configuration
-
 ```ocaml
-type rate_limit_config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-val default_rate_limit_config : rate_limit_config
-(* { requests_per_second = 10.0; burst_size = 20 } *)
+(** So many requests in so many seconds, for each client *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> middleware
 ```
 
-### Middleware
-
 ```ocaml
-(** Rate limiting middleware *)
-val rate_limit : ?config:rate_limit_config -> ?get_key:(Request.t -> string) -> middleware
+let login = Kirin.through [ Kirin.rate_limit 5 ~per:60. ] [ Kirin.post "/login" log_in ]
+
+let () = Kirin.start
+  @@ Kirin.rate_limit 300 ~per:60.
+  @@ Kirin.router (login @ routes)
 ```
 
-**Parameters:**
-- `?config` - Rate limit configuration
-- `?get_key` - Function to extract client identifier (default: `Ratelimit.get_client_id`, the connection's peer IP address). Behind `n` proxies that append to `X-Forwarded-For`, pass `~get_key:(Kirin.Ratelimit.get_client_id ~proxy_hops:n)`
+All requests of a limit may come at once. After that they come back one by one: with 5 in
+60 seconds, there is another one every 12 seconds.
 
-**Example:**
-```ocaml
-let strict_limit = {
-  Kirin.requests_per_second = 1.0;
-  burst_size = 5;
-}
+A client is an address, or the first 64 bits of an IPv6 address, because every home has
+more of those than it could ever use up. Behind a proxy, put `rate_limit` inside of
+[`behind_proxies`](#behind-a-proxy), or all clients count as one. Another `key` should be
+something that has been checked, such as the user of a session: whoever can make up a new
+one for each request has no limit.
 
-let () = Kirin.start ~port:8000
-  @@ Kirin.rate_limit ~config:strict_limit
-  @@ routes
-```
+Each `rate_limit` counts for itself, from the moment when it is made. So make it once,
+and not in a function that is called for every request. The count is kept in the memory
+of one process.
 
-**Response Headers:**
-- `X-RateLimit-Limit` - Maximum requests
-- `X-RateLimit-Remaining` - Remaining requests
-- `X-RateLimit-Reset` - Seconds until reset
-- `Retry-After` - Seconds to wait (on 429)
+| Header | |
+|---|---|
+| `X-RateLimit-Limit` | How many requests the client may send |
+| `X-RateLimit-Remaining` | How many it still has |
+| `X-RateLimit-Reset` | Seconds until it has all of them again |
+| `Retry-After` | With a 429: seconds until the next request may come |
 
 The 429 is a [problem](#error-responses): put `rate_limit` inside `on_problem` to
 give it the look of the other errors.
+
+`Kirin.Ratelimit` counts other things than requests:
+
+```ocaml
+let attempts = Kirin.Ratelimit.create ~requests:10 ~per:3600.
+
+let log_in req =
+  (* ... *)
+  match Kirin.Ratelimit.take attempts user_name with
+  | Ok _remaining -> check_password user_name password
+  | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
+```
 
 ---
 
@@ -2001,6 +2079,8 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip              (* addresses, and ranges of them *)
+module Proxies = Proxies
 module Websocket = Websocket
 module Sse = Sse
 module Template = Template
