@@ -318,6 +318,23 @@ let without_a_connection () =
     (status (("Origin", "https://example.com") :: fields));
   check_rooms "nobody is there" [] relay
 
+(* It would go to everybody in the room, and to everybody who comes later. Their connections
+   would end with it, and not the one that it came with. *)
+let what_nobody_could_read () =
+  with_site @@ fun { relay; come; got; _ } ->
+  let ann = come "ann" in
+  let handshake = Kirin.Request.make `GET "/a" ~headers:(("Host", "example.com") :: fields) in
+  List.iter
+    (fun (name, about) ->
+      match Signaling.join relay handshake ~room:"a" ~about with
+      | exception Invalid_argument _ -> ()
+      | (_ : Kirin.Response.t) -> Alcotest.failf "%s: accepted" name)
+    [ ("a name cut inside of a character", `Assoc [ ("name", `String "\xec\x95") ]);
+      ("a member", `Assoc [ ("caf\xe9", `Null) ]);
+      ("no number", `List [ `Float nan ]) ];
+  check "the next one can come" [ welcome "bob" [ "ann" ] ] (got (come "bob"));
+  check "nobody has noticed" [ welcome "ann" []; joined "bob" ] (got ann)
+
 (* -- In any order ----------------------------------------------------------- *)
 
 type step =
@@ -586,7 +603,8 @@ let () =
           test_case "wrong messages" wrong_messages ] );
       ( "who may come",
         [ test_case "a full room" a_full_room;
-          test_case "without a connection" without_a_connection ] );
+          test_case "without a connection" without_a_connection;
+          test_case "what nobody could read" what_nobody_could_read ] );
       ( "in any order",
         [ QCheck_alcotest.to_alcotest everybody_knows_who_is_there;
           test_case "everybody calls everybody, on several domains" everybody_calls_everybody;

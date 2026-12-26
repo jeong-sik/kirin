@@ -61,7 +61,7 @@ type shared = {
   application : application;
   limits : Limits.t;
   timers : Timers.t;
-  slices : Output.slices;
+  slices : Slices.t;
   date : Date.clock;
   leaving : unit Eio.Promise.t;
   mutable is_finishing : bool;

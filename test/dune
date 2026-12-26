@@ -18,10 +18,19 @@
  (modules test_cluster)
  (libraries kirin alcotest eio test_responses unix))
 
+; Who sends a request, and whether they may. auth_support.ml is shared.
+
+(tests
+ (names test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin)
+ (modules test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin
+          auth_support cookie_jar jwt_tokens)
+ (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock fmt
+  http qcheck-core qcheck-alcotest yojson))
+
 (test
- (name test_auth)
- (modules test_auth cookie_jar)
- (libraries kirin kirin.auth alcotest str unix eio eio_main hmap))
+ (name test_login)
+ (modules test_login auth_support cookie_jar)
+ (libraries kirin kirin.auth test_client test_responses alcotest eio eio.mock http yojson))
 
 (test
  (name test_password)
@@ -154,6 +163,11 @@
  (libraries kirin alcotest test_responses yojson))
 
 (test
+ (name test_graphql_limits)
+ (modules test_graphql_limits)
+ (libraries kirin alcotest eio_main yojson))
+
+(test
  (name test_graphql_relay)
  (modules test_graphql_relay)
  (libraries kirin alcotest))
@@ -214,6 +228,16 @@
   unix uri))
 
 (test
+ (name test_session_store)
+ (modules test_session_store auth_support cookie_jar db_support)
+ (deps
+  (env_var KIRIN_TEST_POSTGRES)
+  (env_var KIRIN_TEST_PGBOUNCER))
+ (libraries kirin kirin.auth test_responses alcotest caqti caqti-eio
+  caqti-driver-sqlite3 caqti-driver-postgresql cstruct fmt http postgresql eio eio.mock
+  eio_main mtime unix uri))
+
+(test
  (name test_sql_script)
  (modules test_sql_script)
  (libraries kirin_sql_script alcotest fmt qcheck-core qcheck-alcotest))
@@ -267,7 +291,7 @@
 (test
  (name test_ratelimit)
  (modules test_ratelimit)
- (libraries kirin alcotest eio qcheck-core qcheck-alcotest))
+ (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
  (name test_cors)

@@ -13,7 +13,13 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Middleware](#middleware)
 - [Static Files](#static-files)
 - [Cookies](#cookies)
+- [Signed Values](#signed-values)
+- [Requests from Other Sites](#requests-from-other-sites)
+- [Sessions](#sessions)
+- [Access](#access)
 - [Passwords](#passwords)
+- [JSON Web Tokens](#json-web-tokens)
+- [Login with Another Site](#login-with-another-site)
 - [Templates](#templates)
 - [Internationalization](#internationalization)
 - [WebSocket](#websocket)
@@ -351,7 +357,8 @@ let content_type = Kirin.header "Content-Type" req
 (** Get raw body as string *)
 val body : Request.t -> string
 
-(** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
+(** Parse body as JSON, whatever its Content-Type says: strict RFC 8259, at most 128
+    levels deep *)
 val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
 (** Parse body as an HTML form: its fields in order, a repeated name once per value *)
@@ -484,6 +491,13 @@ let submit req =
   | Error (Invalid errors) -> Kirin.html ~status:`Bad_request (form_page ~errors)
   | Error error -> Kirin.Input.response error
 ```
+
+### JSON
+
+`validated` and `Input.json` take a body whose `Content-Type` is `application/json`, or a type
+that ends in `+json`. Everything else gets 415, also a request without a type. A form on another
+site can send a text that is JSON, with the cookies of a user, but it cannot say so. A handler
+that reads `Kirin.json_body` itself asks `Kirin.Request.is_json` first.
 
 ### Forms
 
@@ -648,7 +662,10 @@ all of them:
 | 400, 413, 415 | Typed input that does not fit, forms and uploads that cannot be read |
 | 400, 408, 413 | A body that is malformed or cut short, does not arrive, is too long |
 | 404, 405 | No route for the path, or for the method |
+| 401, 403 | [`Auth.require`](#access) refuses somebody |
+| 403 | [`Cross_origin.protect`](#requests-from-other-sites) refuses a request |
 | 429 | `rate_limit` |
+| 503 | The store of the [sessions](#sessions) cannot answer |
 | 400, 403, 426 | A WebSocket handshake that is refused |
 | 500 | A handler or a middleware raised |
 | 504 | The handler took longer than its time |
@@ -684,6 +701,9 @@ val redirect : ?status:Http.Status.t -> string -> Response.t
 
 (** Permanent redirect (301 Moved Permanently) *)
 val redirect_permanent : string -> Response.t
+
+(** Redirect to a path of this site. Anything else leads to [default] *)
+val redirect_local : ?status:Http.Status.t -> default:string -> string option -> Response.t
 ```
 
 **Example:**
@@ -691,7 +711,12 @@ val redirect_permanent : string -> Response.t
 Kirin.redirect "/dashboard"
 Kirin.redirect ~status:`See_other "/login"
 Kirin.redirect_permanent "/new-url"
+Kirin.redirect_local ~default:"/" (Kirin.query "next" req)
 ```
+
+Use `redirect_local` for an address that came with the request. With `redirect`, a link to
+`/login?next=https://evil.example` would lead people from this site to the other one.
+Browsers read `//evil.example` and `/\evil.example` in the same way.
 
 ### Response Modifiers
 
@@ -912,7 +937,14 @@ Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
 Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+
+(* The external load balancer of Google Cloud, which adds its own address too *)
+Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
 ```
+
+In a container, a proxy on the host does not have the address 127.0.0.1, but that of the
+bridge. The first request that has `X-Forwarded-For`, and comes from an address that is
+not named, writes a warning with this address into the log.
 
 Put it around everything that asks for one of these:
 
@@ -928,14 +960,25 @@ Entries further to the left are what a client has sent, and are ignored. A reque
 comes from another address, past the proxies, counts as it is. The field `Forwarded` of
 RFC 7239 is not read.
 
-Two things have to be right outside of the program:
+A load balancer can add more than who has asked it: that of Google Cloud [adds its own
+address after that of the client](https://docs.cloud.google.com/load-balancing/docs/https#x-forwarded-for_header).
+When this address is not named, it counts as the only client there is.
 
-- The proxy next to the server writes each of the fields itself, or removes them. nginx
-  passes on what its configuration does not name, so it needs both lines:
+Some things have to be right outside of the program:
+
+- A proxy that clients can reach writes each of the fields itself, or removes it. nginx
+  passes on what its configuration does not name, so it needs all of these lines:
   ```nginx
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+- Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
+  With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
+  `canonical` would send them around in a circle. There, nginx has to pass on what the
+  CDN has written:
+  ```nginx
+  proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
   ```
 - With a CDN, the server cannot be reached past your part of it. Its addresses serve all
   its customers, and [any of them can send requests from
@@ -955,8 +998,9 @@ let () = Kirin.start
 ```
 
 Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
-`https://example.com/a?b`. Requests for a host that is not named here are answered as
-they are, because a health check asks for the address of the machine.
+`https://example.com/a?b`. A browser asks again each time, so nobody is left with an
+answer of yesterday. Requests for a host that is not named here are answered as they are,
+because a health check asks for the address of the machine.
 
 ### CORS
 
@@ -978,14 +1022,17 @@ let () = Kirin.start
 | `~expose` | Header fields of a response that a page may read, such as `[ "x-total" ]` |
 | `~max_age` | How many seconds a browser keeps the permission to send something, 7200 unless given |
 
-Before a page sends something that no form can send, such as a `DELETE` or JSON, its
-browser asks the server. `cors` answers this question itself, and the handlers inside do
-not see it. It comes without cookies, so put `cors` around the middleware that wants to
-know who is there. The page may use the method and the header fields that it asks for;
-what a route does not have, the router answers with a 405.
+Before a page sends something that no form can send, such as a `DELETE` or a body with the
+type `application/json`, its browser asks the server. `cors` answers this question itself,
+and the handlers inside do not see it. It comes without cookies, so put `cors` around the
+middleware that wants to know who is there. The page may use the method and the header
+fields that it asks for; what a route does not have, the router answers with a 405.
 
 `cors` keeps no request away. A page that is not named can still send what a form can
 send, and only the response is kept from it. The log has a line for each such response.
+A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
+takes JSON is safe from the pages of others when it looks at the `Content-Type`.
+`Kirin.validated`, GraphQL and tRPC do so, `Kirin.json_body` does not.
 
 To let other pages read but change nothing, put `cors` around the `GET` routes only.
 
@@ -999,7 +1046,9 @@ let () = Kirin.start
   @@ Kirin.router routes
 ```
 
-All responses get these fields, also errors. A field that a handler has set stays.
+All responses get these fields, also errors. A field that a handler has set stays. When it
+has set `X-Frame-Options`, there is no `frame-ancestors`, because browsers would ignore the
+other field then.
 
 | Field | What a browser does |
 |---|---|
@@ -1227,9 +1276,8 @@ let protected_handler req =
   browsers hold already.
 - A key is random and at least 32 bytes long: `openssl rand -hex 32` prints one.
   Whoever knows it can sign any value, so keep it out of the source code.
-- Use the key for nothing but cookies. `Kirin_auth.Csrf` needs a secret of its
-  own: its tokens sign text that the client chose, which can be made to look like
-  a cookie.
+- The same key can sign [values for links](#signed-values). Neither is accepted in the
+  place of the other.
 - Replacing a key takes three releases. Then nobody is logged out, not even while
   servers of two releases run side by side:
   1. Add the new key to `~previous`.
@@ -1244,8 +1292,274 @@ let protected_handler req =
   whose clock was further ahead is `` `Expired ``.
 - The value is not encrypted.
 - A logout deletes the cookie in the browser. A copy that someone else made
-  works until it expires. To end a login everywhere, keep it on the server, for
-  example with `Kirin_auth.Session`.
+  works until it expires. To end a login everywhere, keep it on the server, in a
+  [session](#sessions).
+
+---
+
+## Signed Values
+
+`Kirin.Signed` signs a value that a client gets and brings back, such as the token in a
+link of a mail:
+
+```ocaml
+let key = Kirin.Signed.key (Sys.getenv "SIGNING_KEY")
+let unsubscribe = Kirin.Signed.make ~key ~valid_for:(30 * 24 * 3600) "unsubscribe"
+
+let link user_id =
+  "https://example.com/unsubscribe?token=" ^ Kirin.Signed.sign unsubscribe user_id
+
+let unsubscribe_page req =
+  match Option.map (Kirin.Signed.verify unsubscribe) (Kirin.query "token" req) with
+  | Some (Ok user_id) -> ask_whether_to_unsubscribe user_id
+  | Some (Error `Expired) -> Kirin.html "This link is too old."
+  | Some (Error `Invalid) | None -> Kirin.not_found ()
+```
+
+- The server stores nothing. A text is signed for one purpose and for some time. For
+  any other purpose it is `` `Invalid ``.
+- The text has letters, digits, `-`, `_` and `.`, so it stands in a URL as it is.
+- It is not encrypted.
+- It works as often as it is used. For something that may happen only once, sign a value
+  that changes when it happens: for a new password, the user together with the time of
+  the last change.
+- One key is enough for links and [signed cookies](#signed-cookies). Neither is accepted
+  in the place of the other.
+
+---
+
+## Requests from Other Sites
+
+A browser adds the cookies of a site to every request for it, whichever page made the
+browser send it. So a form on any page could act in the name of somebody who is logged
+in here. One function around the application refuses such requests:
+
+```ocaml
+let app = Kirin.Cross_origin.protect (Kirin.router routes)
+```
+
+Forms need no token for it, and handlers need nothing at all.
+
+A request with any method but GET, HEAD and OPTIONS gets a 403 when the browser says in
+`Sec-Fetch-Site` that a page of another origin made it. For browsers from before 2023,
+which do not say that, `Origin` is compared with `Host`. A request with neither field
+comes from a program, and passes.
+
+- A handler for GET must not change anything.
+- A subdomain is another origin. `~trusted:[ "https://admin.example.com" ]` lets in the
+  pages of the origins that it names.
+- A script of such a page also needs [CORS](#cors) to read the answers.
+- Behind a proxy that changes `Host`, tell [`behind_proxies ~host`](#behind-a-proxy) in
+  which field the proxy writes the host, or put the origin of the site into `~trusted`.
+- An API for pages from everywhere, which knows its callers by a token and not by a
+  cookie, needs no protection.
+
+The documentation of `Cross_origin` says which clients are not protected.
+
+---
+
+## Sessions
+
+`Kirin_auth.Session` (library `kirin.auth`) is what the server knows about a visitor from
+one request to the next. The browser gets a cookie with a random id. The data stay on the
+server, as a value of a type of your own:
+
+```ocaml
+open Kirin_auth
+
+type login = { user_id : int }
+
+let store = Session_store.memory ()
+let to_json { user_id } = `Assoc [ ("user_id", `Int user_id) ]
+
+let schema =
+  Kirin.Schema.(
+    obj
+      (let+ user_id = field "user_id" (int ()) in
+       { user_id }))
+
+let sessions =
+  Session.create ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
+
+let log_in (name, password) req =
+  match check_password name password with
+  | Some user ->
+    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query "next" req)
+    |> Session.start sessions req { user_id = user.id }
+  | None -> login_page "Wrong name or password."
+
+let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "/")
+```
+
+| Function | What it does |
+|---|---|
+| `Session.start sessions req data resp` | begins a session, and puts its cookie on `resp` |
+| `Session.check sessions` | finds the data, see [Access](#access) |
+| `Session.update sessions req change respond` | stores the data that `change` makes, and answers with `respond` |
+| `Session.stop sessions req resp` | ends the session, and removes the cookie |
+
+- `"login"` is what these sessions are for. Every kind of session needs a text of its own,
+  which no other kind in the same store has. The id of one is worth nothing for another.
+- A visitor for whom nothing is stored has no session and gets no cookie.
+- The server ends a session `idle` seconds after its last request, and `lifetime` seconds
+  after its start.
+- Every `start` makes a new id, and the session of before ends. The store has only a hash
+  of the id.
+- When several requests change one session at the same time, `update` loses no change. It
+  may call `change` more than once, so `change` should do nothing but compute.
+- The cookie is `Kirin.Cookie.make "__Host-session"`, which needs HTTPS. For development
+  without it, pass `~cookie:(Kirin.Cookie.make ~secure:false "session")`.
+- When a release changes the type, the data of a running session may not fit any more.
+  Then there is no session, and Kirin logs a warning. A new field with a default in the
+  schema does not end any session.
+- When the store cannot answer, the client gets a 503.
+
+### A Message for the Next Page
+
+`change` returns the new data, and a result for `respond`. So it can take something out,
+and only one request gets it. Here a form leaves a message, and the next page shows it once.
+Both handlers are behind `Auth.require`, which gives them the user:
+
+```ocaml
+let messages =
+  Session.create ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60)
+    ~cookie:(Kirin.Cookie.make "__Host-messages")
+    ~to_json:(fun texts -> `List (List.map (fun text -> `String text) texts))
+    Kirin.Schema.(list (string ()))
+    "messages"
+
+let save_settings _user req =
+  Session.update messages req ~initial:[]
+    (fun texts -> ("Saved" :: texts, ()))
+    (fun _ -> Kirin.redirect ~status:`See_other "/settings")
+
+let settings _user req =
+  Session.update messages req
+    (fun texts -> ([], texts))
+    (fun texts -> settings_page (Option.value texts ~default:[]))
+```
+
+### Remember Me
+
+Somebody who ticks a box at the login stays logged in when the browser is closed. That is a
+second kind of session, with longer times and a cookie that has a `max_age`:
+
+```ocaml
+let day = 24 * 60 * 60
+
+let remembered =
+  Session.create ~store ~idle:(30 * day) ~lifetime:(90 * day)
+    ~cookie:(Kirin.Cookie.make ~max_age:(90 * day) "__Host-remembered")
+    ~to_json schema "remembered login"
+
+let login = Auth.first [ Session.check sessions; Session.check remembered ]
+
+(* The other one ends, or the browser would have two logins, maybe of two people. *)
+let log_in user ~remember req =
+  let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
+  Kirin.redirect ~status:`See_other "/account"
+  |> Session.stop other req
+  |> Session.start wanted req { user_id = user.id }
+
+let log_out req =
+  Kirin.redirect ~status:`See_other "/"
+  |> Session.stop sessions req
+  |> Session.stop remembered req
+```
+
+`login` is a [check](#access), like `Session.check sessions`.
+
+### Stores
+
+`Session_store.memory` keeps the sessions in the process. They end with it, and other
+processes do not know them. `Session_store.database` keeps them in PostgreSQL or SQLite.
+All programs with this database share its table, so also between them no two kinds of
+sessions may have the same purpose. The table is one of the [migrations](#migrations) of the
+application:
+
+```ocaml
+let migrations = [ Session_store.migration ~version:1 ]
+
+(* [db] comes from [Kirin.Db.connect], [migrate] is the function below "Migrations",
+   and [app] makes the routes. *)
+let serve ~sw ~env db =
+  migrate db;
+  let sessions =
+    Session.create
+      ~store:(Session_store.database db)
+      ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
+  in
+  Kirin.run ~sw ~env (app sessions)
+```
+
+For another place, make a `Session_store.t`. It is a record of four functions.
+
+---
+
+## Access
+
+A check finds out who sends a request. `Auth.require` puts it in front of a handler, which
+gets the answer as its first argument. So the handler cannot run without the check:
+
+```ocaml
+type role = Member | Admin
+type user = { id : int; name : string; role : role }
+
+(* The session has the id, and [find_user] looks into the database. *)
+let known user_id = Option.to_result (find_user user_id) ~none:Auth.Unknown
+let user = Session.check sessions |> Auth.and_then (fun { user_id } -> known user_id)
+let admin = Auth.only (fun user -> user.role = Admin) user
+
+let account user _req = Kirin.text ("Hello " ^ user.name)
+
+let routes =
+  [ Kirin.get "/" (Auth.optional user home);
+    Kirin.get "/account" (Auth.require ~login:"/login" user account);
+    Kirin.post "/articles" (Auth.require admin add_article) ]
+```
+
+| Check | Who it finds |
+|---|---|
+| `Session.check sessions` | the data of the session |
+| `Auth.bearer verify` | what `verify` makes of the token in `Authorization: Bearer` |
+| `Auth.api_key verify` | what `verify` makes of the key in `X-API-Key`, or in another header |
+| `Auth.and_then f check` | what `f` makes of the one that `check` finds |
+| `Auth.only may check` | the same as `check`, and a 403 for those who may not |
+| `Auth.first checks` | the first one that a check finds: a page and a program can use one route |
+
+- Somebody who is not known gets a 401 with `WWW-Authenticate`. With `~login`, a browser
+  that opens a page is sent to the login page instead. The page that it wanted is in the
+  query as `next`, and `Kirin.redirect_local` leads back to it.
+- The 401 and the 403 are [errors](#error-responses) like all others, so `on_problem`
+  decides how they look.
+- The response gets `Cache-Control: private, no-store`, unless the handler has set one
+  with `private`, `no-store` or `no-cache`. So no shared cache keeps the page of one user.
+- `Auth.run check req` is what the check says, as a `result`. It is for code that writes
+  its own answers, such as a function that tells an MCP server who is calling.
+
+To make sure that every route names its rule, make the routes with functions that ask for
+it. A route without a rule then does not compile:
+
+```ocaml
+let get path rule handler = Kirin.get path (rule handler)
+let post path rule handler = Kirin.post path (rule handler)
+
+let routes =
+  [ get "/" (Auth.optional user) home;
+    get "/login" Auth.everyone login_form;
+    get "/account" (Auth.require ~login:"/login" user) account;
+    post "/articles" (Auth.require admin) add_article ]
+```
+
+When handlers do not need to know who it is, a check is a middleware for a whole scope:
+
+```ocaml
+let admins_only handler = Auth.require admin (fun _admin -> handler)
+
+let admin_routes =
+  Kirin.scope "/admin" [ admins_only ]
+    [ Kirin.get "/dashboard" dashboard; Kirin.get "/users" users ]
+```
 
 ---
 
@@ -1298,6 +1612,91 @@ let log_in ~pool user password =
   | Ok false -> wrong_password ()
   | Error (`Malformed_hash | `Too_many_iterations _) -> ask_for_a_new_password user
 ```
+
+---
+
+## JSON Web Tokens
+
+`Kirin_auth.Jwt` is for claims that one program signs and another one checks, such as the
+token of an API:
+
+```ocaml
+let key = Jwt.hs256 (Sys.getenv "JWT_KEY")
+let issuer = "https://example.com"
+let audience = "https://example.com/api"
+
+let token_for user =
+  Jwt.sign key ~issuer ~audience ~valid_for:3600 [ ("user_id", `Int user.id) ]
+
+let by_token =
+  Auth.bearer (fun token ->
+    match
+      Jwt.verify [ key ] ~issuer ~audience Kirin.Schema.(obj (field "user_id" (int ()))) token
+    with
+    | Ok user_id -> known user_id
+    | Error error ->
+      Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+      Error Auth.Unknown)
+```
+
+- `verify` accepts a token that one of the keys has signed, from this issuer, for this
+  audience, and before its end. The schema reads the claims.
+- A key belongs to one algorithm, so the header of a token cannot choose another one.
+  `hs256` needs 32 random bytes, `hs384` 48, and `hs512` 64.
+- `Jwt.jwks text` reads the keys that a login server publishes, for RS256 and ES256. It
+  replaces them from time to time, so load them again, for example every hour.
+- The error is a closed variant. `Jwt.error_message` makes a line for the log, the only place
+  that says why a token was refused: the client gets a 401 without a reason.
+- A token is good until its end, whatever happens to its user. For pages in a browser use
+  a [session](#sessions), and for a link a [signed value](#signed-values).
+
+---
+
+## Login with Another Site
+
+`Kirin_auth.Oauth2` logs people in with an account at Google, Microsoft, GitHub, Discord,
+or any provider of OpenID Connect or OAuth 2.0. It takes two routes:
+
+```ocaml
+let google =
+  Oauth2.google
+    { id = Sys.getenv "GOOGLE_ID";
+      secret = Sys.getenv "GOOGLE_SECRET";
+      redirect_uri = "https://app.example.com/login/google/done" }
+
+let log_in req = Oauth2.start ?return_to:(Kirin.query "next" req) google
+
+let logged_in ~http req =
+  Oauth2.finish ~http google req (function
+    | Ok { identity; return_to; tokens = _ } ->
+      Kirin.redirect (Option.value return_to ~default:"/")
+      |> Session.start sessions req { user_id = find_or_add_user identity }
+    | Error (Denied | Not_started) -> Kirin.redirect "/login"
+    | Error error ->
+      Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
+      Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
+
+let routes ~http =
+  [ Kirin.get "/login/google" log_in;
+    Kirin.get "/login/google/done" (logged_in ~http) ]
+```
+
+- `http` sends a request. Kirin has no HTTP client, so any one will do, as a function of
+  the type `Oauth2.http`. It has to check the certificate of the server, and needs a limit
+  for the time and the size of an answer.
+- `identity.issuer` and `identity.subject` name the account. Store both with your user, and
+  find the user by them.
+- `identity.email` is an address and whether the provider has verified it. If it has not,
+  anybody can have entered it. Microsoft does not say so, so there it never is.
+- `finish` checks `state`, PKCE, and the issuer, the audience, the times and the nonce of the
+  `id_token`. A callback counts once, and only in the browser that has started the login.
+- `Oauth2.openid` is for another provider of OpenID Connect, and `Oauth2.custom` for one with
+  OAuth 2.0 alone. Kakao, for example, needs `~scopes`, because it refuses a login that asks
+  for something that is not set up there. The documentation of `openid` has the declaration.
+- A login with Apple that asks for a name or an address does not work. Apple then sends the
+  browser back with a form, and the cookie of the login does not come with that.
+- A GitHub App needs the permission "Email addresses" to read the address of a user.
+- `Oauth2.refresh` gets new tokens without the browser.
 
 ---
 
@@ -1972,6 +2371,9 @@ let call req =
       ~ice_servers:(turn_servers_for user)
 ```
 
+Everybody in the room gets `about`, and everybody who comes later, so keep it short. When a
+text in it is not UTF-8, `join` raises `Invalid_argument`, and the others notice nothing.
+
 | The browser gets | when |
 |---|---|
 | `{"type": "welcome", "id": …, "peers": [{"id": …, "about": …}], "iceServers": […]}` | it has come. These are its own id, who is there already, and what `new RTCPeerConnection` takes |
@@ -2026,16 +2428,31 @@ let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" a
 ```
 
 A POST has `query`, `operationName` and `variables` as JSON in its body, a GET has them
-in its query string. Only a POST runs a mutation: other sites can send a GET with the
-cookies of a user, by a link for example. A GET for a mutation gets 405.
+in its query string. Only a POST runs a mutation, and its `Content-Type` has to be
+`application/json`. Other sites can send a GET with the cookies of a user, by a link for
+example, and a form can send a text that is JSON, but not with this type. A GET for a
+mutation gets 405, a POST with another type or without one gets 415.
 
 What cannot be executed gets 400 and `{"errors":[{"message":"…"}]}`. That is also what
-happens to an operation that selects more than 5,000 fields, with its fragments written
-out, and to a document of more than 1,000,000 bytes.
+happens to an operation that is too large:
+
+- The document has more than 1,000,000 bytes.
+- It has more than 5,000 fields and fragments, with the fragments written out, or more than
+  200 of them inside each other.
+- It keeps the library busy for too long. The library compares the name of each field with all
+  others next to it, again for every fragment around them and for each object of a list. Below
+  a field 800 fields next to each other are fine, and so are 300 inside of five fragments. A
+  variable counts each time that it is used, with its size.
+
+What a field costs, only the schema knows. A client can ask for an expensive one 5,000 times,
+under different names. Lists inside of lists multiply: `friends { friends { friends { name } } }`
+with 50 friends each has 125,000 names. So a schema needs limits of its own, for the length of
+its lists and for how many of them can be inside each other. The description of the schema has
+such lists as well: `__schema { types { fields { type { fields { … } } } } }`.
 
 `handler ~enable_introspection:false` answers questions about the schema with 403.
-`batched_handler` also takes an array of requests. `middleware ~path` serves the
-GraphQL Playground to a GET without a `query`.
+`batched_handler` does the same, and also takes an array of requests. `middleware ~path`
+serves the GraphQL Playground to a GET without a `query`.
 
 ---
 
@@ -2228,6 +2645,9 @@ of one process.
 | `X-RateLimit-Reset` | Seconds until it has all of them again |
 | `Retry-After` | With a 429: seconds until the next request may come |
 
+With one limit inside of another, as in the example, a response has the fields of the
+inner one.
+
 The 429 is a [problem](#error-responses): put `rate_limit` inside `on_problem` to
 give it the look of the other errors.
 
@@ -2272,7 +2692,8 @@ let () = Kirin.start ~port:8000
 
 **Features:**
 - Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified)
+- If-None-Match handling (304 Not Modified, with the header fields of the page, such as
+  `Cache-Control` and `Vary`)
 - Strong and weak ETag support
 
 ---
@@ -2486,15 +2907,17 @@ let users db =
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that. PostgreSQL may refuse such a transaction
 because of another one, and the app has to run it again. `Kirin_postgresql` in the
-library `kirin.postgresql` tells these errors from others:
+library `kirin.postgresql` tells these errors from others. The pauses give the
+other transaction time to end. Until then PostgreSQL would refuse this one again:
 
 ```ocaml
-let rec serializable ?(attempts = 3) db f =
+let rec serializable ?(pause = 0.01) db f =
   match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
   | Error error
-    when attempts > 1
+    when pause < 1.
          && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
-    serializable ~attempts:(attempts - 1) db f
+    Eio_unix.sleep (Random.float pause);
+    serializable ~pause:(2. *. pause) db f
   | result -> result
 ```
 
