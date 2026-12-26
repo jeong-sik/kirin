@@ -11,7 +11,8 @@ val way : room:int -> way
 val set_room : way -> int -> unit
 
 (** [put way bytes]: a read gets [bytes], or a part of them, and nothing else together
-    with them. It does not wait for room. *)
+    with them. It does not wait for room. In a way that is broken they are lost.
+    @raise Failure after {!finish}. *)
 val put : way -> string -> unit
 
 (** Whoever reads gets what was put there before, and then [End_of_file]. *)
@@ -24,16 +25,17 @@ val break : way -> unit
 (** The bytes that were read so far. *)
 val bytes_read : way -> int
 
-(** [socket ~reads ~writes ()] is one end. What it writes waits in [writes] for the other
-    end, or is given to [deliver] instead. When it is closed the other end can read the
+(** [socket ~reads ~writes ()] is one end. When it is closed the other end can read the
     rest, and not write any more.
 
-    @param on_end is called once, when this end says that nothing more will come.
-    @param on_close is called once, when it is closed; [on_end] comes first. *)
+    @param on_write is called with the bytes of each write.
+    @param on_end is called once, when this end says that nothing more will come. One that
+           is closed without that has not said it.
+    @param on_close is called once, when it is closed. *)
 val socket :
   reads:way ->
   writes:way ->
-  ?deliver:(string -> unit) ->
+  ?on_write:(string -> unit) ->
   ?on_end:(unit -> unit) ->
   ?on_close:(unit -> unit) ->
   unit ->

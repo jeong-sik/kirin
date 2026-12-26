@@ -137,9 +137,72 @@ let pair () =
   C.send c "second";
   let n = Eio.Flow.single_read flow buffer in
   check_text "what was sent alone comes alone" "first" (Cstruct.to_string buffer ~len:n);
+  Eio.Flow.shutdown flow `Receive;
+  (match Eio.Flow.single_read flow buffer with
+   | n -> Alcotest.failf "%d bytes for somebody who wants no more" n
+   | exception End_of_file -> ());
   Eio.Resource.close flow;
   Alcotest.(check bool) "closed" true (C.is_closed c);
-  Alcotest.(check bool) "that is an end too" true (C.ended_at c <> None)
+  Alcotest.(check (option (float 0.))) "without a word before" None (C.ended_at c)
+
+(* A client of another library, on the flow. *)
+let flow () =
+  T.run @@ fun t ->
+  T.serve t origin (fun _ -> Kirin.text "hello");
+  let c = C.connect t origin in
+  let flow = C.flow c in
+  let reader = Eio.Buf_read.of_flow flow ~max_size:1000 in
+  let answer () =
+    let status = Eio.Buf_read.line reader in
+    while Eio.Buf_read.line reader <> "" do
+      ()
+    done;
+    status, Eio.Buf_read.take 5 reader
+  in
+  C.take_only c 200;
+  let expected = "HTTP/1.1 200 OK", "hello" in
+  for _ = 1 to 5 do
+    Eio.Flow.copy_string request flow;
+    Alcotest.(check (pair string string)) "what was read makes room" expected (answer ())
+  done;
+  Alcotest.(check int) "the requests" (5 * String.length request) (C.bytes_read c);
+  Alcotest.(check bool) "and the responses" true (String.length (C.received c) > 500);
+  Eio.Flow.copy_string request flow;
+  T.sleep t 0.;
+  C.take_only c max_int;
+  Alcotest.(check (pair string string)) "what has waited" expected (answer ());
+  Eio.Flow.copy_string request flow;
+  Alcotest.(check (pair string string)) "without an end of the room" expected (answer ());
+  Eio.Resource.close flow;
+  T.sleep t 0.;
+  Alcotest.(check bool) "it has left" true (C.is_closed c)
+
+let too_late () =
+  T.run @@ fun t ->
+  let read flow =
+    let buffer = Cstruct.create 100 in
+    Cstruct.to_string buffer ~len:(Eio.Flow.single_read flow buffer)
+  in
+  let c, flow = C.pair t in
+  C.send c "in time";
+  C.leave c;
+  (match C.send c "too late" with
+   | () -> Alcotest.fail "it has left"
+   | exception Failure _ -> ());
+  check_text "what came before" "in time" (read flow);
+  (match read flow with
+   | text -> Alcotest.failf "%S behind the end" text
+   | exception End_of_file -> ());
+  let c, flow = C.pair t in
+  C.reset c;
+  C.send c "lost";
+  (match read flow with
+   | text -> Alcotest.failf "%S from a broken connection" text
+   | exception Eio.Io (Eio.Net.E (Connection_reset _), _) -> ());
+  let c, flow = C.pair t in
+  Eio.Resource.close flow;
+  C.send c "lost";
+  Alcotest.(check int) "nobody reads it" 0 (C.bytes_read c)
 
 let nobody () =
   T.run @@ fun t ->
@@ -155,5 +218,7 @@ let tests =
     "one that takes little", `Quick, takes_little;
     "writes", `Quick, writes;
     "without a server", `Quick, pair;
+    "a flow", `Quick, flow;
+    "too late", `Quick, too_late;
     "nobody is there", `Quick, nobody;
   ]

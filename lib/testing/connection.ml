@@ -21,12 +21,12 @@ let pair hosts =
       closed;
     }
   in
-  let deliver bytes =
+  let on_write bytes =
     Buffer.add_string t.received bytes;
     t.writes <- (now (), bytes) :: t.writes
   in
   ( t,
-    Wire.socket ~reads:t.there ~writes:t.back ~deliver
+    Wire.socket ~reads:t.there ~writes:t.back ~on_write
       ~on_end:(fun () -> t.ended_at <- Some (now ()))
       ~on_close:(fun () -> Eio.Promise.resolve set_closed (now ()))
       () )
@@ -37,6 +37,7 @@ let connect hosts text =
     failwith (Printf.sprintf "Kirin_testing.Connection.connect: nobody is at %S" text);
   t
 
+let flow t = Wire.socket ~reads:t.back ~writes:t.there ()
 let send t bytes = Wire.put t.there bytes
 let leave t = Wire.finish t.there
 

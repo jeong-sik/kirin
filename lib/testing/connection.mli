@@ -4,6 +4,7 @@ type t
 
 val connect : Hosts.t -> string -> t
 val pair : Hosts.t -> t * Wire.socket
+val flow : t -> Wire.socket
 val send : t -> string -> unit
 val leave : t -> unit
 val reset : t -> unit

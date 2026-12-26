@@ -240,13 +240,20 @@ module Connection : sig
   val connect : network -> string -> t
 
   (** [pair t] is a connection to nobody: the end of the client, and the one for the code
-      that plays the server. *)
+      that plays the server. That code can be a client as well, when the test plays the
+      server. *)
   val pair : network -> t * [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
+
+  (** [flow c] is the end of the client for a library that reads and writes by itself, to
+      speak another protocol with the server for example. The functions below go on
+      telling what has happened. *)
+  val flow : t -> [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
   (** {2 What the client does} *)
 
   (** [send c bytes]: the server reads [bytes] at once, and not together with those of
-      another [send]. *)
+      another [send]. When it has closed the connection they are lost.
+      @raise Failure after {!leave}. *)
   val send : t -> string -> unit
 
   (** The client sends nothing more, and the server finds the end. What the server still
@@ -257,7 +264,8 @@ module Connection : sig
   val reset : t -> unit
 
   (** [take_only c n]: the client takes [n] more bytes, and then no more, until the next
-      [take_only]. At first it takes everything. *)
+      [take_only]. At first it takes everything. What is read from {!flow} makes room for
+      as much again. *)
   val take_only : t -> int -> unit
 
   (** {2 What the server has done} *)
@@ -271,7 +279,8 @@ module Connection : sig
   (** How many of the bytes that were sent the server has read. *)
   val bytes_read : t -> int
 
-  (** When the server has said that nothing more will come. It may still read then. *)
+  (** When the server has said that nothing more will come, to go on reading. It is [None]
+      also when it has closed the connection at once. *)
   val ended_at : t -> float option
 
   (** [await_closed c] waits until the server has closed the connection. It is the time of

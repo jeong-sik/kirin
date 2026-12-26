@@ -28,27 +28,43 @@ let change way fn =
 let await_change way = Eio.Condition.await_no_mutex way.changed
 
 let set_room way room = change way (fun () -> way.room <- room)
-let add way bytes = change way (fun () -> Queue.add bytes way.pieces)
+let after_the_end () = failwith "Something was sent after the end of this side of the connection"
 
 let put way bytes =
-  if bytes <> "" then begin
-    way.room <- way.room - String.length bytes;
-    add way bytes
-  end
+  match way.state with
+  | `Ended -> after_the_end ()
+  | `Broken -> ()
+  | `Open ->
+    if bytes <> "" then
+      change way (fun () ->
+        way.room <- way.room - String.length bytes;
+        Queue.add bytes way.pieces)
 
 let finish way = if way.state = `Open then change way (fun () -> way.state <- `Ended)
 let break way = change way (fun () -> way.state <- `Broken)
 let bytes_read way = way.bytes_read
 let is_broken () = Eio.Net.err (Connection_reset Eio_mock.Simulated_failure)
 
-let rec read way buffer =
+type side = {
+  reads : way;
+  writes : way;
+  on_write : string -> unit;
+  on_end : unit -> unit;
+  on_close : unit -> unit;
+  mutable listens : bool;
+  mutable is_closed : bool;
+}
+
+let rec read side buffer =
+  let way = side.reads in
   match Queue.peek_opt way.pieces, way.state with
+  | _ when not side.listens -> raise End_of_file
   | Some piece, _ ->
     let n = Int.min (Cstruct.length buffer) (String.length piece - way.used) in
     Cstruct.blit_from_string piece way.used buffer 0 n;
     change way (fun () ->
       way.used <- way.used + n;
-      way.room <- way.room + n;
+      way.room <- (if way.room > max_int - n then max_int else way.room + n);
       way.bytes_read <- way.bytes_read + n;
       if way.used = String.length piece then begin
         ignore (Queue.pop way.pieces : string);
@@ -59,22 +75,21 @@ let rec read way buffer =
   | None, `Broken -> raise (is_broken ())
   | None, `Open ->
     await_change way;
-    read way buffer
+    read side buffer
 
-type side = {
-  reads : way;
-  writes : way;
-  deliver : string -> unit;
-  on_end : unit -> unit;
-  on_close : unit -> unit;
-  mutable is_closed : bool;
-}
+let end_reading side = change side.reads (fun () -> side.listens <- false)
+
+let end_writing side =
+  if side.writes.state = `Open then begin
+    finish side.writes;
+    side.on_end ()
+  end
 
 module Flow = struct
   type t = side
 
   let read_methods = []
-  let single_read side buffer = read side.reads buffer
+  let single_read = read
 
   let rec single_write side buffers =
     (* As on a real connection, the others get their turn first. *)
@@ -82,39 +97,41 @@ module Flow = struct
     let way = side.writes in
     match way.state with
     | `Broken -> raise (is_broken ())
-    | `Ended -> failwith "Something was written after the end of its side of the connection"
+    | `Ended -> after_the_end ()
     | `Open when way.room = 0 ->
       await_change way;
       single_write side buffers
     | `Open ->
       let taken = Cstruct.create (Int.min way.room (Cstruct.lenv buffers)) in
       let n, _rest = Cstruct.fillv ~src:buffers ~dst:taken in
-      way.room <- way.room - n;
-      if n > 0 then side.deliver (Cstruct.to_string taken);
+      let bytes = Cstruct.to_string taken in
+      put way bytes;
+      if n > 0 then side.on_write bytes;
       n
 
   let copy side ~src = Eio.Flow.Pi.simple_copy ~single_write side ~src
 
   let shutdown side = function
-    | `Receive -> ()
-    | `Send | `All ->
-      if side.writes.state = `Open then begin
-        finish side.writes;
-        side.on_end ()
-      end
+    | `Receive -> end_reading side
+    | `Send -> end_writing side
+    | `All ->
+      end_reading side;
+      end_writing side
 end
 
 let close side =
   if not side.is_closed then begin
     side.is_closed <- true;
-    Flow.shutdown side `Send;
+    finish side.writes;
     break side.reads;
     side.on_close ()
   end
 
-let socket ~reads ~writes ?(deliver = add writes) ?(on_end = ignore) ?(on_close = ignore) () :
+let socket ~reads ~writes ?(on_write = ignore) ?(on_end = ignore) ?(on_close = ignore) () :
     socket =
-  let side = { reads; writes; deliver; on_end; on_close; is_closed = false } in
+  let side =
+    { reads; writes; on_write; on_end; on_close; listens = true; is_closed = false }
+  in
   let bindings =
     Eio.Resource.H (Eio.Resource.Close, close)
     :: Eio.Resource.bindings (Eio.Flow.Pi.two_way (module Flow))
