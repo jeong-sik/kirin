@@ -113,14 +113,8 @@ let compress_deflate = Compress.compress_deflate
 
 (** {1 Rate Limiting} *)
 
-let rate_limit = Ratelimit.middleware
-
-type rate_limit_config = Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-let default_rate_limit_config = Ratelimit.default_config
+let rate_limit ?key ~per requests =
+  Ratelimit.middleware ?key (Ratelimit.create ~requests ~per)
 
 (** {1 ETag} *)
 

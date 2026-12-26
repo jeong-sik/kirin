@@ -189,18 +189,11 @@ val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 
-val rate_limit :
-  ?config:Ratelimit.config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
-
-type rate_limit_config =
-  Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-val default_rate_limit_config : Ratelimit.config
+(** [rate_limit 100 ~per:60.] lets each client send 100 requests in 60 seconds, to
+    all routes together that this one value is put around, see {!Ratelimit}.
+    {!Ratelimit.client} says who a client is, unless there is a [key].
+    @raise Invalid_argument as {!Ratelimit.create} does. *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> Middleware.t
 
 (** {1 ETag} *)
 
