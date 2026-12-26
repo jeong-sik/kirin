@@ -163,7 +163,7 @@ let connect t url =
        Nobody reads the reason. *)
     if not (Eio.Promise.try_resolve set_over (Refused Connection_lost)) then begin
       match Eio.Promise.peek over with
-      | Some (Opened (_ : socket)) -> ()
+      | Some (Opened socket) -> abandon socket
       | Some (Refused _ | Raised _) | None -> ()
     end;
     Printexc.raise_with_backtrace exn backtrace

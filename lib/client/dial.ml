@@ -22,7 +22,6 @@ let addresses (network : Network.t) ~allow (host : Url.host) =
     | Address address -> [ address ]
     | Name name -> network.look_up name
   in
-  let allow a = (match host with Address _ -> true | Name _ -> false) || allow a in
   match found, List.filter allow found with
   | [], _ -> Error Error.Unknown_host
   | _ :: _, [] -> Error Error.Forbidden_address

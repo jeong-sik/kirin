@@ -80,7 +80,7 @@ let target t =
 
 let origin t = scheme_to_string t.scheme ^ "://" ^ authority t
 let to_string t = origin t ^ target t
-let same_origin a b = a.host = b.host && a.port = b.port
+let same_origin a b = a.scheme = b.scheme && a.host = b.host && a.port = b.port
 
 let add_query fields t =
   match fields, t.query with
@@ -188,8 +188,7 @@ let read_port scheme text =
     else Error Bad_port
 
 let read_authority scheme text =
-  let text = List.hd (List.rev (String.split_on_char '@' text)) in
-  if false then Error User_info
+  if String.contains text '@' then Error User_info
   else
     let* host, port =
       if String.starts_with ~prefix:"[" text then
