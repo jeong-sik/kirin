@@ -69,14 +69,11 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: partial includes nest at most 32 deep and expand at most `max_partial_expansions` (100_000) times per render. An include past either limit renders as an empty string and logs one warning. Before, a cyclic `partials` resolver overflowed the stack. (#110)
 - **Cache**: `create ~default_ttl`, `set ~ttl` and `get_or_set ~ttl` raise `Invalid_argument` for a NaN TTL. Before, such an entry never expired. (#117)
 - **Cluster**: the supervisor waits `min_restart_interval` (default 1.0 s) before respawning a slot that crashed sooner than that. After `max_consecutive_crashes` (default 10) such crashes in a row, it stops the other workers and raises `Crash_loop`. A worker exits with status 0 when its entry point returns and 1 when it raises. (#119)
-- **Jobs**: `retry_delay` is applied before each retry. A job waiting for its retry stays `Pending` in the queue and holds no worker. `stop` records such a job as `Failed` with its last exception. (#120)
 - **Health**: a check that raises reports `Unhealthy` and the other checks still run. The exception text is logged, not served. `ready_handler` returns 503 after `set_ready t false`. (#121)
 - **WebRTC signaling**: what a browser sends reaches the other one. Before, `signaling_handler` answered the handshake and read nothing after it, so no two browsers ever found each other, and nobody left a room. (#138, #173)
-- **Backpressure**: a `Drop_newest` push on a full buffer discards the item instead of spinning. `Buffer.create` and `Channel.create` raise `Invalid_argument` when `capacity <= 0`. `Channel.close` wakes waiting `send` and `recv` calls, which raise `Channel_closed`. A `Buffer_overflow` no longer poisons the buffer mutex. (#123)
 - **Compress**: `parse_accept_encoding` reads coding names case-insensitively and honours RFC 9110 weights, `*` and `x-gzip`. It picks the acceptable coding with the highest weight, gzip on a tie. (#124)
 - **Server**: `Kirin.run` and `Server.serve` set the `Time_compat` clock, as `Kirin.start` already did. (#129)
 - **Pool**: a connection whose borrower raised or was cancelled is closed. Before, it went back to the pool, and the next borrower could read the answer to someone else's request. (#165)
-- **Backpressure**: `Window.create`, `reserve`, `release` and `update_size` raise `Invalid_argument` on sizes that would hang or corrupt the window. A window of size 0 is allowed, and `reserve` waits for `update_size`. `with_window` releases its reservation when the yield raises. (#130)
 - **Server**: when a handler answers without reading the request body, the server reads and drops the rest, so the next keep-alive request is parsed from the right bytes. If more is left than `limits.unread` allows, or it takes too long, the connection closes after the response. (#131, #159)
 - **Server**: `Response.Producer` responses (`Stream.response`, `Stream.file_response`) stream while the response is written. Before, they stalled once 16 chunks were queued. The producer is cancelled when the client disconnects. New `Server.serve` serves on a socket the caller already listens on. (#146)
 - **Pool**: `min_size` and `idle_timeout` work, and a closed pool lends nothing. Before, connections were opened and closed only when the program called `init` and `cleanup_idle`, and after `shutdown` the pool went on lending. (#165)
@@ -152,6 +149,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Schedule**: `Kirin.Schedule` runs a function every so many seconds, or once a day. No run begins before the last one has ended, and each has a time limit. After a failure it tries again in a minute, then after twice as long each time, up to an hour. When the server stops, what runs has the time that a request has.
 - **WebRTC signaling**: `Kirin.WebRTC.Signaling.join` brings a browser into a room, where it learns who else is there and can send to each of them. The application chooses the path, who may come, and what the others see of somebody. `examples/webrtc_chat` is a chat over data channels. (#173)
 - **Schema**: `Schema.Error.summary` is one line about a list of errors. (#173)
 - **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
@@ -166,10 +164,6 @@ Source-incompatible changes and their migrations are listed in
 - **Multipart**: `Multipart.iter` gives each part to a function while it arrives, so an uploaded file need not fit into memory. (#163)
 - **MCP transport**: `Transport.send_http_request` and `send_request` take `?clock` and `?timeout`. With both set, an HTTP request that gets no response in time raises `Transport_error` and its pending entry is removed. (#84)
 - **MCP client**: `Client.create` and `Kirin_mcp.create_client` take `?deadline:(clock, seconds)`, applied to every request over the HTTP transport. The stdio transport ignores it. (#86)
-- **Parallel**: `Pool.try_map`, `try_iter` and `try_reduce` return ``Error `Pool_shutdown`` instead of raising `Failure`. Each call reads the pool's active flag once. (#87)
-- **Jobs**: `try_submit` returns ``Error `Queue_full`` or ``Error `Stopped`` instead of raising. `submit` after `stop` raises `Failure`. A full queue no longer poisons the queue mutex. (#88)
-- **Jobs**: `try_status` and `try_wait` return ``Error `Unknown_job`` instead of raising, and `try_wait` returns ``Error `Stopped`` for a job left `Pending` by `stop`. `wait` can be cancelled. `cancel` and `clear` wake the waiters of the jobs they remove. (#89)
-- **Parallel**: `try_race` returns ``Error `Empty_task_list`` for an empty list. The docs now state that `race` waits for every task and returns the first result in list order. (#90)
 - **Response**: `Response.stream` and `Stream.response` take `?length`, sent as Content-Length. A body that turns out longer or shorter closes the connection. New `Response.body_to_string`. (#155)
 - **Server**: `Kirin.Limits` has a limit for every wait for a client, and for every size a client decides: idle connections, the head and the body of a request, a response the client does not take, the number of connections. A route can set its own with `Request.set_time_limit` and `Request.set_body_limit`. (#155, #159)
 - **Server**: `run` and `serve` take `?stop`, a promise that ends the server after the running requests. (#159)
@@ -208,6 +202,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Sse.Broadcaster`, `Sse.handler`, `Sse.response` and `Sse.response_legacy`, in favour of `Hub`, `Sse.follow` and `Sse.stream`; `Sse.middleware`, which did nothing; `Kirin.sse` and `Kirin.sse_*`, which are functions of `Kirin.Sse`. (#161)
 - **Removed**: `Db_events`. Its listener never connected to a database: it made up a notification every five seconds. (#165)
 - **Removed**: `Shutdown`, whose work the server does now; `Health.register`, `is_ready` and `ready_status`; `Cluster.spawn_worker`, `create_socket` and the types `t` and `worker`. (#166)
+- **Removed**: `Jobs`, which lost its queue when the program ended and kept every result; `Parallel`, which stopped the other requests of its core; `Backpressure` and `Sync`. `docs/API.md` has the code for long computations, functions that block and other programs, with a limit for each.
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
