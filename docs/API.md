@@ -2743,8 +2743,9 @@ let sales ~env orders _ =
 
 - `Eio.Fiber.yield` is where a computation learns that nobody waits for it any more.
   Without it, it goes on to its end, and the request waits for that. On the machines of
-  GitHub Actions a yield took 30 microseconds with macOS, and less than one with Linux. So
-  a loop of small steps yields at every thousandth, as in `examples/background_work`.
+  GitHub Actions a yield took about 30 microseconds with macOS, and less than one with
+  Linux. So a loop of small steps yields at every thousandth, as in
+  `examples/background_work`.
 - The permits and the `domains` of the server together should not be more than
   `Domain.recommended_domain_count ()`. OCaml stops all domains at once to clean up memory,
   and one that has no core of its own keeps the others waiting.
