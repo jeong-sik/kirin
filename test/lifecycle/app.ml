@@ -94,6 +94,7 @@ let () =
   ignore (Unix.setsid () : int);
   match Sys.argv.(1) with
   | "start" -> Kirin.start ~config ~on_ready routes
+  | "quiet" -> Kirin.start ~config routes
   | "run" -> run ()
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()

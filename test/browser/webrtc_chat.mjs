@@ -103,7 +103,7 @@ const profile = await mkdtemp(join(tmpdir(), 'kirin-browser-'));
 try {
   const server = await start(join(root, '_build/default/examples/webrtc_chat/main.exe'), [], {
     env: { PORT: '0' },
-    says: /running on (http:\S+)/,
+    says: /running on (http:[^\s"]+)/,
   });
   const chrome = await start(
     process.env.CHROME ?? 'google-chrome',
