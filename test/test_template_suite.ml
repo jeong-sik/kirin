@@ -160,6 +160,17 @@ let test_template_refuses_invisible_characters () =
     [ ("a{{\u{a0}name}}", 2, 0xa0); ("{{{name\u{200b}}}}", 1, 0x200b); ("{{na\u{2060}me}}", 1, 0x2060);
       ("{{#if\u{3000}a}}{{/if}}", 1, 0x3000); ("{{#if a}}{{else\u{2028}}}{{/if}}", 10, 0x2028);
       ("{{>\u{feff}head}}", 1, 0xfeff); ("{{user.\u{2009}name}}", 1, 0x2009) ];
+  let name_with code =
+    let name = Buffer.create 8 in
+    Buffer.add_string name "a";
+    Buffer.add_utf_8_uchar name (Uchar.of_int code);
+    Buffer.contents name
+  in
+  List.iter
+    (fun code ->
+      check_refused ("{{" ^ name_with code ^ "}}") 1 1 (Invisible_character (Uchar.of_int code)))
+    ([ 0x85; 0xa0; 0x1680; 0x2028; 0x2029; 0x202f; 0x205f; 0x2060; 0x3000; 0xfeff ]
+     @ List.init 12 (fun i -> 0x2000 + i));
   let joined = "می\u{200c}روم" in
   check string "a joiner is a part of Persian words" "x" (render [(joined, `String "x")] ("{{" ^ joined ^ "}}"));
   check string "outside of a tag" "\u{a0}x\u{200b}" (render [("a", `String "x")] "\u{a0}{{a}}\u{200b}{{!\u{a0}}}")

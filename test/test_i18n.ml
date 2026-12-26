@@ -22,6 +22,11 @@ let basic_tests = [
     Alcotest.(check bool) "has locale" true (I18n.has_locale "en" i18n)
   );
 
+  "the last text of a key counts", `Quick, (fun () ->
+    let i18n = I18n.create () |> I18n.add_translations "en" [("hi", "Hello"); ("hi", "Hi")] in
+    Alcotest.(check string) "text" "Hi" (I18n.translate i18n ~locale:"en" "hi")
+  );
+
   "available locales", `Quick, (fun () ->
     let i18n = I18n.create ()
       |> I18n.add_translations "en" [("greeting", "Hello")]
@@ -397,7 +402,9 @@ let accept_language_tests = [
         ("ko;q=2, en;q=0.1", ["en"]); ("ko;q=0.1234, en;q=0.1", ["en"]);
         ("ko;q=, en;q=0.1", ["en"]); ("ko;q=-1, en;q=0.1", ["en"]); ("ko;q=nan, en", ["en"]);
         ("ko;level=1, en", ["en"]); ("ko;q=1;q=1, en", ["en"]);
-        ("ko_KR, <b>, en-, -en, en", ["en"]); ("verylonglanguage, en", ["en"]) ]
+        ("ko_KR, <b>, en-, -en, en", ["en"]); ("verylonglanguage, en", ["en"]);
+        (* An old tag that is well-formed, though no locale can have this name. *)
+        ("i-klingon, en;q=0.5", ["i-klingon"; "en"]) ]
   );
 ]
 
@@ -496,7 +503,9 @@ let negotiation_tests = [
         (["en"; "zh-HK"; "zh-SG"], "zh", "zh-SG");
         (* The header says more about it. *)
         (["en"; "zh-CN"; "zh-TW"], "zh, zh-HK;q=0.9", "zh-TW");
-        (["en"; "bs-Cyrl"; "bs-Latn"], "bs, bs-Cyrl;q=0.5", "bs-Cyrl") ];
+        (["en"; "zh-CN"; "zh-TW"], "zh, zh-HK;q=0.9, zh-CN;q=0.8", "zh-TW");
+        (["en"; "bs-Cyrl"; "bs-Latn"], "bs, bs-Cyrl;q=0.5", "bs-Cyrl");
+        (["en"; "zh-CN"; "zh-HK"], "zh, zh-TW;q=0", "zh-CN") ];
     check_locales ~default_locale:"zh-TW" [ (["zh-CN"; "zh-TW"], "zh", "zh-CN") ]
   );
 
@@ -645,6 +654,7 @@ let locale_management_tests = [
       |> I18n.add_translations "en" [("greeting", "Hello"); ("bye", "Bye")]
       |> I18n.add_translations "pt" [("greeting", "Olá")]
       |> I18n.set_fallback ~locale:"pt-BR" ~fallback:"pt" in
+    Alcotest.(check (list string)) "pt-BR is a locale now" ["en"; "pt"; "pt-BR"] (I18n.available_locales i18n);
     Alcotest.(check string) "fallback" "Olá" (I18n.translate i18n ~locale:"pt-BR" "greeting");
     Alcotest.(check string) "default" "Bye" (I18n.translate i18n ~locale:"pt-BR" "bye")
   );
