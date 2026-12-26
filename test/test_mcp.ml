@@ -614,11 +614,13 @@ let oauth =
     authorization_servers = [ "https://login.example.com" ];
     scopes = [ "orders:read" ] }
 
+let by_token =
+  Kirin_auth.Auth.bearer (fun token ->
+    Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
+
 let access =
   Mcp.access ~oauth ~id:Users.id (fun req ->
-    match Option.bind (Kirin_auth.Middleware.extract_bearer_token req) Users.of_token with
-    | Some user -> Ok user
-    | None -> Error Mcp.Unauthenticated)
+    Kirin_auth.Auth.run by_token req |> Result.map_error (fun _ -> Mcp.Unauthenticated))
 
 let search = Mcp.tool "search" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
 let refund = Mcp.tool "refund" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])

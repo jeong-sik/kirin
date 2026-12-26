@@ -7,12 +7,7 @@
 
 type t = [ `Loopback | `Only of string list | `Any ]
 
-(** @raise Invalid_argument when something in [`Only] is not an origin. *)
-val check : t -> unit
-
-(** [guard t handler] answers a page that may not call with 403. To the others it
-    gives the headers without which a browser keeps the answer from them. *)
-val guard : t -> Kirin.Router.handler -> Kirin.Router.handler
-
-(** What a browser asks before it sends a request of another site. *)
-val preflight : methods:string -> Kirin.Router.handler
+(** [guard t] answers a page that may not call with a 403. The other ones can read
+    every response, as with {!Kirin.cors}.
+    @raise Invalid_argument if something in [`Only] is not the origin of a page. *)
+val guard : t -> Kirin.Middleware.t

@@ -1,167 +1,236 @@
-(** OAuth2 Authorization Code flow: the requests to a provider and the reading
-    of its answers. The app sends the token request with its own HTTP client.
-    Here that is [post url body], which returns the JSON of the answer:
+(** Log in with an account at another site: Google, Microsoft, GitHub, Discord, or any
+    provider of OpenID Connect or OAuth 2.0.
+
+    It takes two routes. The first one sends the browser to the provider, and to the
+    second one, the [redirect_uri], the provider sends it back:
 
     {[
+      open Kirin_auth
+
       let google =
-        Oauth2.Provider.google ~client_id ~client_secret
-          ~redirect_uri:"https://app.example.com/auth/callback"
+        Oauth2.google
+          { id = Sys.getenv "GOOGLE_ID";
+            secret = Sys.getenv "GOOGLE_SECRET";
+            redirect_uri = "https://app.example.com/login/google/done" }
 
-      let login = Oauth2.login_handler google ()
+      let log_in req = Oauth2.start ?return_to:(Kirin.query "next" req) google
 
-      let callback req =
-        match Kirin.query_opt "state" req, Kirin.query_opt "code" req with
-        | None, _ | _, None -> Kirin.redirect "/login"
-        | Some state, Some code ->
-          Oauth2.verify_state req state (function
-            | Error (`Missing | `Mismatch) -> Kirin.redirect "/login"
-            | Ok () ->
-              post google.token_url (Oauth2.token_request_body google code)
-              |> Oauth2.try_parse_tokens
-              |> log_in)
-    ]} *)
+      let logged_in ~http req =
+        Oauth2.finish ~http google req (function
+          | Ok { identity; return_to; tokens = _ } ->
+            Kirin.redirect (Option.value return_to ~default:"/")
+            |> Session.start logins req { user_id = find_or_add_user identity }
+          | Error (Denied | Not_started) -> Kirin.redirect "/login"
+          | Error error ->
+            Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
+            Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 
-type provider = {
-  name : string;
-  client_id : string;
-  client_secret : string;
-  authorize_url : string;
-  token_url : string;
-  userinfo_url : string option;
-  redirect_uri : string;
-  scopes : string list;
+      let routes ~http =
+        [ Kirin.get "/login/google" log_in;
+          Kirin.get "/login/google/done" (logged_in ~http) ]
+    ]}
+
+    {!start} gives the browser a cookie with a random secret, for ten minutes. The
+    [state], the [nonce] and the PKCE verifier of the login are made from it. So
+    {!finish} accepts the answer to a login that this browser has started, and no
+    other one, and a code that somebody has copied from an address is worth nothing.
+
+    @since 3.0.0
+    @status stable *)
+
+(** {1 The HTTP client}
+
+    Kirin has none, so these functions take one: a function that sends a request,
+    and returns the status and the body of the answer, or why there is none.
+
+    It has to check the certificate of the server. The identity of a user is
+    trusted because it comes directly from the provider. It also needs a limit for
+    the time and for the size of an answer. It should not follow redirects. *)
+
+type request = {
+  meth : [ `GET | `POST ];
+  url : string;
+  headers : (string * string) list;
+  body : string;
 }
-type tokens = {
-  access_token : string;
-  token_type : string;
-  expires_in : int option;
-  refresh_token : string option;
-  scope : string option;
-  id_token : string option;
-}
-type user_info = {
-  id : string;
-  email : string option;
+
+type http = request -> (int * string, string) result
+
+(** {1 Providers} *)
+
+type provider
+
+(** What the provider has given to the application, and the address of the second
+    route, exactly as it is registered there. If that starts with [http://], as in
+    development, the cookie of the login is not [Secure]. *)
+type client = { id : string; secret : string; redirect_uri : string }
+
+(** The [issuer] of an identity is always [https://accounts.google.com], also when Google
+    has written [accounts.google.com] into the token. *)
+val google : client -> provider
+
+(** [microsoft ~tenant client]: [tenant] is the id of a directory, or ["common"] for
+    everybody who has any account of Microsoft. The claim [tid] says to which
+    directory a user belongs. Microsoft does not say whether an address is verified,
+    so it never is one here. *)
+val microsoft : tenant:string -> client -> provider
+
+(** A GitHub App may not read the address of a user, unless it has the permission "Email
+    addresses" for users (read-only). Without it, [email] is [None]. For an OAuth App, kirin
+    asks the user for the address. *)
+val github : client -> provider
+val discord : client -> provider
+
+(** [openid ~name ~issuer ~authorize_url ~token_url client] is another provider of
+    OpenID Connect. It publishes these values as [issuer], [authorization_endpoint] and
+    [token_endpoint] at [<issuer>/.well-known/openid-configuration]. [name] is a word of
+    your own for the cookie.
+
+    - [userinfo_url] is the [userinfo_endpoint] there. Many providers put only the
+      [sub] of a user into the token, and the name and the address there.
+    - [scopes] are what the login asks for: [openid], [email] and [profile], unless
+      given. Without [openid] it is no login with OpenID Connect.
+    - [trusted_audiences] are others that the [id_token] may be for as well. A token that
+      also names somebody else is refused, as the standard asks. That of ZITADEL, for
+      example, names all clients of a project, and the project.
+    - [secret_in] is where the token endpoint wants the secret: in the header, which is
+      the default ([client_secret_basic]), or in the body ([client_secret_post]).
+
+    Kakao, for example, has [account_email] for the address, and refuses a login that asks
+    for something that is not set up for the application:
+
+    {[
+      let kakao =
+        Oauth2.openid ~name:"kakao" ~issuer:"https://kauth.kakao.com"
+          ~authorize_url:"https://kauth.kakao.com/oauth/authorize"
+          ~token_url:"https://kauth.kakao.com/oauth/token"
+          ~userinfo_url:"https://kapi.kakao.com/v1/oidc/userinfo"
+          ~scopes:[ "openid"; "account_email" ] ~secret_in:`Body
+          { id = Sys.getenv "KAKAO_ID";
+            secret = Sys.getenv "KAKAO_SECRET";
+            redirect_uri = "https://app.example.com/login/kakao/done" }
+    ]}
+
+    {b A login with Apple that asks for a name or an address does not work.} For these,
+    Apple wants [response_mode=form_post]: its page sends the browser back with a form.
+    That is a POST from another site, so the cookie of the login does not come with it.
+
+    @raise Invalid_argument if [scopes] is without [openid]. *)
+val openid :
+  name:string ->
+  issuer:string ->
+  authorize_url:string ->
+  token_url:string ->
+  ?userinfo_url:string ->
+  ?scopes:string list ->
+  ?trusted_audiences:string list ->
+  ?secret_in:[ `Header | `Body ] ->
+  client ->
+  provider
+
+(** Who has logged in. *)
+type identity = {
+  issuer : string;
+  subject : string;
+      (** Together with [issuer] it names the account, and never another one. Store
+          both with your user, and find the user by them. *)
+  email : email option;  (** An address can change, and get another owner. *)
   name : string option;
-  picture : string option;
-  raw : Yojson.Safe.t;
+  picture : string option;  (** An address of an image. *)
+  claims : Yojson.Safe.t;  (** Everything that the provider says about the user. *)
 }
-module Provider :
-  sig
-    val create :
-      name:string ->
-      client_id:string ->
-      client_secret:string ->
-      authorize_url:string ->
-      token_url:string ->
-      ?userinfo_url:string ->
-      redirect_uri:string -> ?scopes:string list -> unit -> provider
-    val google :
-      client_id:string ->
-      client_secret:string -> redirect_uri:string -> provider
-    val github :
-      client_id:string ->
-      client_secret:string -> redirect_uri:string -> provider
-    val discord :
-      client_id:string ->
-      client_secret:string -> redirect_uri:string -> provider
-    val microsoft :
-      client_id:string ->
-      client_secret:string ->
-      redirect_uri:string -> ?tenant:string -> unit -> provider
-  end
-val generate_state : unit -> string
-val authorization_url :
-  ?scope:string list ->
-  ?state:string ->
-  ?extra_params:(string * string) list -> provider -> string * string
-val parse_tokens : Yojson__Safe.t -> tokens
-(** @raise Yojson.Safe.Util.Type_error when
-    - the JSON is not an object;
-    - [access_token] is missing, [null] or not a string (this includes an
-      RFC 6749 §5.2 error response);
-    - [expires_in] is neither an OCaml [int] nor [null] (a string such as
-      ["3600"], a float such as [3600.0] or an integer too large for
-      [int]);
-    - [token_type], [refresh_token], [scope] or [id_token] is neither a
-      string nor [null]. *)
 
-val try_parse_tokens : Yojson__Safe.t -> (tokens, string) result
-(** Result-returning variant. Use in any path where the provider response
-    is not statically guaranteed to be well-formed.
+(** [verified] is [true] if the provider says that the address belongs to the user.
+    If it is not, anybody can have entered it. *)
+and email = { address : string; verified : bool }
 
-    An RFC 6749 §5.2 error response (an object with a string [error])
-    returns [Error "OAuth2 error response: <error>"], followed by
-    [": <error_description>"] when the provider sent one. The description
-    is provider-supplied text. Every case where [parse_tokens] raises
-    returns [Error] with the [Type_error] message. *)
+(** [custom ~name ~authorize_url ~token_url ~scopes ~user_url identify client] is a
+    provider with OAuth 2.0 alone, which has no standard for who the user is. After
+    the login kirin asks [user_url] with the access token, and [identify] reads the
+    answer. *)
+val custom :
+  name:string ->
+  authorize_url:string ->
+  token_url:string ->
+  scopes:string list ->
+  user_url:string ->
+  ?secret_in:[ `Header | `Body ] ->
+  (Yojson.Safe.t -> (identity, Kirin.Schema.Error.t list) result) ->
+  client ->
+  provider
 
-val exchange_code_params : provider -> string -> (string * string) list
-val token_request_body : provider -> string -> string
-val refresh_token_params : provider -> string -> (string * string) list
+(** {1 The login} *)
 
-val parse_user_info : provider -> Yojson__Safe.t -> user_info
-(** Fields read depend on [provider.name]: ["github"] reads [id],
-    [email], [name], [avatar_url]; ["discord"] reads [id], [email],
-    [username], [avatar]; ["microsoft"] reads [id], [mail],
-    [displayName]; ["google"] and any other name read [id], [email],
-    [name], [picture].
-    @raise Yojson.Safe.Util.Type_error when
-    - the JSON is not an object;
-    - [id] is missing, [null] or of the wrong type: for ["github"] it
-      must be an OCaml [int] (a string id raises), for every other
-      provider a string;
-    - any other field read for that provider is neither a string nor
-      [null]. *)
+(** [start provider] sends the browser to the provider.
 
-val try_parse_user_info : provider -> Yojson__Safe.t -> (user_info, string) result
-(** Result-returning variant. Every case where [parse_user_info] raises
-    returns [Error] with the [Type_error] message. *)
+    - [return_to] is the page to show after the login. One that is not
+      {!Kirin.Response.is_local}, or is longer than 2048 bytes, is forgotten.
+    - [scopes] are asked for in addition to those that the login needs.
+    - [parameters] are for what one provider has beyond the standard. Google sends a
+      refresh token for [("access_type", "offline")].
 
-val generate_code_verifier : unit -> string
-val generate_code_challenge : String.t -> string
-val authorization_url_pkce :
-  ?scope:string list ->
-  ?state:string ->
-  ?extra_params:(string * string) list ->
-  provider -> string * string * string
-val exchange_code_params_pkce :
-  provider -> string -> string -> (string * string) list
-val state_cookie : Kirin.Cookie.t
-(** The cookie that holds the state between {!login_handler} and
-    {!verify_state} unless [?state_cookie] names another:
-    [__Host-oauth_state], kept for 10 minutes. It is [Secure]. Development over
-    plain HTTP needs a cookie of another name, declared with [~secure:false]
-    and passed to both functions. *)
+    One browser can have one login at a time with a provider. The last one counts.
 
-val login_handler :
+    @raise Invalid_argument if a name in [parameters] is there twice, or is one of
+    those that kirin sends. *)
+val start :
+  ?return_to:string ->
+  ?scopes:string list ->
+  ?parameters:(string * string) list ->
   provider ->
-  ?scope:string list ->
-  ?state_cookie:Kirin.Cookie.t ->
-  unit ->
-  Kirin.Request.t ->
   Kirin.Response.t
-(** [login_handler provider ()] is a handler that sends the user to the
-    provider. It puts a new state into the address and into the cookie. The
-    cookie is what ties the callback to the browser that started the login. *)
 
-val verify_state :
-  ?state_cookie:Kirin.Cookie.t ->
+type tokens = {
+  access_token : string;  (** For requests to the provider in the name of the user. *)
+  refresh_token : string option;
+  expires_in : int option;  (** Seconds from now, for the access token. *)
+  scope : string option;  (** What the user has allowed, if it is not all of it. *)
+}
+
+type login = {
+  identity : identity;
+  tokens : tokens;
+  return_to : string option;  (** From {!start}. It is a path of this site. *)
+}
+
+type error =
+  | Denied  (** The user did not agree. *)
+  | Not_started
+      (** This browser has not started this login. It took more than ten minutes, for
+          example, or another one was started after it. *)
+  | Refused of { code : string; description : string option }
+      (** Another error of the provider, with a code of RFC 6749 (4.1.2.1 and 5.2):
+          ["invalid_client"] for a wrong secret, or ["invalid_grant"] if a refresh
+          token is not valid any more. *)
+  | Unreachable of string  (** What the HTTP client said. *)
+  | Bad_answer of string  (** The provider did not say what the standard asks for. *)
+  | Bad_id_token of Jwt.error
+
+(** One line for a log. It contains no token. *)
+val error_message : error -> string
+
+(** [finish ~http provider req respond] is for the route of the [redirect_uri]. It gets
+    the tokens and finds out who the user is, and answers with [respond result].
+
+    With OpenID Connect it checks the issuer, the audience, the times and the [nonce]
+    of the [id_token], that it was issued to this client if it says to whom, and that the
+    answer of the [userinfo_url] is about the same user. It does not check the signature,
+    because the token comes directly from the provider (OpenID Connect Core, 3.1.3.7).
+
+    Every result but [Not_started] ends the login, also when [respond] raises: the
+    browser forgets the cookie. No cache stores the response.
+
+    [clock] tells the time. The default is {!Kirin.Time_compat}, which the server
+    sets. *)
+val finish :
+  ?clock:_ Eio.Time.clock ->
+  http:http ->
+  provider ->
   Kirin.Request.t ->
-  string ->
-  ((unit, [ `Missing | `Mismatch ]) result -> Kirin.Response.t) ->
+  ((login, error) result -> Kirin.Response.t) ->
   Kirin.Response.t
-(** [verify_state req state respond] compares [state], which the provider sent
-    back, with the state cookie of [req], and is the response that [respond]
-    gives for the outcome.
-    - [Ok ()]: this browser started the login. The response also removes the
-      cookie, so the browser cannot use the same state again. With a
-      [state_cookie] whose name does not start with [__Host-], another
-      subdomain could have planted the state of its own login.
-    - [Error `Missing]: there is no state cookie. The login is finished
-      already, took longer than the cookie lives, or began in another browser.
-    - [Error `Mismatch]: the callback belongs to another login. The cookie
-      stays, so that a forged callback does not cancel a login in progress.
 
-    What [respond] raises passes through, and the cookie then stays. How long
-    the comparison takes does not tell where the two values differ. *)
+(** [refresh ~http provider refresh_token] is new tokens for the user, without the
+    browser. Store the [refresh_token] of the result: the one of before may be worth
+    nothing now. So do this once at a time for each user. *)
+val refresh : http:http -> provider -> string -> (tokens, error) result

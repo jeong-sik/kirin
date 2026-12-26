@@ -6,7 +6,9 @@ type request = One of kind | Several
 
 (* {1 Tokens} *)
 
-type token = Semicolon | Open | Close | Word of string  (* in lower case *) | Other
+(* [Word] holds a word or a quoted text in lower case. The quotes stay, so that a
+   column with the name "end" is not taken for END. *)
+type token = Semicolon | Open | Close | Word of string | Other
 
 let is_word_char = function
   | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\128' .. '\255' -> true
@@ -56,9 +58,11 @@ let token dialect text i =
     | Some j -> Ok (kind, j)
     | None -> Error opened_by
   in
+  let word j = Some (Word (String.lowercase_ascii (String.sub text i (j - i)))) in
   let quoted ?(backslash = false) opened_by close =
-    until (Some Other) ~opened_by
-      (after_quote text ~close ~backslash (i + String.length opened_by))
+    match after_quote text ~close ~backslash (i + String.length opened_by) with
+    | Some j -> Ok (word j, j)
+    | None -> Error opened_by
   in
   match text.[i], dialect with
   | (' ' | '\t' | '\n' | '\r' | '\011' | '\012'), _ -> Ok (None, i + 1)
@@ -84,7 +88,7 @@ let token dialect text i =
   | ')', _ -> Ok (Some Close, i + 1)
   | char, _ when is_word_char char ->
     let j = skip_while text (fun char -> is_word_char char || char = '$') i in
-    Ok (Some (Word (String.lowercase_ascii (String.sub text i (j - i)))), j)
+    Ok (word j, j)
   | _ -> Ok (Some Other, i + 1)
 
 (* {1 Statements} *)

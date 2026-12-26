@@ -21,7 +21,7 @@ let wait = Kirin.Time_compat.sleep
 
 (* Takes longer than a handler may, and says so when it is not there soon. *)
 let report req =
-  let report = Kirin.Request.fork (fun () -> wait (2. *. handler_time); "report") req in
+  let report = Kirin.Request.fork req (fun () -> wait (2. *. handler_time); "report") in
   let soon timers =
     match
       Kirin_http.Timers.within timers (handler_time /. 10.) (fun _ -> Eio.Promise.await_exn report)
@@ -32,8 +32,15 @@ let report req =
   let start = Option.fold (Kirin.Request.timers req) ~none:"no timers, the " ~some:soon in
   Kirin.Response.stream (fun send -> send start; send (Eio.Promise.await_exn report))
 
+(* What a middleware around the router adds, the one for CORS for example: a page
+   from another site can only see an error that has it. *)
+let outside = "x-outside"
+
+let add_outside = Kirin.on_response (fun _ response -> Kirin.Response.set_header outside "yes" response)
+
 let routes =
-  Kirin.router
+  add_outside
+  @@ Kirin.router
     [ Kirin.get "/ok" (fun _ -> Kirin.text "ok");
       Kirin.post "/echo" (fun req -> Kirin.text (Kirin.body req));
       Kirin.post "/length" length_of_body;
@@ -54,7 +61,7 @@ let routes =
         (* Past the constructors, which refuse it. *)
         { (Kirin.text "ok") with headers = Http.Header.of_list [ ("x", "a\r\nset-cookie: b") ] });
       Kirin.get "/seen/:name" (fun req ->
-        let query = Option.value (Kirin.query_opt "q" req) ~default:"-" in
+        let query = Option.value (Kirin.query "q" req) ~default:"-" in
         let from_loopback =
           match Kirin.Request.peer req with
           | `Tcp (address, _) -> address = Eio.Net.Ipaddr.V4.loopback
@@ -80,21 +87,25 @@ let check_answers what expected answers =
   Alcotest.(check (list (pair int string))) what expected
     (List.map (fun r -> (r.T.status, T.body r)) answers)
 
-let error_message r =
-  Alcotest.(check (option string)) "an error is JSON" (Some "application/json; charset=utf-8")
-    (T.header "content-type" r);
-  match Yojson.Safe.from_string (T.body r) with
-  | `Assoc [ ("error", `String message) ] -> message
-  | _ -> Alcotest.failf "not an error: %s" (T.body r)
+(* Without a detail there is nothing in it about the reason. *)
+let problem ?detail ~status title =
+  Yojson.Safe.to_string
+    (`Assoc
+      ([ ("title", `String title); ("status", `Int status) ]
+       @ Option.fold detail ~none:[] ~some:(fun detail -> [ ("detail", `String detail) ])))
 
-(* [wire] is answered with an error, and the connection serves another
-   request if [goes_on]. *)
-let check_error what wire ~status ~message ~goes_on =
+(* [wire] is answered with an error, which goes through the middlewares around the
+   router if it [is_inside], and the connection serves another request if
+   [goes_on]. *)
+let check_error what wire ~status ~title ?detail ~is_inside ~goes_on () =
   match exchange (wire ^ get ~headers:close "/ok") with
   | [] -> Alcotest.failf "%s: no answer" what
   | error :: next ->
-    Alcotest.(check (pair int string)) what (status, message)
-      (error.T.status, error_message error);
+    Alcotest.(check (pair int string)) what (status, problem ?detail ~status title)
+      (error.T.status, T.body error);
+    Alcotest.(check (list (option string))) (what ^ ": headers")
+      [ Some "application/problem+json"; (if is_inside then Some "yes" else None) ]
+      [ T.header "content-type" error; T.header outside error ];
     check_answers (what ^ ": then") (if goes_on then [ (200, "ok") ] else []) next
 
 let limits () =
@@ -102,22 +113,39 @@ let limits () =
     (exchange (post ~headers:close "/length" (String.make body_size 'x')));
   check_error "a longer body"
     (post "/length" (String.make (body_size + 1) 'x'))
-    ~status:413 ~message:"the body is longer than 64 bytes" ~goes_on:false;
+    ~status:413 ~title:"Content Too Large" ~detail:"the body is longer than 64 bytes" ~is_inside:true
+    ~goes_on:false ();
   check_answers "a request with its own limit" [ (200, "100000") ]
     (exchange (post ~headers:close "/length/any" (String.make 100_000 'x')));
-  check_error "a slow handler" (get "/slow") ~status:504 ~message:"Request timeout" ~goes_on:true;
+  check_error "a slow handler" (get "/slow") ~status:504 ~title:"Gateway Timeout" ~is_inside:true
+    ~goes_on:true ();
   check_answers "a handler with its own limit" [ (200, "done") ]
     (exchange (get ~headers:close "/patient"));
   check_answers "work that goes on without the handler" [ (200, "after a while, the report") ]
     (exchange (get ~headers:close "/report"))
 
 let failing_handlers () =
-  let check what path =
-    check_error what (get path) ~status:500 ~message:"Internal server error" ~goes_on:true
+  let check what path ~is_inside =
+    check_error what (get path) ~status:500 ~title:"Internal Server Error" ~is_inside ~goes_on:true ()
   in
-  check "a handler that raises" "/boom";
-  check "a writer that raises before it sends" "/boom/stream";
-  check "a header that would split the response" "/bad-header"
+  check "a handler that raises" "/boom" ~is_inside:true;
+  (* The server finds these out when it sends the response. *)
+  check "a writer that raises before it sends" "/boom/stream" ~is_inside:false;
+  check "a header that would split the response" "/bad-header" ~is_inside:false
+
+(* A person gets a page, from the router and from the server. *)
+let errors_for_a_browser () =
+  let headers = "Accept: text/html,*/*;q=0.8\r\n" ^ close in
+  let check wire status heading =
+    match exchange wire with
+    | [ error ] ->
+      Alcotest.(check (pair int (option string))) heading (status, Some "text/html; charset=utf-8")
+        (error.T.status, T.header "content-type" error);
+      Alcotest.(check bool) (heading ^ " in " ^ T.body error) true (T.contains (T.body error) heading)
+    | answers -> Alcotest.failf "%s: %d answers" heading (List.length answers)
+  in
+  check (get ~headers "/nothing") 404 "<h1>404 Not Found</h1>";
+  check (get ~headers "/boom/stream") 500 "<h1>500 Internal Server Error</h1>"
 
 (* What [f] writes to the log. The logger is not started here, so it writes at
    once. *)
@@ -132,15 +160,24 @@ let log_of f =
 let check_log what wanted log =
   Alcotest.(check bool) (Printf.sprintf "%s: %S in %S" what wanted log) true (T.contains log wanted)
 
+let occurrences text log =
+  let rec count_from i =
+    match T.find_from log text i with
+    | None -> 0
+    | Some found -> 1 + count_from (found + 1)
+  in
+  count_from 0
+
 (* The reason of a failure is for the log. The query of a request is not: it can
    hold what belongs to the user alone. *)
 let the_log () =
   let query = "token=a-token" in
-  let check what wire wanted =
+  let check ?(routes = routes) what wire wanted =
     let log =
       log_of (fun () -> ignore (T.exchange ~config routes (wire ^ get ~headers:close "/ok") : string))
     in
-    check_log what wanted log;
+    (* Once, although a middleware and the server ask for the response. *)
+    Alcotest.(check int) (Printf.sprintf "%s: %S in %S" what wanted log) 1 (occurrences wanted log);
     Alcotest.(check bool) (what ^ ": no query") false (T.contains log query)
   in
   check "a handler that raises" (get ("/boom?" ^ query)) ("Failed: GET /boom: Failure(\"" ^ secret);
@@ -148,16 +185,29 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes"
+    "Refused: POST /length: the body is longer than 64 bytes";
+  let routes =
+    let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
+    add_outside
+    @@ Kirin.router ~on_exception:(fun _ _ _ -> failwith "the alarm is broken")
+         (Kirin.get "/ok" (fun _ -> Kirin.text "ok")
+          :: Kirin.get "/boom" (fun _ -> failwith secret)
+          :: Kirin.scope "/items" [ find_item ] [ Kirin.get "/:id" (fun _ -> Kirin.text "item") ])
+  in
+  check ~routes "on_exception fails: the first exception" (get ("/boom?" ^ query))
+    ("Failed: GET /boom: Failure(\"" ^ secret);
+  check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
+    "Failed: GET /boom: Failure(\"the alarm is broken";
+  check ~routes "a parameter without a route" (get ("/items?" ^ query))
+    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
-  let check what wire ~status ~message =
-    check_error what wire ~status ~message ~goes_on:false
+  let check what wire detail =
+    check_error what wire ~status:400 ~title:"Bad Request" ~detail ~is_inside:false ~goes_on:false ()
   in
-  check "no host" "GET /ok HTTP/1.1\r\n\r\n" ~status:400
-    ~message:"missing, repeated or malformed Host";
+  check "no host" "GET /ok HTTP/1.1\r\n\r\n" "missing, repeated or malformed Host";
   check "two lengths" "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
-    ~status:400 ~message:"Content-Length is repeated or is not a number"
+    "Content-Length is repeated or is not a number"
 
 (* With cohttp-eio, some bytes of a long body could arrive replaced by earlier
    ones. *)
@@ -170,10 +220,10 @@ let long_requests () =
        (post ~headers "/echo" body ^ post ~headers:(headers ^ close) "/echo" body))
 
 let what_a_handler_sees () =
-  check_answers "the request" [ (200, "/seen/a%20b a%20b c d /seen/a%20b?q=c%20d loopback") ]
+  check_answers "the request" [ (200, "/seen/a%20b a b c d /seen/a%20b?q=c%20d loopback") ]
     (exchange (get ~headers:close "/seen/a%20b?q=c%20d"))
 
-(* Pool, Cache and Shutdown measure time on this clock. *)
+(* Pool, Cache and Health measure time on this clock. *)
 let the_global_clock () =
   Kirin.Time_compat.clear_clock ();
   let handler _ = Kirin.text (string_of_bool (Kirin.Time_compat.has_clock ())) in
@@ -204,7 +254,7 @@ let a_websocket () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/echo/:protocol" echo ])
   in
   let headers =
@@ -241,7 +291,7 @@ let an_event_stream () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/events" events ])
   in
   let headers =
@@ -267,7 +317,7 @@ let listen ~sw net = Eio.Net.listen net ~sw ~backlog:8 (`Tcp (Eio.Net.Ipaddr.V4.
 (* [response], and [open_] counts the clients that get its body at the moment. *)
 let counted open_ (response : Kirin.Response.t) =
   match response.body with
-  | String _ | Upgrade _ -> Alcotest.fail "not a stream"
+  | String _ | Upgrade _ | Problem _ -> Alcotest.fail "not a stream"
   | Stream { length; write } ->
     let write streamed =
       incr open_;
@@ -350,32 +400,199 @@ let connections_at_the_limit () =
   in
   check_log "the operator learns of it" "1 connections are open" log
 
-(* [Kirin.run] gives the request it is working on its response, and returns. *)
+(* A request that is being worked on gets its response, which ends the connection.
+   The connection knows that the server stops no later than the handler does. *)
 let stopping () =
-  Eio_main.run @@ fun env ->
-  let net = Eio.Stdenv.net env in
-  Eio.Switch.run @@ fun sw ->
+  let check name work =
+    Eio_main.run @@ fun env ->
+    let net = Eio.Stdenv.net env in
+    Eio.Switch.run @@ fun sw ->
+    let stop, set_stop = Eio.Promise.create () in
+    let handler req =
+      Eio.Promise.resolve set_stop ();
+      work ();
+      Kirin.text (if Kirin.Request.server_is_leaving req then "the last one" else "not the last one")
+    in
+    let socket = listen ~sw net in
+    let answer =
+      Eio.Fiber.fork_promise ~sw (fun () ->
+        let flow = Eio.Net.connect ~sw net (Eio.Net.listening_addr socket) in
+        Eio.Flow.copy_string (get "/") flow;
+        let received = Eio.Flow.read_all flow in
+        Eio.Flow.close flow;
+        received)
+    in
+    Kirin.Server.serve ~stop ~env ~socket handler;
+    let responses = T.responses (Eio.Promise.await_exn answer) in
+    check_answers name [ (200, "the last one") ] responses;
+    Alcotest.(check (list (option string))) (name ^ ", which says so") [ Some "close" ]
+      (List.map (T.header "connection") responses)
+  in
+  check "at once" ignore;
+  check "a little later" (fun () -> wait 0.1)
+
+(* -- Kirin.run --------------------------------------------------------------
+
+   The rest is in test/lifecycle, where the server is a process of its own. *)
+
+let in_a_switch fn = Eio_main.run @@ fun env -> Eio.Switch.run @@ fun sw -> fn ~sw ~env
+
+(* Serves [handler] while [client address] runs. *)
+let while_running ?(config = config) handler client =
+  in_a_switch @@ fun ~sw ~env ->
   let stop, set_stop = Eio.Promise.create () in
-  let started, set_started = Eio.Promise.create () in
-  let handler _ =
-    Eio.Promise.resolve set_started ();
-    Eio.Promise.await stop;
-    wait 0.1;
-    Kirin.text "the last one"
-  in
-  let socket = listen ~sw net in
-  let answer =
+  let address, set_address = Eio.Promise.create () in
+  let result =
     Eio.Fiber.fork_promise ~sw (fun () ->
-      let flow = Eio.Net.connect ~sw net (Eio.Net.listening_addr socket) in
-      Eio.Flow.copy_string (get "/") flow;
-      Eio.Flow.read_all flow)
+      Fun.protect
+        ~finally:(Eio.Promise.resolve set_stop)
+        (fun () -> client ~sw ~net:(Eio.Stdenv.net env) (Eio.Promise.await address)))
   in
-  Eio.Fiber.fork ~sw (fun () ->
-    Eio.Promise.await started;
-    Eio.Promise.resolve set_stop ());
-  Kirin.Server.serve ~stop ~env ~socket handler;
-  check_answers "whole" [ (200, "the last one") ]
-    (T.responses (Eio.Promise.await_exn answer))
+  Kirin.run ~config ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env handler;
+  Eio.Promise.await_exn result
+
+let ask ~sw ~net address wire =
+  let flow = Eio.Net.connect ~sw net address in
+  Eio.Flow.copy_string wire flow;
+  T.responses (Eio.Flow.read_all flow)
+
+let a_free_port () =
+  while_running routes @@ fun ~sw ~net address ->
+  (match address with
+   | `Tcp (host, port) ->
+     Alcotest.(check bool) "only this machine can ask" true (host = Eio.Net.Ipaddr.V4.loopback);
+     Alcotest.(check bool) "its real number" true (port > 0)
+   | `Unix _ -> Alcotest.fail "not a port");
+  check_answers "it answers there" [ (200, "ok") ] (ask ~sw ~net address (get ~headers:close "/ok"))
+
+(* Someone else decides when the server stops, so the signals are not its
+   business. *)
+let signals_with_stop () =
+  let before = Sys.signal Sys.sigterm Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm before) @@ fun () ->
+  while_running routes @@ fun ~sw:_ ~net:_ _ ->
+  Alcotest.(check bool) "SIGTERM is as it was" true
+    (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore)
+
+(* A signal is for the whole program: it has to end, unless it says that it goes on. *)
+let after_a_signal () =
+  let before = Sys.signal Sys.sigterm Signal_ignore in
+  let alarm () = (Unix.getitimer ITIMER_REAL).it_value in
+  let run on_ready =
+    in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~port:0 ~sw ~env routes ~on_ready
+  in
+  let stop_at_once _ = Unix.kill (Unix.getpid ()) Sys.sigterm in
+  Fun.protect
+    ~finally:(fun () -> Kirin.Server.go_on (); Sys.set_signal Sys.sigterm before)
+    (fun () ->
+      run stop_at_once;
+      Alcotest.(check bool) "it has only so much time" true
+        (alarm () > 0. && alarm () <= config.cleanup);
+      run (fun _ -> Alcotest.fail "another server begins");
+      Kirin.Server.go_on ();
+      Alcotest.(check (float 0.)) "there is no alarm" 0. (alarm ());
+      Alcotest.(check bool) "the signal is as it was" true
+        (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore);
+      let has_begun = ref false in
+      run (fun address -> has_begun := true; stop_at_once address);
+      Alcotest.(check bool) "a server can run again" true !has_begun)
+
+let work_in_the_background () =
+  let began = ref false and done_ = ref false in
+  let handler req =
+    Kirin.Request.background req (fun () -> began := true; wait 0.1; done_ := true);
+    Kirin.Request.background req (fun () -> failwith secret);
+    Kirin.text (Printf.sprintf "%b %b" !began !done_)
+  in
+  let answers = ref [] in
+  let log =
+    log_of (fun () ->
+      while_running handler (fun ~sw ~net address ->
+        answers := ask ~sw ~net address (get ~headers:close "/")))
+  in
+  check_answers "it has begun, and nobody waits for it" [ (200, "true false") ] !answers;
+  Alcotest.(check bool) "only the server, at its end" true !done_;
+  check_log "a failure is reported" ("Failed in the background: Failure(\"" ^ secret) log
+
+(* It ends with the server, when that has waited long enough. What it makes of its
+   cancellation does not matter to the server. *)
+let endless_work () =
+  let handler req =
+    Kirin.Request.background req Eio.Fiber.await_cancel;
+    Kirin.Request.background req (fun () ->
+      Fun.protect Eio.Fiber.await_cancel ~finally:Eio.Fiber.yield);
+    Kirin.text "ok"
+  in
+  let log =
+    log_of (fun () ->
+      while_running ~config:{ config with grace = 0.1 } handler (fun ~sw ~net address ->
+        ignore (ask ~sw ~net address (get ~headers:close "/") : T.response list)))
+  in
+  check_log "the operator learns of it" "Cancelling what did not end within 0.1s" log;
+  check_log "also of a failure on the way" "Failed in the background: Fun.Finally_raised" log;
+  Alcotest.(check bool) ("a cancellation is no failure: " ^ log) false
+    (T.contains log "Failed in the background: Cancelled")
+
+(* The handler was in the middle of something that cannot be cancelled. *)
+let work_that_comes_too_late () =
+  let at_work, set_at_work = Eio.Promise.create () in
+  let handler req =
+    Eio.Promise.resolve set_at_work ();
+    Eio.Cancel.protect (fun () -> wait 0.2);
+    Kirin.Request.background req (fun () -> Alcotest.fail "it is done");
+    Kirin.text "ok"
+  in
+  let log =
+    log_of (fun () ->
+      while_running ~config:{ config with grace = 0.05 } handler (fun ~sw ~net address ->
+        Eio.Flow.copy_string (get "/") (Eio.Net.connect ~sw net address);
+        Eio.Promise.await at_work))
+  in
+  check_log "the operator learns of it" "Not done in the background" log
+
+(* [on_ready] can say that the program does not want to go on. *)
+let failing_on_ready () =
+  match
+    in_a_switch @@ fun ~sw ~env ->
+    Kirin.run ~config ~port:0 ~sw ~env routes ~on_ready:(fun _ -> failwith "no")
+  with
+  | () -> Alcotest.fail "it went on"
+  | exception Failure why -> Alcotest.(check string) "why" "no" why
+
+let addresses_that_cannot_be_used () =
+  let check what config expected =
+    match in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~sw ~env routes with
+    | () -> Alcotest.failf "%s: it listens" what
+    | exception Kirin.Server.Cannot_listen { host; port; error } ->
+      Alcotest.(check bool) what true
+        ((host, port, error) = (config.Kirin.Server.host, config.port, expected))
+  in
+  let other = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close other) @@ fun () ->
+  Unix.bind other (ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen other 1;
+  let taken =
+    match Unix.getsockname other with ADDR_INET (_, port) -> port | ADDR_UNIX _ -> 0
+  in
+  check "a port that is taken" { config with port = taken } (System EADDRINUSE);
+  check "a name without an address" { config with host = ""; port = 0 } Unknown_host
+
+let settings_that_make_no_sense () =
+  let check what config =
+    match in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~sw ~env routes with
+    | () -> Alcotest.failf "%s: it went on" what
+    | exception Invalid_argument why ->
+      if not (T.contains why what) then Alcotest.failf "%S does not name %s" why what
+  in
+  let good = Kirin.default_config in
+  check "port" { good with port = -1 };
+  check "port" { good with port = 65536 };
+  check "backlog" { good with backlog = 0 };
+  check "domains" { good with domains = 0 };
+  check "max_connections" { good with max_connections = 0 };
+  check "notice" { good with notice = -1. };
+  check "grace" { good with grace = Float.nan };
+  check "cleanup" { good with cleanup = 0. }
 
 (* A request that a test makes by hand. *)
 let requests_without_a_connection () =
@@ -385,7 +602,7 @@ let requests_without_a_connection () =
     (Kirin.Response.body_to_string answer);
   Alcotest.(check (option string)) "headers" (Some "y") (Kirin.Request.header "X" request);
   Alcotest.(check string) "the body" "text" (Kirin.Request.body request);
-  let forked fn = Eio.Promise.peek (Kirin.Request.fork fn request) in
+  let forked fn = Eio.Promise.peek (Kirin.Request.fork request fn) in
   Alcotest.(check bool) "work that would go on is done" true (forked (fun () -> 1) = Some (Ok 1));
   Alcotest.(check bool) "or has failed" true
     (forked (fun () -> failwith secret) = Some (Error (Failure secret)));
@@ -400,6 +617,7 @@ let () =
     [ ( "server",
         [ case "limits" limits;
           case "handlers that fail" failing_handlers;
+          case "errors for a browser" errors_for_a_browser;
           case "the log" the_log;
           case "malformed requests" malformed_requests;
           case "long requests" long_requests;
@@ -411,4 +629,14 @@ let () =
           case "clients that hold nobody up" clients_that_hold_nobody_up;
           case "connections at the limit" connections_at_the_limit;
           case "stopping" stopping;
-          case "requests without a connection" requests_without_a_connection ] ) ]
+          case "requests without a connection" requests_without_a_connection ] );
+      ( "run",
+        [ case "a free port" a_free_port;
+          case "signals are left to the caller" signals_with_stop;
+          case "after a signal" after_a_signal;
+          case "work in the background" work_in_the_background;
+          case "work without end" endless_work;
+          case "work that comes too late" work_that_comes_too_late;
+          case "on_ready fails" failing_on_ready;
+          case "addresses that cannot be used" addresses_that_cannot_be_used;
+          case "settings that make no sense" settings_that_make_no_sense ] ) ]

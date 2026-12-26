@@ -37,8 +37,8 @@
     - When the function returns, the client is told that the connection is
       closed. When it raises, the client gets the code 1011 and the log the
       exception.
-    - When the server stops ([?stop] of [Server.run]), the client gets the code
-      1001, and {!receive} returns [None].
+    - When the server stops, the client gets the code 1001, and {!receive}
+      returns [None].
 
     {2 The end}
 
@@ -55,8 +55,8 @@
 
     {2 Several connections}
 
-    A connection belongs to the domain that serves it, and [Kirin.start] serves
-    from several. Fibers of that domain may share it. In another one {!send},
+    A connection belongs to the domain that serves it, and a server can have
+    several. Fibers of that domain may share it. In another one {!send},
     {!receive} and {!close} raise [Invalid_argument].
 
     A function that sends to other connections, one after another, waits for the
@@ -85,10 +85,11 @@ type message =
     at the page. Clients other than browsers send no origin, and are not
     refused.
 
-    - [`Same_host]: pages from the host and port that the request names in its
-      Host field. A proxy in front of the server has to pass that field on. A
-      page that came over plain HTTP may connect to a server that speaks TLS:
-      behind a proxy, the server does not know what it speaks.
+    - [`Same_host]: pages from the host and port that the request was sent to, see
+      {!Request.host}. A proxy in front of the server has to pass on the Host
+      field, or {!Proxies.trust} has to know which other field it writes. A page
+      that came over plain HTTP may connect to a server that speaks TLS: behind a
+      proxy, the server does not know what it speaks.
     - [`Only origins]: pages from these, such as ["https://example.com"], with
       the port if it is not the usual one. ["null"] are pages without an origin
       of their own.
@@ -99,7 +100,7 @@ type origins = [ `Same_host | `Only of string list | `Any ]
     WebSocket connection, and then calls [run] with it.
 
     When [req] does not ask for one, or not correctly, [run] is not called and
-    the response says why: 426 without a WebSocket handshake or for another
+    the response is a {!Response.problem} that says why: 426 without a WebSocket handshake or for another
     version than 13, 400 for a malformed key or list of subprotocols, 403 for a
     page that [origins] does not allow.
 

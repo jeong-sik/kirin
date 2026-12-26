@@ -79,7 +79,7 @@ let router_tests = [
 
 let test_json_api () =
   let handler req =
-    match Kirin.query_opt "format" req with
+    match Kirin.query "format" req with
     | Some "compact" -> Kirin.json (`Assoc [("ok", `Bool true)])
     | _ -> Kirin.json (`Assoc [("status", `String "success"); ("data", `Null)])
   in

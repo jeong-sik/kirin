@@ -213,7 +213,6 @@ let nothing_is_kept () =
     (List.map notify [ [ version; session one ]; [ version ]; [ session one ] ]);
   let deleted = send handler ~meth:`DELETE ~headers:[ version; session one ] in
   Alcotest.(check int) "there is nothing to end" 405 (Response.status_code deleted);
-  Alcotest.(check (option string)) "what there is" (Some "POST") (Response.header "allow" deleted);
   check_json "so the client can go on" "{}" (result "after it" (ping [ version; session one ]))
 
 (* Nobody ends a session. So what a call left behind would be there for good. *)
@@ -306,6 +305,7 @@ let where_tokens_come_from () =
       (challenge (Some "eve"))
   in
   check "https://example.com/mcp" "/.well-known/oauth-protected-resource/mcp";
+  check "https://example.com/caf%C3%A9/mcp" "/.well-known/oauth-protected-resource/caf%C3%A9/mcp";
   check "https://example.com" "/.well-known/oauth-protected-resource";
   check "https://example.com/" "/.well-known/oauth-protected-resource";
   let good = oauth "https://example.com/mcp" in
@@ -343,7 +343,7 @@ let the_way_to_log_in () =
   let counted handler req = incr around; handler req in
   let origin = "https://example.com" and path = "/tools/mcp" in
   let routes = Mcp.routes (server [ who ]) ~path ~access:(users ~oauth:(oauth (origin ^ path)) ()) in
-  let handler = Kirin.router (Kirin.scope "" [ counted ] routes) in
+  let handler = Kirin.router (Kirin.through [ counted ] routes) in
   let refused =
     send handler ~path ~headers:(M.headers "tools/list" [])
       ~body:(M.message ~id:(`Int 1) "tools/list" [ M.meta () ])
@@ -571,74 +571,175 @@ let how_long_a_call_took () =
 (* -- web pages -------------------------------------------------------------- *)
 
 let cors response name = Response.header ("access-control-" ^ name) response
+let for_pages ?origins () = Kirin.router (Mcp.routes ?origins (server [ greet ]) ~access:Mcp.anyone)
+let from origin = [ ("Origin", origin) ]
 
-let origins () =
-  let handler ?origins () = Kirin.router (Mcp.routes ?origins (server [ greet ]) ~access:Mcp.anyone) in
+let which_pages () =
   let check ?origins allowed refused =
-    let ask origin = ask (handler ?origins ()) ~headers:[ ("Origin", origin) ] "tools/list" [] in
+    let ask origin = ask (for_pages ?origins ()) ~headers:(from origin) "tools/list" [] in
+    let for_caches response =
+      Alcotest.(check (option string)) "for caches" (Some "Origin") (Response.header "vary" response)
+    in
     List.iter
       (fun origin ->
         let response = ask origin in
         Alcotest.(check int) origin 200 (Response.status_code response);
         Alcotest.(check (option string)) origin (Some origin) (cors response "allow-origin");
-        Alcotest.(check (option string)) "what the page can read" (Some "mcp-session-id, www-authenticate")
-          (cors response "expose-headers");
         Alcotest.(check (option string)) "without the cookies of the browser" None
           (cors response "allow-credentials");
-        Alcotest.(check (option string)) "for caches" (Some "Origin") (Response.header "vary" response))
+        for_caches response)
       allowed;
     List.iter
       (fun origin ->
         let response = ask origin in
         check_error origin ~status:403 ~code:(-32600) response;
         Alcotest.(check (option string)) origin None (cors response "allow-origin");
-        Alcotest.(check (option string)) "for caches" (Some "Origin") (Response.header "vary" response))
+        for_caches response)
       refused
   in
   let elsewhere = [ "https://evil.example"; "null"; ""; "localhost"; "http://localhost/page" ] in
-  check
-    [ "http://localhost"; "http://localhost:3000"; "https://127.0.0.1:8443"; "http://[::1]:3000";
-      "http://LocalHost:3000" ]
-    ([ "http://localhost.evil.example"; "http://127.0.0.1.evil.example"; "https://evil.example:80" ] @ elsewhere);
-  check ~origins:(`Only [ "https://app.example.com"; "null" ])
-    [ "https://app.example.com"; "https://APP.example.com"; "null" ]
-    [ "http://app.example.com"; "https://app.example.com:8443"; "http://localhost:3000"; "https://evil.example" ];
-  check ~origins:`Any [ "https://evil.example"; "null" ] [];
-  let program = ask (handler ()) "tools/list" [] in
+  let log =
+    log_of (fun () ->
+      check
+        [ "http://localhost"; "http://localhost:3000"; "https://127.0.0.1:8443"; "http://[::1]:3000";
+          "http://LocalHost:3000" ]
+        ([ "http://localhost.evil.example"; "http://127.0.0.1.evil.example"; "https://evil.example:80" ]
+         @ elsewhere))
+  in
+  check_log "the log" "MCP: refused a web page" log;
+  check_log "names it" "http://localhost.evil.example" log;
+  check ~origins:(`Only [ "https://app.example.com"; "https://B.example.com:443" ])
+    [ "https://app.example.com"; "https://APP.example.com"; "https://b.example.com" ]
+    ([ "http://app.example.com"; "https://app.example.com:8443"; "http://localhost:3000" ] @ elsewhere);
+  (* The name of that page leads to this server now. So for the browser it is one of
+     its own pages. *)
+  let rebound = from "http://evil.example:8000" @ [ ("Host", "evil.example:8000") ] in
+  check_error "DNS rebinding" ~status:403 ~code:(-32600)
+    (ask (for_pages ()) ~headers:rebound "tools/list" []);
+  List.iter
+    (fun origin ->
+      let response = ask (for_pages ~origins:`Any ()) ~headers:(from origin) "tools/list" [] in
+      Alcotest.(check int) "every page" 200 (Response.status_code response);
+      Alcotest.(check (option string)) "every page" (Some "*") (cors response "allow-origin"))
+    [ "https://evil.example"; "null" ];
+  let program = ask (for_pages ()) "tools/list" [] in
   Alcotest.(check int) "a program" 200 (Response.status_code program);
   Alcotest.(check (option string)) "needs no permission" None (cors program "allow-origin");
   List.iter
-    (fun origin -> refuses origin (fun () -> handler ~origins:(`Only [ origin ]) ()))
-    [ "example.com"; "https://example.com/"; "https://example.com/page"; "*"; "" ]
+    (fun origin -> refuses origin (fun () -> for_pages ~origins:(`Only [ origin ]) ()))
+    [ "example.com"; "https://example.com/"; "https://example.com/page"; "https://*.example.com"; "*"; "null"; "" ]
 
-(* A DELETE is among the methods, although the answer to it is a 405: a client that
-   ends its session understands that, and no network error. *)
-let what_a_browser_asks_first () =
-  let handler = on [ greet ] in
-  let preflight origin =
-    send handler ~meth:`OPTIONS
-      ~headers:
-        [ ("Origin", origin); ("Access-Control-Request-Method", "POST");
-          ("Access-Control-Request-Headers", "content-type,mcp-method") ]
+(* The routes of a server that asks who is calling, and does not always find out. *)
+let for_a_page ~page =
+  let principal req =
+    if Request.header "authorization" req = Some "Bearer down" then failwith "the database is down"
+    else by_token req
   in
-  let response = preflight "http://localhost:3000" in
-  Alcotest.(check int) "it may ask" 204 (Response.status_code response);
-  List.iter
-    (fun (name, expected) -> Alcotest.(check (option string)) name (Some expected) (cors response name))
-    [ ("allow-origin", "http://localhost:3000"); ("allow-methods", "POST, DELETE");
-      ("allow-headers", "content-type,mcp-method"); ("max-age", "3600") ];
-  Alcotest.(check int) "a page of another site" 403 (Response.status_code (preflight "https://evil.example"))
+  let access = Mcp.access ~oauth:(oauth "https://example.com/mcp") ~id:(fun user -> user.name) principal in
+  Kirin.router (Mcp.routes (server [ who ]) ~origins:(`Only [ page ]) ~access)
+
+let metadata_path = "/.well-known/oauth-protected-resource/mcp"
+
+(* Whatever becomes of a request: without the headers for it, the page would only learn
+   that something has gone wrong. *)
+let what_a_page_can_read () =
+  let page = "https://app.example.com" in
+  let app = Kirin.Server.answer (for_a_page ~page) in
+  let ask ?(meth = `POST) ?(path = "/mcp") ?(token = "ada") ?(what = "tools/list") origin =
+    send app ~meth ~path
+      ~headers:(from origin @ authorization (Some token) @ M.headers what [])
+      ~body:(M.message ~id:(`Int 1) what [ M.meta () ])
+  in
+  let check name status ask =
+    let response = ask page in
+    Alcotest.(check int) name status (Response.status_code response);
+    Alcotest.(check (option string)) (name ^ ": for the page") (Some page) (cors response "allow-origin");
+    Alcotest.(check (option string)) (name ^ ": with these fields") (Some "mcp-session-id, www-authenticate")
+      (cors response "expose-headers");
+    Alcotest.(check int) (name ^ ": for another page") 403 (Response.status_code (ask "https://evil.example"))
+  in
+  check "an answer" 200 (fun origin -> ask origin);
+  check "an unknown method" 404 (fun origin -> ask origin ~what:"tools/nothing");
+  check "a wrong token" 401 (fun origin -> ask origin ~token:"x");
+  check "a stream of the server" 405 (fun origin -> ask origin ~meth:`GET);
+  check "the end of a session" 405 (fun origin -> ask origin ~meth:`DELETE);
+  check "where to log in" 200 (fun origin -> ask origin ~meth:`GET ~path:metadata_path);
+  let log =
+    log_of (fun () -> check "nobody can tell who it is" 500 (fun origin -> ask origin ~token:"down"))
+  in
+  check_log "the log" "the database is down" log
+
+(* The requests of the protocol have header fields that no form can send. So a browser
+   asks before each of them. A client that ends its session understands a 405, and not
+   the network error that it would get without the permission to send a DELETE. *)
+let what_a_browser_asks_first () =
+  let page = "https://app.example.com" in
+  let handler = for_a_page ~page in
+  let fields = "authorization,mcp-protocol-version" in
+  let check name ?(path = "/mcp") meth =
+    let ask origin =
+      send handler ~meth:`OPTIONS ~path
+        ~headers:
+          (from origin
+           @ [ ("Access-Control-Request-Method", meth); ("Access-Control-Request-Headers", fields) ])
+    in
+    let response = ask page in
+    Alcotest.(check int) name 204 (Response.status_code response);
+    List.iter
+      (fun (field, expected) ->
+        Alcotest.(check (option string)) (name ^ ": " ^ field) (Some expected) (cors response field))
+      [ ("allow-origin", page); ("allow-methods", meth); ("allow-headers", fields) ];
+    Alcotest.(check int) (name ^ ": another page") 403 (Response.status_code (ask "https://evil.example"))
+  in
+  check "a call" "POST";
+  check "a stream of the server" "GET";
+  check "the end of a session" "DELETE";
+  check "where to log in" "GET" ~path:metadata_path
+
+(* Around the whole application, [Kirin.cors] says what pages can read, and not which of
+   them may call. *)
+let with_cors_around () =
+  let page = "https://app.example.com" in
+  let ask origins =
+    ask (Kirin.cors (`Only [ page ]) (for_pages ~origins ())) ~headers:(from page) "tools/list" []
+  in
+  (* A browser refuses a response that says it twice. *)
+  let check_permission response =
+    Alcotest.(check (list string)) "once" [ page ]
+      (Http.Header.get_multi (Response.headers response) "access-control-allow-origin")
+  in
+  let refused = ask `Loopback in
+  check_error "not one of the origins" ~status:403 ~code:(-32600) refused;
+  check_permission refused;
+  let answered = ask (`Only [ page ]) in
+  Alcotest.(check int) "one of them" 200 (Response.status_code answered);
+  check_permission answered
+
+(* -- other requests -------------------------------------------------------- *)
 
 let other_requests () =
-  let handler = Kirin.router (Mcp.routes ~path:"/ai" (server [ greet ]) ~access:Mcp.anyone) in
-  let get = send handler ~meth:`GET ~path:"/ai" in
-  Alcotest.(check int) "the server says nothing by itself" 405 (Response.status_code get);
-  Alcotest.(check (option string)) "what it does" (Some "POST") (Response.header "allow" get);
+  let routes = Mcp.routes ~path:"/ai" (server [ greet ]) ~access:Mcp.anyone in
+  let check name handler =
+    List.iter
+      (fun meth ->
+        let response = send handler ~meth ~path:"/ai" in
+        Alcotest.(check int) name 405 (Response.status_code response);
+        Alcotest.(check (option string)) (name ^ ": what there is") (Some "OPTIONS, POST")
+          (Response.header "allow" response))
+      [ `GET; `DELETE ];
+    Alcotest.(check int) (name ^ ": a call") 200
+      (Response.status_code
+         (send handler ~path:"/ai" ~headers:(M.headers "tools/list" [])
+            ~body:(M.message ~id:(`Int 1) "tools/list" [ M.meta () ])))
+  in
+  let handler = Kirin.router routes in
+  check "the server says nothing by itself" handler;
   Alcotest.(check int) "nothing elsewhere" 404 (Response.status_code (ask handler "tools/list" []));
-  Alcotest.(check int) "its own path" 200
-    (Response.status_code
-       (send handler ~path:"/ai" ~headers:(M.headers "tools/list" [])
-          ~body:(M.message ~id:(`Int 1) "tools/list" [ M.meta () ])))
+  (* The scripts of a web application often choose what a page shows, and the server has
+     the same page for all paths. A client would take it for the stream of the server. *)
+  let handler = Kirin.router (Kirin.get "/*" (fun _ -> Kirin.html "a page") :: routes) in
+  check "with a page for all other paths" handler;
+  Alcotest.(check int) "which is there" 200 (Response.status_code (send handler ~meth:`GET ~path:"/shop"))
 
 (* -------------------------------------------------------------------------- *)
 
@@ -664,5 +765,7 @@ let () =
           case "in the older revisions" (in_a_loop in_the_older_revisions);
           case "a listener that fails" who_listens_changes_nothing; case "seconds" how_long_a_call_took ] );
       ( "web pages",
-        [ case "origins" origins; case "preflight" what_a_browser_asks_first;
-          case "other requests" other_requests ] ) ]
+        [ case "which of them" which_pages; case "what they can read" what_a_page_can_read;
+          case "what a browser asks first" what_a_browser_asks_first;
+          case "with cors around everything" with_cors_around ] );
+      ("other requests", [ case "no such method, no such path" other_requests ]) ]

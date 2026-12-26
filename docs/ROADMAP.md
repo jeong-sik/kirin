@@ -39,10 +39,8 @@ lib/
 ├── High-Performance (Phase 9)
 │   ├── stream.ml      - Streaming I/O
 │   ├── pool.ml        - Connection pooling
-│   ├── backpressure.ml- Flow control
 │   ├── cache.ml       - LRU cache with TTL
-│   ├── jobs.ml        - Background job queue
-│   └── parallel.ml    - OCaml 5 Domain parallelism
+│   └── schedule.ml    - Work that is done again and again
 │
 ├── Production (Phase 10)
 │   ├── health.ml      - Kubernetes health checks
@@ -284,10 +282,8 @@ lib/
 
 - [x] Streaming I/O (chunked transfer)
 - [x] Connection Pool (generic resource pooling)
-- [x] Backpressure (token bucket, bounded channels)
 - [x] LRU Cache (TTL, stats)
-- [x] Background Jobs (priority queue, workers)
-- [x] Parallel Processing (OCaml 5 Domains)
+- [x] Schedule (every so many seconds, once a day)
 - [x] 44 tests for Phase 9 modules
 
 ### Phase 10: Production Hardening ✅ Complete
@@ -330,15 +326,13 @@ lib/
 ### Phase 13: Authentication ✅ Complete
 **Goal**: 인증 및 보안 모듈
 
-- [x] JWT (encode/decode, HMAC-SHA256, claims validation)
+- [x] Sessions with typed data, in memory or in a database
+- [x] Checks in front of handlers (session, bearer token, API key), roles of the application's own type
+- [x] Requests from other sites (`Kirin.Cross_origin`)
+- [x] JWT (HS256/384/512; RS256 and ES256 with a JWKS)
+- [x] OAuth2 and OpenID Connect (Google, Microsoft, GitHub, Discord, others), PKCE, refresh
 - [x] Password hashing (PBKDF2-SHA256, salt, strength checker)
-- [x] Session management (in-memory store, TTL)
-- [x] CSRF protection (token generation/validation)
-- [x] OAuth2 providers (Google, GitHub, Apple, Discord)
-- [x] PKCE support (code_challenge, code_verifier)
-- [x] Auth middleware (Bearer, Session, API Key)
 - [x] Rate limiting (per-IP, per-user)
-- [x] 20 authentication tests (5 JWT, 4 Password, 3 Session, 4 CSRF, 4 OAuth2)
 
 ---
 
@@ -794,7 +788,7 @@ Key Qwik Concepts:
 ├─────────────────────────────────────────────────────────────┤
 │                High-Performance Layer                        │
 │  ┌─────────┬─────────┬─────────┬─────────┐                 │
-│  │Streaming│  Pool   │  Cache  │  Jobs   │                 │
+│  │Streaming│  Pool   │  Cache  │Schedule │                 │
 │  └─────────┴─────────┴─────────┴─────────┘                 │
 ├─────────────────────────────────────────────────────────────┤
 │                Production Layer                              │
@@ -825,7 +819,7 @@ dune exec examples/hello_world/main.exe
 dune exec examples/blog/main.exe
 dune exec examples/graphql_api/main.exe
 dune exec examples/grpc_service/main.exe
-dune exec examples/high_performance/main.exe
+dune exec examples/background_work/main.exe
 ```
 
 ---
@@ -838,7 +832,7 @@ dune exec examples/high_performance/main.exe
 | 5 | gRPC | 8 |
 | 6 | GraphQL | 8 |
 | 7 | Browser | 0 |
-| 8 | MCP | 71 |
+| 8 | MCP | 74 |
 | 9 | High-Performance | 44 |
 | 10 | Production | 21 |
 | 11 | WebRTC | 12 |
@@ -857,7 +851,7 @@ dune exec examples/high_performance/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1067** |
+| **Total** | | **1058** |
 
 ---
 

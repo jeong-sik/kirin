@@ -1,135 +1,23 @@
-(* WebSocket connections, on a clock that needs no waiting. The client's side
-   has a codec of its own: a mistake in that of the library cannot hide behind
-   itself. *)
+(* WebSocket connections, on a clock that needs no waiting. *)
 
 module C = Test_client
 module T = Test_responses
 module Ws = Kirin.Websocket
 module Limits = Kirin.Limits
 
+open Test_frames
+
 let secret = "secret-db-password"
 
-(* -- the client's side ------------------------------------------------------ *)
-
-type opcode = Continuation | Text | Binary | Close | Ping | Pong
-
-let opcodes = [ Continuation, 0; Text, 1; Binary, 2; Close, 8; Ping, 9; Pong, 10 ]
-let mask = "\x12\x34\x56\x78"
-
-(* RFC 6455 §5.2. [bits] is FIN and the three reserved bits. *)
-let raw_frame ?(bits = 0x80) ?(masked = true) opcode payload =
-  let b = Buffer.create (String.length payload + 14) in
-  let mask_bit = if masked then 0x80 else 0 in
-  let length = String.length payload in
-  Buffer.add_uint8 b (bits lor opcode);
-  if length < 126 then Buffer.add_uint8 b (mask_bit lor length)
-  else if length < 65536 then begin
-    Buffer.add_uint8 b (mask_bit lor 126);
-    Buffer.add_uint16_be b length
-  end
-  else begin
-    Buffer.add_uint8 b (mask_bit lor 127);
-    Buffer.add_int64_be b (Int64.of_int length)
-  end;
-  if masked then begin
-    Buffer.add_string b mask;
-    String.iteri
-      (fun i c -> Buffer.add_uint8 b (Char.code c lxor Char.code mask.[i land 3]))
-      payload
-  end
-  else Buffer.add_string b payload;
-  Buffer.contents b
-
-let frame ?bits ?masked opcode payload = raw_frame ?bits ?masked (List.assoc opcode opcodes) payload
-
-(* More of the message follows. *)
-let first_part opcode payload = frame ~bits:0 opcode payload
-
-let code n = Printf.sprintf "%c%c" (Char.chr (n lsr 8)) (Char.chr (n land 255))
-
-let after_the_head c =
-  let received = C.received c in
-  match T.find_from received "\r\n\r\n" 0 with
-  | None -> Alcotest.failf "no response: %S" received
-  | Some i -> String.sub received (i + 4) (String.length received - i - 4)
-
-type seen = Frame of opcode * string | Part_of_a_frame of int  (* bytes *)
-
-let pp_seen ppf = function
-  | Part_of_a_frame n -> Fmt.pf ppf "%d bytes of a frame" n
-  | Frame (opcode, payload) ->
-    let name =
-      match opcode with
-      | Continuation -> "Continuation" | Text -> "Text" | Binary -> "Binary" | Close -> "Close"
-      | Ping -> "Ping" | Pong -> "Pong"
-    in
-    if String.length payload < 100 then Fmt.pf ppf "%s %S" name payload
-    else Fmt.pf ppf "%s of %d bytes" name (String.length payload)
-
-(* What the server has sent. It does not split messages, never masks, and uses
-   the shortest form of a length. *)
-let seen c =
-  let bytes = after_the_head c in
-  let rec go at acc =
-    let left = String.length bytes - at in
-    let cut () = List.rev (Part_of_a_frame left :: acc) in
-    if left = 0 then List.rev acc
-    else if left < 2 then cut ()
-    else
-      let first = Char.code bytes.[at] and short = Char.code bytes.[at + 1] in
-      let opcode =
-        match List.find_opt (fun (_, n) -> first = 0x80 lor n) opcodes with
-        | Some (opcode, _) -> opcode
-        | None -> Alcotest.failf "a frame begins with %#x" first
-      in
-      let header = match short with 126 -> 4 | 127 -> 10 | _ -> 2 in
-      if left < header then cut ()
-      else
-        let length =
-          match short with
-          | 126 -> String.get_uint16_be bytes (at + 2)
-          | 127 -> Int64.to_int (String.get_int64_be bytes (at + 2))
-          | n when n < 126 -> n
-          | n -> Alcotest.failf "the length is %#x" n
-        in
-        let shortest = if length < 126 then 2 else if length < 65536 then 4 else 10 in
-        Alcotest.(check int) "the shortest form of the length" shortest header;
-        if left < header + length then cut ()
-        else
-          go (at + header + length)
-            (Frame (opcode, String.sub bytes (at + header) length) :: acc)
-  in
-  go 0 []
-
-let is_control = function
-  | Frame ((Ping | Pong), _) -> true
-  | Frame ((Continuation | Text | Binary | Close), _) | Part_of_a_frame _ -> false
-
-let frames = Alcotest.(list (testable pp_seen ( = )))
-let check_seen name expected c = Alcotest.check frames name expected (seen c)
-
-(* The key is the one of RFC 6455 §1.3. *)
-let fields =
-  [ "Upgrade", "websocket"; "Connection", "Upgrade";
-    "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="; "Sec-WebSocket-Version", "13" ]
-
-let without name = List.filter (fun (n, _) -> n <> name) fields
-let but name values = without name @ List.map (fun value -> name, value) values
-
-let ask ?(meth = "GET") ?(version = "1.1") ?(host = "example.com") fields =
-  let lines =
-    Printf.sprintf "%s / HTTP/%s" meth version
-    :: ("Host: " ^ host)
-    :: List.map (fun (name, value) -> name ^ ": " ^ value) fields
-  in
-  String.concat "\r\n" lines ^ "\r\n\r\n"
+(* A handler, for a request that came over a connection. *)
+let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_connection request))
 
 (* [connect run fn] calls [fn] with a client that has sent a handshake, and
    [run] with the server's side of its connection. *)
 let connect ?limits ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run fn =
-  let respond ~sleep request =
-    Ws.upgrade ?origins ?protocols ?max_message ?ping_every
-      (Kirin.Request.of_connection request) (run ~sleep)
+  let respond ~sleep =
+    serve (fun req ->
+      Ws.upgrade ?origins ?protocols ?max_message ?ping_every req (run ~sleep))
   in
   C.with_client ?limits respond @@ fun c ->
   C.send c (ask fields);
@@ -198,9 +86,10 @@ let first_answer c =
    it, and how often the function was called. *)
 let answers ?origins wire =
   let calls = ref 0 and handled = ref 0 in
-  let respond ~sleep:_ request =
-    incr handled;
-    Ws.upgrade ?origins (Kirin.Request.of_connection request) (fun _ -> incr calls)
+  let respond ~sleep:_ =
+    serve (fun req ->
+      incr handled;
+      Ws.upgrade ?origins req (fun _ -> incr calls))
   in
   C.with_client respond @@ fun c ->
   C.send c wire;
@@ -357,8 +246,7 @@ let messages () =
   in
   for cut = 0 to String.length wire do
     let name = Printf.sprintf "cut at %d" cut in
-    C.with_client (fun ~sleep request ->
-      Ws.upgrade (Kirin.Request.of_connection request) (echo ~sleep))
+    C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (echo ~sleep)))
     @@ fun c ->
     C.send c (String.sub wire 0 cut);
     c.sleep 0.1;
@@ -627,8 +515,7 @@ let time_after_the_end () =
   let run ~sleep _ =
     try sleep 10_000. with Eio.Cancel.Cancelled _ as exn -> cancelled := true; raise exn
   in
-  C.with_client (fun ~sleep request ->
-    Ws.upgrade (Kirin.Request.of_connection request) (run ~sleep))
+  C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (run ~sleep)))
   @@ fun c ->
   C.send c (ask fields ^ frame Close "");
   C.leave c;
@@ -651,8 +538,9 @@ let the_client_does_not_answer () =
    the end, also when the server is not stopped but cancelled. *)
 let fibers_that_stay () =
   let note, noted = notes () in
-  let respond ~sw ~sleep request =
-    Ws.upgrade (Kirin.Request.of_connection request) (fun ws ->
+  let respond ~sw ~sleep =
+    serve @@ fun req ->
+    Ws.upgrade req (fun ws ->
       Eio.Fiber.fork ~sw (fun () ->
         note (show (Ws.receive ws));
         check_closed "after the end" ws (fun () -> Ws.send ws (Text "a"));
@@ -1162,7 +1050,7 @@ let chat room req =
 (* Whatever the others in a room do, the two who stay get every message. *)
 let a_room () =
   let room = Kirin.Hub.create ~keep:100 () in
-  C.with_clients (fun ~sw:_ ~sleep:_ request -> chat room (Kirin.Request.of_connection request))
+  C.with_clients (fun ~sw:_ ~sleep:_ -> serve (chat room))
   @@ fun connect ->
   let enter () =
     let c = connect () in

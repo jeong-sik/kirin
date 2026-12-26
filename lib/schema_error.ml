@@ -85,6 +85,16 @@ let message { code; path = _ } =
   | Not_json error -> must "be JSON: %s" (Json.error_message error)
   | More_errors { omitted } -> Printf.sprintf "%d more errors are not listed" omitted
 
+let summary errors =
+  let in_words error =
+    let subject = match error.path with [] -> "the input" | path -> String.concat "." path in
+    subject ^ " " ^ message error
+  in
+  match errors with
+  | [] -> ""
+  | [ error ] -> in_words error
+  | error :: _ :: _ -> in_words error ^ " (and more)"
+
 (** {1 As JSON} *)
 
 let name_of = function
@@ -117,8 +127,6 @@ let entry ~path ~name text : Yojson.Safe.t =
       ("message", `String text);
       ("code", `String name) ]
 
-let answer entries : Yojson.Safe.t = `Assoc [ ("errors", `List entries) ]
-
-let to_json errors =
+let to_json errors : Yojson.Safe.t =
   let entry_of error = entry ~path:error.path ~name:(name_of error.code) (message error) in
-  answer (List.map entry_of errors)
+  `List (List.map entry_of errors)

@@ -12,7 +12,7 @@ module Mcp = Kirin_mcp
 
 type note = { id : int; title : string; text : string }
 
-(* Several domains answer requests at the same time. *)
+(* In a server with several domains, two calls can add a note at the same time. *)
 let notes = Atomic.make [ { id = 1; title = "Kirin"; text = "A kirin has one horn" } ]
 
 let rec add title text =

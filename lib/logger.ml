@@ -168,8 +168,9 @@ let start sw =
   );
   Mutex.unlock queue_mutex;
 
-  (* Ensure we always stop the logger when the surrounding switch ends. *)
-  Eio.Switch.on_release sw shutdown
+  (* The one who started it stops it. *)
+  if should_start then Eio.Switch.on_release sw shutdown
+
 (** Emit log entry (Blocking if full) *)
 let emit level message context trace_id =
   if level >= !current_config.min_level then
@@ -219,34 +220,3 @@ let warn ?(ctx=[]) ?trace_id fmt =
 
 let error ?(ctx=[]) ?trace_id fmt = 
   Printf.ksprintf (fun msg -> emit Error msg ctx trace_id) fmt
-
-(** Request logging middleware *)
-let middleware next req = 
-  let start = Unix.gettimeofday () in
-  let trace_id = match Request.header "x-request-id" req with 
-    | Some id -> id
-    | None -> 
-      (* Generate new trace ID if missing *)
-      let id = string_of_float start |> Digestif.SHA256.digest_string |> Digestif.SHA256.to_hex in
-      let id = String.sub id 0 8 in
-      id 
-  in
-  
-  let method_ = Request.meth req |> Http.Method.to_string in
-  let path = Request.path req in
-  
-  info ~ctx:[("method", `String method_); ("path", `String path)] ~trace_id "Request started";
-  
-  let resp = next req in
-  
-  let duration = (Unix.gettimeofday () -. start) *. 1000.0 in
-  let status = Response.status_code resp in
-  
-  info ~ctx:[
-    ("method", `String method_); 
-    ("path", `String path);
-    ("status", `Int status);
-    ("duration_ms", `Float duration)
-  ] ~trace_id "Request completed";
-  
-  resp

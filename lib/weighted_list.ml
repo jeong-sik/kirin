@@ -20,17 +20,22 @@ let parse_qvalue s =
     | '1', Some d when String.for_all (fun c -> c = '0') d -> Some max_weight
     | _, (Some _ | None) -> None
 
+(* RFC 9110, 12.5.1: a parameter named q is the weight, wherever it stands. *)
+let weight_or_other parameter =
+  match String.split_on_char '=' parameter with
+  | name :: value when String.lowercase_ascii (String.trim name) = "q" ->
+    Either.Left (parse_qvalue (String.concat "=" value))
+  | _ :: _ | [] -> Either.Right parameter
+
 let parse_element raw =
   match List.map String.trim (String.split_on_char ';' raw) with
   | [] | "" :: _ -> None
-  | [ name ] -> Some (name, max_weight)
-  | [ name; param ] ->
-    let param_len = String.length param in
-    if param_len >= 2 && (param.[0] = 'q' || param.[0] = 'Q') && param.[1] = '=' then
-      Option.map
-        (fun weight -> (name, weight))
-        (parse_qvalue (String.sub param 2 (param_len - 2)))
-    else None
-  | _ :: _ :: _ :: _ -> None
+  | name :: parameters -> (
+      let weights, others = List.partition_map weight_or_other parameters in
+      let item = String.concat ";" (name :: others) in
+      match weights with
+      | [] -> Some (item, max_weight)
+      | [ weight ] -> Option.map (fun weight -> (item, weight)) weight
+      | _ :: _ :: _ -> None)
 
 let parse value = List.filter_map parse_element (String.split_on_char ',' value)

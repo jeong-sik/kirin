@@ -72,14 +72,18 @@ type upgraded = Kirin_http.Response.upgraded = {
     writer that stops short of it counts as failed.
 
     [Upgrade run] is for the status 101: the client gets the head, and [run]
-    the connection, see {!upgrade}. *)
-type body = Kirin_http.Response.body =
+    the connection, see {!upgrade}.
+
+    [Problem problem] is an error whose text is not written yet, see
+    {!problem}. *)
+type body =
   | String of string
   | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
+  | Problem of Problem.t
 
 (** Response type. *)
-type t = Kirin_http.Response.t = {
+type t = {
   status : Http.Status.t;
   headers : Http.Header.t;
   body : body;
@@ -87,7 +91,8 @@ type t = Kirin_http.Response.t = {
 
 (** [make ?status ?headers body] creates a response.
     [body] is [`String s], or [`Stream write] for a streamed body of unknown
-    length (see {!type-body}); {!stream} also takes a length.
+    length (see {!type-body}); {!stream} also takes a length. [`Problem p] is for
+    a problem that is there already, otherwise there is {!problem}.
 
     Content-Length, Transfer-Encoding and Connection describe the bytes on
     the connection, not the response. The server derives them from the body
@@ -100,11 +105,11 @@ type t = Kirin_http.Response.t = {
     @raise Invalid_argument if a header name is empty or has a character other
     than letters, digits and [!#$%&'*+-.^_`|~], or if a value has a control
     character, such as a line break. The same holds for every function below
-    that takes headers. *)
+    that takes headers. Also if [status] is below 400 for a [`Problem]. *)
 val make :
   ?status:Http.Status.t ->
   ?headers:Http.Header.t ->
-  [< `String of string | `Stream of (string -> unit) -> unit ] ->
+  [< `String of string | `Stream of (string -> unit) -> unit | `Problem of Problem.t ] ->
   t
 
 (** [status t] returns the HTTP status. *)
@@ -119,7 +124,7 @@ val body : t -> body
 (** [body_to_string t] is the whole body as one string. For a streamed body
     it runs the writer and collects what it sends, so it does not return for
     a stream that never ends, and what the writer raises passes through. An
-    upgrade has no body. *)
+    upgrade has no body, and a problem is JSON. *)
 val body_to_string : t -> string
 
 (** [header name t] returns the value of header [name]. *)
@@ -128,13 +133,22 @@ val header : string -> t -> string option
 (** [status_code t] returns the status as an integer. *)
 val status_code : t -> int
 
+(** [set_header name value t] is [t] with this one header [name], whatever it had
+    before under that name. *)
+val set_header : string -> string -> t -> t
+
+(** [add_header name value t] is [t] with one more header [name], for the few that
+    may be there several times, such as [Vary], [Link] and [Set-Cookie]. *)
+val add_header : string -> string -> t -> t
+
 (** [with_header name value t] adds a header to the response. *)
 val with_header : string -> string -> t -> t
 
 (** [with_headers hs t] adds multiple headers as [(name, value)] pairs. *)
 val with_headers : (string * string) list -> t -> t
 
-(** [with_status status t] sets the HTTP status. *)
+(** [with_status status t] sets the HTTP status.
+    @raise Invalid_argument if [t] is a {!problem} and [status] below 400. *)
 val with_status : Http.Status.t -> t -> t
 
 (** [text ?status body] creates a plain text response. *)
@@ -159,14 +173,63 @@ val redirect : ?status:Http.Status.t -> string -> t
 (** [redirect_permanent location] creates a 301 redirect. *)
 val redirect_permanent : string -> t
 
-(** [not_found ?body ()] creates a 404 response. *)
-val not_found : ?body:string -> unit -> t
+(** [is_local target] is [true] if [target] is a path of this site: it starts with
+    one [/], and has no backslash and no control character. Browsers read
+    [//evil.example] and [/\evil.example] as addresses of another host. *)
+val is_local : string -> bool
 
-(** [bad_request ?body ()] creates a 400 response. *)
-val bad_request : ?body:string -> unit -> t
+(** [redirect_local ~default target] leads to [target] if that {!is_local}, and to
+    [default] if it is not, or is [None]. It is for an address that came with the
+    request, such as the page that somebody wanted before they had to log in:
 
-(** [server_error ?body ()] creates a 500 response. *)
-val server_error : ?body:string -> unit -> t
+    {[ Response.redirect_local ~default:"/" (Request.query "next" req) ]}
+
+    With {!redirect}, a link to [/login?next=https://evil.example] would lead
+    people from this site to the other one. *)
+val redirect_local : ?status:Http.Status.t -> default:string -> string option -> t
+
+(** {1 Errors} *)
+
+(** [problem status] says that something went wrong, with a [status] from 400. Its
+    text is not written yet: the nearest {!Middleware.on_problem} around the
+    handler writes it, and without one the server does, as JSON (RFC 9457) or as a
+    small page for a browser. So a handler does not have to know how errors look,
+    and all of them look the same.
+    {[
+      let seat req =
+        match reserve (Kirin.param "id" req) with
+        | Ok seat -> Kirin.json (seat_to_json seat)
+        | Error `Taken ->
+          Kirin.problem `Conflict ~detail:"Somebody else has this seat."
+            ~members:[ ("free", `List (free_seats ())) ]
+    ]}
+
+    [title] is a few words for the kind of problem, by default those of the status,
+    and [detail] what is wrong with this very request. The client sees them, so
+    they are no place for the text of an exception. [kind] and [members] are for
+    programs, see {!Problem.t}.
+
+    It has [Cache-Control: no-store] until {!set_header} says something else.
+
+    @raise Invalid_argument if [status] is below 400. *)
+val problem :
+  ?kind:string ->
+  ?title:string ->
+  ?detail:string ->
+  ?members:(string * Yojson.Safe.t) list ->
+  Http.Status.t ->
+  t
+
+(** [problem `Not_found] *)
+val not_found : ?detail:string -> unit -> t
+
+(** [problem `Bad_request] *)
+val bad_request : ?detail:string -> unit -> t
+
+(** [problem `Internal_server_error] *)
+val server_error : ?detail:string -> unit -> t
+
+(** {1 More} *)
 
 (** [stream ?status ?headers ?length write] is a response whose body [write]
     produces while it is sent; see {!type-body}.
@@ -193,3 +256,7 @@ val upgrade :
 
 (** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)
 val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> t
+
+(** [to_http t] is what the server sends. [accept] is the Accept field of the
+    request: it decides between HTML and JSON for a problem. *)
+val to_http : ?accept:string -> t -> Kirin_http.Response.t

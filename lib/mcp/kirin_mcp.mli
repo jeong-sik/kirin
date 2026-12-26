@@ -303,12 +303,18 @@ val anyone : unit access
 
     With [oauth], {!routes} also tells clients which authorization server to go to.
     {[
+      let by_token =
+        Kirin_auth.Auth.bearer (fun token ->
+          Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
+
       let access =
         Mcp.access ~id:Users.id (fun req ->
-          match Option.bind (Kirin_auth.Middleware.extract_bearer_token req) Users.of_token with
-          | Some user -> Ok user
-          | None -> Error Mcp.Unauthenticated)
+          Kirin_auth.Auth.run by_token req
+          |> Result.map_error (fun _ -> Mcp.Unauthenticated))
     ]}
+    After an [Error] clients throw their token away, and ask their user to log in
+    again. So when nobody can tell who it is, because the database is down for
+    example, [principal] has to raise. As everywhere, that is a 500.
     @raise Invalid_argument
       if [oauth] has something in it that clients could not use, such as an address
       without a scheme. *)
@@ -354,10 +360,10 @@ type 'p finished = {
 
     [path] is the whole path, as clients see it. With [oauth] there is a second one
     that begins with ["/.well-known/"], which clients only look for at the root. So
-    these routes cannot be in a {!Kirin.scope} with a prefix. To put middlewares
-    around them, use one with the prefix [""]:
+    these routes cannot be in a {!Kirin.scope}. {!Kirin.through} puts middlewares
+    around them:
     {[
-      Kirin.router (Kirin.scope "" [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
+      Kirin.router (Kirin.through [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
     ]}
 
     A call is answered with JSON when its result is there within 15 seconds, and
@@ -366,11 +372,17 @@ type 'p finished = {
     [origins] says which web pages may call: a page can make the browser of a
     visitor send requests to servers that only the visitor can reach. [`Loopback],
     the default, is for pages from [localhost] or its addresses, [`Only] for
-    those from origins like ["https://example.com"]. Other pages get a 403.
-    Programs that are not browsers do not say an origin, and may call.
+    those from origins like ["https://example.com"]. Other pages get a 403, also
+    those of the application itself: with DNS rebinding, a page of somebody else
+    looks like one of them. Programs that are not browsers do not say an origin, and
+    may call.
 
-    Those pages get the CORS headers that they need from here. With
-    {!Kirin.cors} around these routes they would get them twice, and refuse them.
+    The pages that may call can read all that they get, also an error. That needs no
+    {!Kirin.cors}, and one around the whole application lets no other page call.
+
+    When the {!Kirin.Server} stops, calls that are running have its [grace] to end.
+    What is left then is cancelled, and the client gets no answer: it sees the end of
+    the connection.
 
     Nothing is kept from one request to the next. So clients do not notice when the
     program starts again, or when there are several processes. Only a message that
@@ -383,7 +395,9 @@ type 'p finished = {
     changes nothing for the client. It does not hear of requests that are refused
     before anybody knows who is calling and what: with 401, 403 or 415, or because
     the body is no message.
-    @raise Invalid_argument if something in [`Only] is not an origin. *)
+    @raise Invalid_argument
+      if something in [`Only] is no such origin, or is ["null"], which every page can
+      have; or if [path] is no pattern of the {!Kirin.Router}. *)
 val routes :
   ?path:string ->
   ?origins:[ `Loopback | `Only of string list | `Any ] ->

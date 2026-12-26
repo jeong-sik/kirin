@@ -31,7 +31,7 @@ let accepted () = Response.empty `Accepted
    request. *)
 let run req id params work =
   Request.set_time_limit infinity req;
-  let running = Running.start ~fork:(fun fn -> Request.fork fn req) id params work in
+  let running = Running.start ~fork:(fun fn -> Request.fork req fn) id params work in
   let stream first =
     Kirin.Sse.stream (fun send ->
       let send json = send (Kirin.Sse.data (Yojson.Safe.to_string json)) in
@@ -148,20 +148,12 @@ let notification t req principal meth params =
         Option.iter (fun client -> Calls.cancel t.calls client params) (client_of t req principal);
       accepted ())
 
-(* A page of another site can send text or a form without asking first. JSON it
-   cannot. *)
-let is_json req =
-  match Request.content_type req with
-  | None -> false
-  | Some value ->
-    (match String.split_on_char ';' value with
-     | media_type :: _ -> String.equal (String.lowercase_ascii (String.trim media_type)) "application/json"
-     | [] -> false)
-
 let post t req =
   match Access.check t.access req with
   | Error response -> response
-  | Ok _ when not (is_json req) ->
+  (* A page of another site can send text or a form without asking first. JSON it
+     cannot. *)
+  | Ok _ when not (Request.is_json req) ->
     refuse `Unsupported_media_type None (invalid "The Content-Type has to be application/json")
   | Ok principal -> (
     match Jsonrpc.read (Request.body req) with
@@ -171,23 +163,15 @@ let post t req =
 
 (* A client of 2025 may ask with a GET for a stream of what the server says by
    itself: this one says nothing by itself. With a DELETE it may end its session:
-   there is nothing to end. *)
-let not_allowed _ = Response.with_header "allow" "POST" (Response.empty `Method_not_allowed)
-
-(* A page may send the DELETE, too. Clients understand a 405, but not the network
-   error that a browser makes of a request that it was not allowed to send. *)
-let methods_for_pages = "POST, DELETE"
+   there is nothing to end. The router would answer the same, unless the application
+   has a route for all other paths, such as the page of a web application. A client
+   would take that for the stream. *)
+let not_there _ =
+  Response.problem `Method_not_allowed |> Response.set_header "allow" "OPTIONS, POST"
 
 let routes ?(path = "/mcp") ?(origins = `Loopback) ?(on_finished = ignore) ~access server =
-  Origins.check origins;
   let t = { server; access; on_finished; calls = Calls.create () } in
-  let at path answers =
-    List.map (fun (meth, handler) -> Kirin.Router.route meth path (Origins.guard origins handler)) answers
-  in
-  let metadata (path, document) =
-    at path [ (`GET, fun _ -> Response.json document); (`OPTIONS, Origins.preflight ~methods:"GET") ]
-  in
-  at path
-    [ (`POST, post t); (`GET, not_allowed); (`DELETE, not_allowed);
-      (`OPTIONS, Origins.preflight ~methods:methods_for_pages) ]
-  @ Option.fold (Access.metadata access) ~none:[] ~some:metadata
+  let metadata (pattern, document) = Kirin.get pattern (fun _ -> Response.json document) in
+  Kirin.through [ Origins.guard origins ]
+    ([ Kirin.post path (post t); Kirin.get path not_there; Kirin.delete path not_there ]
+     @ Option.to_list (Option.map metadata (Access.metadata access)))

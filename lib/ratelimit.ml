@@ -1,192 +1,127 @@
-(** Rate limiting middleware using token bucket algorithm *)
+(* A client may be able to choose its key, and what it has chosen is kept for a while. *)
+type key =
+  | Short of string
+  | Sha_256 of string
 
-(** Rate limit configuration *)
-type config = {
-  requests_per_second : float;  (* Rate of token replenishment *)
-  burst_size : int;             (* Maximum tokens (bucket capacity) *)
+let longest = 64
+
+let key_of text =
+  if String.length text <= longest then Short text
+  else Sha_256 Digestif.SHA256.(to_raw_string (digest_string text))
+
+(* The generic cell rate algorithm. A client that has used some of its limit gets
+   it back evenly, so one number says all: the time when it has everything again.
+   A client whose time has passed is like one that was never here.
+
+   Times are whole nanoseconds. A float for the time of today is up to 0.1
+   microseconds off, and that would add up with every request. *)
+type t = {
+  requests : int;
+  each : int;  (* so long it takes until there is one more *)
+  mutex : Mutex.t;  (* nothing waits while it is locked *)
+  (* When a client has everything again. *)
+  mutable recent : (key, int) Hashtbl.t;  (* of those who have come since [began] *)
+  mutable before : (key, int) Hashtbl.t;  (* of those who came in the period before that *)
+  mutable began : int;
 }
 
-(** Default configuration: 10 req/s with burst of 20 *)
-let default_config = {
-  requests_per_second = 10.0;
-  burst_size = 20;
-}
+let nanoseconds seconds = Float.to_int (seconds *. 1e9)
+let seconds nanoseconds = Float.of_int nanoseconds /. 1e9
 
-(** Bucket state *)
-type bucket = {
-  mutable tokens : float;
-  mutable last_update : float;
-}
+(* Far more than anybody needs, and a time that far away still fits into an int. *)
+let max_per = 1e9
 
-(** Rate limit result types *)
-type allowed_info = {
+let create ~requests ~per =
+  if requests < 1 then invalid_arg "Kirin.Ratelimit.create: requests has to be at least 1";
+  if not (per > 0. && per <= max_per) then
+    invalid_arg "Kirin.Ratelimit.create: per has to be above 0, and at most a billion seconds";
+  {
+    requests;
+    each = Int.max 1 (nanoseconds per / requests);
+    mutex = Mutex.create ();
+    (* Random, so that nobody can choose keys that all fall into one bucket. *)
+    recent = Hashtbl.create ~random:true 16;
+    before = Hashtbl.create ~random:true 16;
+    began = 0;
+  }
+
+(* Time goes on in periods of [all], in which a client gets everything back. So whoever
+   has not come since the period before this one is like one that was never here, and the
+   older table can go as a whole: no request has to look through the clients. *)
+let forget t ~all now =
+  let age = now - t.began in
+  if age >= 2 * all then begin
+    Hashtbl.reset t.before;
+    Hashtbl.reset t.recent;
+    t.began <- now
+  end
+  else if age >= all then begin
+    Hashtbl.reset t.before;
+    let empty = t.before in
+    t.before <- t.recent;
+    t.recent <- empty;
+    t.began <- t.began + all
+  end
+  (* Somebody has set the clock back. *)
+  else if age < 0 then t.began <- now
+
+type count = {
+  wait : int;  (* until this request may come, 0 for now *)
   remaining : int;
-  limit : int;
-  reset_after : float;
+  reset : int;  (* until all of the limit is there again *)
 }
 
-type limited_info = {
-  retry_after : float;
-  limit : int;
-}
-
-(** In-memory storage for rate limiting.
-    All operations are protected by an Eio.Mutex to prevent data races
-    under concurrent Eio fibers. Stdlib.Mutex must not be used here
-    because it blocks the entire Eio thread and can cause EDEADLK. *)
-module Store = struct
-  let buckets : (string, bucket) Hashtbl.t = Hashtbl.create 1024
-  let mu = Eio.Mutex.create ()
-
-  let get key =
-    Eio.Mutex.use_ro mu (fun () -> Hashtbl.find_opt buckets key)
-
-  let set key bucket =
-    Eio.Mutex.use_rw ~protect:true mu (fun () ->
-      Hashtbl.replace buckets key bucket)
-
-  (* Cleanup old entries periodically *)
-  let cleanup ~older_than =
-    Eio.Mutex.use_rw ~protect:true mu (fun () ->
-      let now = Unix.gettimeofday () in
-      let to_remove = ref [] in
-      Hashtbl.iter (fun key bucket ->
-        if now -. bucket.last_update > older_than then
-          to_remove := key :: !to_remove
-      ) buckets;
-      List.iter (Hashtbl.remove buckets) !to_remove)
-end
-
-let peer_address : Eio.Net.Sockaddr.stream -> string = function
-  | `Tcp (ip, _port) -> Format.asprintf "%a" Eio.Net.Ipaddr.pp ip
-  | `Unix path -> "unix:" ^ path
-
-(* X-Forwarded-For entries in header order, across repeated header lines. *)
-let forwarded_for req =
-  Http.Header.get_multi (Request.headers req) "x-forwarded-for"
-  |> List.concat_map (String.split_on_char ',')
-  |> List.map String.trim
-  |> List.filter (fun entry -> entry <> "")
-
-(* Every proxy appends the address it received the request from to
-   X-Forwarded-For.  So, starting at the peer, each trusted proxy vouches
-   for one more entry to its left, and everything further left was written
-   by the client.  The walk stops at the leftmost entry when the header is
-   shorter than [proxy_hops]. *)
-let get_client_id ?(proxy_hops = 0) req =
-  if proxy_hops < 0 then
-    invalid_arg "Ratelimit.get_client_id: proxy_hops must not be negative";
-  let rec walk current hops = function
-    | next :: further_left when hops > 0 -> walk next (hops - 1) further_left
-    | _ -> current
+let count t text =
+  let key = key_of text in
+  let all = t.each * t.requests in
+  Mutex.protect t.mutex @@ fun () ->
+  let now = nanoseconds (Time_compat.now ()) in
+  forget t ~all now;
+  let full_at =
+    match Hashtbl.find_opt t.recent key with
+    | Some _ as full_at -> full_at
+    | None -> Hashtbl.find_opt t.before key
   in
-  walk (peer_address (Request.peer req)) proxy_hops (List.rev (forwarded_for req))
+  let used =
+    match full_at with
+    (* It is more than all when somebody has set the clock back. *)
+    | Some full_at -> Int.min all (Int.max 0 (full_at - now))
+    | None -> 0
+  in
+  let wait = Int.max 0 (used + t.each - all) in
+  let reset = if wait = 0 then used + t.each else used in
+  Hashtbl.replace t.recent key (now + reset);
+  { wait; remaining = (all - reset) / t.each; reset }
 
-(** Check if request is allowed and consume a token.
-    The entire read-modify-write is performed under Store.mu so that
-    concurrent fibers cannot see a partially-updated bucket. *)
-let check_rate_limit config client_id =
-  Eio.Mutex.use_rw ~protect:true Store.mu (fun () ->
-    let now = Unix.gettimeofday () in
+let take t key =
+  let { wait; remaining; reset = _ } = count t key in
+  if wait = 0 then Ok remaining else Error (seconds wait)
 
-    let bucket = match Hashtbl.find_opt Store.buckets client_id with
-      | Some b -> b
-      | None ->
-        let b = { tokens = float_of_int config.burst_size; last_update = now } in
-        Hashtbl.replace Store.buckets client_id b;
-        b
-    in
+let whole_seconds s = Printf.sprintf "%.0f" (Float.ceil s)
 
-    (* Replenish tokens based on time elapsed *)
-    let elapsed = now -. bucket.last_update in
-    let new_tokens = bucket.tokens +. (elapsed *. config.requests_per_second) in
-    bucket.tokens <- min (float_of_int config.burst_size) new_tokens;
-    bucket.last_update <- now;
+let too_many ~retry_after =
+  Response.problem `Too_many_requests
+  |> Response.set_header "retry-after" (whole_seconds retry_after)
 
-    (* Try to consume one token *)
-    if bucket.tokens >= 1.0 then begin
-      bucket.tokens <- bucket.tokens -. 1.0;
-      Hashtbl.replace Store.buckets client_id bucket;
-      `Allowed {
-        remaining = int_of_float bucket.tokens;
-        limit = config.burst_size;
-        reset_after = (1.0 -. (bucket.tokens -. floor bucket.tokens)) /. config.requests_per_second;
-      }
-    end else begin
-      Hashtbl.replace Store.buckets client_id bucket;
-      `Limited {
-        retry_after = (1.0 -. bucket.tokens) /. config.requests_per_second;
-        limit = config.burst_size;
-      }
-    end)
+(* The part of an IPv6 address that names a network and not a machine in it. *)
+let network_bits = 64
 
-(** Add rate limit headers to response *)
-let add_rate_limit_headers ~limit ~remaining ~reset_after resp =
-  resp
-  |> Response.with_header "x-ratelimit-limit" (string_of_int limit)
-  |> Response.with_header "x-ratelimit-remaining" (string_of_int remaining)
-  |> Response.with_header "x-ratelimit-reset" (Printf.sprintf "%.0f" reset_after)
+let client req =
+  match Request.client req with
+  | None -> "unix"
+  | Some ip ->
+    Ip.to_string (Eio.Net.Ipaddr.fold ip ~v4:Fun.id ~v6:(Ip.network ~bits:network_bits))
 
-(** Create 429 Too Many Requests response *)
-let limit_exceeded_response ~retry_after ~limit =
-  Response.make ~status:`Too_many_requests (`String "Too Many Requests")
-  |> Response.with_header "content-type" "text/plain; charset=utf-8"
-  |> Response.with_header "retry-after" (Printf.sprintf "%.0f" (ceil retry_after))
-  |> Response.with_header "x-ratelimit-limit" (string_of_int limit)
-  |> Response.with_header "x-ratelimit-remaining" "0"
-
-(* [get_client_id] with its optional argument applied, so [?get_key] keeps
-   the type [Request.t -> string]. *)
-let default_get_key req = get_client_id req
-
-(** Rate limiting middleware *)
-let middleware ?(config = default_config) ?(get_key = default_get_key) : (Request.t -> Response.t) -> (Request.t -> Response.t) =
-  fun handler req ->
-    let client_id = get_key req in
-    match check_rate_limit config client_id with
-    | `Allowed { remaining; limit; reset_after } ->
-      let resp = handler req in
-      add_rate_limit_headers ~limit ~remaining ~reset_after resp
-    | `Limited { retry_after; limit } ->
-      limit_exceeded_response ~retry_after ~limit
-
-(** Create a rate limiter with custom storage (for distributed systems) *)
-module type Storage = sig
-  val get : string -> bucket option
-  val set : string -> bucket -> unit
-end
-
-(** Advanced: Create middleware with custom storage *)
-let middleware_with_storage (module S : Storage) ?(config = default_config) ?(get_key = default_get_key) =
-  fun handler req ->
-    let client_id = get_key req in
-    let now = Unix.gettimeofday () in
-
-    let bucket = match S.get client_id with
-      | Some b -> b
-      | None ->
-        let b = { tokens = float_of_int config.burst_size; last_update = now } in
-        S.set client_id b;
-        b
-    in
-
-    let elapsed = now -. bucket.last_update in
-    let new_tokens = bucket.tokens +. (elapsed *. config.requests_per_second) in
-    bucket.tokens <- min (float_of_int config.burst_size) new_tokens;
-    bucket.last_update <- now;
-
-    if bucket.tokens >= 1.0 then begin
-      bucket.tokens <- bucket.tokens -. 1.0;
-      S.set client_id bucket;
-      let resp = handler req in
-      add_rate_limit_headers
-        ~limit:config.burst_size
-        ~remaining:(int_of_float bucket.tokens)
-        ~reset_after:((1.0 -. (bucket.tokens -. floor bucket.tokens)) /. config.requests_per_second)
-        resp
-    end else begin
-      S.set client_id bucket;
-      limit_exceeded_response
-        ~retry_after:((1.0 -. bucket.tokens) /. config.requests_per_second)
-        ~limit:config.burst_size
-    end
+let middleware ?(key = client) t handler req =
+  let { wait; remaining; reset } = count t (key req) in
+  let say_what_is_left _ response =
+    (* A limit inside of this one has said it already, and that one is the closer one. *)
+    if Option.is_some (Response.header "x-ratelimit-limit" response) then response
+    else
+      response
+      |> Response.set_header "x-ratelimit-limit" (string_of_int t.requests)
+      |> Response.set_header "x-ratelimit-remaining" (string_of_int remaining)
+      |> Response.set_header "x-ratelimit-reset" (whole_seconds (seconds reset))
+  in
+  let respond req = if wait = 0 then handler req else too_many ~retry_after:(seconds wait) in
+  Middleware.on_response say_what_is_left respond req

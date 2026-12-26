@@ -217,13 +217,17 @@ let test_no_content_and_not_modified () =
   check_bodiless "204" ~meth:"GET" ~status:204 ~length:None (get "/no-content");
   check_bodiless "304" ~meth:"GET" ~status:304 ~length:None (get "/not-modified")
 
+let not_found = {|{"title":"Not Found","status":404}|}
+
 let test_head () =
   check_bodiless "the length GET has" ~meth:"HEAD" ~status:200 ~length:(Some "5") (head "/text");
   check_bodiless "a length only the handler knows" ~meth:"HEAD" ~status:200
     ~length:(Some "12345") (head "/known");
   check_bodiless "a stream of unknown length" ~meth:"HEAD" ~status:200 ~length:None
     (head "/chunks");
-  check_bodiless "not found" ~meth:"HEAD" ~status:404 ~length:(Some "9") (head "/missing")
+  check_bodiless "not found" ~meth:"HEAD" ~status:404
+    ~length:(Some (string_of_int (String.length not_found)))
+    (head "/missing")
 
 (* -- slow and vanished clients ------------------------------------------ *)
 
@@ -326,8 +330,7 @@ let check_files () =
       (exchange ~handler:(file_routes path)
          (get "/file" ^ get "/missing" ^ get ~headers:close "/directory"))
   in
-  check_answers "the file, then no file" [ (200, big_text); (404, "Not Found"); (404, "Not Found") ]
-    answers;
+  check_answers "the file, then no file" [ (200, big_text); (404, not_found); (404, not_found) ] answers;
   check_framing "the length is announced" "sized" (first answers)
 
 (* The path goes through a file, or has a name no file can have. *)

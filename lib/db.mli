@@ -13,8 +13,7 @@
 
       let unavailable error =
         Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
-        Kirin.Response.make ~status:`Service_unavailable
-          (`String (Kirin.Db.public_message error))
+        Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
 
       let show_user db id =
         match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
@@ -93,7 +92,7 @@ type error =
         | Ok () -> Kirin.text "Welcome"
         | Error ((`Request_failed _ | `Response_failed _) as error)
           when Caqti_error.cause error = `Unique_violation ->
-          Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+          Kirin.problem `Conflict ~detail:"This name is taken"
         | Error error -> unavailable error
     ]}
     On SQLite this works for a [UNIQUE] column or index. The driver does not
@@ -135,6 +134,10 @@ val connect :
     Connections are opened one after another. When that fails, every caller that
     waits at that moment gets the error. Drivers other than the two that kirin is
     tested with work in the same way.
+
+    OCaml cannot fork a process that has started a domain, not even after the end
+    of that domain. So with {!Cluster}, call [connect] in the function that every
+    worker runs, and not before [Cluster.start]. {!Migrate.up} can run there too.
 
     {b SQLite} gets one connection that stays open until [sw] ends, whatever
     [max_size], [idle_timeout] and [max_age] say. An in-memory database lives as
@@ -250,7 +253,7 @@ val transaction :
         match transfer db ~from ~into amount with
         | Ok () -> Kirin.text "Paid"
         | Error `Not_enough_money ->
-          Kirin.Response.make ~status:`Conflict (`String "Not enough money")
+          Kirin.problem `Conflict ~detail:"Not enough money"
         | Error (#Kirin.Db.error as error) -> unavailable error
     ]}
 

@@ -26,7 +26,7 @@ let with_clients ?limits serve fn =
         server := Some handler;
         handler
     in
-    handler (Kirin.Request.of_connection request)
+    Kirin.Response.to_http (Kirin.Server.answer handler (Kirin.Request.of_connection request))
   in
   C.with_clients ?limits respond fn
 
@@ -365,6 +365,37 @@ let the_session_ends () =
   c.sleep 0.1;
   check_ended "until then" (Some "cancelled") ended
 
+(* As the server does it: what is running has some time to end, and what is left then
+   is cancelled. *)
+let the_server_stops () =
+  let ended = ref None in
+  let heard = ref [] in
+  let serve ~sleep =
+    let on_finished (call : unit Mcp.finished) = heard := (call.outcome = Mcp.Cancelled) :: !heard in
+    serve ~on_finished [ wait ~sleep ended ]
+  in
+  with_clients serve @@ fun connect ->
+  let start n = send connect (call "wait" (seconds n)) in
+  let streaming = start 100. in
+  streaming.sleep 16.;
+  Alcotest.(check bool) "its answer has begun" true (T.contains (C.received streaming) "HTTP/1.1 200");
+  let long = start 100. in
+  let short = start 5. in
+  short.finish ();
+  short.sleep 6.;
+  Alcotest.(check string) "there is time for this one" "done" (answer short);
+  Alcotest.(check (list bool)) "and it is not the end of the others" [ false ] !heard;
+  short.cancel ();
+  short.sleep 0.1;
+  check_ended "then they are cancelled" (Some "cancelled") ended;
+  Alcotest.(check (list bool)) "whoever listens" [ true; true; false ] !heard;
+  List.iter
+    (fun c -> Alcotest.(check bool) "the end of the connection" true (C.is_closed c))
+    [ long; streaming ];
+  Alcotest.(check string) "without an answer" "" (C.received long);
+  Alcotest.(check int) "in the stream neither" 0 (List.length (events streaming));
+  Alcotest.(check bool) "which does not look whole" false (has_ended streaming)
+
 (* A tool can be told that something else was cancelled. That is a failure. *)
 let another_cancellation () =
   let tool =
@@ -516,8 +547,12 @@ let a_long_body () =
   let limits = { Kirin.Limits.default with body_size = 1000 } in
   with_clients ~limits (fun ~sleep:_ -> serve [ tool ]) @@ fun connect ->
   Alcotest.(check int) "as long as it may be" 200 (status (send connect (call "tool" [])));
-  let long = call "tool" [ ("text", `String (String.make 1000 'x')) ] in
-  Alcotest.(check int) "too long" 413 (status (send connect long));
+  let page = "http://localhost:3000" in
+  let long = call "tool" ~headers:[ ("Origin", page) ] [ ("text", `String (String.make 1000 'x')) ] in
+  let refused = send connect long in
+  Alcotest.(check int) "too long" 413 (status refused);
+  Alcotest.(check (option string)) "a web page can read that" (Some page)
+    (T.header "access-control-allow-origin" (response refused));
   Alcotest.(check int) "the tool has run once" 1 !runs
 
 let () =
@@ -532,6 +567,7 @@ let () =
           case "the client leaves before the call" the_client_leaves_before_the_call;
           case "the client takes it back" taken_back;
           case "whose call it is" whose_call; case "the session ends" the_session_ends;
+          case "the server stops" the_server_stops;
           case "another cancellation" another_cancellation ] );
       ( "several clients",
         [ case "two at a time" two_clients; case "on several domains" on_several_domains;

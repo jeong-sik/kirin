@@ -14,6 +14,6 @@ val check : 'p t -> Kirin.Request.t -> ('p, Kirin.Response.t) result
 (** Tells one caller from another. *)
 val id : 'p t -> 'p -> string
 
-(** The path at which clients look for the authorization server, and what they
-    find there. *)
+(** The pattern of the route at which clients look for the authorization server, and
+    what they find there. *)
 val metadata : 'p t -> (string * Yojson.Safe.t) option

@@ -5,8 +5,8 @@ type denial = Unauthenticated | Insufficient_scope of string list
 type oauth = { resource : string; authorization_servers : string list; scopes : string list }
 
 type protection = {
-  path : string;
-  address : string;  (* the same place as an absolute URL *)
+  pattern : string;  (* where the document is: the path with the characters, not their codes *)
+  address : string;  (* the same place as a URL *)
   document : Yojson.Safe.t;
   scopes : string list;
 }
@@ -30,28 +30,29 @@ let scopes_in texts =
   List.iter check scopes;
   scopes
 
-(* The query of the URL of a server, which needs a scheme and a host, and has no
-   fragment. *)
-let query_of url =
+(* The URL of a server needs a scheme and a host, and has no fragment. *)
+let target_of url =
   match Kirin_http.Target.parse url with
-  | Ok (Some _, { query; _ }) -> query
+  | Ok (Some _, target) -> target
   | Ok (None, _) | Error _ -> invalid_arg (Printf.sprintf "Mcp.access: %S is not the URL of a server" url)
 
 (* RFC 8414 §2 *)
 let check_authorization_server url =
-  if Option.is_some (query_of url) then
+  if Option.is_some (target_of url).query then
     invalid_arg (Printf.sprintf "Mcp.access: %S has a query, and an authorization server has none" url)
 
 (* RFC 9728 §3.1: the path of the resource comes last. *)
 let well_known = "/.well-known/oauth-protected-resource"
 
 let protection_of { resource; authorization_servers; scopes } =
-  ignore (query_of resource : string option);
+  let target = target_of resource in
   if authorization_servers = [] then invalid_arg "Mcp.access: there is no authorization server";
   List.iter check_authorization_server authorization_servers;
   let scopes = scopes_in scopes in
-  let uri = Uri.of_string resource in
-  let path = match Uri.path uri with "/" -> well_known | path -> well_known ^ path in
+  let address =
+    let path = if target.path = "/" then well_known else well_known ^ target.path in
+    Uri.to_string (Uri.with_path (Uri.of_string resource) path)
+  in
   let strings texts : Yojson.Safe.t = `List (List.map (fun text -> `String text) texts) in
   let document : Yojson.Safe.t =
     `Assoc
@@ -60,12 +61,12 @@ let protection_of { resource; authorization_servers; scopes } =
          ("bearer_methods_supported", strings [ "header" ]) ]
        @ if scopes = [] then [] else [ ("scopes_supported", strings scopes) ])
   in
-  { path; address = Uri.to_string (Uri.with_path uri path); document; scopes }
+  { pattern = String.concat "/" (well_known :: target.segments); address; document; scopes }
 
 let anyone = { principal = (fun _ -> Ok ()); id = (fun () -> ""); protection = None }
 let make ?oauth ~id principal = { principal; id; protection = Option.map protection_of oauth }
 let id t = t.id
-let metadata t = Option.map (fun { path; document; _ } -> (path, document)) t.protection
+let metadata t = Option.map (fun { pattern; document; _ } -> (pattern, document)) t.protection
 
 let refuse t req denial =
   let status, message, error, scopes =
