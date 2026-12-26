@@ -44,6 +44,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `parse` reports a mistake with line, column and reason, and rendering takes a parsed template. Before, a section that was not closed with exactly `{{/if key}}` lost its condition and showed its content to everyone. (#164)
 - **Template**: `interpolate` reads the text once and never looks into the values. Before, a value that held its own placeholder never returned and blocked the domain, and a value could print the value of another key. (#164)
 - **I18n**: arguments of a translation are plain text. Before, a backslash in a value (a user name, a file path) raised an exception or changed the text, and one value could print another. (#164)
+- **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
 - **Password**: PBKDF2 follows RFC 8018, so other libraries get the same result, and `pbkdf2` returns keys of any length. New hashes are stored as PHC strings, `$pbkdf2-sha256$i=600000,l=32$salt$hash`. Hashes of earlier releases still verify, and `needs_rehash` is `true` for them. `verify` returns `Error` for a damaged hash instead of `false`. (#137, #162)
@@ -74,6 +75,8 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: a transaction returns an error when its connection breaks before the commit, or when a statement of it failed and the function ignored that. Before, both could be reported as stored although nothing was. (#165)
 - **Db**: when the database ends a transaction because of an error, as SQLite does when the disk is full, the rest of the transaction gets an error. Before, those statements were stored without it. (#165)
 - **Db**: `idle_timeout` and `connect_timeout` work, waiting for a connection and running a statement have a limit, and a connection that died with a restarted server is replaced before it is lent. (#165)
+- **Db**: PostgreSQL connections are opened in a domain of their own. Before, opening one stopped every fiber of the caller's domain until the server answered. When a connection cannot be opened, every request that waits at that moment gets the error. (#165)
+- **Db**: a request with `BEGIN`, `COMMIT` or `ROLLBACK` and a request with several statements return an error, and nothing is sent. Before, a connection could go back to the pool with a transaction that nobody ended, and SQLite could run one of several statements and report success. (#165)
 - **Db**: one database can be used from several domains. Before, a statement from another domain ran and then raised, and its connection was lost to the pool. (#165)
 - **Migrate**: a migration may have several statements. Before, with Caqti older than 2.3, SQLite ran only the second one, and the migration was recorded as applied. PostgreSQL ran all of them, but `up` returned an error and did not record the migration. (#165)
 - **Migrate**: a migration and its record are one transaction. Before, a script that failed or a process that stopped halfway left changes that no record knew about, and the next `up` failed on them. (#165)
@@ -147,17 +150,18 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: the function of a `Stream` body learns when the server wants to stop. (#161)
 - **Response**: `Response.upgrade` answers with a 101 and hands the connection to a function. (#159)
 - **Fs_compat**: `regular_file_size`. A path that goes through a file, or a name that is too long, counts as no file. (#155)
-- **Db**: `transaction ~isolation`, `stats`, `public_message` for responses, `statement_timeout`, and `prepared_statements = false` for proxies such as PgBouncer. An error about a missing driver names the package to add. (#165)
-- **Migrate**: `without_transaction` for statements such as `CREATE INDEX CONCURRENTLY`. `down` takes `Last n`, `Down_to version` or `All`. (#165)
+- **Db**: `transaction ~isolation`, `stats`, `public_message` for responses, `statement_timeout`, `max_age`, and `prepared_statements = false` for proxies such as PgBouncer. An error about a missing driver names the package to add. (#165)
+- **PostgreSQL**: new library `kirin.postgresql`, which is built when `caqti-driver-postgresql` is installed. `Kirin_postgresql.sqlstate` is the code of an error, by which an app recognises a transaction that has to run again. (#165)
+- **Migrate**: `without_transaction` for statements such as `CREATE INDEX CONCURRENTLY`, and `mark_applied` for a database that has its tables already. `down` takes `Last n`, `Down_to version` or `All`. (#165)
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
 - **Tests**: test code waits with `Eio.Time.sleep` instead of `Unix.sleepf`. (#83)
 - **Tests**: property-based tests (qcheck) for `Cache` and `Pool`. The test build needs `qcheck-core` and `qcheck-alcotest` 0.21 or later. (#76)
 - **Tests**: the test build needs `alcotest` 1.7.0 or later, for `Alcotest.skip`. (#162)
-- **Pool**: the pool lives in a switch, opens and closes its connections by itself, and serves callers on every domain. `use` returns a `result` with a typed error. (#165)
-- **Db**: `connect` returns an abstract `Db.t` in place of Caqti's pool. Errors keep Caqti's cause, and a function given to `use` or `transaction` may return errors of its own. (#165)
-- **Migrate**: `up`, `down` and `status` take a `Db.t` and no `~scheme`, and return a `result` with a typed error. (#165)
+- **Pool**: the pool lives in a switch, opens and closes its connections by itself, and serves callers on every domain. `use` returns a `result` with a typed error. With `~domain_mgr` the connections are opened in a domain of the pool, for a C library that blocks. (#165)
+- **Db**: `connect` takes the `env` of `Eio_main.run` as it is, and returns an abstract `Db.t` in place of Caqti's pool. Errors keep Caqti's cause, and a function given to `use` or `transaction` may return errors of its own. (#165)
+- **Migrate**: `up`, `down` and `status` take a `Db.t` and no `~scheme`, and return a `result` with a typed error. `Newer_version` tells a server of the old release that a newer one has changed the database. (#165)
 - **Response body**: `Response.Stream` holds a function that sends the body in direct style; `Response.Producer` is gone. (#155)
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Removed**: `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and `ws_echo_handler`, which answered with a 101 and then left the connection to nobody (#159); the functions of `Websocket` for single frames and handshakes, `Kirin.ws_*`, `Kirin.is_websocket_upgrade` and `Kirin.websocket_upgrade` (#160).
@@ -166,7 +170,7 @@ Source-incompatible changes and their migrations are listed in
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
-- **Tests**: the database tests run on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#165)
+- **Tests**: the database tests run on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, and through PgBouncer in transaction mode when `KIRIN_TEST_PGBOUNCER` holds the URI of the proxy, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#165)
 
 ## [2.1.0] - 2026-03-22
 
