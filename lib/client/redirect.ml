@@ -17,8 +17,8 @@ let only_reads (message : Message.t) =
 
 let next (message : Message.t) (response : _ Response.t) =
   match redirected message response.status, Http.Header.get_multi response.headers "location" with
-  | None, _ | Some _, ([] | _ :: _ :: _) -> None
-  | Some next, [ location ] -> (
+  | None, _ | Some _, [] -> None
+  | Some next, location :: _ -> (
     match Url.resolve message.url location with
     | Error _ -> None
     | Ok url ->

@@ -114,9 +114,9 @@ let finish_event t =
 
 let rec next t =
   match read_line t with
-  | exception End_of_file -> None
+  | exception End_of_file -> finish_event t
   | line -> (
-    let line = if t.is_first_line then without_mark line else line in
+    ignore without_mark;
     t.is_first_line <- false;
     if line <> "" then begin
       add_field t line;
