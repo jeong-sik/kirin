@@ -1,8 +1,8 @@
 (* The log: how a line looks, whatever is in it, and what becomes of the lines when
    nobody reads them.
 
-   The log knows no event loop, so it has no clock that a test could turn. One test
-   waits a second for that reason. *)
+   The log knows no event loop, so it has no clock that a test could turn. Two tests
+   take a second or two for that reason. *)
 
 module Logger = Kirin.Logger
 
@@ -313,6 +313,17 @@ let libraries () =
   check_lines "in JSON"
     [ {|","level":"DEBUG","source":"a.library","message":"x"}|} ]
     (lines_of ~format:`Json (fun () -> Logs.debug ~src:source (fun m -> m "x")));
+  (* What [Logs] asks of a reporter. *)
+  let over = ref 0 and result = ref "" in
+  check_lines "and one that says when it is done"
+    [ {|","level":"INFO","source":"a.library","message":"x"}|} ]
+    (lines_of ~format:`Json (fun () ->
+       result :=
+         (Logger.reporter ()).Logs.report source Logs.Info
+           ~over:(fun () -> incr over)
+           (fun () -> "goes on")
+           (fun m -> m "x")));
+  check Alcotest.(pair int string) "once" (1, "goes on") (!over, !result);
   (* Somebody has a reporter already. *)
   let own = Logs.format_reporter () in
   Logs.set_reporter own;
@@ -374,6 +385,22 @@ let nobody_reads_at_the_end () =
   if seconds < 0.9 then Alcotest.failf "it gave up after %gs" seconds;
   (* The thread still waits. Now it finds out that nobody will ever read. *)
   close_in input
+
+(* That second begins again whenever somebody has read. *)
+let a_slow_reader () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  let count = ref 0 and is_slow = ref true in
+  let take lines = count := !count + List.length (read lines) in
+  let reader =
+    Thread.create (fun () ->
+      for _ = 1 to 4 do take 10; Thread.delay 0.4 done;
+      is_slow := false;
+      take 60) ()
+  in
+  while_a_thread_writes fill_the_pipe;
+  check Alcotest.bool "the server has waited" false !is_slow;
+  Thread.join reader;
+  check Alcotest.int "all lines" 100 !count
 
 (* Others have the same pipe and have made it non-blocking. *)
 let a_channel_that_does_not_wait () =
@@ -490,6 +517,7 @@ let () =
           test "the end of a server" the_end_of_a_server;
           test "nobody reads" nobody_reads;
           test "nobody reads at the end" nobody_reads_at_the_end;
+          test "a slow reader" a_slow_reader;
           test "a channel that does not wait" a_channel_that_does_not_wait;
           test "a channel that refuses" a_channel_that_refuses;
           test "signals" signals;
