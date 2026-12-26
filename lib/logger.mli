@@ -142,5 +142,6 @@ val reporter : unit -> Logs.reporter
 (** {1 For the server} *)
 
 (** [start sw] sets the {!reporter}, and has a thread write the lines until [sw] ends.
-    The lines from before are written then, unless nobody has read any for a second. *)
+    The lines from before are written then, unless nobody has read any for a second.
+    {!Server.run} does this. Who calls {!Server.serve} does it before. *)
 val start : Eio.Switch.t -> unit

@@ -14,8 +14,12 @@ let contains = Test_responses.contains
 let seconds_for_a_test = 60
 
 let within_its_time test () =
+  let too_late _ = Alcotest.failf "not within %d seconds" seconds_for_a_test in
+  let behaviour = Sys.signal Sys.sigalrm (Signal_handle too_late) in
   ignore (Unix.alarm seconds_for_a_test : int);
-  Fun.protect test ~finally:(fun () -> ignore (Unix.alarm 0 : int))
+  Fun.protect test ~finally:(fun () ->
+    ignore (Unix.alarm 0 : int);
+    Sys.set_signal Sys.sigalrm behaviour)
 
 (* Gives [fn] a file, and is what it writes there. *)
 let written fn =
@@ -376,6 +380,35 @@ let nobody_reads () =
 
 let fill_the_pipe () = for _ = 1 to 100 do Logger.info "%s" (String.make 8000 '.') done
 
+let check_the_pipe read =
+  check Alcotest.int "what has filled the pipe" 100 (List.length (read 100))
+
+(* Without a thread, this one would write, and wait for ever. *)
+let the_end_of_another_server () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  while_a_thread_writes @@ fun () ->
+  Eio.Switch.run Logger.start;
+  fill_the_pipe ();
+  check_the_pipe read
+
+let a_whole_server () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let address, set_address = Eio.Promise.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  let handler _ = fill_the_pipe (); Kirin.text "still here" in
+  Eio.Fiber.both
+    (fun () ->
+      Kirin.run handler ~sw ~env ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address))
+    (fun () ->
+      let flow = Eio.Net.connect ~sw (Eio.Stdenv.net env) (Eio.Promise.await address) in
+      Eio.Flow.copy_string "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n" flow;
+      let answer = Eio.Flow.read_all flow in
+      check Alcotest.bool answer true (contains answer "still here");
+      check_the_pipe read;
+      Eio.Promise.resolve set_stop ())
+
 (* It takes the second that the documentation says. *)
 let nobody_reads_at_the_end () =
   with_pipe @@ fun ~input ~output:_ _ ->
@@ -515,7 +548,9 @@ let () =
       ( "who writes",
         [
           test "the end of a server" the_end_of_a_server;
+          test "the end of another server" the_end_of_another_server;
           test "nobody reads" nobody_reads;
+          test "a whole server that nobody reads" a_whole_server;
           test "nobody reads at the end" nobody_reads_at_the_end;
           test "a slow reader" a_slow_reader;
           test "a channel that does not wait" a_channel_that_does_not_wait;
