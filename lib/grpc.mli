@@ -139,7 +139,7 @@ type unified_config = {
 val default_unified_config : unified_config
 
 (** [start_unified ?config ~grpc_services ~http_handler ()] starts a unified HTTP + gRPC server.
-    Runs both servers concurrently using Eio fibers. *)
+    So far only the gRPC server runs: nothing calls [http_handler], and the log says so. *)
 val start_unified :
   ?config:unified_config ->
   grpc_services:Service.t list ->
