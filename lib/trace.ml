@@ -1,210 +1,166 @@
-(** Lightweight request tracing with W3C Trace Context support.
+type value = Span.value
 
-    Provides span-based tracing without OpenTelemetry SDK dependency.
-    Spans are stored in the request context (Hmap) via {!Middleware.tracing}.
+type kind = Span.kind =
+  | Internal
+  | Server
+  | Client
+  | Producer
+  | Consumer
 
-    {b Usage:}
-    {[
-      (* Add tracing middleware *)
-      let app = Middleware.pipeline [
-        Trace.middleware ();
-        my_handler
-      ]
-
-      (* Create child spans in handlers *)
-      let handler req =
-        let span = Trace.child_span req ~name:"db_query" in
-        let result = do_query () in
-        Trace.finish span;
-        Response.json result
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Span identifier (16 hex chars). *)
-type span_id = string
-
-(** Trace identifier (32 hex chars). *)
-type trace_id = string
-
-(** Trace flags (sampling). *)
-type trace_flags = int
-
-(** A single trace span. *)
-type span = {
-  trace_id : trace_id;
-  span_id : span_id;
-  parent_id : span_id option;
+type span = Span.t = {
+  trace_id : string;
+  span_id : string;
+  parent_id : string option;
+  state : string list;
   name : string;
-  start_time : float;
-  mutable end_time : float option;
-  mutable status : [ `Ok | `Error of string ];
-  mutable attributes : (string * string) list;
+  kind : kind;
+  began : int;
+  ended : int;
+  attributes : (string * value) list;
+  error : string option;
 }
 
-(** {1 ID Generation} *)
+type t = Span.tracer
 
-let hex_chars = "0123456789abcdef"
+let create ?(sample = 1.) export =
+  if not (sample >= 0. && sample <= 1.) then
+    invalid_arg (Printf.sprintf "Kirin.Trace.create: sample is %g, not from 0 to 1" sample);
+  Span.tracer ~sample export
 
-(* Seed RNG for trace ID uniqueness. Not for cryptographic purposes. *)
-let () = Random.self_init ()
+let span = Span.span
+let add = Span.add
+let set_error = Span.set_error
+let headers = Span.headers
+let lost = Span.all_lost
 
-let random_hex n =
-  let buf = Bytes.create n in
-  for i = 0 to n - 1 do
-    Bytes.set buf i hex_chars.[Random.int 16]
-  done;
-  Bytes.to_string buf
+(* -- Exporting -------------------------------------------------------------- *)
 
-let new_trace_id () = random_hex 32
-let new_span_id () = random_hex 16
+let longest_wait = 5.
+let time_for_a_batch = infinity
+let time_at_the_end = 2.
 
-(** {1 Span Operations} *)
+let why_it_failed = function
+  | Eio.Time.Timeout -> Printf.sprintf "the export has not ended within %gs" time_for_a_batch
+  | exn -> "the export has failed: " ^ Printexc.to_string exn
 
-let start ~name ?trace_id ?parent_id () =
-  let trace_id = match trace_id with Some id -> id | None -> new_trace_id () in
-  {
-    trace_id;
-    span_id = new_span_id ();
-    parent_id;
-    name;
-    start_time = Unix.gettimeofday ();
-    end_time = None;
-    status = `Ok;
-    attributes = [];
-  }
+(* What the log knows. It gets a line when spans begin to be lost, and one when that is
+   over, and not one for each batch. *)
+type health = {
+  lost : int;  (* until now *)
+  before : int option;  (* [lost] when that began, until it is over *)
+}
 
-let finish span =
-  span.end_time <- Some (Unix.gettimeofday ())
-
-let set_attr span ~key ~value =
-  span.attributes <- (key, value) :: span.attributes
-
-let set_error span msg =
-  span.status <- `Error msg
-
-let duration span =
-  let end_t = match span.end_time with Some t -> t | None -> Unix.gettimeofday () in
-  end_t -. span.start_time
-
-(** {1 W3C Trace Context} *)
-
-let is_hex_string s =
-  String.length s > 0 &&
-  try String.iter (fun c ->
-    if not ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) then
-      raise_notrace Exit
-  ) s; true
-  with Exit -> false
-
-(** Parse a traceparent header: [version-trace_id-parent_id-flags]. *)
-let parse_traceparent header =
-  match String.split_on_char '-' header with
-  | [_version; tid; pid; _flags]
-    when String.length tid = 32 && String.length pid = 16
-         && is_hex_string tid && is_hex_string pid ->
-    Some (tid, pid)
-  | _ -> None
-
-(** Format a traceparent header value. *)
-let to_traceparent span =
-  Printf.sprintf "00-%s-%s-01" span.trace_id span.span_id
-
-(** {1 Context Integration} *)
-
-(** Hmap key for the current span. *)
-let span_key : span Hmap.key = Hmap.Key.create ()
-
-(** Get the current span from a request, if tracing is active. *)
-let current_span req =
-  Hmap.find span_key (Request.ctx req)
-
-(** Create a child span under the current request span. *)
-let child_span req ~name =
-  match current_span req with
-  | Some parent ->
-    start ~name ~trace_id:parent.trace_id ~parent_id:parent.span_id ()
-  | None ->
-    start ~name ()
-
-(** {1 Exporter Interface} *)
-
-(** Exporter receives finished spans. *)
-module type EXPORTER = sig
-  val export : span -> unit
-end
-
-(** Stderr exporter: prints spans to stderr. *)
-module Stderr_exporter : EXPORTER = struct
-  let export span =
-    let dur_ms = duration span *. 1000.0 in
-    let status_str = match span.status with `Ok -> "OK" | `Error e -> "ERR:" ^ e in
-    Printf.eprintf "[trace] %s %s %.1fms %s\n%!"
-      span.trace_id span.name dur_ms status_str
-end
-
-(** JSON exporter: outputs spans as JSON to stderr. *)
-module Json_exporter : EXPORTER = struct
-  let export span =
-    let dur_ms = duration span *. 1000.0 in
-    let status_str = match span.status with `Ok -> "ok" | `Error e -> e in
-    let parent = match span.parent_id with Some p -> Printf.sprintf {|"%s"|} p | None -> "null" in
-    let attrs = match span.attributes with
-      | [] -> "{}"
-      | kvs ->
-        let pairs = List.map (fun (k, v) ->
-          Printf.sprintf {|"%s":"%s"|} k v
-        ) kvs in
-        "{" ^ String.concat "," pairs ^ "}"
-    in
-    Printf.eprintf {|{"trace_id":"%s","span_id":"%s","parent_id":%s,"name":"%s","duration_ms":%.3f,"status":"%s","attributes":%s}|} span.trace_id span.span_id parent span.name dur_ms status_str attrs;
-    Printf.eprintf "\n%!"
-end
-
-(** {1 Tracing Middleware} *)
-
-(** Create a tracing middleware with the given exporter.
-    Automatically creates a root span per request, propagates traceparent,
-    and exports the span on completion. *)
-let middleware ?(exporter : (module EXPORTER) option) () : Middleware.t =
-  fun handler req ->
-    (* Parse incoming traceparent *)
-    let parent_ctx = match Request.header "traceparent" req with
-      | Some tp -> parse_traceparent tp
-      | None -> None
-    in
-    (* Create root span *)
-    let span = match parent_ctx with
-      | Some (tid, pid) ->
-        start ~name:"request" ~trace_id:tid ~parent_id:pid ()
-      | None ->
-        start ~name:"request" ()
-    in
-    let meth = Http.Method.to_string (Request.meth req) in
-    let path = Request.path req in
-    set_attr span ~key:"http.method" ~value:meth;
-    set_attr span ~key:"http.path" ~value:path;
-    (* Store span in request context *)
-    let ctx = Hmap.add span_key span (Request.ctx req) in
-    let req = Request.with_ctx ctx req in
-    let describe _ resp =
-      let status_code = Response.status_code resp in
-      set_attr span ~key:"http.status_code" ~value:(string_of_int status_code);
-      if status_code >= 500 then
-        set_error span (Printf.sprintf "HTTP %d" status_code);
-      Response.with_header "traceparent" (to_traceparent span) resp
-    in
-    let finish_and_export () =
-      finish span;
-      match exporter with Some (module E : EXPORTER) -> E.export span | None -> ()
-    in
-    match Middleware.on_response describe handler req with
-    | resp -> finish_and_export (); resp
+let export_batch tracer ~mono_clock health =
+  let limit = Eio.Time.Timeout.seconds mono_clock time_for_a_batch in
+  let result =
+    match Eio.Time.Timeout.run_exn limit (fun () -> Span.export tracer) with
+    | count -> Ok count
     | exception exn ->
       let backtrace = Printexc.get_raw_backtrace () in
-      if not (Failures.is_cancelled ()) then begin
-        set_error span (Printexc.to_string exn);
-        finish_and_export ()
-      end;
-      Printexc.raise_with_backtrace exn backtrace
+      Eio.Fiber.check ();
+      Error (why_it_failed exn, Some backtrace)
+  in
+  let lost = Span.lost tracer in
+  let result =
+    match result with
+    | Ok _ when lost > health.lost -> Error ("more are made than are exported", None)
+    | Ok _ | Error _ -> result
+  in
+  match result, health.before with
+  | Error (why, backtrace), None ->
+    Logger.warn ?backtrace "Spans of traces are lost: %s" why;
+    { lost; before = Some health.lost }
+  | Ok count, Some before when count > 0 ->
+    Logger.info "Spans of traces are exported again. %d were lost" (lost - before);
+    { lost; before = None }
+  | Error _, Some _ | Ok _, (Some _ | None) -> { health with lost }
+
+let exporting tracer ~clock ~mono_clock fn =
+  let sleep = Eio.Time.Mono.sleep mono_clock in
+  let ended, end_it = Eio.Promise.create () in
+  let has_ended () = Eio.Promise.await ended in
+  let rec export_batches health =
+    Eio.Fiber.first (fun () -> Span.await tracer `One) has_ended;
+    Eio.Fiber.any
+      [ (fun () -> Span.await tracer `Batch); (fun () -> sleep longest_wait); has_ended ];
+    let health = export_batch tracer ~mono_clock health in
+    if not (Eio.Promise.is_resolved ended) then export_batches health
+  in
+  (* The end of [fn] is what ends this too, also when all is cancelled. *)
+  let export_all () =
+    Eio.Cancel.protect @@ fun () ->
+    let before = Span.lost tracer in
+    Eio.Fiber.first
+      (fun () -> export_batches { lost = before; before = None })
+      (fun () ->
+        has_ended ();
+        sleep time_at_the_end;
+        Span.give_up tracer);
+    match Span.lost tracer - before with
+    | 0 -> ()
+    | n -> Logger.warn "%d spans of traces were lost in all" n
+  in
+  let run () =
+    Fun.protect ~finally:(Eio.Promise.resolve end_it) (fun () ->
+      Span.within tracer ~clock:(Span.clock ~clock ~mono_clock) fn)
+  in
+  snd (Eio.Fiber.pair export_all run)
+
+(* -- OTLP ------------------------------------------------------------------- *)
+
+(* The JSON form of protocol buffers. An integer with 64 bits is a string there, and an
+   enumeration is a number.
+   https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding *)
+
+let text s = `String (Octets.to_utf_8 s)
+let int64 n = `String (string_of_int n)
+
+let double x =
+  if Float.is_finite x then `Float x
+  else `String (if Float.is_nan x then "NaN" else if x > 0. then "Infinity" else "Infinity")
+
+let attribute (name, value) : Yojson.Safe.t =
+  let value =
+    match value with
+    | `String s -> ("stringValue", text s)
+    | `Int n -> ("intValue", int64 n)
+    | `Float x -> ("doubleValue", double x)
+    | `Bool b -> ("boolValue", `Bool b)
+  in
+  `Assoc [ ("key", text name); ("value", `Assoc [ value ]) ]
+
+let number_of_kind = function
+  | Internal -> 1
+  | Server -> 2
+  | Client -> 3
+  | Producer -> 4
+  | Consumer -> 5
+
+let status_of_error message =
+  let error = 2 in
+  `Assoc [ ("code", `Int error); ("message", text message) ]
+
+let json_of_span span : Yojson.Safe.t =
+  let { trace_id; span_id; parent_id; state; name; kind; began; ended; attributes; error } = span in
+  let member name json = Some (name, json) in
+  `Assoc
+    (List.filter_map Fun.id
+       [
+         member "traceId" (`String trace_id);
+         member "spanId" (`String span_id);
+         (if state = [] then None else member "traceState" (`String (String.concat "," state)));
+         Option.map (fun id -> ("parentSpanId", `String id)) parent_id;
+         member "name" (text name);
+         member "kind" (`Int (number_of_kind kind));
+         member "startTimeUnixNano" (int64 began);
+         member "endTimeUnixNano" (int64 ended);
+         member "attributes" (`List (List.map attribute attributes));
+         Option.map (fun message -> ("status", status_of_error message)) error;
+       ])
+
+let otlp ~resource spans : Yojson.Safe.t =
+  let scope = `Assoc [ ("name", `String "kirin"); ("version", `String Version.version) ] in
+  let of_scope = `Assoc [ ("scope", scope); ("spans", `List (List.map json_of_span spans)) ] in
+  let resource = `Assoc [ ("attributes", `List (List.map attribute resource)) ] in
+  let of_resource = `Assoc [ ("resource", resource); ("scopeSpans", `List [ of_scope ]) ] in
+  `Assoc [ ("resourceSpans", `List [ of_resource ]) ]

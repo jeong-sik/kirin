@@ -24,10 +24,6 @@ let routes = Kirin.router [
   Kirin.get "/heavy" cpu_heavy_handler;
 ]
 
-let app =
-  Kirin.logger
-  @@ routes
-
 let () =
   (* Configure JSON logging *)
   Kirin.Logger.configure ~format:`Json ~min_level:Kirin.Logger.Info ();
@@ -35,4 +31,4 @@ let () =
   Printf.printf "Starting Kirin Multicore Server (Cores detected: %d)\n%!" (Domain.recommended_domain_count ());
   
   (* Four Eio loops, each in a domain of its own *)
-  Kirin.start ~config:{ Kirin.default_config with domains = 4 } app
+  Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes

@@ -320,8 +320,6 @@ let () =
   in
 
   Kirin.run ~sw ~env
-  @@ Kirin.logger
-  @@ Kirin.timing
   @@ Kirin.router [
        (* Home *)
        Kirin.get "/" home_handler;

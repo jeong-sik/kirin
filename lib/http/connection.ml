@@ -40,25 +40,39 @@ let failure_status : failure -> Http.Status.t = function
   | Raised _ | Bad_response _ -> `Internal_server_error
 
 type trouble =
-  | Not_taken of Output.failure
   | Writer_failed of failure
   | Upgraded_failed of failure
   | No_failure_response of failure
 
 let pp_trouble ppf = function
-  | Not_taken failure -> Output.pp_failure ppf failure
   | Writer_failed failure | Upgraded_failed failure -> pp_failure ppf failure
   | No_failure_response failure ->
     Format.fprintf ppf "no response from on_failure: %a" pp_failure failure
 
+type ending =
+  | Whole
+  | Cut
+  | Stalled
+  | Client_left
+  | Stopped
+
+type finished = {
+  status : Http.Status.t option;
+  sent : int;
+  seconds : float;
+  ending : ending;
+}
+
 type application = {
   respond : request -> Response.t;
   on_failure : Head.t option -> failure -> Response.t;
+  amend : Response.t -> Response.t;
   report : Head.t option -> trouble -> unit;
+  on_finished : Head.t option -> finished -> unit;
 }
 
 type shared = {
-  application : application;
+  for_request : peer:Eio.Net.Sockaddr.stream -> (application -> unit) -> unit;
   limits : Limits.t;
   timers : Timers.t;
   slices : Output.slices;
@@ -76,9 +90,9 @@ let tick_for limits =
   let shortest = 0.01 and longest = 1. in
   Float.min longest (Float.max shortest (Limits.shortest_time limits /. 10.))
 
-let share ~sw ~limits ~leaving ~clock ~mono_clock application =
+let share ~sw ~limits ~leaving ~clock ~mono_clock for_request =
   {
-    application;
+    for_request;
     limits;
     timers = Timers.create ~sw ~tick:(tick_for limits) mono_clock;
     slices = Output.slices ();
@@ -111,8 +125,10 @@ type t = {
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
   input : Input.t;
   output : Output.t;
-  (* A part of the response to the current request may have left. *)
-  mutable begun : bool;
+  (* The status of the response to the current request, when a part of it may have
+     left. *)
+  mutable status : Http.Status.t option;
+  mutable ending : ending option;  (* of the current request *)
   (* The client would take the end of the connection for the end of the body. *)
   mutable end_looks_whole : bool;
 }
@@ -139,7 +155,7 @@ type waiting_for_body = {
 let ensure_body c waiting n =
   if Input.length c.input < n then begin
     (* Behind the head of the response it would be a part of the body. *)
-    if waiting.asks_for_go_ahead && not c.begun then begin
+    if waiting.asks_for_go_ahead && Option.is_none c.status then begin
       waiting.asks_for_go_ahead <- false;
       try Output.send c.output [ continue ]
       with Output.Failed _ -> raise (Body.Failed Cut_short)
@@ -226,7 +242,7 @@ let send_whole c head ~closes (response : Response.t) =
   let send pieces =
     let pieces = !unsent_head @ pieces in
     unsent_head := [];
-    c.begun <- true;
+    c.status <- Some response.status;
     c.end_looks_whole <- framing = Until_close;
     Output.send c.output pieces
   in
@@ -334,36 +350,50 @@ let own_failure exn =
 
 let status_alone status = { Response.status; headers = Http.Header.init (); body = String "" }
 
+(* [otherwise], unless the client has not taken what was sent. *)
+let ending c ~otherwise : ending =
+  match Output.failure c.output with
+  | Some Stalled -> Stalled
+  | Some (Lost _) -> Client_left
+  (* Something in the application has cancelled a [send]. *)
+  | Some Interrupted | None -> otherwise
+
+(* Whether [exn] only follows from that. An upgraded protocol goes on without its
+   output, so one that raises something else has failed itself. *)
+let is_because_of_client c (body : Response.body) exn =
+  match Output.failure c.output, body, exn with
+  | Some (Stalled | Lost _), (String _ | Stream _), _ -> true
+  | Some (Stalled | Lost _), Upgrade _, Output.Failed _ -> true
+  | Some (Stalled | Lost _), Upgrade _, _ -> false
+  | (Some Interrupted | None), _, _ -> false
+
 (* Answers a request with the first of these that can be sent: the response of
    its handler, the one [on_failure] has for its failure, the status alone.
    [send] sends one, and says what becomes of the connection. *)
-let deliver c ~head ~send outcome =
-  let { on_failure; report; _ } = c.shared.application in
+let deliver c { on_failure; amend; report; _ } ~head ~send outcome =
   (* [Error failure] when nothing was sent. *)
   let attempt response =
+    let response = amend response in
     match Response.problem response with
     | Some why -> Error (Bad_response why)
     | None -> (
         match send response with
-        | next -> Ok next
-        | exception exn -> (
-            let failure = own_failure exn in
-            let cut trouble =
-              report head trouble;
+        | next ->
+          c.ending <- Some (ending c ~otherwise:Whole);
+          Ok next
+        | exception exn ->
+          let failure = own_failure exn in
+          if Option.is_none c.status && Option.is_none (Output.failure c.output) then Error failure
+          else begin
+            c.ending <- Some (ending c ~otherwise:Cut);
+            let trouble, next =
               match response.body with
-              | Upgrade _ -> Ok Linger
-              | String _ | Stream _ -> Ok Close
+              | Upgrade _ -> (Upgraded_failed failure, Linger)
+              | String _ | Stream _ -> (Writer_failed failure, Close)
             in
-            match response.body, Output.failure c.output, exn with
-            | _, Some not_taken, Output.Failed _ -> cut (Not_taken not_taken)
-            | (String _ | Stream _), Some ((Stalled | Lost _) as not_taken), _ ->
-              cut (Not_taken not_taken)
-            (* The writer failed while another of its fibers was sending. *)
-            | (String _ | Stream _), Some Interrupted, _ -> cut (Writer_failed failure)
-            | (String _ | Stream _), None, _ when c.begun -> cut (Writer_failed failure)
-            | Upgrade _, Some _, _ -> cut (Upgraded_failed failure)
-            | Upgrade _, None, _ when c.begun -> cut (Upgraded_failed failure)
-            | (String _ | Stream _ | Upgrade _), None, _ -> Error failure))
+            if not (is_because_of_client c response.body exn) then report head trouble;
+            Ok next
+          end)
   in
   let send_status_alone failure trouble =
     report head (No_failure_response trouble);
@@ -397,10 +427,10 @@ let rec time_of waiting limit =
   in
   { set = Timers.set limit; inside }
 
-let handle c ~head ~target ~body waiting =
-  let { timers; limits; application; _ } = c.shared in
+let handle c { respond; _ } ~head ~target ~body waiting =
+  let { timers; limits; _ } = c.shared in
   let call limit =
-    application.respond { head; target; body; peer = c.peer; time = time_of waiting limit }
+    respond { head; target; body; peer = c.peer; time = time_of waiting limit }
   in
   match Timers.within timers limits.handler call with
   | Ok response -> Ok response
@@ -441,7 +471,7 @@ let send_response c ~(head : Head.t) ~body ~on_upgrade waiting (response : Respo
     else if Head.wants_connection_kept head || Body.left body <> Some 0 then Linger
     else Close
 
-let respond c (head : Head.t) framing =
+let respond c application (head : Head.t) framing =
   let waiting =
     {
       asks_for_go_ahead = Head.expects_continue head;
@@ -458,24 +488,27 @@ let respond c (head : Head.t) framing =
   let run sw =
     let stop_listening = listen_for_the_end c ~sw ~still_ours:(fun () -> not !is_upgraded) in
     Fun.protect ~finally:stop_listening (fun () ->
-      deliver c ~head:(Some head)
+      deliver c application ~head:(Some head)
         ~send:
           (send_response c ~head ~body waiting ~on_upgrade:(fun () -> is_upgraded := true))
         (match head.target with
          | Whole_server -> Ok (status_alone `OK)
-         | Resource target -> handle c ~head ~target ~body waiting))
+         | Resource target -> handle c application ~head ~target ~body waiting))
   in
   match Eio.Switch.run ~name:"request" run with
   | next -> next
-  | exception Client_left -> Close
+  | exception Client_left ->
+    (* It may have left when it had everything. *)
+    if Option.is_none c.ending then c.ending <- Some Client_left;
+    Close
 
 (* Answers a request whose end nobody knows. *)
-let refuse c ?head failure =
+let refuse c application ?head failure =
   let send response =
     send_whole c head ~closes:true response;
     Linger
   in
-  deliver c ~head ~send (Error failure)
+  deliver c application ~head ~send (Error failure)
 
 (* The connection *)
 
@@ -513,23 +546,47 @@ let await_request c ~is_first =
   | Ok () -> true
   | Error `Timeout | (exception End_of_file) -> false
 
-let next_request c =
-  c.begun <- false;
-  match Timers.within c.shared.timers c.shared.limits.head (fun _ -> Head.read c.input) with
-  | Error `Timeout -> refuse c Slow_head
-  | Ok (Error e) -> refuse c (Bad_head e)
-  | Ok (Ok head) -> (
+let next_request c application =
+  let { timers; limits; _ } = c.shared in
+  let start = Timers.now timers and sent_before = Output.sent c.output in
+  c.status <- None;
+  c.ending <- None;
+  let to_the_end head answer =
+    let finished () =
+      let ending =
+        match c.ending with
+        | Some ending -> ending
+        | None -> if Eio.Fiber.is_cancelled () then Stopped else Cut
+      in
+      application.on_finished head
+        {
+          status = c.status;
+          sent = Output.sent c.output - sent_before;
+          seconds = Timers.now timers -. start;
+          ending;
+        }
+    in
+    Fun.protect ~finally:finished answer
+  in
+  match Timers.within timers limits.head (fun _ -> Head.read c.input) with
+  | Error `Timeout -> to_the_end None (fun () -> refuse c application Slow_head)
+  | Ok (Error e) -> to_the_end None (fun () -> refuse c application (Bad_head e))
+  | Ok (Ok head) ->
+    to_the_end (Some head) (fun () ->
       match Framing.of_head head with
-      | Error e -> refuse c ~head (Bad_framing e)
-      | Ok framing -> respond c head framing)
+      | Error e -> refuse c application ~head (Bad_framing e)
+      | Ok framing -> respond c application head framing)
   | exception End_of_file -> Close
 
 let rec requests c ~is_first =
-  if await_request c ~is_first then
-    match next_request c with
+  if await_request c ~is_first then begin
+    let next = ref Close in
+    c.shared.for_request ~peer:c.peer (fun application -> next := next_request c application);
+    match !next with
     | Next_request -> requests c ~is_first:false
     | Close -> ()
     | Linger -> linger c
+  end
 
 let serve shared ~peer ~reset flow =
   Eio.Switch.run ~name:"connection" @@ fun sw ->
@@ -543,7 +600,8 @@ let serve shared ~peer ~reset flow =
       input = Input.create ~max_size:shared.limits.head_size flow;
       output =
         Output.create ~timers:shared.timers ~slices:shared.slices ~limit:shared.limits.write flow;
-      begun = false;
+      status = None;
+      ending = None;
       end_looks_whole = false;
     }
   in

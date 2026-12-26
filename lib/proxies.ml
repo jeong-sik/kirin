@@ -38,12 +38,13 @@ let scheme_of = function
   | "http" | "ws" -> Some `Http
   | _ -> None
 
-let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host ranges =
+let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host
+    ?(id = "X-Request-Id") ranges =
   let check field =
     if not (Field.is_token field) then
       invalid_arg (Printf.sprintf "Kirin.behind_proxies: %S is no name of a header field" field)
   in
-  List.iter check (client :: scheme :: Option.to_list host);
+  List.iter check (client :: scheme :: id :: Option.to_list host);
   let ranges = List.map Ip.range ranges in
   let is_proxy = function
     | Some ip -> Ip.is_in ranges ip
@@ -66,10 +67,12 @@ let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host ra
       let last_first name = List.rev (Field.members (Request.headers req) name) in
       let client, place = farthest ~is_proxy ~place:0 peer (last_first client) in
       let host = Option.bind host (fun name -> at 1 (last_first name)) in
+      let id = Request.header "X-Request-Id" req in
       handler
         (Request.sent_by req ?client
            ?scheme:(Option.bind (at place (last_first scheme)) scheme_of)
-           ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None))
+           ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None)
+           ?id:(if Option.fold id ~none:false ~some:Exchange.may_be_id then id else None))
 
 let canonical ?(from = []) site =
   let origin_of = Origin.named ~by:"Kirin.canonical" in

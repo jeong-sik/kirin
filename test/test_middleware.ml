@@ -92,14 +92,6 @@ let test_with_headers () =
   check (option string) "custom" (Some "val") (Kirin.Response.header "x-custom" resp);
   check (option string) "other" (Some "o") (Kirin.Response.header "x-other" resp)
 
-(* -- timing -------------------------------------------------------- *)
-
-let test_timing_adds_header () =
-  let handler = Kirin.Middleware.apply Kirin.Middleware.timing base_handler in
-  let resp = handler (make_req "/") in
-  let h = Kirin.Response.header "X-Response-Time" resp in
-  check bool "has timing header" true (Option.is_some h)
-
 (* -- run ----------------------------------------------------------- *)
 
 let () =
@@ -116,5 +108,4 @@ let () =
     ]);
     ("short-circuit", [test_case "early return" `Quick test_short_circuit]);
     ("with_headers", [test_case "adds headers" `Quick test_with_headers]);
-    ("timing", [test_case "adds timing header" `Quick test_timing_adds_header]);
   ]

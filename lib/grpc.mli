@@ -115,7 +115,8 @@ val make_interceptor :
   (Interceptor.context -> (Interceptor.context -> string Interceptor.response) -> string Interceptor.response) ->
   string Interceptor.t
 
-(** [logging_interceptor ()] creates a logging interceptor. *)
+(** [logging_interceptor ()] writes a line about each call to the log, when it is over: how
+    long it took, and why it failed. *)
 val logging_interceptor : unit -> string Interceptor.t
 
 (** [timing_interceptor ()] creates a timing interceptor that adds timing info. *)

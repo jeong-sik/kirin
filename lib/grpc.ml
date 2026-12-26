@@ -25,11 +25,11 @@
         ()
     ]}
 
-    {b Middleware Bridge:}
+    {b Interceptors:}
     {[
-      (* Convert Kirin middleware to gRPC interceptor *)
-      let logging_interceptor =
-        Kirin.Grpc.interceptor_of_middleware Kirin.logger
+      let server =
+        Kirin.Grpc.grpc_server ()
+        |> Kirin.Grpc.with_interceptor (Kirin.Grpc.logging_interceptor ())
     ]}
 
     @see <https://github.com/jeong-sik/grpc-direct> grpc-direct library
@@ -152,15 +152,23 @@ type bridge_context = {
 let make_interceptor name f =
   Interceptor.make ~name f
 
-(** Create a logging interceptor (similar to Kirin.logger) *)
+(** Writes a line about each call to the log, when it is over *)
 let logging_interceptor () =
   make_interceptor "kirin-logger" (fun ctx next ->
     let start = Unix.gettimeofday () in
-    Printf.printf "[gRPC] --> %s\n%!" ctx.Interceptor.method_;
-    let result = next ctx in
-    let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
-    Printf.printf "[gRPC] <-- %s (%.2fms)\n%!" ctx.Interceptor.method_ elapsed;
-    result)
+    let say why =
+      let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
+      Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ elapsed (String.sub why 0 0)
+    in
+    match next ctx with
+    | result -> say ""; result
+    | exception exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      say
+        (match exn with
+         | Core.Status.Grpc_error status -> ": " ^ Core.Status.to_string status
+         | _ -> ": " ^ Printexc.to_string exn);
+      Printexc.raise_with_backtrace exn backtrace)
 
 (** Create a timing interceptor that adds timing info *)
 let timing_interceptor () =

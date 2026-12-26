@@ -41,18 +41,15 @@ val ( >> ) : t -> t -> t
     An exception of a handler goes through the middlewares as through any other
     function. So a transaction is rolled back, and a cache keeps nothing. But what
     comes after [let response = handler req in] is skipped, and that is wrong for a
-    middleware whose work belongs to a 500 as well, such as the headers of CORS or a
-    line in the log. [on_response] shows it the response that the client will get, and
-    then the exception goes on.
+    middleware whose work belongs to a 500 as well, such as the headers of CORS.
+    [on_response] shows it the response that the client will get, and then the exception
+    goes on.
 
     When the time of the handler is over, [change] gets the 504. When the client has
     left, it gets nothing.
 
     All middlewares of Kirin that add something to a response are made with this. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> t
-
-(** [logger] logs request method, path, status, and timing to stderr. *)
-val logger : t
 
 (** [on_problem page] decides how errors look: those that handlers return with
     {!Response.problem}, those that the router and the middlewares inside make, and
@@ -62,7 +59,7 @@ val logger : t
       let page req status problem =
         Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
-      let app = Kirin.on_problem page @@ Kirin.logger @@ Kirin.router routes
+      let app = Kirin.on_problem page @@ Kirin.router routes
     ]}
     Its body is used and its headers. The status stays that of the problem, so an
     error page cannot go out as a 200, and so do the headers that say more about
@@ -84,5 +81,26 @@ val time_limit : float -> t
     {!on_response}. *)
 val with_headers : (string * string) list -> t
 
-(** [timing] adds an [X-Response-Time] header to responses. *)
-val timing : t
+(** [provide key value_of] makes [value_of req] known to all code that runs for [req],
+    without passing it from function to function:
+    {[
+      let language : string Eio.Fiber.key = Eio.Fiber.create_key ()
+
+      (* Deep in a view: *)
+      let greeting () =
+        match Eio.Fiber.get language with
+        | Some "ko" -> "안녕하세요"
+        | Some _ | None -> "Hello"
+
+      let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
+      let app = Kirin.provide language language_of @@ Kirin.router routes
+    ]}
+    The value is there in the handler, in the function of a streamed body or of an
+    upgrade, which runs when the handler has returned, and in {!Request.background}. It is
+    not there in the middlewares outside of this one, and not in another domain.
+
+    A value that is gone when the handler has returned, such as a connection that somebody
+    lends it, does not belong here. And what a handler needs itself is easier to find in
+    its request, see {!Request.with_ctx}: [Eio.Fiber.get] works only inside of an event
+    loop. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> t

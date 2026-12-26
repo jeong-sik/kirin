@@ -36,20 +36,6 @@ let on_response change : t = fun handler req ->
     if Failures.is_cancelled () then Printexc.raise_with_backtrace exn backtrace
     else fail exn backtrace
 
-(** Logger middleware - logs request and response *)
-let logger : t = fun handler req ->
-  let start_time = Unix.gettimeofday () in
-  let meth = Http.Method.to_string (Request.meth req) in
-  let path = Request.path req in
-  Logger.info "%s %s" meth path;
-  let log _ response =
-    let elapsed = Unix.gettimeofday () -. start_time in
-    let status = Http.Status.to_int (Response.status response) in
-    Logger.info "%s %s -> %d (%.3fms)" meth path status (elapsed *. 1000.0);
-    response
-  in
-  on_response log handler req
-
 let time_limit seconds : t =
   (* This way round, NaN is refused too. *)
   if not (seconds > 0.) then invalid_arg "Kirin.time_limit: the time is not more than 0";
@@ -83,11 +69,14 @@ let on_problem page : t = on_response @@ fun req response ->
 (** Set custom headers middleware *)
 let with_headers hs : t = on_response (fun _ response -> Response.with_headers hs response)
 
-(** Timing header middleware *)
-let timing : t = fun handler req ->
-  let start = Unix.gettimeofday () in
-  let say _ response =
-    let elapsed = Unix.gettimeofday () -. start in
-    Response.with_header "X-Response-Time" (Printf.sprintf "%.3fms" (elapsed *. 1000.0)) response
-  in
-  on_response say handler req
+let provide key value_of : t = fun handler req ->
+  let value = value_of req in
+  let inside fn = Eio.Fiber.with_binding key value fn in
+  let response : Response.t = inside (fun () -> handler req) in
+  (* These run later, in the fiber of the connection. *)
+  match response.body with
+  | Stream { length; write } ->
+    let write streamed = write streamed in
+    { response with body = Stream { length; write } }
+  | Upgrade run -> { response with body = Upgrade (fun upgraded -> inside (fun () -> run upgraded)) }
+  | String _ | Problem _ -> response
