@@ -889,6 +889,7 @@ comes from a program, and passes.
 - A handler for GET must not change anything.
 - A subdomain is another origin. `~trusted:[ "https://admin.example.com" ]` lets in the
   pages of the origins that it names.
+- A script of such a page also needs [CORS](#cors-configuration) to read the answers.
 - Behind a proxy, `Host` has to be the one that the browser sent. If it is not, put the
   origin of the site into `~trusted`.
 - An API for pages from everywhere, which knows its callers by a token and not by a
