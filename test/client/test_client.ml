@@ -14,6 +14,7 @@ module Raw = Kirin_testing.Connection
 type t = {
   raw : Raw.t;  (* the end of the client *)
   flow : [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t;  (* and of the server *)
+  now : unit -> float;
   sleep : float -> unit;
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
@@ -30,6 +31,7 @@ let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) net =
   {
     raw;
     flow;
+    now = (fun () -> Kirin_testing.now net);
     sleep = Eio.Time.Mono.sleep (Kirin_testing.env net)#mono_clock;
     was_reset = false;
     failures = [];

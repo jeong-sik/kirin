@@ -260,16 +260,23 @@ let messages () =
     check_troubles name [] c
   done
 
+(* [news c ()] is what the server has sent since the last time that somebody asked. *)
+let news c =
+  let known = ref 0 in
+  fun () ->
+    let all = seen c in
+    let news = List.filteri (fun i _ -> i >= !known) all in
+    known := List.length all;
+    news
+
 let lengths () =
   connect echo @@ fun c ->
+  let news = news c in
   let check opcode length =
     let payload = String.init length (fun i -> Char.chr (97 + (i mod 23))) in
-    c.sleep 1.;
-    Buffer.clear c.received;
-    Buffer.add_string c.received "\r\n\r\n";
     C.send c (frame opcode payload);
     c.sleep 1.;
-    check_seen (string_of_int length) [ Frame (opcode, payload) ] c
+    Alcotest.check frames (string_of_int length) [ Frame (opcode, payload) ] (news ())
   in
   List.iter (check Binary) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
   List.iter (check Text) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
@@ -589,22 +596,15 @@ let both_sides_close () =
 
 (* -- pings ------------------------------------------------------------------ *)
 
-(* What the server has sent up to now, which is forgotten. *)
-let news c =
-  let seen = seen c in
-  Buffer.clear c.C.received;
-  Buffer.add_string c.C.received "\r\n\r\n";
-  seen
-
 (* Any sign of life within the time between two pings will do. *)
 let idle_connections () =
   let check name ?ping_every ~about sign =
     connect ?ping_every listen @@ fun c ->
-    let pings = ref 0 in
+    let pings = ref 0 and news = news c in
     while c.now () < 900. do
       c.sleep 1.;
       if C.is_closed c then Alcotest.failf "%s: closed after %g seconds" name (c.now ());
-      match news c with
+      match news () with
       | [] -> ()
       | [ Frame (Ping, "") ] -> incr pings; sign c
       | other -> Alcotest.failf "%s: %a" name Fmt.(Dump.list pp_seen) other
