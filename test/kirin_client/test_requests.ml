@@ -93,7 +93,11 @@ let refused () =
     (Client.post client url ~body:{ content_type = "a/b\r\nX-A: b"; bytes = "" });
   List.iter
     (fun meth -> check (Http.Method.to_string meth) Bad_method (Client.request client meth url))
-    [ `CONNECT; `Other "CONNECT"; `Other "GET / HTTP/1.1\r\nA:"; `Other "" ];
+    [
+      `CONNECT; `Other "CONNECT"; `Other "GET / HTTP/1.1\r\nA:"; `Other "";
+      (* The body of the response would be looked for where it is not. *)
+      `Other "HEAD"; `Other "GET";
+    ];
   check "a line break in the URL"
     (Bad_url (Bad_character { at = 19 }))
     (Client.get client "http://server.test/\r\nA: b");

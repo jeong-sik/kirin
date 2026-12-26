@@ -160,6 +160,21 @@ let how_many () =
   check_int "one request and three more" 4 !requests;
   check_int "over one connection" 1 (count server)
 
+(* The connection could be used again, for all that the head of the redirect says. A POST is
+   never sent twice, so the client has to find out before it sends this one. *)
+let the_server_closes () =
+  List.iter
+    (fun status ->
+      let away c =
+        ignore (read_request c);
+        respond c ~status ~headers:[ "Location", "/there" ] "away";
+        finish c
+      in
+      run (in_turn [ away; always hello ]) @@ fun client server ->
+      check_hello status (Client.post client url ~redirects:1 ~body:(Client.form [ "a", "b" ]));
+      check_int status 2 (count server))
+    [ "307 T"; "308 P" ]
+
 (* A redirect is no try, and a further try goes to where the redirect has led. *)
 let with_retries () =
   let requests = ref [] in
@@ -184,5 +199,6 @@ let tests =
     Alcotest.test_case "where to" `Quick where_to;
     Alcotest.test_case "not followed" `Quick not_followed;
     Alcotest.test_case "how many" `Quick how_many;
+    Alcotest.test_case "the server closes the connection" `Quick the_server_closes;
     Alcotest.test_case "with further tries" `Quick with_retries;
   ]
