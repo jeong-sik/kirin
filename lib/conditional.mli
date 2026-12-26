@@ -6,24 +6,46 @@
     somebody else was faster. And a download that was cut off can go on where it
     stopped.
 
-    {!val-middleware} does this for responses that are ready. A handler that knows
-    the version before it has made the response uses {!respond}:
+    {!val-middleware} does this for responses that are ready. It compares all of the
+    page, so its 304 is always right. A handler that knows the version before it has
+    made the response saves the work too, with {!respond}. Then the tag has to name
+    everything that the page is made of, see {!Etag.weak}:
     {[
       let show db req =
         let post = Posts.find db (Kirin.param "id" req) in
-        Conditional.respond req ~etag:(Etag.weak post.revision) (fun () ->
-          Kirin.html (page post))
+        Conditional.respond req
+          ~etag:(Etag.weak [ string_of_int post.revision; release ])
+          (fun () -> Kirin.html (page post))
     ]} *)
 
 (** [respond req ~etag build] answers for something whose current version has the
     tag [etag], or was changed last at [last_modified], in seconds since the
-    epoch.
+    epoch. For a page that is the latest change to anything in it, also to the
+    program.
 
     {b GET and HEAD.} A client that has this version gets a 304, and [build] does
     not run. Otherwise the answer is the response of [build]. If that is a 200, it
     gets the tag and the date, and a client that asks for a part of its body gets
-    a 206 with that part. [headers] are for the 200 and the 304 alike: a cache
-    takes Cache-Control and Vary over from a 304. They replace the ones of [build].
+    a 206 with that part.
+
+    {b Headers.} A cache takes the fields of a 304 over in place of the ones that it
+    has. So what tells it how long and for whom it may keep the page has to be in both
+    answers. That is what [headers] are for. They replace the ones of [build]:
+    {[
+      let show db req =
+        let post = Posts.find db (Kirin.param "id" req) in
+        let accepted = Option.value (Kirin.header "accept-language" req) ~default:"" in
+        let locale = I18n.detect_locale catalogue accepted in
+        Conditional.respond req
+          ~etag:(Etag.weak [ string_of_int post.revision; release; locale ])
+          ~headers:[ "Vary", "Accept-Language" ]
+          (fun () -> Kirin.html (page ~locale post))
+    ]}
+    If the 200 of [build] has a Cache-Control, a Content-Location, an Expires or a Vary
+    that is not in [headers], a 304 would be wrong. Then the 200 goes out without the
+    tag and the date, so that nobody can ask with them, and the log names the field,
+    once until the program ends. What a middleware around this handler adds is no
+    problem: it sees the 304 too.
 
     {b PUT, PATCH, DELETE and POST.} [build] makes the change. It runs only when
     the client named this version, or none at all. Otherwise the answer is a 412.

@@ -1,10 +1,26 @@
 let etag_field = "etag"
 let last_modified_field = "last-modified"
 
+let without names headers = List.fold_left Http.Header.remove headers names
+
 (* [fields] in place of the ones with the same names. *)
 let override headers fields =
-  let others = List.fold_left (fun all (name, _) -> Http.Header.remove all name) headers fields in
-  Http.Header.add_list others fields
+  Http.Header.add_list (without (List.map fst fields) headers) fields
+
+(* A 304 has these fields when the 200 has them (RFC 9110, 15.4.5): a cache takes them over,
+   and with Vary it decides for whom its copy is. With each one, whether the log has said
+   that one is missing. It is the same mistake for each request. *)
+let of_every_304 =
+  List.map
+    (fun name -> name, Atomic.make false)
+    [ "Cache-Control"; "Content-Location"; "Expires"; "Vary" ]
+
+let warn req (name, said) =
+  if not (Atomic.exchange said true) then
+    Logger.warn
+      "%s: this page has %s, but ~headers of Conditional.respond has not. A 304 would lack it, so \
+       the page goes out without its tag, and is made again for each request."
+      (Request.path req) name
 
 let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
   let fields =
@@ -22,13 +38,19 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
       let response : Response.t = build () in
       match req.meth, response.status with
       | (`GET | `HEAD), `OK ->
-        Representation.send req
-          {
-            etag;
-            last_modified;
-            headers = override response.headers (Http.Header.to_list fields);
-            content = Representation.content_of_body response.body;
-          }
+        let headers = override response.headers (Http.Header.to_list fields) in
+        let content = Representation.content_of_body response.body in
+        let not_in_304 (name, _) =
+          Http.Header.mem headers name && not (Http.Header.mem fields name)
+        in
+        let missing = List.filter not_in_304 of_every_304 in
+        if missing = [] || (etag = None && last_modified = None) then
+          Representation.send req { etag; last_modified; headers; content }
+        else begin
+          List.iter (warn req) missing;
+          let headers = without [ etag_field; last_modified_field ] headers in
+          Representation.send req { etag = None; last_modified = None; headers; content }
+        end
       | _, _ -> response)
 
 let with_tag (response : Response.t) =
