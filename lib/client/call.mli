@@ -12,6 +12,12 @@ val client :
   Network.t ->
   client
 
+(** [with_cookies client] is [client] with a jar of its own, which is empty at first. *)
+val with_cookies : client -> client
+
+(** [cookies client url] is what a request for [url] would carry now. *)
+val cookies : client -> Url.t -> (string * string) list
+
 (** [run client message ~limits ~redirects ~retries use] is [Ok (use whole response)] for
     the response that counts. [whole] is the limit for the time of all this, and goes on
     while [use] runs unless [use] takes it back. *)

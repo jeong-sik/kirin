@@ -22,6 +22,9 @@ let create ~sw ~env ?(limits = Limits.default) ?(trust = Trust.system) ?(allow =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   { client = Call.client ~sw ~clock ~mono_clock ~trust ~allow network; limits }
 
+let with_cookies t = { t with client = Call.with_cookies t.client }
+let cookies t url = Call.cookies t.client url
+
 type 'body response = 'body Response.t = {
   status : Http.Status.t;
   headers : Http.Header.t;

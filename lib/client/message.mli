@@ -17,6 +17,10 @@ val make :
   content option ->
   (t, Error.reason) result
 
+(** [with_cookies cookies t] is [t] with these names and values in a [Cookie] field,
+    unless the program has given such a field itself. *)
+val with_cookies : (string * string) list -> t -> t
+
 (** {1 After a redirect} *)
 
 (** [as_get t] is [t] as a GET, without the content and the fields that describe it. *)

@@ -10,6 +10,7 @@ type t = {
 }
 
 let content_type = "Content-Type"
+let cookie = "Cookie"
 let user_agent = "User-Agent"
 let default_user_agent = "kirin"
 
@@ -42,6 +43,12 @@ let make meth url ~headers content =
   | Some (name, _) -> Error (Error.Bad_header name)
   | None when not (is_method meth) -> Error Error.Bad_method
   | None -> Ok { meth; url; headers = headers @ fields_of_content @ own; content }
+
+let with_cookies cookies t =
+  if cookies = [] || has cookie t.headers then t
+  else
+    let pairs = List.map (fun (name, value) -> name ^ "=" ^ value) cookies in
+    { t with headers = t.headers @ [ cookie, String.concat "; " pairs ] }
 
 let describes_the_content name = String.starts_with ~prefix:"content-" name
 

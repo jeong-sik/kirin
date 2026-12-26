@@ -196,3 +196,32 @@ val with_response :
   string ->
   (Body.t response -> 'a) ->
   ('a, Error.t) result
+
+(** {1 Cookies} *)
+
+(** [with_cookies client] is [client] for one user of other servers. It keeps the cookies
+    that they set, and sends them back as a browser does: only to the host or the domain
+    that a cookie is for, below its path, until it expires, and a [Secure] one only over
+    [https] or to this machine. It has none at first, and shares everything else with
+    [client]:
+
+    {[
+      let ann = Client.with_cookies client in
+      let fields = Client.form [ "name", "ann"; "password", password ] in
+      match Client.post ann "https://forum.example.com/login" ~body:fields with
+      | Ok _ -> Client.get ann "https://forum.example.com/messages"
+      | Error error -> Error error
+    ]}
+
+    Every response counts, also a redirect that is followed, and each request gets the
+    cookies for its own address. A [Cookie] among the [headers] of a request is sent
+    instead of them.
+
+    The cookies are in memory only. There is no list of domains such as [co.uk] in here,
+    under which anybody can have a name: a server at [a.co.uk] can set a cookie that
+    [b.co.uk] gets as well. So give servers that do not trust each other two clients. *)
+val with_cookies : t -> t
+
+(** [cookies client url] is the name and the value of each cookie that a request for [url]
+    would carry now, such as [cookies ann response.url]. *)
+val cookies : t -> Url.t -> (string * string) list
