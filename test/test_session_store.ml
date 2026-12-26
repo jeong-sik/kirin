@@ -90,6 +90,35 @@ let test_fibers store =
   Eio.Fiber.all (List.init 4 (fun _ () -> count_up store 25));
   check_count store 100
 
+module Auth = Kirin_auth.Auth
+module Session = Kirin_auth.Session
+
+(* Two kinds of sessions with the same data. A client can send the id of one in the cookie
+   of the other. *)
+let test_two_kinds store =
+  let kind cookie =
+    Session.create ~clock:(at 1000.) ~store ~idle:600 ~lifetime:3600
+      ~cookie:(Kirin.Cookie.make cookie)
+      ~to_json:(fun name -> `String name)
+      Kirin.Schema.(string ())
+  in
+  let logins = kind "__Host-session" and resets = kind "__Host-reset" in
+  let text = Kirin.Response.body_to_string and answer name = Kirin.text (Option.value name ~default:"nobody") in
+  let who sessions req = text (Auth.optional (Session.check sessions) (fun name _ -> answer name) req) in
+  let resp = Session.start resets (Kirin.Request.make `POST "/") "ann" (Kirin.text "") in
+  let own = Cookie_jar.headers (Cookie_jar.receive (Cookie_jar.empty ~https:true) resp) "/" in
+  let id = match own with [ (_, cookie) ] -> List.nth (String.split_on_char '=' cookie) 1 | _ -> fail "no cookie" in
+  let own = Kirin.Request.make `POST "/" ~headers:own
+  and moved = Kirin.Request.make `POST "/" ~headers:[ "cookie", "__Host-session=" ^ id ] in
+  check string "where it belongs" "ann" (who resets own);
+  let checked = who logins moved in
+  let updated = text (Session.update logins moved (fun name -> name ^ "!") answer) in
+  ignore (Session.stop logins moved (Kirin.text ""));
+  let afterwards = who resets own in
+  check (list (pair string string)) "the id of another kind"
+    [ "check", "nobody"; "update", "nobody"; "after a stop, where it belongs", "ann" ]
+    [ "check", checked; "update", updated; "after a stop, where it belongs", afterwards ]
+
 (* {1 In memory} *)
 
 let in_memory f () = f (Store.memory ())
@@ -191,9 +220,6 @@ let test_migration_text () =
 
 (* {1 With sessions} *)
 
-module Auth = Kirin_auth.Auth
-module Session = Kirin_auth.Session
-
 (* The program is started again, or another one serves the next request. *)
 let test_sessions =
   with_database (fun db connect ->
@@ -226,6 +252,7 @@ let every_store =
     "replace", test_replace;
     "expired", test_expired;
     "prolonged", test_prolonged;
+    "two kinds of sessions", test_two_kinds;
   ]
 
 let on_databases name test =

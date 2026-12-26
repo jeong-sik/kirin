@@ -217,18 +217,37 @@ let test_longest_times () =
   at_second app 2_000_000_000;
   check_account app "in sixty years" "ann 0" jar
 
-(* The next release has other times, and the same store. *)
-let test_other_times () =
+(* Somebody logs in, and then comes a release with other times and the same store. *)
+let next_release ?idle ?lifetime () =
   let before = make_app () in
   let jar = log_in before in
-  let check_release what app second wanted =
-    at_second app second;
-    check_account app what wanted jar
+  make_app ~store:before.store ?idle ?lifetime (), jar
+
+let test_shorter_times () =
+  let check_after_a_minute what (app, jar) =
+    at_second app 60;
+    check_account app what "401" jar
   in
-  let store = before.store in
-  check_release "shorter: idle for a minute" (make_app ~store ~idle:60 ()) 60 "401";
-  check_release "shorter: a minute after the start" (make_app ~store ~lifetime:60 ()) 60 "401";
-  check_release "longer: idle for eleven minutes" (make_app ~store ~idle:1200 ()) 660 "ann 0"
+  check_after_a_minute "idle" (next_release ~idle:60 ());
+  check_after_a_minute "lifetime" (next_release ~lifetime:60 ())
+
+(* The first request after the release has to be noted, however soon it comes: every login
+   removes what has ended. *)
+let test_longer_times () =
+  let app, jar = next_release ~idle:86_400 ~lifetime:864_000 () in
+  at_second app 30;
+  check_account app "before the old end" "ann 0" jar;
+  at_second app 650;
+  ignore (log_in app);
+  check_account app "after the old end" "ann 0" jar;
+  at_second app 86_429;
+  check_account app "a day later" "ann 0" jar
+
+(* The same whether somebody else has logged in since or not. *)
+let test_longer_times_too_late () =
+  let app, jar = next_release ~idle:1200 () in
+  at_second app 600;
+  check_account app "it had ended" "401" jar
 
 let test_logout () =
   let app = make_app () in
@@ -338,48 +357,84 @@ let test_late_note () =
 
 (* {1 What is stored} *)
 
-(* The data of a session as another release has written them. *)
-let test_other_release () =
-  let store = Store.memory () and clock = at start_time in
+(* Two releases of an application with one store. The older one knows no [count]. *)
+type releases = {
+  time : Eio_mock.Clock.t;
+  older : string Session.t;
+  newer : login Schema.t -> login Session.t;
+}
+
+let two_releases () =
+  let store = Store.memory () and time = at start_time in
   let release to_json schema =
-    Session.create ~clock ~store ~idle:600 ~lifetime:3600 ~to_json schema
+    Session.create ~clock:time ~store ~idle:600 ~lifetime:3600 ~to_json schema
   in
-  let before =
-    release
-      (fun name -> `Assoc [ "name", `String name ])
-      Schema.(obj (field "name" (string ())))
-  in
-  let jar =
-    Session.start before (request new_browser "/") "secret-ann" (Kirin.text "")
-    |> Cookie_jar.receive new_browser
-  in
-  let open_with schema =
-    let check = Session.check (release to_json schema) in
-    let handler = Auth.require check (fun login _ -> show login) in
-    let status = ref 0 and body = ref "" in
-    let log =
-      logged (fun () ->
-        let resp = handler (request jar "/") in
-        status := Response.status_code resp;
-        body := text resp)
-    in
-    !status, !body, log
-  in
-  let status, _, log = open_with schema in
+  {
+    time;
+    older = release (fun name -> `Assoc [ "name", `String name ]) Schema.(obj (field "name" (string ())));
+    newer = release to_json;
+  }
+
+let with_default default count =
+  Schema.(
+    obj
+      (let+ name = field "name" (string ())
+       and+ count = field ~default "count" count in
+       { name; count }))
+
+let start_in sessions data =
+  Session.start sessions (request new_browser "/") data (Kirin.text "")
+  |> Cookie_jar.receive new_browser
+
+(* The status, the page and the log of a request [second] seconds after the login. *)
+let visit { time; _ } sessions show ~second jar =
+  Eio_mock.Clock.set_time time (start_time +. float_of_int second);
+  let handler = Auth.require (Session.check sessions) (fun data _ -> show data) in
+  let resp = ref (Kirin.text "") in
+  let log = logged (fun () -> resp := handler (request jar "/")) in
+  Response.status_code !resp, text !resp, log
+
+let test_other_release () =
+  let releases = two_releases () in
+  let jar = start_in releases.older "secret-ann" in
+  let status, _, log = visit releases (releases.newer schema) show ~second:0 jar in
   check int "a new field" 401 status;
-  check bool "the log names it" true (contains log "data.count");
+  check bool "the log names it" true (contains log "count");
   check bool "without the data" false (contains log "secret-ann");
-  let with_default =
-    Schema.(
-      obj
-        (let+ name = field "name" (string ())
-         and+ count = field ~default:7 "count" (int ()) in
-         { name; count }))
-  in
-  let status, body, log = open_with with_default in
+  let status, body, log = visit releases (releases.newer (with_default 7 (Schema.int ()))) show ~second:0 jar in
   check int "a new field with a default" 200 status;
   check string "the default" "secret-ann 7" body;
   check string "nothing to log" "" log
+
+(* It stays in the store for the other release, and the log is silent once it has ended. *)
+let test_end_of_warnings () =
+  let releases = two_releases () in
+  let jar = start_in releases.older "ann" in
+  let log_at second =
+    let _, _, log = visit releases (releases.newer schema) show ~second jar in
+    log
+  in
+  check bool "while it runs" true (contains (log_at 599) "does not fit");
+  check string "after its end" "" (log_at 600)
+
+(* A server that still has the older release notes the use of a session. *)
+let test_older_release_reads () =
+  let releases = two_releases () in
+  let newer = releases.newer (with_default 0 (Schema.int ())) in
+  let jar = start_in newer { name = "ann"; count = 3 } in
+  let _, body, _ = visit releases releases.older Kirin.text ~second:60 jar in
+  check string "the older one reads what it knows" "ann" body;
+  let _, body, _ = visit releases newer show ~second:61 jar in
+  check string "and leaves the rest as it is" "ann 3" body
+
+(* The schema takes the default as it is, and would refuse it as a value. *)
+let test_default_that_does_not_fit () =
+  let releases = two_releases () in
+  let newer = releases.newer (with_default 0 (Schema.int ~minimum:1 ())) in
+  let jar = start_in releases.older "ann" in
+  let status, body, _ = visit releases newer show ~second:60 jar in
+  check int "a page after a minute" 200 status;
+  check string "with the default" "ann 0" body
 
 let test_damaged () =
   List.iter
@@ -548,7 +603,9 @@ let () =
           test_case "not every use is noted" `Quick test_not_every_use_is_noted;
           test_case "lifetime" `Quick test_lifetime;
           test_case "longest times" `Quick test_longest_times;
-          test_case "other times" `Quick test_other_times;
+          test_case "shorter times" `Quick test_shorter_times;
+          test_case "longer times" `Quick test_longer_times;
+          test_case "longer times, too late" `Quick test_longer_times_too_late;
           test_case "logout" `Quick test_logout;
         ] );
       ( "update",
@@ -563,6 +620,9 @@ let () =
       ( "data",
         [
           test_case "another release" `Quick test_other_release;
+          test_case "the end of the warnings" `Quick test_end_of_warnings;
+          test_case "an older release reads" `Quick test_older_release_reads;
+          test_case "a default that does not fit" `Quick test_default_that_does_not_fit;
           test_case "damaged" `Quick test_damaged;
           test_case "a wrong codec" `Quick test_wrong_codec;
         ] );

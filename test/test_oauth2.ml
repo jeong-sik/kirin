@@ -300,10 +300,13 @@ let test_id_token () =
       "another issuer", [ "iss", `String "https://evil.example" ], Jwt.Wrong_issuer;
       "for another application", [ "aud", `String "client-2" ], Jwt.Wrong_audience;
       "for others as well", [ "aud", two_applications ], Jwt.Wrong_audience;
+      "issued to another application", [ "azp", `String "client-2" ], Jwt.Wrong_audience;
+      "issued to nobody", [ "azp", `Null ], Jwt.Wrong_audience;
       "too old", [ "exp", `Int (now - 60) ], Jwt.Expired;
       "a claim twice", [ "sub", `String "1"; "sub", `String "2" ], Jwt.Repeated "sub";
     ];
   ignore (expect_login (finish_with ~changes:[ "aud", `List [ `String "client-1" ] ] ()));
+  ignore (expect_login (finish_with ~changes:[ "azp", `String "client-1" ] ()));
   check_error "no expiry" (Oauth2.Bad_id_token Jwt.No_expiry) (finish_with ~without:[ "exp" ] ());
   check_bad_answer "of another login" (finish_with ~changes:[ "nonce", `String "x" ] ());
   check_bad_answer "without nonce" (finish_with ~without:[ "nonce" ] ());
@@ -315,6 +318,13 @@ let test_id_token () =
   in
   check_bad_answer "no id_token" (with_answer []);
   check_error "no token at all" (Oauth2.Bad_id_token Jwt.Malformed) (with_answer [ "id_token", `String "x" ])
+
+(* The document of Google has two forms. One user is one user, whichever comes. *)
+let test_google_issuer () =
+  let started = start google in
+  let http, _ = google_with started ~changes:[ "iss", `String "accounts.google.com" ] in
+  let { Oauth2.identity; _ } = expect_login (finish ~http started) in
+  check string "without the scheme" "https://accounts.google.com" identity.issuer
 
 (* An address that nobody has checked can be that of somebody else. *)
 let test_verified () =
@@ -336,29 +346,31 @@ let test_verified () =
 
 (* {1 Other providers} *)
 
-let test_openid () =
+(* A login of the user "7" at a provider whose id_token has [token] as well, and whose
+   userinfo endpoint answers with [info]. *)
+let finish_openid ~token ~info =
   let token_url = "https://id.example/token" and userinfo_url = "https://id.example/me" in
   let provider =
     Oauth2.openid ~name:"own" ~issuer:"https://id.example" ~authorize_url:"https://id.example/authorize"
       ~token_url ~userinfo_url { client with id = "a:b c"; secret = "p&s=é" }
   in
-  let finish_with info =
-    let started = start provider in
-    let claims =
-      [
-        "iss", `String "https://id.example"; "aud", `String "a:b c"; "sub", `String "7";
-        "exp", `Int (now + 60); "nonce", `String (field "nonce" started.asked);
-        "name", `String "of the token";
-      ]
-    in
-    let http, requests =
-      provider_with
-        [ token_url, json (bearer_tokens [ "id_token", `String (id_token claims) ]);
-          userinfo_url, json (`Assoc info) ]
-    in
-    let result = finish ~provider ~http started in
-    result, requests ()
+  let started = start provider in
+  let claims =
+    [
+      "iss", `String "https://id.example"; "aud", `String "a:b c"; "sub", `String "7";
+      "exp", `Int (now + 60); "nonce", `String (field "nonce" started.asked);
+    ]
   in
+  let http, requests =
+    provider_with
+      [ token_url, json (bearer_tokens [ "id_token", `String (id_token (claims @ token)) ]);
+        userinfo_url, json (`Assoc info) ]
+  in
+  let result = finish ~provider ~http started in
+  result, requests ()
+
+let test_openid () =
+  let finish_with info = finish_openid ~token:[ "name", `String "of the token" ] ~info in
   let info = [ "sub", `String "7"; "email", `String "ann@example.com"; "name", `String "of the page" ] in
   let result, requests = finish_with info in
   let { Oauth2.identity; _ } = expect_login result in
@@ -377,6 +389,34 @@ let test_openid () =
    | requests -> failf "%d requests" (List.length requests));
   check_bad_answer "another user" (fst (finish_with [ "sub", `String "8" ]));
   check_bad_answer "no user" (fst (finish_with [ "email", `String "ann@example.com" ]))
+
+(* An address can be in the id_token, in the answer of the userinfo endpoint, or in both, and
+   so can [email_verified]. It is about the address next to it, and about no other one. *)
+let test_two_sources () =
+  let ann = "email", `String "ann@example.com" and bob = "email", `String "bob@example.com" in
+  let verified = "email_verified", `Bool true and unverified = "email_verified", `Bool false in
+  let email_of (token, info) =
+    let login = expect_login (fst (finish_openid ~token ~info:(("sub", `String "7") :: info))) in
+    match login.Oauth2.identity.email with
+    | Some { address; verified } -> address ^ if verified then ", verified" else ""
+    | None -> "none"
+  in
+  let cases =
+    [
+      "none", ([], []);
+      "ann@example.com, verified", ([ ann; verified ], []);
+      "bob@example.com, verified", ([], [ bob; verified ]);
+      "ann@example.com, verified", ([ ann; verified ], [ bob; unverified ]);
+      "ann@example.com", ([ ann ], [ bob; verified ]);
+      "ann@example.com", ([ ann ], [ verified ]);
+      "bob@example.com", ([ verified ], [ bob ]);
+      "bob@example.com", ([ verified ], [ bob; unverified ]);
+      (* As Kakao does it. *)
+      "ann@example.com, verified", ([ ann ], [ ann; verified ]);
+    ]
+  in
+  check (list string) "the addresses" (List.map fst cases)
+    (List.map (fun (_, sources) -> email_of sources) cases)
 
 let test_microsoft () =
   let provider = Oauth2.microsoft ~tenant:"common" client in
@@ -403,31 +443,36 @@ let test_microsoft () =
 
 let github_token_url = "https://github.com/login/oauth/access_token"
 
-let test_github () =
+(* What comes of a login when GitHub answers the question for addresses with [emails]. *)
+let finish_github ?(name = `Null) emails =
   let provider = Oauth2.github client in
-  let finish_with ~name emails =
-    let started = start provider in
-    let user =
-      `Assoc [ "id", `Int 583231; "login", `String "octocat"; "name", name; "avatar_url", `Null;
-               "email", `String "public@example.com" ]
-    in
-    let http, requests =
-      provider_with
-        [
-          github_token_url, json (bearer_tokens [ "scope", `String "read:user" ]);
-          "https://api.github.com/user", json user;
-          "https://api.github.com/user/emails", json (`List emails);
-        ]
-    in
-    let login = expect_login (finish ~provider ~http started) in
-    login, requests ()
+  let started = start provider in
+  let user =
+    `Assoc [ "id", `Int 583231; "login", `String "octocat"; "name", name; "avatar_url", `Null;
+             "email", `String "public@example.com" ]
+  in
+  let http, requests =
+    provider_with
+      [
+        github_token_url, json (bearer_tokens [ "scope", `String "read:user" ]);
+        "https://api.github.com/user", json user;
+        "https://api.github.com/user/emails?per_page=100", emails;
+      ]
+  in
+  let result = finish ~provider ~http started in
+  result, requests ()
+
+let test_github () =
+  let finish_with ?name emails =
+    let result, requests = finish_github ?name (json (`List emails)) in
+    expect_login result, requests
   in
   let email address ~primary ~verified =
     `Assoc [ "email", `String address; "primary", `Bool primary; "verified", `Bool verified;
              "visibility", `Null ]
   in
   let login, requests =
-    finish_with ~name:`Null
+    finish_with
       [ email "old@example.com" ~primary:false ~verified:true;
         email "ann@example.com" ~primary:true ~verified:false ]
   in
@@ -448,6 +493,20 @@ let test_github () =
   let { Oauth2.identity; _ }, _ = finish_with ~name:(`String "Ann") [] in
   check (option string) "a name" (Some "Ann") identity.name;
   check bool "no address" true (identity.email = None)
+
+(* A GitHub App without the permission, or a user who has not agreed to it. *)
+let test_github_without_addresses () =
+  let refusal = `Assoc [ "message", `String "Resource not accessible by integration" ] in
+  let finish_with status = fst (finish_github (json ~status refusal)) in
+  List.iter
+    (fun status ->
+      let { Oauth2.identity; _ } = expect_login (finish_with status) in
+      check string (Printf.sprintf "%d: the user" status) "583231" identity.subject;
+      check bool (Printf.sprintf "%d: no address" status) true (identity.email = None))
+    [ 403; 404 ];
+  check_bad_answer "not signed in" (finish_with 401);
+  check_bad_answer "GitHub is down" (finish_with 500);
+  check_bad_answer "no list" (finish_with 200)
 
 let test_discord () =
   let provider = Oauth2.discord client in
@@ -577,7 +636,10 @@ let test_return_to () =
   check_page "with a tab" None (Some "/\t/evil.example");
   let long = "/" ^ String.make 2047 'a' in
   check_page "a long one" (Some long) (Some long);
-  check_page "too long for a cookie" None (Some (long ^ "a"))
+  check_page "too long" None (Some (long ^ "a"));
+  (* A cookie takes three bytes for each byte of these. *)
+  let syllables = "/" ^ String.concat "" (List.init 600 (fun _ -> "가")) in
+  check_page "600 syllables" (Some syllables) (Some syllables)
 
 (* Without HTTPS a browser drops a cookie that is [Secure]. *)
 let test_development () =
@@ -702,13 +764,16 @@ let () =
           test_case "twice" `Quick test_twice;
           test_case "callback" `Quick test_callback;
           test_case "id_token" `Quick test_id_token;
+          test_case "the issuer of Google" `Quick test_google_issuer;
           test_case "verified addresses" `Quick test_verified;
         ] );
       ( "providers",
         [
           test_case "OpenID Connect" `Quick test_openid;
+          test_case "an address from two sources" `Quick test_two_sources;
           test_case "Microsoft" `Quick test_microsoft;
           test_case "GitHub" `Quick test_github;
+          test_case "GitHub without addresses" `Quick test_github_without_addresses;
           test_case "Discord" `Quick test_discord;
           test_case "custom" `Quick test_custom;
         ] );

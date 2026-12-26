@@ -304,6 +304,30 @@ let test_sign () =
   refused "a claim twice" 60 [ "a", `Int 1; "a", `Int 1 ];
   refused "another expiry" 60 [ "exp", `Int max_int ]
 
+(* [verify] can read whatever [sign] makes. *)
+let test_unreadable () =
+  let sign ?typ ?(key = key) ?(valid_for = 60) more =
+    Jwt.sign ~clock:(at 1000.) ?typ key ~issuer:"me" ~audience:"you" ~valid_for
+      (("sub", `String "ann") :: more)
+  in
+  let rec nested levels = if levels = 0 then `Null else `List [ nested (levels - 1) ] in
+  let is_signed (_, make) =
+    match make () with (_ : string) -> true | exception Invalid_argument _ -> false
+  in
+  check (list string) "what is signed" [ "128 levels" ]
+    (List.map fst
+       (List.filter is_signed
+          [
+            "a text that is not UTF-8", (fun () -> sign [ "a", `String "\xff" ]);
+            "not a number", (fun () -> sign [ "a", `Float Float.nan ]);
+            "128 levels", (fun () -> sign [ "a", nested 127 ]);
+            "129 levels", (fun () -> sign [ "a", nested 128 ]);
+            "a type that is not UTF-8", (fun () -> sign ~typ:"\xff" []);
+            "a key id that is not UTF-8", (fun () -> sign ~key:(Jwt.hs256 ~id:"\xff" secret) []);
+          ]));
+  check outcome "128 levels" accepted (verify [ key ] (sign [ "a", nested 127 ]));
+  check outcome "for ever" accepted (verify [ key ] (sign ~valid_for:max_int []))
+
 let () =
   run "Kirin_auth.Jwt"
     [
@@ -334,5 +358,6 @@ let () =
           test_case "times" `Quick test_times;
           test_case "schema" `Quick test_schema;
         ] );
-      "signing", [ test_case "sign" `Quick test_sign ];
+      ( "signing",
+        [ test_case "sign" `Quick test_sign; test_case "unreadable" `Quick test_unreadable ] );
     ]
