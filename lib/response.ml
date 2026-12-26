@@ -161,7 +161,7 @@ let stream_flow ?status ?headers ?length write =
   stream ?status ?headers ?length (fun send -> write (body_sink send))
 
 let attachment name t =
-  if Http.Status.to_int t.status >= 500 then t
+  if Http.Status.to_int t.status >= 400 then t
   else
     let headers =
       Http.Header.replace t.headers "content-disposition" (Content_disposition.attachment name)

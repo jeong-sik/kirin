@@ -25,7 +25,7 @@ let is_same ~may_grow (before : Unix.stats) (now : Unix.stats) =
   && before.st_ino = now.st_ino
   &&
   if may_grow then now.st_size >= before.st_size
-  else now.st_size = before.st_size
+  else now.st_size = before.st_size && now.st_mtime = before.st_mtime
 
 let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
   let changed () = raise (Unreadable { path; reason = "the file has changed" }) in

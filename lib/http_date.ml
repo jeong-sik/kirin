@@ -62,7 +62,7 @@ let parse text =
           another one. *)
        List.find_map
          (fun century -> instant ~weekday ~year:(century + year) ~month ~day ~time)
-         [ 1900 ]
+         [ 1900; 2000 ]
      | _ -> None)
   | [ weekday; month; ""; day; time; year ] ->
     let* weekday = position weekday short_days in

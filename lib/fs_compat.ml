@@ -79,4 +79,6 @@ let save ?(append = false) path content =
       let flags = [ Open_wronly; Open_creat; (if append then Open_append else Open_trunc) ] in
       Out_channel.with_open_gen flags permissions path (fun channel ->
         naming path (fun () ->
-          Out_channel.output_string channel content)))
+          Out_channel.output_string channel content;
+          (* The end of [with_open_gen] ignores what could not be written. *)
+          Out_channel.flush channel)))

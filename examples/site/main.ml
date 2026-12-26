@@ -55,7 +55,7 @@ let page ~title ~text links =
          "title", `String title;
          "text", `String text;
          "links", `List (List.map link links);
-         "style", `String (Static.url assets 1);
+         "style", `String (Static.url assets "app.css");
        ])
     layout
 
