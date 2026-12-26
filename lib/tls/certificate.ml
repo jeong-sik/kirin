@@ -5,16 +5,20 @@ type error =
   | Invalid of { file : string; reason : string }
   | Unusable of string
   | Unwritable of { file : string; reason : string }
+  | Ended of Ptime.t
 
 let pp_error ppf = function
   | Unreadable { file; reason } -> Format.fprintf ppf "%s cannot be read: %s" file reason
   | Invalid { file; reason } -> Format.fprintf ppf "%s cannot be used: %s" file reason
   | Unusable reason -> Format.fprintf ppf "the certificate cannot be used: %s" reason
   | Unwritable { file; reason } -> Format.fprintf ppf "%s cannot be written: %s" file reason
+  | Ended time ->
+    Format.fprintf ppf "the certificate has ended on %a, and nobody has renewed it"
+      (Ptime.pp_rfc3339 ~tz_offset_s:0 ()) time
 
 type pair = {
   shown : X509.Certificate.t list * X509.Private_key.t;
-  valid_until : Ptime.t;
+  validity : Ptime.t * Ptime.t;  (* of the first certificate: from when, until when *)
 }
 
 type files = {
@@ -33,7 +37,7 @@ type name =
   | Address of Ipaddr.t
 
 type source =
-  | Loaded of files * (version * version, error) result  (* when they were read *)
+  | Loaded of files * (version * version) option  (* when they were read, if that is known *)
   | Generated of { names : name list; directory : string option }
 
 type t = {
@@ -43,7 +47,7 @@ type t = {
 
 let ( let* ) = Result.bind
 let current t = (Atomic.get t.pair).shown
-let valid_until t = (Atomic.get t.pair).valid_until
+let valid_until t = snd (Atomic.get t.pair).validity
 
 (* Files *)
 
@@ -77,7 +81,10 @@ let write file ~permissions text =
   let next = file ^ ".new" in
   if Sys.file_exists next then Sys.remove next;
   Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_excl; Open_binary ] permissions next
-    (fun channel -> Out_channel.output_string channel text);
+    (fun channel ->
+      Out_channel.output_string channel text;
+      (* A full disk is noticed here. [with_open_gen] would say nothing of it. *)
+      Out_channel.close channel);
   Sys.rename next file
 
 (* Certificates *)
@@ -86,9 +93,13 @@ let write file ~permissions text =
    connection begins. *)
 let pair chain key =
   let shown = chain, key in
-  match chain, Tls.Config.server ~certificates:(`Single shown) () with
+  let config =
+    Tls.Config.server ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
+      ~certificates:(`Single shown) ()
+  in
+  match chain, config with
   | certificate :: _, Ok (_ : Tls.Config.server) ->
-    Ok { shown; valid_until = snd (X509.Certificate.validity certificate) }
+    Ok { shown; validity = X509.Certificate.validity certificate }
   | [], Ok _ -> Error (Unusable "there is none")
   | _, Error (`Msg reason) -> Error (Unusable reason)
 
@@ -110,7 +121,7 @@ let load ~chain ~key =
   (* First the version: when a file changes in between, the next look sees it. *)
   let version = version files in
   let* pair = read_pair files in
-  Ok { source = Loaded (files, version); pair = Atomic.make pair }
+  Ok { source = Loaded (files, Result.to_option version); pair = Atomic.make pair }
 
 (* Making certificates *)
 
@@ -121,8 +132,10 @@ let renewed_before_the_end = days 30
 (* The clocks of some clients are behind. *)
 let valid_before_now = days 1
 
-let ends_soon pair ~now =
-  Ptime.Span.compare (Ptime.diff pair.valid_until now) renewed_before_the_end < 0
+(* Whether clients accept it [now], and for so long after that. *)
+let is_good { validity = from, until; shown = _ } ~now ~for_another =
+  (not (Ptime.is_later from ~than:now))
+  && Ptime.Span.compare (Ptime.diff until now) for_another >= 0
 
 let name_of text =
   let refuse why =
@@ -214,13 +227,34 @@ let files_in directory =
   }
 
 let authority_in directory = Filename.concat directory "kirin-authority.pem"
+let lock_in directory = Filename.concat directory "kirin.lock"
 
-let keep directory { shown = chain, key; valid_until = _ } =
-  let files = files_in directory in
-  let* () =
-    of_system directory ~error:unwritable @@ fun () ->
-    try Unix.mkdir directory 0o755 with Unix.Unix_error (EEXIST, _, _) -> ()
+let make_directory directory =
+  of_system directory ~error:unwritable @@ fun () ->
+  try Unix.mkdir directory 0o755 with Unix.Unix_error (EEXIST, _, _) -> ()
+
+(* The system gives the lock on a file to a program and not to one of its threads, so they
+   need another one. *)
+let in_this_program = Mutex.create ()
+
+let rec wait_for lock =
+  try Unix.lockf lock F_LOCK 0 with Unix.Unix_error (EINTR, _, _) -> wait_for lock
+
+(* Runs [fn] while nobody else does this with the same directory. *)
+let alone directory fn =
+  let on_lock fn = of_system (lock_in directory) ~error:unwritable fn in
+  Mutex.protect in_this_program @@ fun () ->
+  let* lock =
+    on_lock (fun () ->
+      Unix.openfile (lock_in directory) [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o600)
   in
+  (* To close the file is to give the lock back. *)
+  Fun.protect ~finally:(fun () -> Unix.close lock) @@ fun () ->
+  let* () = on_lock (fun () -> wait_for lock) in
+  fn ()
+
+let keep directory { shown = chain, key; validity = _ } =
+  let files = files_in directory in
   let* () = write files.key ~permissions:0o600 (X509.Private_key.encode_pem key) in
   let certificates file certificates =
     write file ~permissions:0o644 (X509.Certificate.encode_pem_multiple certificates)
@@ -228,26 +262,45 @@ let keep directory { shown = chain, key; valid_until = _ } =
   let* () = certificates (authority_in directory) (List.tl chain) in
   certificates files.chain chain
 
-let kept directory names ~now =
+let kept directory names ~now ~for_another =
   match read_pair (files_in directory) with
   | Ok ({ shown = certificate :: _, _; _ } as pair)
-    when List.for_all (has certificate) names && not (ends_soon pair ~now) -> Some pair
+    when List.for_all (has certificate) names && is_good pair ~now ~for_another -> Some pair
   | Ok _ | Error _ -> None
+
+(* Whether clients find in [directory] what they have to trust. *)
+let names_the_authority directory { shown = chain, _; validity = _ } =
+  read (authority_in directory) = Ok (X509.Certificate.encode_pem_multiple (List.tl chain))
+
+(* The pair of [directory]. When there is none that is good for a while, it is what [make]
+   gives. Of several programs, all get what the first one has made. *)
+let from_directory directory names ~now ~make =
+  let look () = kept directory names ~now ~for_another:renewed_before_the_end in
+  match look () with
+  (* This changes nothing, so the directory may be read-only. *)
+  | Some pair when names_the_authority directory pair -> Ok pair
+  | Some _ | None ->
+    let* () = make_directory directory in
+    alone directory @@ fun () ->
+    let* pair = match look () with Some pair -> Ok pair | None -> make () in
+    let* () = keep directory pair in
+    Ok pair
 
 let generate ?now ?directory names =
   let now = match now with Some now -> now | None -> Ptime_clock.now () in
   if names = [] then invalid_arg "Kirin_tls.Certificate.generate: no names";
   let names = List.map name_of names in
+  let make () = make names ~now in
   let* pair =
     match directory with
-    | None -> make names ~now
+    | None -> make ()
     | Some directory -> (
-      match kept directory names ~now with
-      | Some pair -> Ok pair
-      | None ->
-        let* pair = make names ~now in
-        let* () = keep directory pair in
-        Ok pair)
+      match from_directory directory names ~now ~make with
+      | Ok _ as pair -> pair
+      | Error problem ->
+        (* The old one may be good for some days more, and [watch] tries again. *)
+        Option.to_result ~none:problem
+          (kept directory names ~now ~for_another:Ptime.Span.zero))
   in
   Ok { source = Generated { names; directory }; pair = Atomic.make pair }
 
@@ -258,48 +311,73 @@ let between_looks = 60.
 (* The disk may be on the network, and slow. Others go on meanwhile. *)
 let on_disk fn = Eio_unix.run_in_systhread ~label:"certificate" fn
 
+(* [told] is the end of a certificate that [on_problem] has heard of. *)
+let tell_of_end t ~clock ~on_problem ~told =
+  let time = valid_until t in
+  let has_ended = Eio.Time.now clock > Ptime.to_float_s time in
+  if has_ended && not (Option.equal Ptime.equal told (Some time)) then on_problem (Ended time);
+  if has_ended then Some time else told
+
+(* Reads the files, unless they are the ones that were [seen]. The first result is what was
+   seen now. That is nothing when they could not be read: somebody may put that right, and
+   no version tells of it. *)
+let look files ~seen =
+  match version files with
+  | Error problem -> None, Some (Error problem)
+  | Ok now when seen = Some now -> seen, None
+  | Ok now -> (
+    match read_pair files with
+    | Error (Unreadable _) as result -> None, Some result
+    | (Ok _ | Error (Invalid _ | Unusable _ | Unwritable _ | Ended _)) as result ->
+      Some now, Some result)
+
 let watch_files t files ~seen ~clock ~on_problem =
-  let rec go seen =
+  (* [last] is the problem that the last files had. *)
+  let rec go ~seen ~last ~told =
+    let told = tell_of_end t ~clock ~on_problem ~told in
     Eio.Time.sleep clock between_looks;
-    let now, result =
-      on_disk (fun () ->
-        let now = version files in
-        now, if now = seen then None else Some (read_pair files))
-    in
-    (match result with
-     | None -> ()
-     | Some (Ok pair) -> Atomic.set t.pair pair
-     | Some (Error problem) -> on_problem problem);
-    go now
+    match on_disk (fun () -> look files ~seen) with
+    | seen, None -> go ~seen ~last ~told
+    | seen, Some (Ok pair) ->
+      Atomic.set t.pair pair;
+      go ~seen ~last:None ~told
+    | seen, Some (Error problem) ->
+      if Option.is_some seen || last <> Some problem then on_problem problem;
+      go ~seen ~last:(Some problem) ~told
   in
-  go seen
+  go ~seen ~last:None ~told:None
 
 (* First it is kept, and then shown: clients find the new authority in the
    directory. *)
 let renew t names directory ~now =
-  let* pair = make names ~now in
-  let* () =
+  (* Not in the thread below: an application may have chosen a generator of random numbers
+     that only one thread can use. *)
+  let* made = make names ~now in
+  let* pair =
     match directory with
-    | None -> Ok ()
-    | Some directory -> on_disk (fun () -> keep directory pair)
+    | None -> Ok made
+    | Some directory ->
+      on_disk (fun () -> from_directory directory names ~now ~make:(fun () -> Ok made))
   in
   Atomic.set t.pair pair;
   Ok ()
 
 let watch_end t names directory ~clock ~on_problem =
-  let rec go last =
+  let rec go ~last ~told =
+    let told = tell_of_end t ~clock ~on_problem ~told in
     Eio.Time.sleep clock between_looks;
+    let is_good = is_good (Atomic.get t.pair) ~for_another:renewed_before_the_end in
     let problem =
       match Ptime.of_float_s (Eio.Time.now clock) with
-      | Some now when ends_soon (Atomic.get t.pair) ~now ->
+      | Some now when not (is_good ~now) ->
         Result.fold (renew t names directory ~now) ~ok:(fun () -> None) ~error:Option.some
       | Some _ | None -> None
     in
     (* What keeps it from being made anew today does so in a minute, too. *)
     if problem <> last then Option.iter on_problem problem;
-    go problem
+    go ~last:problem ~told
   in
-  go None
+  go ~last:None ~told:None
 
 let watch t ~clock ~on_problem =
   match t.source with
