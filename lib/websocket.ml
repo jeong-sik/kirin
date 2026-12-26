@@ -8,22 +8,27 @@ module Timers = Kirin_http.Timers
 
 type message = Text of string | Binary of string
 
-exception Closed
-
 (* It only goes forward, and can leave out any of these. *)
 type phase =
   | Open
-  | Last_messages
-    (* The client has ended the connection. The application does not know that
-       yet, and can answer the messages that came before. *)
-  | Read_to_the_end  (* it knows now, and the client has no Close frame yet *)
-  | Closing  (* the server has sent a Close frame, and the client has not yet *)
+  | Last_messages of string
+    (* The client has ended the connection, and waits for this: what the Close
+       frame says that answers its own. The application does not know that yet,
+       and can answer the messages that came before. *)
+  | Closing of { told : bool; answered : bool }
+    (* No message can be sent any more. [told]: the Close frame of the server
+       has left. [answered]: the one of the client has come. *)
   | Ended  (* nothing can be sent, and nothing will arrive *)
 
 type ping = Not_due | Due | Sent of float  (* when *)
 
 type t = {
   connection : Response.upgraded;
+  domain : Domain.id;
+  (* Of the fibers that read and write. It ends with the connection; the
+     function of the application can go on for a while. *)
+  sw : Eio.Switch.t;
+  turn : Eio.Mutex.t;  (* held while a frame is on its way *)
   request_line : string;  (* for the log *)
   protocol : string option;
   max_message : int;
@@ -42,9 +47,25 @@ type t = {
   (* For the function of the application. It starts at the end. *)
   mutable time_left : Timers.limit option;
   changed : Eio.Condition.t;  (* any of the fields above *)
+  (* [Closed] of this connection. There is one, because Eio reports the same
+     exception of several fibers once. *)
+  closed : exn;
 }
 
+exception Closed of t
+
+let () =
+  Printexc.register_printer (function
+    | Closed t -> Some (Printf.sprintf "Kirin.Websocket.Closed (%s)" t.request_line)
+    | _ -> None)
+
 let protocol t = t.protocol
+
+(* Two domains at a time would mix up what belongs to different clients. *)
+let check_domain t fn =
+  if Domain.self () <> t.domain then
+    invalid_arg (Printf.sprintf "Websocket.%s: the connection belongs to another domain" fn)
+
 let notify t = Eio.Condition.broadcast t.changed
 
 (* The fibers of a connection run in one domain, so nothing changes between the
@@ -61,25 +82,47 @@ let enter t phase =
 
 (* -- Sending ---------------------------------------------------------------- *)
 
+(* The Close frame of the server has left. *)
+let told t =
+  match t.phase with
+  | Closing { answered = true; _ } -> enter t Ended
+  | Closing { answered = false; _ } -> enter t (Closing { told = true; answered = false })
+  | Open | Last_messages _ | Ended -> ()
+
+(* Sends a frame when it is its turn. A fiber of the connection does that: the
+   one that asks for it may be cancelled meanwhile, by a timeout for example, and
+   nothing could follow half a frame. When it is cancelled before its turn,
+   nothing is sent. *)
 let send_frame t opcode payload =
-  let { Response.output; _ } = t.connection in
-  let header = Frame.header opcode ~length:(String.length payload) in
-  match Output.send output [ header; payload ] with
-  | () -> ()
-  | exception Output.Failed _ ->
-    enter t Ended;
-    raise Closed
-  | exception exn ->
-    let backtrace = Printexc.get_raw_backtrace () in
-    (match Output.failure output with
-     | None -> ()  (* it was cancelled before it began *)
-     | Some (Interrupted | Stalled | Lost _) ->
-       if t.phase = Open then
-         Logger.warn "WebSocket closed: %s: a message was cut short" t.request_line;
-       enter t Ended);
-    Printexc.raise_with_backtrace exn backtrace
+  Eio.Mutex.lock t.turn;
+  let is_over =
+    match t.phase with
+    | Open | Last_messages _ | Closing { told = false; _ } ->
+      Option.is_some (Eio.Switch.get_error t.sw)
+    (* Nothing may follow the Close frame, not even the answer to a ping. *)
+    | Closing { told = true; _ } | Ended -> true
+  in
+  if is_over then begin
+    Eio.Mutex.unlock t.turn;
+    raise t.closed
+  end;
+  let sent, set_sent = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+    let header = Frame.header opcode ~length:(String.length payload) in
+    (match Output.send t.connection.output [ header; payload ] with
+     | () ->
+       if opcode = Frame.Opcode.Close then told t;
+       Eio.Promise.resolve_ok set_sent ()
+     (* The client is lost, or the connection has ended meanwhile. *)
+     | exception (Output.Failed _ | Eio.Cancel.Cancelled _) ->
+       enter t Ended;
+       Eio.Promise.resolve_error set_sent t.closed);
+    Eio.Mutex.unlock t.turn;
+    `Stop_daemon);
+  Eio.Promise.await_exn sent
 
 let send t message =
+  check_domain t "send";
   let opcode, payload =
     match message with
     | Binary s -> Frame.Opcode.Binary, s
@@ -87,8 +130,8 @@ let send t message =
     | Text _ -> invalid_arg "Websocket.send: the text is not UTF-8"
   in
   match t.phase with
-  | Open | Last_messages -> send_frame t opcode payload
-  | Read_to_the_end | Closing | Ended -> raise Closed
+  | Open | Last_messages _ -> send_frame t opcode payload
+  | Closing _ | Ended -> raise t.closed
 
 (* What a Close frame says. *)
 let close_payload code reason =
@@ -96,18 +139,21 @@ let close_payload code reason =
   Bytes.set_uint16_be code_bytes 0 (Close_code.to_int code);
   Bytes.to_string code_bytes ^ reason
 
-(* No data may follow the Close frame, so the phase changes before it is sent. *)
-let send_close t payload =
-  enter t Closing;
-  try send_frame t Close payload with Closed -> ()
+(* The Close frame goes out behind the messages that other fibers are sending.
+   Nobody waits for it here. *)
+let say_goodbye t ~answered payload =
+  enter t (Closing { told = false; answered });
+  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+    (try send_frame t Close payload with Closed _ -> ());
+    `Stop_daemon)
 
-(* Ends the connection from this side. When the client has ended it before, it
-   gets the answer that [answer_the_end] has for it. *)
+(* Ends the connection from this side. A client that has ended it before gets
+   the answer to that. *)
 let start_closing t payload =
   match t.phase with
-  | Open -> send_close t payload
-  | Last_messages -> enter t Read_to_the_end
-  | Read_to_the_end | Closing | Ended -> ()
+  | Open -> say_goodbye t ~answered:false payload
+  | Last_messages answer -> say_goodbye t ~answered:true answer
+  | Closing _ | Ended -> ()
 
 let code_of_int code =
   match Close_code.of_wire code with
@@ -131,6 +177,7 @@ let fitting reason =
   String.sub reason 0 (length 0)
 
 let close ?code ?(reason = "") t =
+  check_domain t "close";
   let code = Option.fold code ~none:Close_code.normal ~some:code_of_int in
   start_closing t (close_payload code (fitting reason))
 
@@ -143,6 +190,7 @@ let message_overhead = 64
 let size = function Text s | Binary s -> String.length s + message_overhead
 
 let rec receive t =
+  check_domain t "receive";
   match Queue.take_opt t.inbox, t.phase with
   | Some message, _ ->
     t.inbox_size <- t.inbox_size - size message;
@@ -151,10 +199,10 @@ let rec receive t =
   | None, Open ->
     await_change t;
     receive t
-  | None, Last_messages ->
-    enter t Read_to_the_end;
+  | None, Last_messages answer ->
+    say_goodbye t ~answered:true answer;
     None
-  | None, (Read_to_the_end | Closing | Ended) -> None
+  | None, (Closing _ | Ended) -> None
 
 let rec iter fn t =
   match receive t with
@@ -167,7 +215,7 @@ let rec iter fn t =
    and the client has to wait too. *)
 let rec take_in t message =
   match t.phase with
-  | Last_messages | Read_to_the_end | Closing | Ended -> ()
+  | Last_messages _ | Closing _ | Ended -> ()
   | Open when Queue.is_empty t.inbox || t.inbox_size + size message <= t.max_message ->
     Queue.add message t.inbox;
     t.inbox_size <- t.inbox_size + size message;
@@ -193,20 +241,27 @@ let rec next_event t =
     t.listening_since <- infinity;
     next_event t
 
+let rec await_the_application t =
+  match t.phase with
+  | Last_messages _ ->
+    await_change t;
+    await_the_application t
+  | Open | Closing _ | Ended -> ()
+
 (* The end comes after the messages: the application learns of it when it asks
-   for another one, and only then the client gets its Close frame. It does not
-   wait long for an application that is busy, or that never asks. *)
-let answer_the_end t payload =
-  if t.phase = Open then begin
-    enter t Last_messages;
-    let { Response.timers; limits; _ } = t.connection in
-    match
-      Timers.within timers limits.close (fun _ ->
-        while t.phase = Last_messages do await_change t done)
-    with
-    | Ok () | Error `Timeout -> if t.phase <> Ended then send_close t payload
-  end;
-  enter t Ended
+   for another one, and only then the client gets [answer] in a Close frame. It
+   does not wait long for an application that is busy, or that never asks. *)
+let client_has_closed t answer =
+  match t.phase with
+  | Open -> (
+      enter t (Last_messages answer);
+      let { Response.timers; limits; _ } = t.connection in
+      match Timers.within timers limits.close (fun _ -> await_the_application t) with
+      | Ok () -> ()
+      | Error `Timeout -> start_closing t answer)
+  | Closing { told = true; _ } -> enter t Ended
+  | Closing { told = false; _ } -> enter t (Closing { told = false; answered = true })
+  | Last_messages _ | Ended -> ()
 
 (* Reads to the end, whatever the application does meanwhile. A client can send
    many small frames at once; the other fibers get their turn after each. *)
@@ -224,11 +279,11 @@ let rec read t =
   | Pong _ -> read t
   | Close { code; reason = _ } ->
     (* The answer repeats the code, if there was one. *)
-    answer_the_end t
+    client_has_closed t
       (Option.fold code ~none:"" ~some:(fun code -> close_payload (code_of_int code) ""))
   | Fail { code; reason } ->
     Logger.info "WebSocket closed: %s: %s" t.request_line reason;
-    answer_the_end t (close_payload code (fitting reason))
+    client_has_closed t (close_payload code (fitting reason))
   | exception End_of_file -> enter t Ended
 
 (* -- Pings ------------------------------------------------------------------ *)
@@ -254,7 +309,7 @@ let ping_later t =
    (RFC 6455 §5.5.3). *)
 let rec keep_alive t =
   match t.phase, t.pong, t.ping with
-  | (Last_messages | Read_to_the_end | Closing | Ended), _, _ -> ()
+  | (Last_messages _ | Closing _ | Ended), _, _ -> ()
   | Open, Some payload, _ ->
     t.pong <- None;
     send_frame t Pong payload;
@@ -283,40 +338,64 @@ let call run t =
   | Error `Timeout ->
     Logger.info "WebSocket function cancelled: %s: it went on after the end" t.request_line;
     Ok ()
-  (* Also when several of its fibers have seen the end: Eio reports the same
-     exception once. *)
-  | exception Closed -> Ok ()
+  (* The end of another connection is a failure of the function: this one has
+     not ended. *)
+  | exception Closed ended when ended == t -> Ok ()
   | exception exn ->
     let backtrace = Printexc.get_raw_backtrace () in
     Eio.Fiber.check ();
     Error (exn, backtrace)
 
+let rec await_told t =
+  match t.phase with
+  | Closing { told = true; _ } | Ended -> ()
+  | Open | Last_messages _ | Closing { told = false; _ } ->
+    await_change t;
+    await_told t
+
 let rec await_end t =
   match t.phase with
   | Ended -> ()
-  | Open | Last_messages | Read_to_the_end | Closing ->
+  | Open | Last_messages _ | Closing _ ->
     await_change t;
     await_end t
 
-let serve run t =
-  let { Response.stopping; output; timers; limits; _ } = t.connection in
-  Eio.Switch.run ~name:"websocket" @@ fun sw ->
-  Eio.Switch.on_release sw (fun () -> Option.iter Timers.cancel t.next_ping);
-  let meanwhile fn =
-    Eio.Fiber.fork_daemon ~sw (fun () -> (try fn () with Closed -> ()); `Stop_daemon)
+(* Two things go on side by side: the connection, until both sides have ended
+   it, and the function. Whichever ends first, the other one has some time. *)
+let serve run ~create (connection : Response.upgraded) =
+  let { Response.flow; stopping; output; timers; limits; _ } = connection in
+  let started, start = Eio.Promise.create () in
+  let the_connection () =
+    Eio.Switch.run ~name:"websocket" (fun sw ->
+      let t = create ~sw in
+      Eio.Switch.on_release sw (fun () ->
+        Option.iter Timers.cancel t.next_ping;
+        enter t Ended);
+      let meanwhile fn =
+        Eio.Fiber.fork_daemon ~sw (fun () -> (try fn t with Closed _ -> ()); `Stop_daemon)
+      in
+      meanwhile read;
+      meanwhile keep_alive;
+      meanwhile (fun t ->
+        Eio.Promise.await stopping;
+        start_closing t (close_payload going_away ""));
+      ping_later t;
+      Eio.Promise.resolve start t;
+      await_told t;
+      (* The client answers with a Close frame of its own. *)
+      match Timers.within timers limits.close (fun _ -> await_end t) with
+      | Ok () | Error `Timeout -> ());
+    (* Now, not when the function has returned: the client waits for this. *)
+    try Eio.Flow.shutdown flow `Send with Eio.Io _ -> ()
   in
-  meanwhile (fun () -> read t);
-  meanwhile (fun () -> keep_alive t);
-  meanwhile (fun () ->
-    Eio.Promise.await stopping;
-    start_closing t (close_payload going_away ""));
-  ping_later t;
-  let outcome = call run t in
-  let code = match outcome with Ok () -> Close_code.normal | Error _ -> internal_error in
-  start_closing t (close_payload code "");
-  (* The client answers with a Close frame of its own. *)
-  (match Timers.within timers limits.close (fun _ -> await_end t) with
-   | Ok () | Error `Timeout -> enter t Ended);
+  let the_function () =
+    let t = Eio.Promise.await started in
+    let outcome = call run t in
+    let code = match outcome with Ok () -> Close_code.normal | Error _ -> internal_error in
+    start_closing t (close_payload code "");
+    outcome
+  in
+  let (), outcome = Eio.Fiber.pair the_connection the_function in
   match outcome, Output.failure output with
   | Error (exn, backtrace), _ -> Printexc.raise_with_backtrace exn backtrace
   (* For the log of the server. *)
@@ -331,6 +410,7 @@ type refusal =
   | No_handshake
   | Other_version
   | Bad_key
+  | Bad_protocols
   | Origin_not_allowed
 
 let version = "13"
@@ -355,12 +435,20 @@ let accept key =
 let same_text a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
 
 (* An origin is a scheme, "://", and a host with the port if it is not the
-   usual one, which is also how a browser writes the Host field. The scheme can
-   differ: behind a proxy that ends TLS, the server speaks plain HTTP. *)
+   usual one. A page without an origin of its own sends "null". *)
+let host_of_origin origin =
+  match String.split_on_char '/' origin with
+  | [ scheme; ""; host ] when String.ends_with ~suffix:":" scheme -> Some host
+  | _ -> None
+
+let is_origin text = String.equal text "null" || Option.is_some (host_of_origin text)
+
+(* A browser writes the Host field in the same way. The scheme is not compared:
+   behind a proxy that ends TLS, the server does not know its own. *)
 let is_same_host origin headers =
-  match Http.Header.get headers "host", String.split_on_char '/' origin with
-  | Some host, [ _scheme; ""; authority ] -> same_text host authority
-  | _, _ -> false
+  match Http.Header.get headers "host", host_of_origin origin with
+  | Some host, Some authority -> same_text host authority
+  | None, _ | _, None -> false
 
 let check_origin (origins : origins) headers =
   match Http.Header.get headers "origin", origins with
@@ -369,7 +457,20 @@ let check_origin (origins : origins) headers =
   | Some origin, `Only allowed when List.exists (same_text origin) allowed -> Ok ()
   | Some _, (`Same_host | `Only _) -> Error Origin_not_allowed
 
-(* RFC 6455 §4.2.1. The result is the key. *)
+(* The subprotocols that the client speaks, or [None] when the field is
+   malformed. A list may have empty places, but not only those. *)
+let offered headers =
+  match Http.Header.get_multi headers "sec-websocket-protocol" with
+  | [] -> Some []
+  | fields ->
+    let protocols =
+      List.concat_map (String.split_on_char ',') fields
+      |> List.map String.trim
+      |> List.filter (fun protocol -> protocol <> "")
+    in
+    if protocols <> [] && List.for_all Field.is_token protocols then Some protocols else None
+
+(* RFC 6455 §4.2.1. The result is the key, and what the client speaks. *)
 let check_handshake origins req =
   let headers = Request.headers req in
   let asks_for name member = List.mem member (Field.members headers name) in
@@ -378,9 +479,11 @@ let check_handshake origins req =
   else if Http.Header.get_multi headers "sec-websocket-version" <> [ version ] then
     Error Other_version
   else
-    match key headers with
-    | None -> Error Bad_key
-    | Some key -> Result.map (fun () -> key) (check_origin origins headers)
+    match key headers, offered headers with
+    | None, _ -> Error Bad_key
+    | _, None -> Error Bad_protocols
+    | Some key, Some offered ->
+      Result.map (fun () -> key, offered) (check_origin origins headers)
 
 let request_line req = Http.Method.to_string (Request.meth req) ^ " " ^ Request.path req
 
@@ -396,6 +499,7 @@ let refuse req refusal =
         [ ("upgrade", "websocket"); ("connection", "upgrade"); ("sec-websocket-version", version) ],
         "Only version 13 of the WebSocket protocol is supported" )
     | Bad_key -> `Bad_request, [], "Sec-WebSocket-Key has to be 16 bytes in base64"
+    | Bad_protocols -> `Bad_request, [], "Sec-WebSocket-Protocol has to be a list of tokens"
     | Origin_not_allowed -> `Forbidden, [], "Pages from this origin may not connect here"
   in
   Logger.info "WebSocket refused: %s: %s" (request_line req) why
@@ -403,11 +507,6 @@ let refuse req refusal =
       (Http.Header.get (Request.headers req) "origin"
        |> Option.fold ~none:[] ~some:(fun origin -> [ ("origin", `String origin) ]));
   Response.text ~status why |> Response.with_headers headers
-
-let offered req =
-  Http.Header.get_multi (Request.headers req) "sec-websocket-protocol"
-  |> List.concat_map (String.split_on_char ',')
-  |> List.map String.trim
 
 let default_max_message = 1024 * 1024
 let default_ping_every = 30.
@@ -422,10 +521,15 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
   if not (ping_every > 0.) then invalid_arg "Websocket.upgrade: ping_every has to be positive";
   if not (List.for_all Field.is_token protocols) then
     invalid_arg "Websocket.upgrade: a protocol has to be a token";
+  (match origins with
+   | `Only allowed when not (List.for_all is_origin allowed) ->
+     invalid_arg "Websocket.upgrade: an origin has to look like https://example.com"
+   | `Only _ | `Same_host | `Any -> ());
+  (* There is no longer string, and the header can be added to this. *)
+  let max_message = min max_message Sys.max_string_length in
   match check_handshake origins req with
   | Error refusal -> refuse req refusal
-  | Ok key ->
-    let offered = offered req in
+  | Ok (key, offered) ->
     let protocol = List.find_opt (fun protocol -> List.mem protocol offered) protocols in
     let headers =
       ("sec-websocket-accept", accept key)
@@ -433,21 +537,30 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
     in
     Response.upgrade ~protocol:"websocket" ~headers (fun connection ->
       Input.allow connection.input (max_message + max_header_length);
-      serve run
-        {
-          connection;
-          request_line = request_line req;
-          protocol;
-          max_message;
-          ping_every;
-          assembler = Assembler.create ~max_message ~max_frame:max_message Server;
-          inbox = Queue.create ();
-          inbox_size = 0;
-          phase = Open;
-          pong = None;
-          ping = Not_due;
-          next_ping = None;
-          listening_since = infinity;
-          time_left = None;
-          changed = Eio.Condition.create ();
-        })
+      let create ~sw =
+        let rec t =
+          {
+            connection;
+            domain = Domain.self ();
+            sw;
+            turn = Eio.Mutex.create ();
+            request_line = request_line req;
+            protocol;
+            max_message;
+            ping_every;
+            assembler = Assembler.create ~max_message ~max_frame:max_message Server;
+            inbox = Queue.create ();
+            inbox_size = 0;
+            phase = Open;
+            pong = None;
+            ping = Not_due;
+            next_ping = None;
+            listening_since = infinity;
+            time_left = None;
+            changed = Eio.Condition.create ();
+            closed = Closed t;
+          }
+        in
+        t
+      in
+      serve run ~create connection)

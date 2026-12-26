@@ -713,17 +713,21 @@ val receive : t -> message option
 val iter : (message -> unit) -> t -> unit
 
 (** Returns when the operating system has taken the message.
-    Raises [Closed] after the end of the connection. *)
+    Raises [Closed] after the end of the connection. When it is cancelled, the
+    client gets the whole message or nothing of it. *)
 val send : t -> message -> unit
-exception Closed
+exception Closed of t
 
 val close : ?code:int -> ?reason:string -> t -> unit
 ```
 
 A function that returns closes the connection with the code 1000. One that
-raises closes it with 1011, and the log gets the exception; `Closed` counts as a
-normal end. When the server stops, clients get the code 1001 and the function
-has `limits.handler` seconds to finish.
+raises closes it with 1011, and the log gets the exception; `Closed` of its own
+connection counts as a normal end. When the server stops, clients get the code
+1001 and the function has `limits.handler` seconds to finish.
+
+A connection belongs to the domain that serves it. In another one, `send`,
+`receive` and `close` raise `Invalid_argument`.
 
 ### Limits
 

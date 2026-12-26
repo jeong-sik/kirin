@@ -135,7 +135,9 @@ let connect ?limits ?origins ?protocols ?max_message ?ping_every ?(fields = fiel
   C.send c (ask fields);
   fn c
 
+let big = String.make 300_000 'x'
 let echo ~sleep:_ ws = Ws.iter (Ws.send ws) ws
+let listen ~sleep:_ ws = Ws.iter ignore ws
 
 let check_troubles name expected (c : C.t) =
   Alcotest.(check (list string)) (name ^ ": failures") [] c.failures;
@@ -146,9 +148,12 @@ let check_time name expected at =
   if at < expected || at > expected +. 1.1 then
     Alcotest.failf "%s: at %gs, not at %gs" name at expected
 
-(* The server has ended its side of the connection at this time. *)
-let check_end name expected (c : C.t) =
-  ignore (C.await_closed c : float);
+(* The server has ended its side of the connection at this time. The client, who
+   has seen that, leaves, and the function has returned at [over]. *)
+let check_end name ?over expected (c : C.t) =
+  if Option.is_some over then C.leave c;
+  let done_at = C.await_closed c in
+  Option.iter (fun expected -> check_time (name ^ ": over") expected done_at) over;
   match c.shut_down_at with
   | None -> Alcotest.failf "%s: the client is not told" name
   | Some at -> check_time name expected at
@@ -164,6 +169,11 @@ let show = function
   | Some (Ws.Binary s) -> "binary " ^ s
 
 let check_notes name expected notes = Alcotest.(check (list string)) name expected (notes ())
+
+let check_closed name ws fn =
+  match fn () with
+  | () -> Alcotest.failf "%s: it can be used" name
+  | exception Ws.Closed ended when ended == ws -> ()
 
 (* -- the handshake ---------------------------------------------------------- *)
 
@@ -205,8 +215,12 @@ let accepted_requests () =
     c.sleep 1.;
     C.send c (frame Text "hello");
     c.sleep 1.;
-    check_seen name [ Frame (Text, "hello") ] c
+    check_seen name [ Frame (Text, "hello") ] c;
+    Alcotest.(check (option string)) (name ^ ": extensions") None
+      (T.header "sec-websocket-extensions" (first_answer c))
   in
+  check "with an offer of compression"
+    (("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits") :: fields);
   check "of Firefox" (but "Connection" [ "keep-alive, Upgrade" ]);
   check "in other case"
     (List.map
@@ -249,7 +263,13 @@ let refused_requests () =
   key "15 bytes" [ Base64.encode_string (String.make 15 'a') ];
   key "17 bytes" [ Base64.encode_string (String.make 17 'a') ];
   key "not base64" [ "dGhlIHNhbXBsZSBub25jZ===" ];
-  key "two keys" [ "dGhlIHNhbXBsZSBub25jZQ=="; "dGhlIHNhbXBsZSBub25jZQ==" ]
+  key "two keys" [ "dGhlIHNhbXBsZSBub25jZQ=="; "dGhlIHNhbXBsZSBub25jZQ==" ];
+  let protocols name values =
+    check name 400 (List.map (fun value -> "Sec-WebSocket-Protocol", value) values @ fields)
+  in
+  protocols "a protocol that is no token" [ "a b" ];
+  protocols "one of two is no token" [ "a"; "b, c;d" ];
+  protocols "no protocol in the list" [ " , " ]
 
 let pages () =
   let check name ?origins ?(host = "example.com") ?origin allowed =
@@ -279,7 +299,8 @@ let pages () =
   check "the same page, which is not in the list" ~origins ~origin:"https://example.com" false;
   check "not a browser, with a list" ~origins true;
   check "any page" ~origins:`Any ~origin:"http://evil.org" true;
-  check "any page without an origin" ~origins:`Any ~origin:"null" true
+  check "any page without an origin" ~origins:`Any ~origin:"null" true;
+  check "a page without an origin, in the list" ~origins:(`Only [ "null" ]) ~origin:"null" true
 
 let subprotocols () =
   let check name ?protocols ?(offered = []) expected =
@@ -299,6 +320,7 @@ let subprotocols () =
   check "the server prefers" ~protocols:[ "b"; "a" ] ~offered:[ "a, b" ] (Some "b");
   check "the second of two fields" ~protocols:[ "b" ] ~offered:[ "a"; "b" ] (Some "b");
   check "the first of two fields" ~protocols:[ "a" ] ~offered:[ "a"; "b" ] (Some "a");
+  check "an empty place in the list" ~protocols:[ "b" ] ~offered:[ "a, , b" ] (Some "b");
   check "not the same" ~protocols:[ "a" ] ~offered:[ "b" ] None;
   check "not in the same case" ~protocols:[ "a" ] ~offered:[ "A" ] None
 
@@ -311,7 +333,14 @@ let misuse () =
   check "no room" "max_message has to be positive" (Ws.upgrade ~max_message:0);
   check "pings without end" "ping_every has to be positive" (Ws.upgrade ~ping_every:0.);
   check "not a time" "ping_every has to be positive" (Ws.upgrade ~ping_every:nan);
-  check "two protocols in one" "a protocol has to be a token" (Ws.upgrade ~protocols:[ "a, b" ])
+  check "two protocols in one" "a protocol has to be a token" (Ws.upgrade ~protocols:[ "a, b" ]);
+  let origin name text =
+    check name "an origin has to look like https://example.com"
+      (Ws.upgrade ~origins:(`Only [ "https://a.org"; text ]))
+  in
+  origin "the address of a page" "https://example.com/";
+  origin "only a host" "example.com";
+  origin "no scheme" "//example.com"
 
 (* -- messages --------------------------------------------------------------- *)
 
@@ -355,17 +384,45 @@ let lengths () =
     check_seen (string_of_int length) [ Frame (opcode, payload) ] c
   in
   List.iter (check Binary) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
-  List.iter (check Text) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ]
+  List.iter (check Text) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
+  connect ~max_message:max_int echo @@ fun c ->
+  C.send c (frame Binary big);
+  c.sleep 1.;
+  check_seen "no limit at all" [ Frame (Binary, big) ] c
 
 (* The messages wait while the application is busy, and keep their order. *)
 let one_after_another () =
   let note, noted = notes () in
-  let run ~sleep ws = Ws.iter (fun m -> sleep 1.; note (show (Some m))) ws in
-  connect ~ping_every:infinity run @@ fun c ->
+  let work ~sleep message =
+    note (show (Some message));
+    sleep 1.;
+    note "done"
+  in
+  connect ~ping_every:infinity (fun ~sleep ws -> Ws.iter (work ~sleep) ws) @@ fun c ->
   let words = List.init 100 string_of_int in
   C.send c (String.concat "" (List.map (frame Text) words));
   c.sleep 200.;
-  check_notes "in order" (List.map (( ^ ) "text ") words) noted
+  check_notes "in order" (List.concat_map (fun word -> [ "text " ^ word; "done" ]) words) noted
+
+(* Each message goes to one of the fibers that wait. *)
+let several_receivers () =
+  let note, noted = notes () in
+  let receiver name ws () =
+    let rec go () =
+      match Ws.receive ws with
+      | None -> ()
+      | Some message -> note (name ^ " " ^ show (Some message)); go ()
+    in
+    go ()
+  in
+  connect (fun ~sleep:_ ws -> Eio.Fiber.both (receiver "1:" ws) (receiver "2:" ws)) @@ fun c ->
+  List.iter (fun word -> C.send c (frame Text word); c.sleep 1.) [ "a"; "b"; "c" ];
+  C.send c (frame Text "d" ^ frame Text "e" ^ frame Close "");
+  check_end "both see the end" 3. c;
+  let words = List.map (fun s -> String.sub s 3 (String.length s - 3)) (noted ()) in
+  Alcotest.(check (list string)) "all of them, once"
+    [ "text a"; "text b"; "text c"; "text d"; "text e" ]
+    (List.sort compare words)
 
 (* -- the end ---------------------------------------------------------------- *)
 
@@ -382,7 +439,7 @@ let the_client_closes () =
         | Some message -> sleep 0.5; Ws.send ws message; go ()
       in
       go ();
-      Alcotest.check_raises "after the end" Ws.Closed (fun () -> Ws.send ws (Text "too late"));
+      check_closed "after the end" ws (fun () -> Ws.send ws (Text "too late"));
       sleep 5.
     in
     connect run @@ fun c ->
@@ -390,7 +447,8 @@ let the_client_closes () =
     c.sleep 2.;
     let ending = [ Frame (Text, "a"); Frame (Text, "b"); Frame (Close, answer) ] in
     check_seen (name ^ ": the answers") ending c;
-    check_end name 6. c;
+    (* The client does not wait for what the function does afterwards. *)
+    check_end name 1. ~over:6. c;
     check_seen (name ^ ": nothing follows") ending c;
     check_notes name [ "text a"; "text b"; "end" ] noted;
     check_troubles name [] c
@@ -403,7 +461,7 @@ let the_client_closes () =
    receives. *)
 let the_client_closes_while_the_function_is_busy () =
   let close_at = 10. in
-  let check name ~ends ~expected run =
+  let check name ~ends ?over ~expected run =
     let note, noted = notes () in
     connect (run ~note) @@ fun c ->
     c.sleep close_at;
@@ -412,17 +470,19 @@ let the_client_closes_while_the_function_is_busy () =
     (match List.rev (seen c) with
      | Frame (Close, payload) :: _ when payload = code 1000 -> ()
      | _ -> Alcotest.failf "%s: %a" name Fmt.(Dump.list pp_seen) (seen c));
-    check_end name ends c;
+    check_end name ends ?over c;
     check_notes name expected noted;
     check_troubles name [] c
   in
-  check "it is busy" ~ends:20. ~expected:[ "text a"; "closed"; "end" ] (fun ~note ~sleep ws ->
-    sleep 20.;
-    note (show (Ws.receive ws));
-    (try Ws.send ws (Text "late") with Ws.Closed -> note "closed");
-    note (show (Ws.receive ws)));
+  let after_a_while = close_at +. Limits.default.close in
+  check "it is busy" ~ends:after_a_while ~over:20. ~expected:[ "text a"; "closed"; "end" ]
+    (fun ~note ~sleep ws ->
+      sleep 20.;
+      note (show (Ws.receive ws));
+      (try Ws.send ws (Text "late") with Ws.Closed _ -> note "closed");
+      note (show (Ws.receive ws)));
   (* It ends with [Closed]. *)
-  check "it only sends" ~ends:(close_at +. Limits.default.close) ~expected:[] (fun ~note:_ ~sleep ws ->
+  check "it only sends" ~ends:after_a_while ~expected:[] (fun ~note:_ ~sleep ws ->
     while true do Ws.send ws (Text "tick"); sleep 0.1 done);
   (* It returns without having seen the end. The first Close frame counts. *)
   check "it returns" ~ends:10.2 ~expected:[ "returns" ] (fun ~note ~sleep ws ->
@@ -448,7 +508,7 @@ let the_client_disappears () =
       Ws.iter (fun m -> note (show (Some m))) ws;
       match Ws.send ws (Text "too late") with
       | () -> note "sent"
-      | exception Ws.Closed -> note "closed"
+      | exception Ws.Closed _ -> note "closed"
     in
     connect run @@ fun c ->
     c.sleep 1.;
@@ -485,14 +545,40 @@ let the_function_ends () =
       check_seen name ending c)
   in
   check "it returns" ~close:(code 1000) ignore;
-  check "it has seen the end" ~close:(code 1000) (fun _ -> raise Ws.Closed);
-  check "two fibers have seen the end" ~close:(code 1000) (fun _ ->
-    Eio.Fiber.both (fun () -> raise Ws.Closed) (fun () -> raise Ws.Closed));
+  let again ws = Ws.send ws (Text "again") in
+  check "it goes on until it sees the end" ~close:(code 4000) (fun ws ->
+    Ws.close ~code:4000 ws;
+    again ws);
+  check "two of its fibers do" ~close:(code 4000) (fun ws ->
+    Ws.close ~code:4000 ws;
+    Eio.Fiber.both (fun () -> again ws) (fun () -> again ws));
   let failure = Failure secret in
   check "it raises" ~close:(code 1011) ~troubles:(Printexc.to_string failure) (fun _ -> raise failure);
-  let both = Eio.Exn.Multiple [ failure, Printexc.get_callstack 0; Ws.Closed, Printexc.get_callstack 0 ] in
-  check "one of two fibers raises" ~close:(code 1011) ~troubles:(Printexc.to_string both) (fun _ ->
-    raise both)
+  let both ws =
+    Eio.Exn.Multiple [ failure, Printexc.get_callstack 0; Ws.Closed ws, Printexc.get_callstack 0 ]
+  in
+  check "one of two fibers raises" ~close:(code 1011)
+    ~troubles:
+      "Multiple exceptions:\n- Kirin.Websocket.Closed (GET /)\n- Failure(\"secret-db-password\")"
+    (fun ws -> raise (both ws))
+
+(* A room that sends to its members one after another, say, and one of them has
+   just left. That is no end of the connection whose function finds it. *)
+let the_end_of_another_connection () =
+  let other = ref None in
+  (connect (fun ~sleep:_ ws -> other := Some ws; Ws.iter ignore ws) @@ fun c ->
+   C.leave c;
+   ignore (C.await_closed c : float));
+  let run ~sleep:_ ws =
+    Ws.iter (fun message -> Ws.send (Option.get !other) message) ws
+  in
+  connect run @@ fun c ->
+  C.send c (frame Text "to everybody");
+  c.sleep 1.;
+  check_seen "the client learns that something went wrong" [ Frame (Close, code 1011) ] c;
+  C.send c (frame Close (code 1011));
+  ignore (C.await_closed c : float);
+  check_troubles "and the log what" [ "Kirin.Websocket.Closed (GET /)" ] c
 
 let the_server_stops () =
   let note, noted = notes () in
@@ -509,7 +595,8 @@ let the_server_stops () =
   c.sleep 1.;
   check_seen "the client learns it" [ Frame (Close, code 1001) ] c;
   C.send c (frame Close (code 1001));
-  check_end "the function finishes" 15. c;
+  c.sleep 1.;
+  check_end "the function finishes" 11. ~over:15. c;
   check_notes "its work" [ "text a"; "end"; "saved" ] noted;
   check_troubles "a stop" [] c
 
@@ -526,18 +613,92 @@ let time_after_the_end () =
     c.sleep 1000.;
     Alcotest.(check bool) (name ^ ": no limit before") false (C.is_closed c);
     disappear c;
-    ignore (C.await_closed c : float);
+    let over = C.await_closed c in
     check_notes name [ "cancelled" ] noted;
-    check_time name (1000. +. Limits.default.handler) (Option.get c.shut_down_at);
+    check_time name (1000. +. Limits.default.handler) over;
     check_troubles name [] c
   in
   check "the client leaves" C.leave;
-  check "the client closes" (fun c -> C.send c (frame Close ""));
-  check "the server stops" (fun c -> c.finish (); c.sleep 1.; C.send c (frame Close (code 1001)))
+  let closes payload c = C.send c (frame Close payload); c.C.sleep 1.; C.leave c in
+  check "the client closes" (closes "");
+  check "the server stops" (fun c -> c.finish (); closes (code 1001) c);
+  (* The end can come before the function has begun. *)
+  let cancelled = ref false in
+  let run ~sleep _ =
+    try sleep 10_000. with Eio.Cancel.Cancelled _ as exn -> cancelled := true; raise exn
+  in
+  C.with_client (fun ~sleep request ->
+    Ws.upgrade (Kirin.Request.of_connection request) (run ~sleep))
+  @@ fun c ->
+  C.send c (ask fields ^ frame Close "");
+  C.leave c;
+  check_time "the client has left at once" Limits.default.handler (C.await_closed c);
+  Alcotest.(check bool) "cancelled as well" true !cancelled
+
+(* A client that does not answer the Close frame of the server does not keep the
+   connection until the function has returned. *)
+let the_client_does_not_answer () =
+  let run ~sleep _ = sleep 20. in
+  connect run @@ fun c ->
+  c.sleep 5.;
+  c.finish ();
+  c.sleep 1.;
+  check_seen "the server says goodbye" [ Frame (Close, code 1001) ] c;
+  c.sleep 5.;
+  check_end "and waits a little for the answer" (5. +. Limits.default.close) ~over:20. c
+
+(* A fiber in a switch of the application outlives the connection. It learns of
+   the end, also when the server is not stopped but cancelled. *)
+let fibers_that_stay () =
+  let note, noted = notes () in
+  let respond ~sw ~sleep request =
+    Ws.upgrade (Kirin.Request.of_connection request) (fun ws ->
+      Eio.Fiber.fork ~sw (fun () ->
+        note (show (Ws.receive ws));
+        check_closed "after the end" ws (fun () -> Ws.send ws (Text "a"));
+        Ws.close ws;
+        note (show (Ws.receive ws)));
+      sleep 10_000.)
+  in
+  (C.with_client_and_switch respond @@ fun c ->
+   C.send c (ask fields);
+   c.sleep 1.;
+   c.cancel ();
+   c.sleep 1.;
+   check_notes "the fiber" [ "end"; "end" ] noted);
+  (* Between the cancellation and the end of the last fiber, nothing is sent any
+     more either. *)
+  let connection = ref None in
+  connect (fun ~sleep ws -> connection := Some ws; sleep 10_000.) @@ fun c ->
+  c.sleep 1.;
+  c.cancel ();
+  Eio.Fiber.yield ();
+  let ws = Option.get !connection in
+  check_closed "cancelled just now" ws (fun () -> Ws.send ws (Text "a"));
+  Ws.close ws;
+  Alcotest.(check (option reject)) "no message either" None (Ws.receive ws)
+
+(* Both sides end the connection at the same time. Each gets its Close frame. *)
+let both_sides_close () =
+  let check name ~close ends =
+    List.iter
+      (fun first ->
+        connect listen @@ fun c ->
+        c.sleep 5.;
+        if first = `Server then ends c;
+        C.send c (frame Close (code 1000));
+        if first = `Client then ends c;
+        c.sleep 1.;
+        (match seen c with
+         | [ Frame (Close, payload) ] when payload = code 1000 || payload = close -> ()
+         | other -> Alcotest.failf "%s: %a" name Fmt.(Dump.list pp_seen) other);
+        check_end name 5. c;
+        check_troubles name [] c)
+      [ `Client; `Server ]
+  in
+  check "the server stops" ~close:(code 1001) (fun c -> c.finish ())
 
 (* -- pings ------------------------------------------------------------------ *)
-
-let listen ~sleep:_ ws = Ws.iter ignore ws
 
 (* What the server has sent up to now, which is forgotten. *)
 let news c =
@@ -746,7 +907,6 @@ let too_much_or_malformed () =
 
 (* -- sending ---------------------------------------------------------------- *)
 
-let big = String.make 300_000 'x'
 
 (* A client that takes 50 KB every second. *)
 let take_slowly c =
@@ -774,25 +934,24 @@ let sends_do_not_mix () =
 (* The Close frame waits for the message that another fiber is sending. What a
    third one wants to send afterwards may not follow it. *)
 let closing_during_a_send () =
-  let check name ?troubles ~close ends =
+  let check name ~close ends =
     let note, noted = notes () in
     let run ~sleep ws =
       sleep 1.;
       Eio.Fiber.all
         [ (fun () -> Ws.send ws (Binary big); note "sent");
           (fun () -> sleep 1.; ends ws);
-          (fun () -> sleep 2.; try Ws.send ws (Text "too late") with Ws.Closed -> note "closed") ]
+          (fun () -> sleep 2.; try Ws.send ws (Text "too late") with Ws.Closed _ -> note "closed") ]
     in
     connect run @@ fun c ->
     c.sleep 0.1;
     C.take_only c 0;
     c.sleep 2.4;
-    if name = "the client" then C.send c (frame Close (code 1000));
     if name = "the server stops" then c.finish ();
     take_slowly c;
     check_seen name [ Frame (Binary, big); Frame (Close, close) ] c;
     check_notes name [ "closed"; "sent" ] noted;
-    check_troubles name (Option.to_list troubles) c
+    check_troubles name [] c
   in
   check "the function closes" ~close:(code 4000 ^ "why") (Ws.close ~code:4000 ~reason:"why");
   check "the server stops" ~close:(code 1001) ignore
@@ -804,6 +963,17 @@ let closing () =
     c.sleep 1.;
     check_seen name [ Frame (Close, expected) ] c
   in
+  (* What had arrived before can still be read. *)
+  let note, noted = notes () in
+  (connect (fun ~sleep ws ->
+     sleep 1.;
+     Ws.close ws;
+     for _ = 1 to 3 do note (show (Ws.receive ws)) done)
+   @@ fun c ->
+   C.send c (frame Text "a" ^ frame Text "b");
+   c.sleep 0.5;
+   c.sleep 1.;
+   check_notes "messages from before" [ "text a"; "text b"; "end" ] noted);
   check "a normal end" (code 1000) Ws.close;
   check "with a reason" (code 4321 ^ "why") (Ws.close ~code:4321 ~reason:"why");
   check "twice" (code 3000) (fun ws -> Ws.close ~code:3000 ws; Ws.close ~code:4000 ws);
@@ -836,29 +1006,135 @@ let text_that_is_not_utf_8 () =
   c.sleep 1.;
   check_seen "nothing was sent" [ Frame (Binary, "\xff"); Frame (Close, code 1000) ] c
 
-(* Half a message cannot be taken back, and nothing can follow it. *)
-let a_send_that_is_cut_short () =
+(* The function does not wait for the end of the first message, nor for the turn
+   of the second. *)
+let sends_that_are_given_up () =
   let note, noted = notes () in
   let run ~sleep ws =
+    let for_a_second name message =
+      Eio.Fiber.first (fun () -> Ws.send ws message; note (name ^ " sent")) (fun () -> sleep 1.);
+      note (name ^ " over")
+    in
     sleep 1.;
-    Eio.Fiber.first (fun () -> Ws.send ws (Binary big); note "sent") (fun () -> sleep 5.);
-    note (show (Ws.receive ws));
-    try Ws.send ws (Text "more") with Ws.Closed -> note "closed"
+    for_a_second "first" (Binary big);
+    for_a_second "second" (Text "nobody gets this");
+    Ws.send ws (Text "third");
+    note "third sent"
   in
   connect run @@ fun c ->
   c.sleep 0.1;
   C.take_only c 1000;
-  ignore (C.await_closed c : float);
-  check_seen "the client sees that something is missing" [ Part_of_a_frame 1000 ] c;
-  check_end "the connection ends" 6. c;
-  check_notes "the function" [ "end"; "closed" ] noted;
-  check_troubles "it is the function's own doing" [] c
+  c.sleep 5.;
+  check_notes "the function goes on" [ "first over"; "second over" ] noted;
+  take_slowly c;
+  check_seen "the client"
+    [ Frame (Binary, big); Frame (Text, "third"); Frame (Close, code 1000) ] c;
+  check_notes "the function" [ "first over"; "second over"; "third sent" ] noted;
+  check_troubles "nothing is wrong" [] c
+
+(* One fiber is in the middle of a message, and two wait for their turn. All of
+   them learn of the end. *)
+let the_end_while_several_send () =
+  let check name ends =
+    let note, noted = notes () in
+    let run ~sleep ws =
+      let send text () =
+        match Ws.send ws (Text text) with
+        | () -> note "sent"
+        | exception Ws.Closed _ -> note "closed"
+      in
+      sleep 1.;
+      Eio.Fiber.all [ send big; send "a"; send "b" ];
+      note "goes on"
+    in
+    connect run @@ fun c ->
+    c.sleep 0.1;
+    C.take_only c 1000;
+    c.sleep 2.;
+    ends c;
+    c.sleep 1.;
+    check_notes name [ "closed"; "closed"; "closed"; "goes on" ] noted
+  in
+  check "the client leaves" C.leave;
+  check "the connection breaks" C.break
+
+(* A function that listens, and sends all the time. When the client ends the
+   connection, the part that sends is cancelled, wherever it is. *)
+let cancelled_while_it_sends () =
+  let check ?(size = 10) name ~close_at =
+    let sent = ref 0 in
+    let run ~sleep:_ ws =
+      Eio.Fiber.first
+        (fun () -> Ws.iter ignore ws)
+        (fun () ->
+          while true do
+            Ws.send ws (Binary (String.make size 'x'));
+            incr sent;
+            Eio.Fiber.yield ()
+          done)
+    in
+    connect run @@ fun c ->
+    C.take_only c 1000;
+    for _ = 1 to close_at do Eio.Fiber.yield () done;
+    C.send c (frame Close (code 1000));
+    while not (C.is_closed c) do C.take c 50_000; c.sleep 0.1 done;
+    match List.rev (seen c) with
+    | Frame (Close, payload) :: messages when payload = code 1000 ->
+      List.iter
+        (fun message ->
+          Alcotest.check (Alcotest.testable pp_seen ( = )) name
+            (Frame (Binary, String.make size 'x')) message)
+        messages;
+      check_troubles name [] c
+    | _ -> Alcotest.failf "%s, after %d yields: no Close frame at the end" name close_at
+  in
+  for close_at = 1 to 60 do
+    check "short messages" ~close_at;
+    check "long messages" ~size:200_000 ~close_at
+  done
+
+(* The fiber that has closed the connection may be cancelled at once. *)
+let a_close_that_is_given_up () =
+  let note, noted = notes () in
+  let run ~sleep ws =
+    sleep 1.;
+    Eio.Fiber.first
+      (fun () -> Ws.send ws (Binary big))
+      (fun () -> sleep 1.; Ws.close ~code:4000 ws; note "closed");
+    note (show (Ws.receive ws))
+  in
+  connect run @@ fun c ->
+  c.sleep 0.1;
+  C.take_only c 1000;
+  c.sleep 2.;
+  check_notes "it does not wait for the client" [ "closed"; "end" ] noted;
+  take_slowly c;
+  check_seen "the client" [ Frame (Binary, big); Frame (Close, code 4000) ] c
+
+let another_domain () =
+  let run ~sleep:_ ws =
+    let refused name use =
+      Alcotest.(check string) name
+        (Printf.sprintf "Websocket.%s: the connection belongs to another domain" name)
+        (Domain.join
+           (Domain.spawn (fun () ->
+              match use () with () -> "accepted" | exception Invalid_argument why -> why)))
+    in
+    refused "send" (fun () -> Ws.send ws (Text "a"));
+    refused "receive" (fun () -> ignore (Ws.receive ws : Ws.message option));
+    refused "close" (fun () -> Ws.close ws);
+    Ws.send ws (Text "still open")
+  in
+  connect run @@ fun c ->
+  c.sleep 1.;
+  check_seen "nothing has happened" [ Frame (Text, "still open"); Frame (Close, code 1000) ] c;
+  check_troubles "nothing is wrong" [] c
 
 let clients_that_take_nothing () =
   let note, noted = notes () in
   let run ~sleep ws =
     sleep 1.;
-    try Ws.send ws (Binary big) with Ws.Closed -> note "closed"; raise Ws.Closed
+    try Ws.send ws (Binary big) with Ws.Closed _ as exn -> note "closed"; raise exn
   in
   connect ~ping_every:infinity run @@ fun c ->
   c.sleep 0.1;
@@ -884,6 +1160,7 @@ let tests =
         Alcotest.test_case "cut anywhere" `Quick messages;
         Alcotest.test_case "lengths" `Quick lengths;
         Alcotest.test_case "one after another" `Quick one_after_another;
+        Alcotest.test_case "several receivers" `Quick several_receivers;
       ] );
     ( "the end",
       [
@@ -892,7 +1169,11 @@ let tests =
           the_client_closes_while_the_function_is_busy;
         Alcotest.test_case "the client disappears" `Quick the_client_disappears;
         Alcotest.test_case "the function ends" `Quick the_function_ends;
+        Alcotest.test_case "the end of another connection" `Quick the_end_of_another_connection;
         Alcotest.test_case "the server stops" `Quick the_server_stops;
+        Alcotest.test_case "both sides close" `Quick both_sides_close;
+        Alcotest.test_case "the client does not answer" `Quick the_client_does_not_answer;
+        Alcotest.test_case "fibers that stay" `Quick fibers_that_stay;
         Alcotest.test_case "time after the end" `Quick time_after_the_end;
       ] );
     ( "pings",
@@ -918,7 +1199,11 @@ let tests =
         Alcotest.test_case "closing during a send" `Quick closing_during_a_send;
         Alcotest.test_case "closing" `Quick closing;
         Alcotest.test_case "text that is not UTF-8" `Quick text_that_is_not_utf_8;
-        Alcotest.test_case "a send that is cut short" `Quick a_send_that_is_cut_short;
+        Alcotest.test_case "sends that are given up" `Quick sends_that_are_given_up;
+        Alcotest.test_case "the end while several send" `Quick the_end_while_several_send;
+        Alcotest.test_case "cancelled while it sends" `Quick cancelled_while_it_sends;
+        Alcotest.test_case "a close that is given up" `Quick a_close_that_is_given_up;
+        Alcotest.test_case "another domain" `Quick another_domain;
         Alcotest.test_case "clients that take nothing" `Quick clients_that_take_nothing;
       ] );
   ]

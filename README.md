@@ -333,8 +333,12 @@ let prices req =
 ```
 
 Only pages from the same host may connect, unless `~origins` says otherwise.
-Browsers send cookies along with a handshake from any page. Compression
-(`permessage-deflate`) is not supported.
+Browsers send cookies along with a handshake from any page.
+
+A connection belongs to the domain that serves it, and `Kirin.start` serves from
+several: do not keep connections in a table to send to them from elsewhere. Let
+every connection send for itself. Compression (`permessage-deflate`) is not
+supported.
 
 ## Server-Sent Events (SSE)
 

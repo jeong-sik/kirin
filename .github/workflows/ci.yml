@@ -44,7 +44,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#ba25f2a65cf5d857ce1343d8e7d2dde027afb55a
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: |
@@ -106,7 +106,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#ba25f2a65cf5d857ce1343d8e7d2dde027afb55a
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: opam install . --deps-only --with-test -y
@@ -162,7 +162,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#ba25f2a65cf5d857ce1343d8e7d2dde027afb55a
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: opam install . --deps-only -y

@@ -25,6 +25,9 @@
                 Websocket.send ws (Text (next_price ()))
               done))
     ]}
+    Even if the client has nothing to say, listen to it, with [iter ignore ws].
+    When about [max_message] bytes wait for {!receive}, the server reads no
+    further. Then it finds neither pings nor the end of the connection.
 
     {2 What happens by itself}
 
@@ -34,26 +37,36 @@
     - When the function returns, the client is told that the connection is
       closed. When it raises, the client gets the code 1011 and the log the
       exception.
-    - When the server stops, the client gets the code 1001, and {!receive}
-      returns [None].
+    - When the server stops ([?stop] of [Server.run]), the client gets the code
+      1001, and {!receive} returns [None].
 
     {2 The end}
 
     A connection ends when the client closes it, when it breaks, when the server
     stops, or with {!close}. After that {!receive} still returns the messages
-    that had arrived, then [None], and {!send} raises {!Closed}. The function
-    may finish what it is doing: it is cancelled if it still runs
-    {!Kirin_http.Limits.t.handler} seconds later.
+    that wait, then [None], and {!send} raises {!Closed}. The function may finish
+    what it is doing, and the client does not wait for that. It is cancelled if
+    it still runs {!Kirin_http.Limits.t.handler} seconds later.
 
     A client that closes the connection still gets the answers to what it had
     sent before. For it, the connection is closed when {!receive} has returned
-    [None], and at the latest after {!Kirin_http.Limits.t.close} seconds.
+    [None], in whatever fiber, and at the latest after
+    {!Kirin_http.Limits.t.close} seconds.
 
-    A connection belongs to the domain that serves it. Fibers of that domain may
-    share it; code in another domain may not use it.
+    {2 Several connections}
 
-    Compression (permessage-deflate) is not supported. An open connection counts
-    in [max_connections] of the server.
+    A connection belongs to the domain that serves it, and [Kirin.start] serves
+    from several. Fibers of that domain may share it. In another one {!send},
+    {!receive} and {!close} raise [Invalid_argument].
+
+    A function that sends to other connections, one after another, waits for the
+    slowest of them. Let every connection send for itself, what it takes from a
+    queue of its own.
+
+    An open connection counts in [max_connections] of the server. When there are
+    as many as that, nobody else gets an answer.
+
+    Compression (permessage-deflate) is not supported.
 
     @since 3.0.0 *)
 
@@ -73,9 +86,12 @@ type message =
     refused.
 
     - [`Same_host]: pages from the host and port that the request names in its
-      Host field. A proxy in front of the server has to pass that field on.
+      Host field. A proxy in front of the server has to pass that field on. A
+      page that came over plain HTTP may connect to a server that speaks TLS:
+      behind a proxy, the server does not know what it speaks.
     - [`Only origins]: pages from these, such as ["https://example.com"], with
-      the port if it is not the usual one.
+      the port if it is not the usual one. ["null"] are pages without an origin
+      of their own.
     - [`Any]: every page. *)
 type origins = [ `Same_host | `Only of string list | `Any ]
 
@@ -84,8 +100,8 @@ type origins = [ `Same_host | `Only of string list | `Any ]
 
     When [req] does not ask for one, or not correctly, [run] is not called and
     the response says why: 426 without a WebSocket handshake or for another
-    version than 13, 400 for a malformed key, 403 for a page that [origins] does
-    not allow.
+    version than 13, 400 for a malformed key or list of subprotocols, 403 for a
+    page that [origins] does not allow.
 
     @param origins the default is [`Same_host].
     @param protocols the subprotocols that the server speaks, the preferred one
@@ -93,11 +109,12 @@ type origins = [ `Same_host | `Only of string list | `Any ]
     @param max_message the longest message in bytes (default: 1 MiB); a longer
     one ends the connection with the code 1009. About as much waits for
     {!receive} before the server stops reading. In the worst case a connection
-    takes four times as much memory; an idle one takes a few kilobytes.
+    takes four times as much memory; an idle one takes about 25 KB.
     @param ping_every seconds between two pings (default: 30). A client that has
     sent nothing until the next one is due is gone. [infinity]: no pings.
-    @raise Invalid_argument if [max_message] or [ping_every] is not positive, or
-    a protocol is not a token. *)
+    @raise Invalid_argument if [max_message] or [ping_every] is not positive, a
+    protocol is not a token, or one of [`Only] is not an origin; the address of a
+    page, with a slash at the end, is none. *)
 val upgrade :
   ?origins:origins ->
   ?protocols:string list ->
@@ -122,28 +139,30 @@ val receive : t -> message option
     next message waits until [fn] has returned. *)
 val iter : (message -> unit) -> t -> unit
 
-(** The connection has ended. *)
-exception Closed
+(** This connection has ended. A function does not have to catch the end of its
+    own connection: when it ends with this exception, it has ended normally. The
+    end of another one is an exception like any other. *)
+exception Closed of t
 
 (** [send ws message] sends one message. It returns when the operating system
     has taken it, so a loop that sends is as slow as the client. Messages of
     several fibers do not mix.
 
-    A message that is cut short, by a timeout around [send] for example, ends
-    the connection: nothing can follow half a message.
+    When [send] is cancelled, by a timeout for example, the client gets the whole
+    message or nothing of it, and the connection goes on.
 
-    @raise Closed when the connection has ended, or ends because the client
-    takes nothing for {!Kirin_http.Limits.t.write} seconds. A function that ends
-    with this exception has ended normally: it does not have to catch it.
+    @raise Closed when the connection has ended, or ends because the client takes
+    less than 64 KiB in {!Kirin_http.Limits.t.write} seconds.
     @raise Invalid_argument if a [Text] is not UTF-8. A browser would close the
     connection. *)
 val send : t -> message -> unit
 
 (** [close ws] tells the client that this is the end, after the message that
-    another fiber may be sending. It does not wait for the answer of the client.
-    It does nothing when the connection has ended.
+    another fiber may be sending. It returns at once. The client has
+    {!Kirin_http.Limits.t.close} seconds to answer. It does nothing when the
+    connection has ended.
 
-    @param code why (default: 1000, a normal end); 3000 to 4999 are free for
+    @param code why (default: 1000, a normal end); 4000 to 4999 are free for
     applications.
     @param reason a text for the log of the client. What does not fit into 123
     bytes of UTF-8 is cut off.
