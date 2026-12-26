@@ -655,6 +655,18 @@ let handler_tests = [
     let r2 = Handler.is_vite_request "/api/users" in
     Alcotest.(check bool) "vite" true r1;
     Alcotest.(check bool) "not vite" false r2);
+
+  test "load routes" (fun () ->
+    let loader (ctx : Loader.load_context) =
+      Loader.LoadData (`String (String.concat " " (ctx.url :: List.map snd ctx.params)))
+    in
+    let app = Kirin.router (Handler.load_routes ~loaders:[ ("/", loader); ("/users/:id", loader) ]) in
+    let check target expected =
+      Alcotest.(check string) target expected
+        (Kirin.Response.body_to_string (app (Kirin.Request.make `GET target)))
+    in
+    check "/__data.json" {|{"type":"data","data":"/__data.json"}|};
+    check "/users/7/__data.json" {|{"type":"data","data":"/users/7/__data.json 7"}|});
 ]
 
 (** {1 Run All Tests} *)
