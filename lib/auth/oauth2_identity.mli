@@ -10,12 +10,21 @@ type evidence = {
   id_token : string option;
   get : string -> (Yojson.Safe.t, error) result;
       (** The JSON at an address, with the access token of the login. *)
+  get_if_allowed : string -> (Yojson.Safe.t option, error) result;
+      (** The same, and [None] if the login does not allow it. *)
 }
 
 type finder = evidence -> (identity, error) result
 
-(** The claims of the id_token, and those that [userinfo_url] adds. *)
-val openid : issuer:string -> userinfo_url:string option -> finder
+(** The claims of the id_token, and those that [userinfo_url] adds. The token may be for
+    [trusted_audiences] as well. *)
+val openid :
+  issuer:string -> trusted_audiences:string list -> userinfo_url:string option -> finder
+
+val google_issuer : string
+
+(** An id_token of Google. *)
+val google : finder
 
 (** An id_token of any directory, whose issuer has the id of the directory in it. *)
 val microsoft : finder

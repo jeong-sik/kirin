@@ -65,6 +65,8 @@ type provider
     development, the cookie of the login is not [Secure]. *)
 type client = { id : string; secret : string; redirect_uri : string }
 
+(** The [issuer] of an identity is always [https://accounts.google.com], also when Google
+    has written [accounts.google.com] into the token. *)
 val google : client -> provider
 
 (** [microsoft ~tenant client]: [tenant] is the id of a directory, or ["common"] for
@@ -73,25 +75,55 @@ val google : client -> provider
     so it never is one here. *)
 val microsoft : tenant:string -> client -> provider
 
+(** A GitHub App may not read the address of a user, unless it has the permission "Email
+    addresses" for users (read-only). Without it, [email] is [None]. For an OAuth App, kirin
+    asks the user for the address. *)
 val github : client -> provider
 val discord : client -> provider
 
 (** [openid ~name ~issuer ~authorize_url ~token_url client] is another provider of
     OpenID Connect. It publishes these values as [issuer], [authorization_endpoint] and
-    [token_endpoint] at [<issuer>/.well-known/openid-configuration].
+    [token_endpoint] at [<issuer>/.well-known/openid-configuration]. [name] is a word of
+    your own for the cookie.
 
-    [userinfo_url] is the [userinfo_endpoint] there. Many providers put only the
-    [sub] of a user into the token, and the name and the address there. [name] is a
-    word of your own for the cookie.
+    - [userinfo_url] is the [userinfo_endpoint] there. Many providers put only the
+      [sub] of a user into the token, and the name and the address there.
+    - [scopes] are what the login asks for: [openid], [email] and [profile], unless
+      given. Without [openid] it is no login with OpenID Connect.
+    - [trusted_audiences] are others that the [id_token] may be for as well. A token that
+      also names somebody else is refused, as the standard asks. That of ZITADEL, for
+      example, names all clients of a project, and the project.
+    - [secret_in] is where the token endpoint wants the secret: in the header, which is
+      the default ([client_secret_basic]), or in the body ([client_secret_post]).
 
-    [secret_in] is where the token endpoint wants the secret: in the header, which is
-    the default ([client_secret_basic]), or in the body ([client_secret_post]). *)
+    Kakao, for example, has [account_email] for the address, and refuses a login that asks
+    for something that is not set up for the application:
+
+    {[
+      let kakao =
+        Oauth2.openid ~name:"kakao" ~issuer:"https://kauth.kakao.com"
+          ~authorize_url:"https://kauth.kakao.com/oauth/authorize"
+          ~token_url:"https://kauth.kakao.com/oauth/token"
+          ~userinfo_url:"https://kapi.kakao.com/v1/oidc/userinfo"
+          ~scopes:[ "openid"; "account_email" ] ~secret_in:`Body
+          { id = Sys.getenv "KAKAO_ID";
+            secret = Sys.getenv "KAKAO_SECRET";
+            redirect_uri = "https://app.example.com/login/kakao/done" }
+    ]}
+
+    {b A login with Apple that asks for a name or an address does not work.} For these,
+    Apple wants [response_mode=form_post]: its page sends the browser back with a form.
+    That is a POST from another site, so the cookie of the login does not come with it.
+
+    @raise Invalid_argument if [scopes] is without [openid]. *)
 val openid :
   name:string ->
   issuer:string ->
   authorize_url:string ->
   token_url:string ->
   ?userinfo_url:string ->
+  ?scopes:string list ->
+  ?trusted_audiences:string list ->
   ?secret_in:[ `Header | `Body ] ->
   client ->
   provider
@@ -181,9 +213,9 @@ val error_message : error -> string
     the tokens and finds out who the user is, and answers with [respond result].
 
     With OpenID Connect it checks the issuer, the audience, the times and the [nonce]
-    of the [id_token], and that the answer of the [userinfo_url] is about the same
-    user. It does not check the signature, because the token comes directly from the
-    provider (OpenID Connect Core, 3.1.3.7).
+    of the [id_token], that it was issued to this client if it says to whom, and that the
+    answer of the [userinfo_url] is about the same user. It does not check the signature,
+    because the token comes directly from the provider (OpenID Connect Core, 3.1.3.7).
 
     Every result but [Not_started] ends the login: the browser forgets the cookie.
     No cache stores the response.

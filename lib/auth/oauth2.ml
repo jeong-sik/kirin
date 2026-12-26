@@ -57,6 +57,17 @@ let challenge verifier = Jwt_text.encode Digestif.SHA256.(to_raw_string (digest_
 let page_of_this_site page =
   if String.length page <= max_return_to && Response.is_local page then Some page else None
 
+(* The page is in base64url, which makes every text longer by a third. Without that, a cookie
+   takes three bytes for each byte of Korean text, and a browser ignores one with more than
+   4096. *)
+let cookie_value secret page =
+  String.concat "." (secret :: Option.to_list (Option.map Jwt_text.encode page))
+
+let secret_and_page value =
+  match String.split_on_char '.' value with
+  | [ secret; page ] -> (secret, Option.bind (Jwt_text.decode page) page_of_this_site)
+  | _ -> (value, None)
+
 let start ?return_to ?(scopes = []) ?(parameters = []) provider =
   let secret = Kirin.Secure_random.random_base64url secret_bytes in
   let scope =
@@ -79,10 +90,9 @@ let start ?return_to ?(scopes = []) ?(parameters = []) provider =
   Option.iter
     (fun name -> invalid_arg (Printf.sprintf "Oauth2.start: the parameter %S is there twice" name))
     (Jwt_text.repeated_name query);
-  (* A page starts with a slash, which a secret never contains. *)
-  let page = Option.value (Option.bind return_to page_of_this_site) ~default:"" in
+  let page = Option.bind return_to page_of_this_site in
   Response.redirect (Address.with_query query provider.authorize_url)
-  |> Cookie.set provider.cookie (secret ^ page)
+  |> Cookie.set provider.cookie (cookie_value secret page)
   |> Not_shared.always
 
 (* {1 Coming back} *)
@@ -90,12 +100,6 @@ let start ?return_to ?(scopes = []) ?(parameters = []) provider =
 (* The secret and the page of the login that [req] ends, if this browser has started
    it. *)
 let started provider req =
-  let secret_and_page kept =
-    match String.index_opt kept '/' with
-    | None -> (kept, None)
-    | Some i ->
-      (String.sub kept 0 i, page_of_this_site (String.sub kept i (String.length kept - i)))
-  in
   match Option.map secret_and_page (Cookie.get provider.cookie req), Request.query "state" req with
   | Some (secret, page), Some sent when Kirin.Secret.equal sent (state secret) ->
     Some (secret, page)
@@ -136,6 +140,7 @@ let log_in ~now http provider secret req =
         nonce = nonce secret;
         id_token;
         get = Oauth2_call.get http ~access_token:tokens.access_token;
+        get_if_allowed = Oauth2_call.get_if_allowed http ~access_token:tokens.access_token;
       }
   in
   Ok (identity, tokens)
@@ -166,14 +171,18 @@ let refresh ~http provider refresh_token =
 
 let openid_scopes = [ "openid"; "email"; "profile" ]
 
-let openid ~name ~issuer ~authorize_url ~token_url ?userinfo_url ?(secret_in = `Header) client =
-  make client ~name ~issuer ~authorize_url ~token_url ~scopes:openid_scopes ~secret_in
-    (Oauth2_identity.openid ~issuer ~userinfo_url)
+let openid ~name ~issuer ~authorize_url ~token_url ?userinfo_url ?(scopes = openid_scopes)
+    ?(trusted_audiences = []) ?(secret_in = `Header) client =
+  if not (List.mem "openid" scopes) then
+    invalid_arg "Oauth2.openid: without the scope \"openid\" there is no id_token";
+  make client ~name ~issuer ~authorize_url ~token_url ~scopes ~secret_in
+    (Oauth2_identity.openid ~issuer ~trusted_audiences ~userinfo_url)
 
 let google client =
-  openid client ~name:"google" ~issuer:"https://accounts.google.com"
+  make client ~name:"google" ~issuer:Oauth2_identity.google_issuer
     ~authorize_url:"https://accounts.google.com/o/oauth2/v2/auth"
-    ~token_url:"https://oauth2.googleapis.com/token" ~secret_in:`Body
+    ~token_url:"https://oauth2.googleapis.com/token" ~scopes:openid_scopes ~secret_in:`Body
+    Oauth2_identity.google
 
 let microsoft ~tenant client =
   let endpoint = Printf.sprintf "https://login.microsoftonline.com/%s/oauth2/v2.0/%s" tenant in

@@ -18,6 +18,10 @@ val get_tokens :
 (** [get http ~access_token url] is the JSON at [url]. *)
 val get : http -> access_token:string -> string -> (Yojson.Safe.t, error) result
 
+(** As {!get}, but [None] if the answer is 403 or 404: this token is not for this. *)
+val get_if_allowed :
+  http -> access_token:string -> string -> (Yojson.Safe.t option, error) result
+
 (** [read url schema json] is what [schema] makes of [json], the answer of [url]. *)
 val read : string -> 'a Kirin.Schema.t -> Yojson.Safe.t -> ('a, error) result
 

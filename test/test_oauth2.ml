@@ -190,6 +190,20 @@ let test_parameters () =
   refused [ "state", "mine" ];
   refused [ "prompt", "login"; "prompt", "consent" ]
 
+(* A provider may refuse a login that asks for something it does not know. *)
+let test_scopes () =
+  let openid ?scopes () =
+    Oauth2.openid ~name:"own" ~issuer:"https://id.example" ~authorize_url:"https://id.example/authorize"
+      ~token_url:"https://id.example/token" ?scopes client
+  in
+  let scope provider = field "scope" (start provider).asked in
+  check string "unless given" "openid email profile" (scope (openid ()));
+  check string "these and no others" "openid account_email"
+    (scope (openid ~scopes:[ "openid"; "account_email" ] ()));
+  match openid ~scopes:[ "email" ] () with
+  | exception Invalid_argument _ -> ()
+  | (_ : Oauth2.provider) -> fail "a login without an id_token"
+
 let test_presets () =
   let check_preset what provider (address, scope) =
     let started = start provider in
@@ -348,11 +362,11 @@ let test_verified () =
 
 (* A login of the user "7" at a provider whose id_token has [token] as well, and whose
    userinfo endpoint answers with [info]. *)
-let finish_openid ~token ~info =
+let finish_openid ?trusted_audiences ?(changes = []) ~token ~info () =
   let token_url = "https://id.example/token" and userinfo_url = "https://id.example/me" in
   let provider =
     Oauth2.openid ~name:"own" ~issuer:"https://id.example" ~authorize_url:"https://id.example/authorize"
-      ~token_url ~userinfo_url { client with id = "a:b c"; secret = "p&s=é" }
+      ~token_url ~userinfo_url ?trusted_audiences { client with id = "a:b c"; secret = "p&s=é" }
   in
   let started = start provider in
   let claims =
@@ -360,17 +374,18 @@ let finish_openid ~token ~info =
       "iss", `String "https://id.example"; "aud", `String "a:b c"; "sub", `String "7";
       "exp", `Int (now + 60); "nonce", `String (field "nonce" started.asked);
     ]
+    |> List.filter (fun (name, _) -> not (List.mem_assoc name changes))
   in
   let http, requests =
     provider_with
-      [ token_url, json (bearer_tokens [ "id_token", `String (id_token (claims @ token)) ]);
+      [ token_url, json (bearer_tokens [ "id_token", `String (id_token (changes @ claims @ token)) ]);
         userinfo_url, json (`Assoc info) ]
   in
   let result = finish ~provider ~http started in
   result, requests ()
 
 let test_openid () =
-  let finish_with info = finish_openid ~token:[ "name", `String "of the token" ] ~info in
+  let finish_with info = finish_openid ~token:[ "name", `String "of the token" ] ~info () in
   let info = [ "sub", `String "7"; "email", `String "ann@example.com"; "name", `String "of the page" ] in
   let result, requests = finish_with info in
   let { Oauth2.identity; _ } = expect_login result in
@@ -396,7 +411,7 @@ let test_two_sources () =
   let ann = "email", `String "ann@example.com" and bob = "email", `String "bob@example.com" in
   let verified = "email_verified", `Bool true and unverified = "email_verified", `Bool false in
   let email_of (token, info) =
-    let login = expect_login (fst (finish_openid ~token ~info:(("sub", `String "7") :: info))) in
+    let login = expect_login (fst (finish_openid ~token ~info:(("sub", `String "7") :: info) ())) in
     match login.Oauth2.identity.email with
     | Some { address; verified } -> address ^ if verified then ", verified" else ""
     | None -> "none"
@@ -442,6 +457,26 @@ let test_microsoft () =
     (finish_with "https://login.microsoftonline.com/dir-2/v2.0")
 
 let github_token_url = "https://github.com/login/oauth/access_token"
+
+(* ZITADEL names all clients of a project in the token, and the project. *)
+let test_audiences () =
+  let finish_with ?trusted_audiences audiences =
+    let changes = [ "aud", `List (List.map (fun audience -> `String audience) audiences) ] in
+    fst (finish_openid ?trusted_audiences ~changes ~token:[] ~info:[ "sub", `String "7" ] ())
+  in
+  let trusted_audiences = [ "project-1"; "client-2" ] in
+  let check_refused what = check_error what (Oauth2.Bad_id_token Jwt.Wrong_audience) in
+  ignore (expect_login (finish_with ~trusted_audiences [ "client-2"; "a:b c"; "project-1" ]));
+  ignore (expect_login (finish_with ~trusted_audiences [ "a:b c" ]));
+  check_refused "nobody else is trusted" (finish_with [ "a:b c"; "project-1" ]);
+  check_refused "one that is not named" (finish_with ~trusted_audiences [ "a:b c"; "project-2" ]);
+  check_refused "only for others" (finish_with ~trusted_audiences [ "project-1"; "client-2" ]);
+  check_refused "for nobody" (finish_with ~trusted_audiences [])
+
+(* Only Google has a second form. *)
+let test_issuer () =
+  check_error "without the scheme" (Oauth2.Bad_id_token Jwt.Wrong_issuer)
+    (fst (finish_openid ~changes:[ "iss", `String "id.example" ] ~token:[] ~info:[] ()))
 
 (* What comes of a login when GitHub answers the question for addresses with [emails]. *)
 let finish_github ?(name = `Null) emails =
@@ -757,6 +792,7 @@ let () =
           test_case "Google" `Quick test_start;
           test_case "encoding" `Quick test_encoding;
           test_case "parameters" `Quick test_parameters;
+          test_case "scopes" `Quick test_scopes;
           test_case "the other providers" `Quick test_presets;
         ] );
       ( "finish",
@@ -772,6 +808,8 @@ let () =
         [
           test_case "OpenID Connect" `Quick test_openid;
           test_case "an address from two sources" `Quick test_two_sources;
+          test_case "other audiences" `Quick test_audiences;
+          test_case "the issuer" `Quick test_issuer;
           test_case "Microsoft" `Quick test_microsoft;
           test_case "GitHub" `Quick test_github;
           test_case "GitHub without addresses" `Quick test_github_without_addresses;

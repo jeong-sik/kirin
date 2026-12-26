@@ -10,6 +10,7 @@ type evidence = {
   nonce : string;
   id_token : string option;
   get : string -> (Yojson.Safe.t, error) result;
+  get_if_allowed : string -> (Yojson.Safe.t option, error) result;
 }
 
 type finder = evidence -> (identity, error) result
@@ -18,8 +19,16 @@ type finder = evidence -> (identity, error) result
 
 let leeway = 60
 
+(* Whether the token is for this client, and for nobody else but [trusted]. In [azp] it says
+   to whom it was issued. *)
+let is_for client_id ~trusted claims audiences =
+  List.mem client_id audiences
+  && List.for_all (fun audience -> List.mem audience (client_id :: trusted)) audiences
+  && Option.fold (List.assoc_opt "azp" claims) ~none:true
+       ~some:(Yojson.Safe.equal (`String client_id))
+
 (* The claims of the id_token. OpenID Connect Core, 3.1.3.7. *)
-let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
+let claims_of_token ?(trusted_audiences = []) ~issuer_of { now; client_id; nonce; id_token; _ } =
   let* token = Option.to_result id_token ~none:(Bad_answer "the provider sent no id_token") in
   let* claims =
     Result.map_error
@@ -27,7 +36,7 @@ let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
       (let* parts = Jwt_text.parse token in
        let* claims = Jwt_text.claims parts in
        let* issuer = Option.to_result (issuer_of claims) ~none:Jwt_text.Wrong_issuer in
-       let is_audience = List.equal String.equal [ client_id ] in
+       let is_audience = is_for client_id ~trusted:trusted_audiences claims in
        let* () = Jwt_text.check claims ~now ~leeway ~require_exp:true ~issuer ~is_audience in
        Ok claims)
   in
@@ -35,15 +44,27 @@ let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
   | Some sent when Kirin.Secret.equal sent nonce -> Ok claims
   | Some _ | None -> Error (Bad_answer "the id_token is not for this login")
 
-(* OpenID Connect Core, 5.3.2. What the id_token has too stays as it is there. *)
+(* What the id_token has too stays as it is there. But [email_verified] is about the address
+   next to it, and does not count for another one. Kakao sends the address in both, and
+   [email_verified] only in [info]. *)
+let with_info info claims =
+  let without_verified = List.filter (fun (name, _) -> name <> "email_verified") in
+  let claims, info =
+    match List.assoc_opt "email" claims, List.assoc_opt "email" info with
+    | None, (Some _ | None) -> (without_verified claims, info)
+    | Some address, Some same when Yojson.Safe.equal address same -> (claims, info)
+    | Some _, (Some _ | None) -> (claims, without_verified info)
+  in
+  claims @ List.filter (fun (name, _) -> not (List.mem_assoc name claims)) info
+
+(* OpenID Connect Core, 5.3.2. *)
 let add_user_info url { get; _ } claims =
   let is_same_user info =
     Option.equal String.equal (Jwt_text.text "sub" info) (Jwt_text.text "sub" claims)
   in
   let* info = get url in
   match info with
-  | `Assoc info when is_same_user info ->
-    Ok (claims @ List.filter (fun (name, _) -> not (List.mem_assoc name claims)) info)
+  | `Assoc info when is_same_user info -> Ok (with_info info claims)
   | _ -> Error (Bad_answer (url ^ " answered for another user"))
 
 (* OpenID Connect Core, 5.1. *)
@@ -56,7 +77,7 @@ let identity_of_claims =
        and+ verified = optional "email_verified" json
        and+ name = optional "name" (string ())
        and+ picture = optional "picture" (string ()) in
-       (* The standard has a boolean. Some providers, such as Apple, may send a text. *)
+       (* The standard has a boolean. Some providers, such as Amazon Cognito, send a text. *)
        let verified =
          match verified with
          | Some (`Bool true | `String "true") -> true
@@ -71,14 +92,27 @@ let read what schema json =
 
 let of_claims claims = read "the provider" identity_of_claims (`Assoc claims)
 
-let openid ~issuer ~userinfo_url evidence =
-  let* claims = claims_of_token ~issuer_of:(fun _ -> Some issuer) evidence in
+let openid ~issuer ~trusted_audiences ~userinfo_url evidence =
+  let* claims = claims_of_token ~trusted_audiences ~issuer_of:(fun _ -> Some issuer) evidence in
   let* claims =
     match userinfo_url with
     | Some url -> add_user_info url evidence claims
     | None -> Ok claims
   in
   of_claims claims
+
+let google_issuer = "https://accounts.google.com"
+
+(* Google documents a second form of the issuer, which some of its tokens have. *)
+let google evidence =
+  let issuer_of claims =
+    match Jwt_text.text "iss" claims with
+    | Some "accounts.google.com" as short -> short
+    | Some _ | None -> Some google_issuer
+  in
+  let* claims = claims_of_token ~issuer_of evidence in
+  let* identity = of_claims claims in
+  Ok { identity with issuer = google_issuer }
 
 let microsoft evidence =
   let issuer_of claims =
@@ -119,14 +153,18 @@ let github_email =
        and+ verified = field "verified" bool in
        (is_primary, { address; verified })))
 
-let github { get; _ } =
+let github { get; get_if_allowed; _ } =
   let user_url = "https://api.github.com/user" in
-  let emails_url = user_url ^ "/emails" in
+  (* Unless asked for more, GitHub sends 30, and the primary one can come after them. *)
+  let emails_url = user_url ^ "/emails?per_page=100" in
   let* user = get user_url in
   let* identity = read user_url github_user user in
-  let* emails = get emails_url in
-  let* emails = Oauth2_call.read emails_url (Schema.list github_email) emails in
-  Ok { identity with email = List.assoc_opt true emails }
+  let* emails = get_if_allowed emails_url in
+  match emails with
+  | None -> Ok identity
+  | Some emails ->
+    let* emails = Oauth2_call.read emails_url (Schema.list github_email) emails in
+    Ok { identity with email = List.assoc_opt true emails }
 
 let discord_user =
   Schema.(

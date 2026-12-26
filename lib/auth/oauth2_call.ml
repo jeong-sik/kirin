@@ -25,18 +25,17 @@ let refusal =
        and+ description = optional "error_description" (string ()) in
        Refused { code; description }))
 
+let send (http : http) request = Result.map_error (fun why -> Unreachable why) (http request)
+
 (* GitHub reports an error with the status 200. *)
-let ask (http : http) request =
-  match http request with
-  | Error why -> Error (Unreachable why)
-  | Ok (status, body) -> (
-    match Kirin.Json.parse body with
-    | Error _ -> Error (bad_answer request.url (Printf.sprintf "%d, without JSON" status))
-    | Ok json -> (
-      match Schema.decode refusal json with
-      | Ok refused -> Error refused
-      | Error _ when status = 200 -> Ok json
-      | Error _ -> Error (bad_answer request.url (string_of_int status))))
+let json_of url (status, body) =
+  match Kirin.Json.parse body with
+  | Error _ -> Error (bad_answer url (Printf.sprintf "%d, without JSON" status))
+  | Ok json -> (
+    match Schema.decode refusal json with
+    | Ok refused -> Error refused
+    | Error _ when status = 200 -> Ok json
+    | Error _ -> Error (bad_answer url (string_of_int status)))
 
 (* {1 Tokens} *)
 
@@ -87,13 +86,14 @@ let get_tokens http ~url { id; secret; redirect_uri = _ } secret_in parameters =
     :: ("content-type", "application/x-www-form-urlencoded")
     :: credentials
   in
-  let* json = ask http { meth = `POST; url; headers; body = Kirin.Urlencoded.encode parameters } in
+  let* answer = send http { meth = `POST; url; headers; body = Kirin.Urlencoded.encode parameters } in
+  let* json = json_of url answer in
   read url token_answer json
 
 (* GitHub refuses a request that does not say which program it is from. *)
 let user_agent = "kirin"
 
-let get http ~access_token url =
+let send_get http ~access_token url =
   let headers =
     [
       ("accept", "application/json");
@@ -101,4 +101,12 @@ let get http ~access_token url =
       ("user-agent", user_agent);
     ]
   in
-  ask http { meth = `GET; url; headers; body = "" }
+  send http { meth = `GET; url; headers; body = "" }
+
+let get http ~access_token url = Result.bind (send_get http ~access_token url) (json_of url)
+
+let get_if_allowed http ~access_token url =
+  let* status, body = send_get http ~access_token url in
+  match status with
+  | 403 | 404 -> Ok None
+  | _ -> Result.map Option.some (json_of url (status, body))
