@@ -59,14 +59,18 @@ let both ?version ?server_protocols ?client_protocols ?trusts () =
 
 (* A server from here, and a client that the test speaks for. The connection is the
    end of the server. *)
-let with_peer fn () =
-  Eio_mock.Backend.run @@ fun () ->
+let with_a_peer () =
   let connection, other = Pipe.create () in
   let tls, peer =
     Eio.Fiber.pair
       (fun () -> agreed (Flow.server (Credentials.server ()) (Pipe.flow connection)))
       (fun () -> Peer.client (Credentials.client ()) other)
   in
+  tls, peer, connection
+
+let with_peer fn () =
+  Eio_mock.Backend.run @@ fun () ->
+  let tls, peer, connection = with_a_peer () in
   fn tls (Flow.flow tls) peer connection
 
 (* Agreeing *)
@@ -356,6 +360,27 @@ let answers_do_not_pile_up _ flow peer connection =
   Peer.read_text peer 4;
   Alcotest.(check string) "and goes on when they are" "done" (Peer.received peer)
 
+(* A server that sends through [Output] hears of it in time, though the text is
+   encrypted at once and counts as written. *)
+let a_client_that_takes_nothing () =
+  Eio_mock.Backend.run_full @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let clock = Eio.Stdenv.mono_clock env in
+  let tls, _, connection = with_a_peer () in
+  Pipe.allow connection 1000;
+  let timers = Kirin_http.Timers.create ~sw ~tick:0.2 clock in
+  let output =
+    Kirin_http.Output.(create ~timers ~slices:(slices ()) ~limit:10. (Flow.flow tls))
+  in
+  let start = Eio.Time.Mono.now clock in
+  (match Kirin_http.Output.send output [ String.make 50_000 'a' ] with
+   | () -> Alcotest.fail "it counts as sent"
+   | exception Kirin_http.Output.Failed failure ->
+     Alcotest.(check string) "why it ends" "the client took no data for too long"
+       (Fmt.str "%a" Kirin_http.Output.pp_failure failure));
+  let took = Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now clock)) /. 1e9 in
+  Alcotest.(check bool) (Fmt.str "after %g s" took) true (10. <= took && took <= 10.3)
+
 (* The other side has nothing more to say, but it still listens. *)
 let a_write_after_the_goodbye tls flow peer _ =
   Peer.(send peer goodbye);
@@ -464,6 +489,7 @@ let tests =
         peer "answers do not pile up" answers_do_not_pile_up;
         peer "after the goodbye of the other side" a_write_after_the_goodbye;
         peer "the transport fails" the_transport_fails;
+        case "a client that takes nothing" a_client_that_takes_nothing;
       ] );
     ( "the end",
       [
