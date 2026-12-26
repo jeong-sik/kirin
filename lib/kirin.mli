@@ -266,7 +266,8 @@ val tls_error_string : Tls_config.error -> string
 
 (** [validated schema handler] reads the JSON body with [schema] and gives the
     value to [handler]. A request that does not fit gets the answer of
-    {!Input.response}, and [handler] does not run. *)
+    {!Input.response}, and [handler] does not run. The Content-Type has to be
+    [application/json], or to end in [+json]: see {!Input.json}. *)
 val validated :
   'a Schema.t -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 

@@ -23,34 +23,42 @@
     it at the end of this list. So the list is read from its end, as long as the
     address is that of a proxy in [ranges]: what is further to the left, anybody may
     have made up. With a CDN in front of a load balancer, [ranges] needs the
-    addresses of both. A field with one address, such as ["CF-Connecting-IP"] or
-    ["X-Real-IP"], can be given too.
+    addresses of both. The external load balancer of Google Cloud adds two addresses,
+    that of the client and then its own, so [ranges] needs that one too. A field with
+    one address, such as ["CF-Connecting-IP"] or ["X-Real-IP"], can be given too.
 
     [scheme] is the field that says whether the client used HTTPS,
-    ["X-Forwarded-Proto"] unless given.
+    ["X-Forwarded-Proto"] unless given. When several proxies have added to it, the entry
+    at the place of the client counts. A proxy that replaces the field knows only how it
+    was asked itself. So behind another proxy, it has to pass on the field as it came.
 
     [host] is the field with the host that the client has asked for, such as
     ["X-Forwarded-Host"]. It is not read unless given, because many proxies pass on
-    the one of a client unseen. It is better when the proxy leaves [Host] as it is.
+    the one of a client unseen. Of several entries the last one counts. It is better
+    when the proxy leaves [Host] as it is.
 
     [id] is the field with the id that the proxy has given to the request,
     ["X-Request-Id"] unless given. It becomes the {!Request.id}, so that the log of the
     proxy and that of the server call a request the same. It has to be 1 to 128 letters,
     digits and [-_.:;=/+@]: another one is not taken.
 
-    {b Each field that is read has to be written, or removed, by the proxy next to
-    the server.} nginx, for one, passes on every field that its configuration does
+    {b A proxy that clients can reach has to write each field that is read, or to
+    remove it.} nginx, for one, passes on every field that its configuration does
     not name.
 
     A connection over a Unix socket counts as one from a proxy: only programs on the
-    same machine that may open the file can make one.
+    same machine that may open the file can make one. In a container, a proxy on the
+    host has the address of the bridge, and not [127.0.0.1]. The first request that has
+    the field [client], and comes from an address that is not in [ranges], writes a
+    warning with this address into the log.
 
     A CDN serves the sites of many. Somebody else who is a customer there can
     send requests to your server through it, if your server is open to its
     addresses, and may write the fields as they like. A tunnel, or a certificate
     that the CDN shows, keeps them out.
 
-    @raise Invalid_argument if one of [ranges] is not a {!Ip.range}. *)
+    @raise Invalid_argument if one of [ranges] is not a {!Ip.range}, or a field has a
+    name that no field can have. *)
 val trust :
   ?client:string ->
   ?scheme:string ->
@@ -63,7 +71,7 @@ val trust :
 
 (** [canonical site handler] sends everybody to one address: who asks for [site]
     without HTTPS, or for one of the hosts in [from], gets a 308 to the same path
-    there.
+    there. A browser asks again before it uses the 308 another time.
     {[
       Kirin.canonical "https://example.com" ~from:[ "www.example.com"; "example.org" ]
     ]}

@@ -85,10 +85,13 @@ val create : ?max_peers:int -> unit -> t
     @param origins the pages that may connect, see {!Websocket.origins} (default:
     those of this host).
     @param about what the others learn about this one, such as a name (default:
-    [null]). It comes from the server, so they can believe it.
+    [null]). It comes from the server, so they can believe it. Everybody in the room
+    gets it, and everybody who comes later, so it should be short.
     @param ice_servers where the browser can ask for its own address (STUN) or have
     its data passed on (TURN). The default is none, and then only browsers in the
-    same network find each other. *)
+    same network find each other.
+    @raise Invalid_argument if {!Json.parse} does not take [about] when it is written
+    down, because a text in it is not UTF-8 for example. *)
 val join :
   ?origins:Websocket.origins ->
   ?about:Yojson.Safe.t ->

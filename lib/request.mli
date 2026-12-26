@@ -246,7 +246,13 @@ val form_body : t -> ((string * string) list, Urlencoded.error) result
 (** [content_type req] returns the Content-Type header, if present. *)
 val content_type : t -> string option
 
-(** [is_json req] returns [true] if the Content-Type indicates JSON. *)
+(** [media_type req] is the Content-Type in lower case and without its parameters:
+    ["application/json"] for [Application/JSON; charset=utf-8]. *)
+val media_type : t -> string option
+
+(** [is_json req] is [true] when {!media_type} is [application/json], or a type that ends
+    in [+json]. Forms do not have these types, and a browser asks this server before a
+    page of another site may send one. *)
 val is_json : t -> bool
 
 (** {1 For the router}

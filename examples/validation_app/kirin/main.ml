@@ -2,7 +2,7 @@
     string.
 
     {v
-    curl -d '{"name":"Mina","age":7}' localhost:9001/api/users
+    curl -H 'Content-Type: application/json' -d '{"name":"Mina","age":7}' localhost:9001/api/users
     curl -d 'name=Mina&age=&role=teacher' localhost:9001/users
     curl 'localhost:9001/users?page=2'
     curl 'localhost:9001/users?page=0&size=x'

@@ -155,6 +155,11 @@
  (libraries kirin alcotest test_responses yojson))
 
 (test
+ (name test_graphql_limits)
+ (modules test_graphql_limits)
+ (libraries kirin alcotest eio_main yojson))
+
+(test
  (name test_graphql_relay)
  (modules test_graphql_relay)
  (libraries kirin alcotest))
@@ -267,7 +272,7 @@
 (test
  (name test_ratelimit)
  (modules test_ratelimit)
- (libraries kirin alcotest eio qcheck-core qcheck-alcotest))
+ (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
  (name test_logger)
