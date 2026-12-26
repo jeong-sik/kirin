@@ -95,6 +95,25 @@ let test_key_sets () =
       | Ok _ -> failf "%S was read as a key set" text)
     [ ""; "[]"; "{}"; {|{"keys":{}}|}; "<html>" ]
 
+(* The library refuses these numbers, although they have the right size. *)
+let test_impossible_keys () =
+  let rsa ~last ~exponent =
+    Printf.sprintf {|{"kty":"RSA","n":"%s","e":"%s"}|}
+      (base64url ("\x80" ^ String.make 254 '\000' ^ last))
+      (base64url exponent)
+  and point ~x ~y =
+    let coordinate c = base64url (String.make 32 c) in
+    Printf.sprintf {|{"kty":"EC","crv":"P-256","x":"%s","y":"%s"}|} (coordinate x) (coordinate y)
+  in
+  let count what wanted key =
+    check int what wanted (List.length (public_keys (Printf.sprintf {|{"keys":[%s]}|} key)))
+  in
+  count "an odd modulus" 1 (rsa ~last:"\001" ~exponent:"\001\000\001");
+  count "an even one" 0 (rsa ~last:"\002" ~exponent:"\001\000\001");
+  count "the exponent 1" 0 (rsa ~last:"\001" ~exponent:"\001");
+  count "a point beside the curve" 0 (point ~x:'\001' ~y:'\001');
+  count "a number that is too large" 0 (point ~x:'\255' ~y:'\001')
+
 (* A signature that stands for the number 0 or 1 is the same after RSA. *)
 let test_trivial_signatures () =
   let with_signature token bytes =
@@ -205,13 +224,17 @@ let test_critical () =
   in
   check outcome "an extension" (Error (Jwt.Critical [ "b64"; "exp" ])) (with_crit {|["b64","exp"]|});
   check outcome "no names" (Error (Jwt.Critical [])) (with_crit "[]");
-  check outcome "no list" (Error Jwt.Malformed) (with_crit {|"b64"|});
-  (* Nobody has signed this text yet. *)
-  match with_crit {|["b\nc"]|} with
-  | Error error ->
-    check string "one line for the log" "it needs extensions that are not supported: b c"
-      (Jwt.error_message error)
-  | Ok _ -> fail "an extension that nobody knows"
+  check outcome "a number" (Error (Jwt.Critical [ "7" ])) (with_crit "[7]");
+  check outcome "no list" (Error Jwt.Malformed) (with_crit {|"b64"|})
+
+(* Some of the names come out of the token, and nobody has looked at its signature yet. *)
+let test_messages () =
+  let missing = { Schema.Error.path = [ "a\nb" ]; code = Required } in
+  check_messages
+    (List.map Jwt.error_message
+       Jwt.
+         [ Malformed; Repeated "a\nb"; Critical [ "a\nb" ]; No_key; Wrong_signature; Wrong_type;
+           Wrong_issuer; Wrong_audience; No_expiry; Expired; Not_yet_valid; Wrong_claims [ missing ] ])
 
 let test_type () =
   let with_typ typ = token (good_claims ()) ~header:(Printf.sprintf {|{"alg":"HS256"%s}|} typ) in
@@ -336,6 +359,7 @@ let () =
           test_case "RFC 7515" `Quick test_rfc_7515;
           test_case "OpenSSL" `Quick test_openssl;
           test_case "key sets" `Quick test_key_sets;
+          test_case "impossible keys" `Quick test_impossible_keys;
           test_case "trivial signatures" `Quick test_trivial_signatures;
         ] );
       ( "keys",
@@ -351,6 +375,7 @@ let () =
           test_case "a name twice" `Quick test_repeated;
           test_case "critical extensions" `Quick test_critical;
           test_case "type" `Quick test_type;
+          test_case "messages" `Quick test_messages;
         ] );
       ( "claims",
         [

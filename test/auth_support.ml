@@ -6,6 +6,11 @@ let at seconds =
   Eio_mock.Clock.set_time clock seconds;
   clock
 
+(** [in_server clock f] runs [f] as a server with this clock does. *)
+let in_server clock f =
+  Kirin.Time_compat.set_clock (clock : Eio_mock.Clock.t :> float Eio.Time.clock_ty Eio.Resource.t);
+  Fun.protect ~finally:Kirin.Time_compat.clear_clock f
+
 (** What [f] writes to the log. The logger is not started in these tests, so it writes at
     once. *)
 let logged f =
@@ -19,6 +24,14 @@ let logged f =
       In_channel.with_open_bin path In_channel.input_all)
 
 let contains = Test_responses.contains
+
+(** Whoever reads the log can tell the errors apart, and each takes one line. *)
+let check_messages messages =
+  Alcotest.(check int) "texts" (List.length messages)
+    (List.length (List.sort_uniq String.compare messages));
+  List.iter
+    (fun message -> Alcotest.(check bool) message false (String.contains message '\n'))
+    messages
 
 (** What people read: the [detail] of a problem, or the whole body. *)
 let text resp =

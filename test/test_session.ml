@@ -255,6 +255,23 @@ let test_longer_times_too_late () =
   at_second app 600;
   check_account app "it had ended" "401" jar
 
+(* An application declares its sessions first, and the server sets the clock when it starts. *)
+let test_clock_of_the_server () =
+  let logins =
+    Session.create ~store:(Store.memory ()) ~idle:600 ~lifetime:3600 ~to_json schema "login"
+  in
+  let clock = at start_time in
+  in_server clock (fun () ->
+    let resp = Session.start logins (request new_browser "/") ann (Kirin.text "") in
+    let jar = Cookie_jar.receive new_browser resp in
+    let check_after seconds wanted =
+      Eio_mock.Clock.set_time clock (start_time +. seconds);
+      let resp = Auth.require (Session.check logins) (fun login _ -> show login) (request jar "/") in
+      check int (Printf.sprintf "after %g seconds" seconds) wanted (Response.status_code resp)
+    in
+    check_after 599. 200;
+    check_after 1199. 401)
+
 let test_logout () =
   let app = make_app () in
   let jar = log_in app in
@@ -561,6 +578,37 @@ let test_note_fails () =
   check string "the page" "ann 0" !answer;
   check bool "a warning" true (contains log "read-only")
 
+(* The store has made the change, and the connection breaks before it can say so. *)
+let test_lost_answer () =
+  let memory = Store.memory () in
+  let replace key ~version entry =
+    Result.bind (memory.replace key ~version entry) (fun (_ : bool) -> Error "connection reset")
+  in
+  let app = make_app ~store:{ memory with replace } () in
+  let jar = log_in app in
+  let status = ref 0 in
+  let log = logged (fun () -> status := Response.status_code (fst (post app jar "/count"))) in
+  check int "nobody is told that it is done" 503 !status;
+  check bool "why" true (contains log "connection reset");
+  check_account app "it is done all the same" "ann 1" jar
+
+(* For somebody without a session, the store is asked for the first time when one starts. *)
+let test_full_disk () =
+  let store = { (Store.memory ()) with Store.add = (fun ~now:_ _ _ -> Error "disk full") } in
+  let app = make_app ~store () in
+  let check_answer what resp =
+    check int what 503 (Response.status_code resp);
+    check (list string) (what ^ ": the cookie") [] (set_cookies resp)
+  in
+  let log =
+    logged (fun () ->
+      check_answer "a login" (fst (post app new_browser "/login"));
+      check_answer "a change"
+        (Session.update app.logins (request new_browser "/") ~initial:ann one_more (fun _ ->
+           fail "there is no session")))
+  in
+  check bool "why" true (contains log "disk full")
+
 (* {1 With others} *)
 
 let test_two_kinds () =
@@ -642,6 +690,7 @@ let () =
           test_case "shorter times" `Quick test_shorter_times;
           test_case "longer times" `Quick test_longer_times;
           test_case "longer times, too late" `Quick test_longer_times_too_late;
+          test_case "the clock of the server" `Quick test_clock_of_the_server;
           test_case "logout" `Quick test_logout;
         ] );
       ( "update",
@@ -667,6 +716,8 @@ let () =
         [
           test_case "down" `Quick test_store_is_down;
           test_case "a note fails" `Quick test_note_fails;
+          test_case "a lost answer" `Quick test_lost_answer;
+          test_case "a full disk" `Quick test_full_disk;
         ] );
       ( "with others",
         [

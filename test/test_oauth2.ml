@@ -102,12 +102,12 @@ type finished = {
   jar_afterwards : Cookie_jar.t;
 }
 
-let come_back ?(provider = google) ~http jar query =
+let come_back ?(provider = google) ?(clock = Some (at (float_of_int now))) ~http jar query =
   let result = ref None in
   let target = "/login/done?" ^ Kirin.Urlencoded.encode query in
   let req = Kirin.Request.make `GET target ~headers:(Cookie_jar.headers jar "/login/done") in
   let answer =
-    Oauth2.finish ~clock:(at (float_of_int now)) ~http provider req (fun outcome ->
+    Oauth2.finish ?clock ~http provider req (fun outcome ->
       result := Some outcome;
       Kirin.text "done")
   in
@@ -356,6 +356,17 @@ let test_id_token () =
   check_error "no token at all" (Oauth2.Bad_id_token Jwt.Malformed) (with_answer [ "id_token", `String "x" ])
 
 (* The document of Google has two forms. One user is one user, whichever comes. *)
+(* Without a clock of its own. The token of Google is good for an hour, and a minute more. *)
+let test_clock_of_the_server () =
+  let started = start google in
+  let http, _ = google_with started in
+  let finish_at seconds =
+    in_server (at (float_of_int seconds)) (fun () ->
+      (come_back ~clock:None ~http started.jar (callback started)).result)
+  in
+  let (_ : Oauth2.login) = expect_login (finish_at (now + 3659)) in
+  check_error "too late" (Oauth2.Bad_id_token Jwt.Expired) (finish_at (now + 3660))
+
 let test_google_issuer () =
   let started = start google in
   let http, _ = google_with started ~changes:[ "iss", `String "accounts.google.com" ] in
@@ -382,13 +393,15 @@ let test_verified () =
 
 (* {1 Other providers} *)
 
-(* A login of the user "7" at a provider whose id_token has [token] as well, and whose
-   userinfo endpoint answers with [info]. *)
-let finish_openid ?trusted_audiences ?(changes = []) ~token ~info () =
+(* A login of the user "7" at a provider whose id_token has [token] as well. If there is
+   [info], the provider has a userinfo endpoint, which answers with it. *)
+let finish_openid ?trusted_audiences ?(changes = []) ~token ?info () =
   let token_url = "https://id.example/token" and userinfo_url = "https://id.example/me" in
   let provider =
     Oauth2.openid ~name:"own" ~issuer:"https://id.example" ~authorize_url:"https://id.example/authorize"
-      ~token_url ~userinfo_url ?trusted_audiences { client with id = "a:b c"; secret = "p&s=é" }
+      ~token_url
+      ?userinfo_url:(Option.map (fun _ -> userinfo_url) info)
+      ?trusted_audiences { client with id = "a:b c"; secret = "p&s=é" }
   in
   let started = start provider in
   let claims =
@@ -400,8 +413,8 @@ let finish_openid ?trusted_audiences ?(changes = []) ~token ~info () =
   in
   let http, requests =
     provider_with
-      [ token_url, json (bearer_tokens [ "id_token", `String (id_token (changes @ claims @ token)) ]);
-        userinfo_url, json (`Assoc info) ]
+      ((token_url, json (bearer_tokens [ "id_token", `String (id_token (changes @ claims @ token)) ]))
+       :: List.map (fun info -> userinfo_url, json (`Assoc info)) (Option.to_list info))
   in
   let result = finish ~provider ~http started in
   result, requests ()
@@ -426,6 +439,19 @@ let test_openid () =
    | requests -> failf "%d requests" (List.length requests));
   check_bad_answer "another user" (fst (finish_with [ "sub", `String "8" ]));
   check_bad_answer "no user" (fst (finish_with [ "email", `String "ann@example.com" ]))
+
+(* Without a userinfo endpoint, only the token says who it is. *)
+let test_token_alone () =
+  let token =
+    [ "name", `String "Ann"; "email", `String "ann@example.com"; "email_verified", `Bool true ]
+  in
+  let result, requests = finish_openid ~token () in
+  let { Oauth2.identity; _ } = expect_login result in
+  check string "the user" "7" identity.subject;
+  check (option string) "the name" (Some "Ann") identity.name;
+  check bool "the address" true
+    (identity.email = Some { address = "ann@example.com"; verified = true });
+  check int "requests" 1 (List.length requests)
 
 (* An address can be in the id_token, in the answer of the userinfo endpoint, or in both, and
    so can [email_verified]. It is about the address next to it, and about no other one. *)
@@ -673,7 +699,12 @@ let test_messages () =
 let test_one_line () =
   let refused = Oauth2.Refused { code = "a\r\nb"; description = Some "\"가\"\nd" } in
   check string "no line break" "the provider refused: a  b: \"가\" d"
-    (Oauth2.error_message refused)
+    (Oauth2.error_message refused);
+  check_messages
+    (List.map Oauth2.error_message
+       Oauth2.
+         [ Denied; Not_started; refused; Unreachable "a\nb"; Bad_answer "b\na";
+           Bad_id_token (Jwt.Repeated "a\nb") ])
 
 (* {1 The page after the login} *)
 
@@ -839,12 +870,14 @@ let () =
           test_case "twice" `Quick test_twice;
           test_case "callback" `Quick test_callback;
           test_case "id_token" `Quick test_id_token;
+          test_case "the clock of the server" `Quick test_clock_of_the_server;
           test_case "the issuer of Google" `Quick test_google_issuer;
           test_case "verified addresses" `Quick test_verified;
         ] );
       ( "providers",
         [
           test_case "OpenID Connect" `Quick test_openid;
+          test_case "the token alone" `Quick test_token_alone;
           test_case "an address from two sources" `Quick test_two_sources;
           test_case "other audiences" `Quick test_audiences;
           test_case "the issuer" `Quick test_issuer;

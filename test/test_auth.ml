@@ -171,6 +171,8 @@ let test_login_page () =
   let login_page = request ~target:(Option.get (Response.header "location" resp)) [] in
   check (option string) "the page is in the query" (Some target)
     (Kirin.Request.query "next" login_page);
+  check (option string) "HEAD has the same fields" (Response.header "location" resp)
+    (Response.header "location" (to_login (request ~meth:`HEAD ~target navigate)));
   check_redirect "a login page with a query" "/login?lang=ko&next=%2F"
     (to_login ~login:"/login?lang=ko" (request navigate));
   check_redirect "a form" "/login" (to_login (request ~meth:`POST ~target navigate));

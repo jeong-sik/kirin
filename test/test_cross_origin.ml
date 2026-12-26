@@ -65,7 +65,10 @@ let test_origin () =
       "the port that this scheme leaves out", origin "http://example.com", 200;
       "the port of another scheme", origin "https://example.com", 403;
     ];
-  check_all ~host:"[::1]:8000" [ "IPv6", origin "http://[::1]:8000", 200 ]
+  check_all ~host:"[::1]:8000" [ "IPv6", origin "http://[::1]:8000", 200 ];
+  (* HTTP/1.0 allows a request that does not say for whom it is. *)
+  let without_host = Kirin.Request.make `POST "/" ~headers:(origin "https://example.com") in
+  check int "no host" 403 (Kirin.Response.status_code (protected without_host))
 
 let test_methods () =
   let from_outside meth = status ~meth (site "cross-site" @ origin "https://attacker.example") in
