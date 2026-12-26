@@ -331,6 +331,15 @@ let last_spans () =
   signal app Sys.sigterm;
   ends app ~saying:("span GET /" :: good_end) "exit 0"
 
+(* The time for them does not come out of that for the cleanup. *)
+let spans_that_nobody_takes () =
+  with_app [ "spans=hang"; "grace=0.1"; "cleanup=0.5" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:good_end "exit 0";
+  await_log app "1 spans of traces were lost in all"
+
 let notice () =
   with_app [ "notice=60" ] @@ fun app ->
   let port = port app in
@@ -485,6 +494,7 @@ let () =
           case "event streams in several domains" streams;
           case "background work" background;
           case "the last spans" last_spans;
+          case "spans that nobody takes" spans_that_nobody_takes;
           case "notice" notice;
           case "after the notice" after_the_notice;
           case "in a hurry" in_a_hurry;

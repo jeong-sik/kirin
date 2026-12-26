@@ -19,6 +19,8 @@ let config =
     | [ "grace"; grace ] -> { config with grace = float_of_string grace }
     | [ "cleanup"; cleanup ] -> { config with cleanup = float_of_string cleanup }
     | [ "spans"; "print" ] -> { config with tracer = Some (Kirin.Trace.create print_names) }
+    | [ "spans"; "hang" ] ->
+      { config with tracer = Some (Kirin.Trace.create (fun _ -> Eio.Fiber.await_cancel ())) }
     | _ -> failwith ("what is " ^ argument)
   in
   Array.to_list Sys.argv |> List.tl |> List.tl
