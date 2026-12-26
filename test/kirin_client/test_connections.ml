@@ -259,10 +259,11 @@ let cancelled_at_any_time () =
   done
 
 (* The connection is there in the very moment in which nobody wants it any more. The
-   cancellation comes one step of a fiber later each time. The connection may stay when
-   the response was complete already, but then the next request uses it. *)
+   cancellation comes one step of a fiber later each time. When the response was complete
+   already, the connection may stay, but for the next request: that one opens another
+   connection only if none was left. *)
 let cancelled_when_it_is_there () =
-  for steps = 0 to 40 do
+  let left_after steps =
     let there, set_there = Eio.Promise.create () in
     run ~reach:(fun _ _ -> Eio.Promise.await there) (always hello) @@ fun client server ->
     Eio.Fiber.first
@@ -271,11 +272,15 @@ let cancelled_when_it_is_there () =
         settle ();
         Eio.Promise.resolve set_there ();
         for _ = 1 to steps do Eio.Fiber.yield () done);
-    let name = Printf.sprintf "%d steps later" steps in
-    check_hello (name ^ ": the next request") (get client);
     settle ();
-    check_int (name ^ ": open connections") 1 (count_open server)
-  done
+    let name = Printf.sprintf "%d steps later" steps in
+    let left = count_open server and before = count server in
+    check_hello (name ^ ": the next request") (get client);
+    check_int (name ^ ": connections") (before + 1 - left) (count server);
+    left
+  in
+  let left = List.sort_uniq Int.compare (List.init 41 left_after) in
+  Alcotest.(check (list int)) "none is left, or one" [ 0; 1 ] left
 
 let tests =
   [
