@@ -7,6 +7,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Core Types](#core-types)
 - [Server](#server)
 - [Request](#request)
+- [Typed Input](#typed-input)
 - [Response](#response)
 - [Router](#router)
 - [Middleware](#middleware)
@@ -177,18 +178,22 @@ Kirin.get "/users/:id" (fun req ->
 ### Query Parameters
 
 ```ocaml
-(** Get query parameter, raises if not found *)
+(** Get the first value of a query parameter, raises if not found *)
 val query : string -> Request.t -> string
 
-(** Get optional query parameter *)
+(** Get the first value of an optional query parameter *)
 val query_opt : string -> Request.t -> string option
+
+(** Get every value of a query parameter in the order sent, [] if not found *)
+val Kirin.Request.query_all : string -> Request.t -> string list
 ```
 
 **Example:**
 ```ocaml
-(* GET /search?q=hello&limit=10 *)
+(* GET /search?q=hello&limit=10&tag=a,b&tag=c *)
 let q = Kirin.query "q" req         (* "hello" *)
 let limit = Kirin.query_opt "limit" req  (* Some "10" *)
+let tags = Kirin.Request.query_all "tag" req  (* ["a,b"; "c"] *)
 ```
 
 ### Headers
@@ -210,11 +215,11 @@ let content_type = Kirin.header "Content-Type" req
 (** Get raw body as string *)
 val body : Request.t -> string
 
-(** Parse body as JSON *)
-val json_body : Request.t -> (Yojson.Safe.t, [`Json_parse_error of string]) result
+(** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
+val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
-(** Parse body as form data *)
-val form_body : Request.t -> (string * string list) list
+(** Parse body as an HTML form: its fields in order, a repeated name once per value *)
+val form_body : Request.t -> ((string * string) list, Kirin.Urlencoded.error) result
 ```
 
 **Example:**
@@ -223,10 +228,11 @@ let raw = Kirin.body req
 
 match Kirin.json_body req with
 | Ok json -> (* ... *)
-| Error (`Json_parse_error msg) -> Kirin.bad_request ()
+| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
 
-let form = Kirin.form_body req
-let email = List.assoc "email" form |> List.hd
+match Kirin.form_body req with
+| Ok form -> let email = List.assoc_opt "email" form in (* ... *)
+| Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
 ```
 
 A long body can be read as it arrives, without keeping it:
@@ -234,6 +240,151 @@ A long body can be read as it arrives, without keeping it:
 ```ocaml
 Eio.Flow.copy (Kirin.Request.body_source req) file
 ```
+
+---
+
+## Typed Input
+
+`Kirin.Schema` declares what a handler accepts. The declaration reads JSON, a
+form with or without files, or a query string into an OCaml value. Input that
+does not fit gives a list of errors with their paths.
+
+```ocaml
+type user = { name : string; age : int option; tags : string list }
+
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:1 ~max_length:100 ())
+    and+ age = optional_field "age" (int ~minimum:0 ())
+    and+ tags = field ~default:[] "tags" (list (string ())) in
+    { name; age; tags })
+
+(* A JSON body *)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
+  Kirin.text ("hello " ^ user.name))
+
+(* The same fields from an HTML form *)
+let create_from_form = Kirin.validated_form user (fun user _req ->
+  Kirin.redirect ("/users/" ^ user.name))
+
+(* A query string: /users?page=2 *)
+let page = Kirin.Schema.(field ~default:1 "page" (int ~minimum:1 ()))
+let list_users = Kirin.validated_query page (fun page _req ->
+  Kirin.text (Printf.sprintf "page %d" page))
+```
+
+A request that does not fit is answered without the handler:
+
+```json
+{"errors": [
+  {"path": "name", "message": "is required", "code": "required_field"},
+  {"path": "tags.2", "message": "must be a string", "code": "type_error"}
+]}
+```
+
+### Schemas
+
+| Schema | Accepts | Gives |
+|---|---|---|
+| `string ?min_length ?max_length ?pattern ?format ()` | text; lengths in characters | `string` |
+| `int ?minimum ?maximum ?multiple_of ()` | whole numbers | `int` |
+| `float ?minimum ?maximum ?exclusive_minimum ?exclusive_maximum ?multiple_of ()` | finite numbers | `float` |
+| `bool` | `true`, `false` | `bool` |
+| `enum [ ("draft", Draft); ... ]` | one of the names | its value |
+| ``const (`String "v1")`` | exactly this value | `unit` |
+| `json` | anything | `Yojson.Safe.t` |
+| `file` | a file of a form | `Multipart.file` |
+| `list ?min_items ?max_items ?unique_items schema` | an array | `'a list` |
+| `nullable schema` | `null` as well | `'a option` |
+| `obj ?additional fields` | an object | what the fields build |
+| `tagged "type" [ ("circle", fields); ... ]` | an object whose `type` names the case | what that case builds |
+| `any_of [ schema; ... ]` | what one of them accepts, the first one first | `'a` |
+| `map check schema` | what `check` returns `Ok` for | the checked value |
+| `recursive "Tree" (fun tree -> ...)` | a value that contains itself | `'a` |
+
+The formats of `string` are `` `Email ``, `` `Uuid ``, `` `Http_url ``, `` `Date ``
+and `` `Date_time ``, as in ``string ~format:`Email ()``. A `pattern` has the
+syntax of JavaScript's `u` flag. It is searched anywhere in the text: write `^`
+and `$` to describe the whole text. Give a `max_length` with it: matching takes
+time in proportion to the length of the text and to the size of the pattern, and
+a text that is too long is not matched.
+
+A wrong declaration, such as a broken pattern or a field that is declared
+twice, raises `Invalid_argument` when the schema is built. Build schemas when
+the program starts.
+
+### Reading
+
+```ocaml
+(* Whole requests *)
+val Kirin.Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
+val Kirin.Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+
+(* Values that you have already *)
+val Kirin.Schema.decode :
+  ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) result
+val Kirin.Schema.decode_pairs :
+  ?max_errors:int -> ?files:(string * Multipart.file) list ->
+  'a fields -> (string * string) list -> ('a, Error.t list) result
+```
+
+An error is `{ path : string list; code : Schema.Error.code }`, where `code` is a
+closed variant such as `Too_long { max_length = 100 }`. `Schema.Error.message` is
+the text for people, and `Schema.Error.to_json` the answer above.
+
+A page for people shows the errors itself:
+
+```ocaml
+let submit req =
+  match Kirin.Input.form user req with
+  | Ok user -> Kirin.redirect ("/users/" ^ user.name)
+  | Error (Invalid errors) -> Kirin.html ~status:`Bad_request (form_page ~errors)
+  | Error error -> Kirin.Input.response error
+```
+
+### Forms
+
+`Input.form` takes both kinds of form that browsers send, and answers 415 for
+any other Content-Type. The schema of a field says how its text is read. `int`
+takes decimal digits, `float` also a fraction and an exponent. `bool` takes
+`true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`. `list` takes an item for
+each time that the name is there; with any other schema a repeated name is an
+error. Objects and `json` take JSON text, also when a script sends it as a
+`Blob`.
+
+A browser sends an empty text for an input that nobody filled in. So the empty
+text counts as missing for an `optional_field` and for a field with a default.
+With `nullable` it is the `null`, so a page that changes a record can tell what
+to leave alone from what to clear:
+
+```ocaml
+(* None: not sent. Some None: emptied. Some (Some date): a new date. *)
+let due = Kirin.Schema.(optional_field "due" (nullable (string ~format:`Date ())))
+```
+
+A form with files is in memory as a whole:
+
+```ocaml
+let album =
+  Kirin.Schema.(
+    let+ title = field "title" (string ~min_length:1 ())
+    and+ photos = field "photos" (list ~min_items:1 ~max_items:10 file) in
+    { title; photos })
+
+let create_album = Kirin.validated_form album (fun album _req -> ...)
+
+(* Of up to 50 MB, instead of the 10 MiB that the server allows by default *)
+let create_large_album req =
+  Kirin.Request.set_body_limit 50_000_000 req;
+  create_album req
+```
+
+### JSON Schema
+
+`Kirin.Schema.json_schema schema` is the declaration as JSON Schema 2020-12, the
+dialect of OpenAPI 3.1. `Kirin.Openapi` writes OpenAPI 3.0.3 documents and has
+schemas of its own.
 
 ---
 
@@ -1000,57 +1151,32 @@ Every open stream counts in `max_connections`.
 
 ## Multipart Forms
 
-### Types
+Forms that can have files: requests whose Content-Type is `multipart/form-data`.
+To declare what such a form contains, see [Typed Input](#typed-input).
+
+### In Memory
 
 ```ocaml
-type part = {
-  name : string;
-  filename : string option;
-  content_type : string option;
-  content : string;
-}
+type file = { filename : string; content_type : string option; content : string }
+type t = { fields : (string * string) list; files : (string * file) list }
 
-type t = { parts : part list }
-```
-
-### Parsing
-
-```ocaml
-(** Parse multipart from request *)
-val multipart : Request.t -> t option
-
-(** Get field value *)
-val multipart_field : string -> t -> string option
-
-(** Get uploaded file *)
-val multipart_file : string -> t -> part option
-
-(** Get all files *)
-val multipart_files : t -> part list
-
-(** Get all fields (non-file parts) *)
-val multipart_fields : t -> (string * string) list
+val Kirin.Multipart.read :
+  ?limits:limits -> Request.t -> (t, Kirin.Multipart.error) result
 ```
 
 **Example:**
 ```ocaml
 let upload_handler req =
-  match Kirin.multipart req with
-  | Some form ->
-    let title = Kirin.multipart_field "title" form in
-    let files = Kirin.multipart_files form in
-    List.iter (fun file ->
-      Printf.printf "File: %s (%d bytes)\n"
-        (Option.value ~default:"unnamed" file.filename)
-        (String.length file.content);
-      (* Save file... *)
-    ) files;
+  match Kirin.Multipart.read req with
+  | Error error ->
+    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
+  | Ok { fields; files } ->
+    let title = Option.value (List.assoc_opt "title" fields) ~default:"" in
     Kirin.json (`Assoc [
-      ("title", `String (Option.value ~default:"" title));
-      ("files", `Int (List.length files));
+      ("title", `String title);
+      ("files", `List (List.map (fun (_, (file : Kirin.Multipart.file)) ->
+        `Assoc [("name", `String file.filename); ("bytes", `Int (String.length file.content))]) files));
     ])
-  | None ->
-    Kirin.bad_request ~body:"Expected multipart form data" ()
 ```
 
 **HTML Form:**
@@ -1061,6 +1187,91 @@ let upload_handler req =
   <button type="submit">Upload</button>
 </form>
 ```
+
+A file input that the user left empty is not in `files`. A name that the form
+repeats is in the list once for each. The body is kept, so a middleware and the
+handler can both read the form.
+
+### Part by Part
+
+```ocaml
+type part = {
+  name : string;
+  filename : string option;  (* None for a field that is not a file *)
+  content_type : string option;
+  body : Eio.Flow.source_ty Eio.Resource.t;
+}
+
+val Kirin.Multipart.iter :
+  ?limits:limits -> Request.t -> (part -> unit) -> (unit, Kirin.Multipart.error) result
+```
+
+The function gets each part while it arrives, so a file need not fit into
+memory:
+
+```ocaml
+let upload dir req =
+  let saved = ref [] in
+  let save (part : Kirin.Multipart.part) =
+    if Option.is_some part.filename then
+      let path = Eio.Path.(dir / Kirin.Secure_random.random_hex 16) in
+      Eio.Path.with_open_out ~create:(`Exclusive 0o600) path (fun file ->
+          saved := path :: !saved;
+          Eio.Flow.copy part.body file)
+  in
+  let delete_all () = Eio.Cancel.protect (fun () -> List.iter Eio.Path.unlink !saved) in
+  match Kirin.Multipart.iter req save with
+  | Ok () -> Kirin.empty `No_content
+  | Error error ->
+    delete_all ();
+    Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    delete_all ();
+    Printexc.raise_with_backtrace exn backtrace
+```
+
+An upload can break off after the function has read a part of it. Then
+`Eio.Flow.copy` raises `Kirin.Multipart.Failed`, and `iter` returns the error. When
+the client closes the connection, or the time of the handler is over, the handler
+is cancelled, and `iter` ends with that exception. The example deletes the files in
+both cases, also those that had arrived.
+
+### Limits and Errors
+
+```ocaml
+type limits = {
+  max_parts : int;         (* 1000 *)
+  max_header_bytes : int;  (* 16 KiB for the header lines of one part *)
+  max_field_bytes : int;   (* 1 MiB for one field that is not a file *)
+}
+
+Kirin.Multipart.(iter ~limits:{ default_limits with max_parts = 5000 } req save)
+```
+
+The whole form may be as long as any other body: 10 MiB, unless `Kirin.start` gets
+other `limits`. A handler that takes more says so before it reads:
+
+```ocaml
+Kirin.Request.set_body_limit 1_000_000_000 req
+```
+
+| Error | Status |
+|---|---|
+| `Not_multipart` | 415 |
+| `Too_many_parts _`, `Header_too_large _`, `Field_too_large _` | 413 |
+| `Bad_boundary`, `Malformed_part` | 400 |
+| `Cut_off`: the form ends before its closing delimiter | 400 |
+| `Unreadable (Too_large _)`: the body is longer than it may be | 413 |
+| `Unreadable Timed_out`: the client stopped sending | 408 |
+| `Unreadable (Cut_short \| Bad_chunk)`: the body did not arrive as a whole | 400 |
+
+### Names
+
+Field names, file names and content types are what the client says. A file name
+has no control characters and no directories: `../../etc/passwd` is `passwd`.
+Still store a file under a name of your own, because two clients can send the
+same one.
 
 ---
 

@@ -38,24 +38,16 @@ let parse_path ~prefix url =
   else
     None
 
+let parse_input text = Result.map_error Json.error_message (Json.parse text)
+
 (** Parse input from query string (for GET queries) *)
 let parse_query_input req =
-  let uri = Uri.of_string (Request.path req) in
-  match Uri.get_query_param uri "input" with
-  | Some encoded ->
-    (try
-       let decoded = Uri.pct_decode encoded in
-       Some (Yojson.Safe.from_string decoded)
-     with Yojson.Json_error _ -> None)
-  | None -> Some `Null
+  match Request.query "input" req with
+  | Some text -> parse_input text
+  | None -> Ok `Null
 
 (** Parse input from request body (for POST mutations) *)
-let parse_body_input body =
-  if body = "" then
-    Ok `Null
-  else
-    try Ok (Yojson.Safe.from_string body)
-    with Yojson.Json_error msg -> Error msg
+let parse_body_input body = if body = "" then Ok `Null else parse_input body
 
 (** {1 Response Building} *)
 
@@ -79,6 +71,10 @@ let error_response ?(code = -32603) message =
   Response.json json
   |> Response.with_status `Internal_server_error
 
+(** The answer to a request that the client has to change. *)
+let bad_request_response ~code message =
+  error_response ~code message |> Response.with_status `Bad_request
+
 (** Build not found response *)
 let not_found_response path =
   let json = `Assoc [
@@ -96,9 +92,9 @@ let not_found_response path =
 let handle_query router ctx_factory path req =
   let ctx = ctx_factory req in
   match parse_query_input req with
-  | None ->
-    error_response ~code:Batch.ErrorCode.parse_error "Invalid input JSON"
-  | Some input ->
+  | Error msg ->
+    bad_request_response ~code:Batch.ErrorCode.parse_error msg
+  | Ok input ->
     match Trpc_router.execute_procedure path ctx input router with
     | Ok result -> success_response result
     | Error msg -> error_response msg
@@ -106,34 +102,25 @@ let handle_query router ctx_factory path req =
 (** {1 Mutation Handler} *)
 
 (** Handle a mutation (POST request) *)
-let handle_mutation router ctx_factory path body req =
+let handle_mutation router ctx_factory path input req =
   let ctx = ctx_factory req in
-  match parse_body_input body with
-  | Error msg ->
-    error_response ~code:Batch.ErrorCode.parse_error msg
-  | Ok input ->
-    match Trpc_router.execute_procedure path ctx input router with
-    | Ok result -> success_response result
-    | Error msg -> error_response msg
+  match Trpc_router.execute_procedure path ctx input router with
+  | Ok result -> success_response result
+  | Error msg -> error_response msg
 
 (** {1 Batch Handler} *)
 
 (** Handle batch request *)
-let handle_batch ~config router ctx_factory body req =
-  match parse_body_input body with
-  | Error msg ->
-    error_response ~code:Batch.ErrorCode.parse_error msg
-  | Ok json ->
-    let calls = Batch.parse_batch json in
-    if List.length calls > config.max_batch_size then
-      error_response ~code:Batch.ErrorCode.invalid_request
-        (Printf.sprintf "Batch size exceeds maximum of %d" config.max_batch_size)
-    else
-      let ctx = ctx_factory req in
-      let execute path _ctx input = Trpc_router.execute_procedure path ctx input router in
-      let responses = Batch.process_batch ~execute ctx calls in
-      let json = Batch.batch_response_to_json responses in
-      Response.json json
+let handle_batch ~config router ctx_factory json req =
+  let calls = Batch.parse_batch json in
+  if List.length calls > config.max_batch_size then
+    bad_request_response ~code:Batch.ErrorCode.invalid_request
+      (Printf.sprintf "Batch size exceeds maximum of %d" config.max_batch_size)
+  else
+    let ctx = ctx_factory req in
+    let execute path _ctx input = Trpc_router.execute_procedure path ctx input router in
+    let responses = Batch.process_batch ~execute ctx calls in
+    Response.json (Batch.batch_response_to_json responses)
 
 (** {1 Main Handler} *)
 
@@ -153,13 +140,13 @@ let create_handler ?(config = default_config) ~ctx_factory router =
         handle_query router ctx_factory path req
       | `POST ->
         (* Could be mutation or batch *)
-        let body = Request.body req in
-        if config.enable_batching && Batch.is_batch (
-          try Yojson.Safe.from_string body with Yojson.Json_error _ -> `Null
-        ) then
-          handle_batch ~config router ctx_factory body req
-        else
-          handle_mutation router ctx_factory path body req
+        (match parse_body_input (Request.body req) with
+         | Error msg ->
+           bad_request_response ~code:Batch.ErrorCode.parse_error msg
+         | Ok json when config.enable_batching && Batch.is_batch json ->
+           handle_batch ~config router ctx_factory json req
+         | Ok input ->
+           handle_mutation router ctx_factory path input req)
       | _ ->
         error_response ~code:Batch.ErrorCode.invalid_request "Method not allowed"
         |> Response.with_status `Method_not_allowed

@@ -203,6 +203,16 @@ let action_tests = [
     let found = Action.find_action actions (Some "delete") in
     Alcotest.(check bool) "found" true (Option.is_some found));
 
+  test "action gets every value of a repeated field, commas kept" (fun () ->
+    let seen = ref [] in
+    let action = Action.default (fun _ctx form ->
+      seen := [ Action.get_all form "tag"; Action.get_all form "text" ];
+      Action.success ())
+    in
+    let request = Kirin.Request.make `POST "/items" ~body:"tag=a&text=hello, world&tag=b" in
+    ignore (Handler.action_handler ~actions:[ action ] request);
+    Alcotest.(check (list (list string))) "values" [ [ "a"; "b" ]; [ "hello, world" ] ] !seen);
+
   test "validation required" (fun () ->
     let form = [("email", Action.Text "")] in
     let result = Action.required form "email" in

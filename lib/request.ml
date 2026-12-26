@@ -73,8 +73,17 @@ let param_exn name t =
   | Some v -> v
   | None -> failwith ("Missing path parameter: " ^ name)
 
-let query name t = Uri.get_query_param (uri t) name
-let query_all name t = Uri.get_query_param' (uri t) name
+let query_string t = Option.value t.target.query ~default:""
+
+let query_values name t =
+  Seq.filter_map
+    (fun (sent, value) -> if String.equal sent name then Some value else None)
+    (Urlencoded.fields (query_string t))
+
+let query name t = Option.map fst (Seq.uncons (query_values name t))
+
+let query_all name t = List.of_seq (query_values name t)
+let query_fields t = Urlencoded.parse (query_string t)
 
 (* Copies: they share the body *)
 
@@ -85,11 +94,9 @@ let with_ctx ctx t = { t with ctx }
 
 (* Reading the body *)
 
-let json_body t =
-  try Ok (Yojson.Safe.from_string (body t))
-  with Yojson.Json_error msg -> Error (`Json_parse_error msg)
+let json_body t = Json.parse (body t)
 
-let form_body t = Uri.query_of_encoded (body t)
+let form_body t = Urlencoded.parse (body t)
 let content_type t = header "content-type" t
 
 let is_json t =

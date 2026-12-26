@@ -469,6 +469,51 @@ let test_handler () =
     match Handler.parse_path ~prefix:"/trpc" "/trpc" with
     | None -> ()
     | Some _ -> failwith "expected None for empty path"
+  );
+  let answer ?body meth target =
+    let echo =
+      Router.create ()
+      |> Router.query ~path:"echo"
+           ~input:Procedure.string_input
+           ~output:Procedure.string_output
+           ~input_type:TString
+           ~output_type:TString
+           (fun _ctx text -> Ok text)
+    in
+    let response = Handler.create_handler ~ctx_factory:ignore echo (Kirin.Request.make ?body meth target) in
+    let body =
+      match Kirin.Response.body response with
+      | Kirin.Response.String text -> text
+      | Kirin.Response.(Stream _ | Upgrade _) -> failwith "expected a string body"
+    in
+    Printf.sprintf "%d %s" (Kirin.Response.status_code response) body
+  in
+  test "a query gets its input" (fun () ->
+    assert_eq "answer" {|200 {"result":{"data":"100%, 가"}}|}
+      (answer `GET "/trpc/echo?input=%22100%25%2C%20%EA%B0%80%22")
+  );
+  test "a body is the input" (fun () ->
+    assert_eq "answer" {|200 {"result":{"data":"hello"}}|} (answer `POST "/trpc/echo" ~body:{|"hello"|})
+  );
+  test "a batch" (fun () ->
+    assert_eq "answer" {|200 [{"id":1,"result":"a"},{"id":2,"result":"b"}]|}
+      (answer `POST "/trpc/batch"
+         ~body:{|[{"id":1,"path":"echo","input":"a"},{"id":2,"path":"echo","input":"b"}]|})
+  );
+  test "input that is not JSON gets a 400" (fun () ->
+    let refused what answer =
+      assert_eq what "400" (String.sub answer 0 3);
+      let error = Yojson.Safe.(from_string (String.sub answer 4 (String.length answer - 4)) |> Util.member "error") in
+      assert_true (what ^ ", code") Yojson.Safe.Util.(to_int (member "code" error) = Batch.ErrorCode.parse_error)
+    in
+    refused "query" (answer `GET "/trpc/echo?input=hello");
+    refused "body" (answer `POST "/trpc/echo" ~body:"{");
+    refused "deeply nested" (answer `POST "/trpc/echo" ~body:(String.make 1_000_000 '['))
+  );
+  test "a batch that is too long gets a 400" (fun () ->
+    let calls = List.init 11 (fun id -> Printf.sprintf {|{"id":%d,"path":"echo","input":"a"}|} id) in
+    assert_eq "status" "400"
+      (String.sub (answer `POST "/trpc/batch" ~body:("[" ^ String.concat "," calls ^ "]")) 0 3)
   )
 
 (* ==========================================================================

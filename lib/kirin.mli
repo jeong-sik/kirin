@@ -28,10 +28,8 @@ val param_opt : string -> Request.t -> string option
 val query : string -> Request.t -> string
 val query_opt : string -> Request.t -> string option
 val body : Request.t -> string
-val json_body :
-  Request.t ->
-  (Yojson.Safe.t, [> `Json_parse_error of string ]) result
-val form_body : Request.t -> (string * string list) list
+val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
+val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
 (** {1 Response Helpers} *)
@@ -223,15 +221,27 @@ val tls_dev : unit -> Tls_config.t
 val tls_validate : Tls_config.t -> unit Tls_config.result
 val tls_error_string : Tls_config.error -> string
 
-(** {1 Validation} *)
+(** {1 Typed input} *)
 
+(** [validated schema handler] reads the JSON body with [schema] and gives the
+    value to [handler]. A request that does not fit gets the answer of
+    {!Input.response}, and [handler] does not run. *)
 val validated :
-  'a Validation.typed_schema ->
-  ('a -> Request.t -> Response.t) ->
-  Request.t -> Response.t
+  'a Schema.t -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for the query string. *)
+val validated_query :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for a body that is an HTML form, also one with files: see
+    {!Input.form}. *)
+val validated_form :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Modules} *)
 
+module Json = Json
+module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
 module Router = Router
@@ -278,5 +288,6 @@ type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
 module Sync = Sync
 module I18n = I18n
-module Validation = Validation
+module Schema = Schema
+module Input = Input
 module Testing = Testing

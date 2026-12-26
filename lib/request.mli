@@ -92,11 +92,22 @@ val param : string -> t -> string option
     Raises [Failure] if [name] is not found. *)
 val param_exn : string -> t -> string
 
-(** [query name req] returns the query parameter [name], if present. *)
+(** [query name req] is the first value sent under [name] in the query string,
+    or [None] if the name was not sent. [?a] and [?a=] both send [""].
+
+    {!query}, {!query_all} and {!query_fields} all read the query string with
+    {!Urlencoded.fields}, for which every text is valid. Only {!query_fields}
+    has an error: it returns all fields, so it limits their number. *)
 val query : string -> t -> string option
 
-(** [query_all name req] returns all values for query parameter [name]. *)
-val query_all : string -> t -> string list option
+(** [query_all name req] is every value sent under [name], in the order sent:
+    [["1"; "2"]] for [a] in [?a=1&b=3&a=2], and [[]] if the name was not sent.
+    A value with a comma in it is one value. *)
+val query_all : string -> t -> string list
+
+(** [query_fields req] is {!Urlencoded.parse} of the query string: every
+    parameter in order, a repeated name once per value. *)
+val query_fields : t -> ((string * string) list, Urlencoded.error) result
 
 (** {1 Copies} *)
 
@@ -115,11 +126,15 @@ val with_ctx : Hmap.t -> t -> t
 
 (** {1 Parsing} *)
 
-(** [json_body req] parses the request body as JSON. *)
-val json_body : t -> (Yojson.Safe.t, [> `Json_parse_error of string ]) result
+(** [json_body req] is {!Json.parse} of the request body: strict JSON, nested
+    at most {!Json.default_max_depth} deep. It does not look at the
+    Content-Type. *)
+val json_body : t -> (Yojson.Safe.t, Json.error) result
 
-(** [form_body req] parses the request body as URL-encoded form data. *)
-val form_body : t -> (string * string list) list
+(** [form_body req] is {!Urlencoded.parse} of the request body: the fields of
+    an HTML form in order, a repeated name once per value. It does not look at
+    the Content-Type; for a form with files see {!Multipart}. *)
+val form_body : t -> ((string * string) list, Urlencoded.error) result
 
 (** [content_type req] returns the Content-Type header, if present. *)
 val content_type : t -> string option

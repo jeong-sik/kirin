@@ -177,19 +177,18 @@ let string_claim fields name =
   | Some (`String s) -> Ok (Some s)
   | Some _ -> invalid_claim name
 
-(* A NumericDate is a JSON number (RFC 7519 §2). Yojson also accepts
-   NaN and Infinity; those are rejected, because [nan <= now] is false
-   and a NaN [exp] would never expire. *)
+(* A NumericDate is a JSON number (RFC 7519 §2). A whole number with
+   more than 308 digits is infinite as a float, and a token with such an
+   [exp] would never expire. *)
 let numeric_claim fields name =
-  let finite f = if Float.is_finite f then Ok (Some f) else invalid_claim name in
   match List.assoc_opt name fields with
   | None | Some `Null -> Ok None
   | Some (`Int i) -> Ok (Some (float_of_int i))
-  | Some (`Float f) -> finite f
-  | Some (`Intlit s) ->
-      (match float_of_string_opt s with
-       | Some f -> finite f
-       | None -> invalid_claim name)
+  | Some (`Float f) -> Ok (Some f)
+  | Some (`Intlit digits) ->
+      (match float_of_string_opt digits with
+       | Some f when Float.is_finite f -> Ok (Some f)
+       | Some _ | None -> invalid_claim name)
   | Some _ -> invalid_claim name
 
 let ( let* ) = Result.bind
@@ -210,9 +209,7 @@ let parse_claims = function
   | _ -> Error payload_not_object_msg
 
 let parse_json ~error s =
-  match Yojson.Safe.from_string s with
-  | json -> Ok json
-  | exception Yojson.Json_error _ -> Error error
+  Result.map_error (fun (_ : Kirin.Json.error) -> error) (Kirin.Json.parse s)
 
 let parse_header header_b64 =
   match base64url_decode header_b64 with

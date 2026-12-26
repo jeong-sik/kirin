@@ -137,10 +137,16 @@ let test_jwt_decode_string_exp () =
     (sign_raw {|{"sub":"u","exp":"1"}|})
 
 let test_jwt_decode_non_finite_exp () =
-  (* Yojson accepts NaN as an extension. [nan <= now] is false, so a
-     NaN exp would never expire. *)
-  check_decode_error "NaN exp" "Invalid claim: exp"
+  (* Such a token would never expire. *)
+  check_decode_error "exp with 400 digits" "Invalid claim: exp"
+    (sign_raw (Printf.sprintf {|{"sub":"u","exp":%s}|} (String.make 400 '9')));
+  check_decode_error "NaN exp" "Invalid payload JSON"
     (sign_raw {|{"sub":"u","exp":NaN}|})
+
+let test_jwt_decode_deeply_nested () =
+  let nested = String.make 1_000_000 '[' in
+  check_decode_error "nested payload" "Invalid payload JSON" (sign_raw nested);
+  check_decode_error "nested header" "Invalid header JSON" (sign_raw ~header:nested "{}")
 
 let test_jwt_decode_string_nbf () =
   check_decode_error "string nbf" "Invalid claim: nbf"
@@ -227,7 +233,8 @@ let jwt_tests = [
   test_case "int sub with expired exp returns Error" `Quick
     test_jwt_decode_non_string_sub_with_expired_exp;
   test_case "string exp returns Error" `Quick test_jwt_decode_string_exp;
-  test_case "NaN exp returns Error" `Quick test_jwt_decode_non_finite_exp;
+  test_case "infinite exp returns Error" `Quick test_jwt_decode_non_finite_exp;
+  test_case "deeply nested JSON returns Error" `Quick test_jwt_decode_deeply_nested;
   test_case "string nbf returns Error" `Quick test_jwt_decode_string_nbf;
   test_case "array aud returns Error" `Quick test_jwt_decode_array_aud;
   test_case "null and large int claims decode" `Quick
@@ -477,11 +484,22 @@ let test_csrf_middleware_uniform_rejection () =
       check string "uniform body" "CSRF validation failed" body
   | _ -> fail "expected a string body"
 
+let test_csrf_form_field () =
+  let secret = "csrf-secret" and session_id = "sess-123" in
+  let token = Kirin_auth.Csrf.generate ~secret ~session_id () in
+  let validate body =
+    Kirin_auth.Csrf.validate ~secret ~session_id (Kirin.Request.make `POST "/form" ~body)
+  in
+  let field = "_csrf=" ^ Uri.pct_encode ~component:`Query_value token in
+  check bool "token in the form" true (Result.is_ok (validate ("title=a,b&" ^ field)));
+  check bool "form without a token" false (Result.is_ok (validate "title=a,b"))
+
 let csrf_tests = [
   test_case "generate" `Quick test_csrf_generate;
   test_case "validate" `Quick test_csrf_validate;
   test_case "wrong session" `Quick test_csrf_wrong_session;
   test_case "wrong secret" `Quick test_csrf_wrong_secret;
+  test_case "token in a form field" `Quick test_csrf_form_field;
   test_case "middleware uniform rejection" `Quick
     test_csrf_middleware_uniform_rejection;
 ]

@@ -143,8 +143,9 @@ type graphql_request = {
 
 (** Parse GraphQL request from JSON body *)
 let parse_request body : graphql_request option =
-  try
-    let json = Yojson.Safe.from_string body in
+  match Json.parse body with
+  | Error _ -> None
+  | Ok json ->
     let query =
       match json with
       | `Assoc assoc ->
@@ -174,7 +175,6 @@ let parse_request body : graphql_request option =
     match query with
     | Some q -> Some { query = q; operation_name; variables }
     | None -> None
-  with Yojson.Json_error _ -> None
 
 (** Maximum nesting depth of a variables value. GraphQL variables
     don't legitimately nest beyond 10-20; cap at 64 leaves headroom for
@@ -480,9 +480,11 @@ let error_with_path message path =
 let max_batch_size = 10
 
 let batched_handler ?(max_batch = max_batch_size) ?(make_ctx = fun _req -> ()) schema req =
-  let body = Request.body req in
-  try
-    let json = Yojson.Safe.from_string body in
+  match Json.parse (Request.body req) with
+  | Error _ ->
+    Response.json ~status:`Bad_request
+      (`Assoc [("errors", `List [`Assoc [("message", `String "Invalid JSON")]])])
+  | Ok json ->
     match json with
     | `List requests when List.length requests > max_batch ->
       Response.json ~status:`Bad_request
@@ -529,6 +531,3 @@ let batched_handler ?(max_batch = max_batch_size) ?(make_ctx = fun _req -> ()) s
     | _ ->
       Response.json ~status:`Bad_request
         (`Assoc [("errors", `List [`Assoc [("message", `String "Invalid request format")]])])
-  with Yojson.Json_error _ ->
-    Response.json ~status:`Bad_request
-      (`Assoc [("errors", `List [`Assoc [("message", `String "Invalid JSON")]])])
