@@ -135,7 +135,7 @@ module Signed : sig
       the place of the other. *)
   type key = Signed_text.key
 
-  (** The same as {!Kirin.Signed.key}. *)
+  (** The same as {!Kirin.Signed.val-key}. *)
   val key : ?previous:string list -> string -> key
 
   (** A declared signed cookie. *)
