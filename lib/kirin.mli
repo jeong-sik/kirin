@@ -301,10 +301,7 @@ module Tls_config = Tls_config
 module Trace = Trace
 module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
@@ -325,7 +322,6 @@ module Secure_random = Kirin_secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
 module I18n = I18n
 module Schema = Schema
 module Input = Input
