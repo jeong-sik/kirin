@@ -19,7 +19,8 @@
     [https://blog.example.com] is another one than [https://example.com].
 
     GET, HEAD and OPTIONS always pass. {b So a handler for these methods must not
-    change anything.} The other methods pass
+    change anything.} A WebSocket starts with a GET too, and {!Websocket.upgrade}
+    looks at the origin itself. The other methods pass
 
     + if the page is from one of the [trusted] origins, such as
       ["https://admin.example.com"];
