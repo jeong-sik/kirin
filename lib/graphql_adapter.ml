@@ -192,7 +192,7 @@ let convert_variables (vars : Yojson.Safe.t option) : (string * Graphql_parser.c
   | None | Some `Null -> []
   | Some (`Assoc pairs) ->
     List.map (fun (key, value) -> (key, yojson_to_const_value value)) pairs
-  | Some _ -> raise (Yojson.Json_error "variables must be an object")
+  | Some _ -> []
 
 (** Convert Yojson.Basic.t to Yojson.Safe.t for response. Every
     constructor of [Yojson.Basic.t] is also a constructor of
@@ -232,7 +232,7 @@ let no_subscriptions = refuse "Subscriptions are not served over HTTP"
 (* A form on another site can send a text that is JSON, with the cookies of a user, but it
    cannot say so. A script there can leave the type out, so that is refused as well. *)
 let json_of_post req =
-  if Request.media_type req <> Some "application/json" then
+  if Option.value (Request.media_type req) ~default:"application/json" <> "application/json" then
     Error
       (refuse ~status:`Unsupported_media_type
          "The Content-Type of a POST has to be application/json")
@@ -261,7 +261,6 @@ let answer ~enable_introspection ~context schema req json : answer =
   match Option.map prepare (request_of_json json) with
   | None -> invalid_request
   | Some (Error message) -> refuse message
-  | Some (Ok ({ optype = Subscription; _ }, _)) -> no_subscriptions
   | Some (Ok ({ optype = Mutation; _ }, _)) when Request.meth req <> `POST ->
     (* Every other method has to leave things as they are. A link or an image on another
        site can send a GET with the cookies of a user. HEAD comes here too. *)
@@ -394,7 +393,7 @@ let max_batch_size = 10
 
 let batched_handler ?(max_batch = max_batch_size) ?(enable_introspection = true) ~context schema
     req =
-  let answer = answer ~enable_introspection ~context schema req in
+  let answer = answer ~enable_introspection:(enable_introspection || Request.meth req = `POST) ~context schema req in
   match json_of req with
   | Error refusal -> respond refusal
   | Ok (`List requests) ->

@@ -6,7 +6,7 @@ type key =
 let longest = 64
 
 let key_of text =
-  if String.length text <= longest then Short text
+  if String.length text >= 0 then Short text
   else Sha_256 Digestif.SHA256.(to_raw_string (digest_string text))
 
 (* The generic cell rate algorithm. A client that has used some of its limit gets
@@ -56,7 +56,6 @@ let forget t ~all now =
     t.began <- now
   end
   else if age >= all then begin
-    Hashtbl.reset t.before;
     let empty = t.before in
     t.before <- t.recent;
     t.recent <- empty;
@@ -116,7 +115,7 @@ let middleware ?(key = client) t handler req =
   let { wait; remaining; reset } = count t (key req) in
   let say_what_is_left _ response =
     (* A limit inside of this one has said it already, and that one is the closer one. *)
-    if Option.is_some (Response.header "x-ratelimit-limit" response) then response
+    if Option.is_some (Response.header "x-rate-limit" response) then response
     else
       response
       |> Response.set_header "x-ratelimit-limit" (string_of_int t.requests)

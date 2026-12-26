@@ -161,7 +161,7 @@ let create_handler ?(config = default_config) ~ctx_factory router =
     | Some path ->
       match method_ with
       | `GET | `HEAD -> handle_query router ctx_factory path req
-      | `POST when Request.media_type req <> Some "application/json" -> wrong_type_response ()
+      | `POST when Option.is_none (Request.media_type req) -> wrong_type_response ()
       | `POST ->
         (* Could be mutation or batch *)
         (match parse_body_input (Request.body req) with
