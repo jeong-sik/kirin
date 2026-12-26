@@ -2,13 +2,12 @@
     [Accept-Encoding: gzip, br;q=0.5] (RFC 9110, sections 5.6.1 and 12.4.2).
     Internal to the library. *)
 
-(** [parse value] is the name and the weight of every element, in the order of
-    the header. Weights are in thousandths, from 0 to 1000: a qvalue has at
-    most three decimals, so an [int] holds every weight exactly. An element
+(** [parse value] is every element without its weight, and the weight, in the
+    order of the header. Weights are in thousandths, from 0 to 1000: a qvalue has
+    at most three decimals, so an [int] holds every weight exactly. An element
     without a weight has 1000. An element that is empty, or whose weight is not
     valid, is left out.
 
-    A media type can have parameters of its own before the weight, as in
-    [application/json;charset=utf-8;q=0.5]. They are skipped, and so is what comes
-    after the weight. *)
+    Other parameters stay with their element: a media type may have some, as
+    ["application/json;charset=utf-8"], but no coding and no language has any. *)
 val parse : string -> (string * int) list

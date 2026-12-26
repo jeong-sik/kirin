@@ -64,10 +64,15 @@ let weight ranges ~of_type ~subtype =
   | Some weight, _, _ | None, Some weight, _ | None, None, Some weight -> weight
   | None, None, None -> 0
 
+let without_parameters media_type =
+  match String.index_opt media_type ';' with
+  | Some end_ -> String.sub media_type 0 end_
+  | None -> media_type
+
 let prefers_html accept =
   let ranges =
     List.map
-      (fun (range, weight) -> (String.lowercase_ascii range, weight))
+      (fun (range, weight) -> (String.lowercase_ascii (without_parameters range), weight))
       (Weighted_list.parse accept)
   in
   let json subtype = weight ranges ~of_type:"application" ~subtype in
