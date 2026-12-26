@@ -53,7 +53,7 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
-- **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#PR)
+- **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
 - **GraphQL**: without introspection, `__typename` and a text such as `"__type"` are allowed, which clients like Apollo and Relay need. Before, every request that contained these letters got 403. (#174)
 - **GraphQL**: the Playground of `middleware ~path` asks that path, and not always `/graphql`. (#174)
 - **tRPC**: a GET for a procedure that does not exist gets 404 instead of 500. (#174)
