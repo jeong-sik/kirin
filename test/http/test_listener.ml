@@ -11,82 +11,57 @@ type t = {
   leave : unit -> unit;
   stop : unit -> unit;
   slots : Listener.slots;
-  events : unit -> string list;
+  events : unit -> string list;  (* without the connections that come and go *)
+  connections : unit -> int * int;  (* how many were opened, and closed *)
   ended : (float, exn) result Eio.Promise.t;  (* when [Listener.run] has returned *)
   cancel : unit -> unit;
 }
 
-(* What the listener gets from its socket: a new client, or an error. *)
-type arrival =
+type arrival = C.arrival =
   | Client of C.t
   | Fails of exn
   | At of float * arrival
   | After of unit Eio.Promise.t * arrival
 
-module Scripted_socket = struct
-  type tag = [ `Generic ]
-
-  type t = {
-    script : arrival Queue.t;
-    connection : C.t -> tag Eio.Net.stream_socket_ty Eio.Resource.t * Eio.Net.Sockaddr.stream;
-    sleep : float -> unit;
-  }
-
-  let rec await t = function
-    | Client c -> t.connection c
-    | Fails exn -> raise exn
-    | At (seconds, arrival) -> t.sleep seconds; await t arrival
-    | After (promise, arrival) -> Eio.Promise.await promise; await t arrival
-
-  let accept t ~sw:_ =
-    match Queue.take_opt t.script with
-    | Some arrival -> await t arrival
-    | None -> Eio.Fiber.await_cancel ()
-
-  let close _ = ()
-  let listening_addr _ = `Unix "script"
-
-  (* Eio 1.6 asks for these, and has types for them that 1.3 has not. *)
-  let setsockopt _ _ _ = failwith "setsockopt"
-  let getsockopt _ _ = failwith "getsockopt"
-end
-
-let scripted_socket_ops = Eio.Net.Pi.listening_socket (module Scripted_socket)
-let tcp = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
-
 let ignore_trouble _ _ = ()
+
+(* A function for [on_event], and what it has seen. *)
+let watch () =
+  let events = ref [] and opened = ref 0 and closed = ref 0 in
+  let on_event (event : Listener.event) =
+    match event with
+    | Opened -> incr opened
+    | Closed -> incr closed
+    | Full _ | Cannot_accept _ | Not_opened _ | Failed _ ->
+      events := Fmt.str "%a" Listener.pp_event event :: !events
+  in
+  (on_event, (fun () -> List.rev !events), fun () -> (!opened, !closed))
 
 (* [arrivals client] makes the script; [client ()] is a new client. *)
 let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_trouble)
-    ?(peer = tcp) ?(descriptor = fun () -> Unix.socket PF_INET SOCK_STREAM 0) ~arrivals respond fn =
+    ?peer ?descriptor ~arrivals respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let sleep = Eio.Time.Mono.sleep mono_clock in
   let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9 in
-  let connection c =
-    let fd = Eio_unix.Fd.of_unix ~sw ~close_unix:true (descriptor ()) in
-    (C.connection ~fd c, peer)
-  in
-  let script = Queue.of_seq (List.to_seq (arrivals (fun () -> C.create mono_clock))) in
-  let socket =
-    Eio.Resource.T ({ Scripted_socket.script; connection; sleep }, scripted_socket_ops)
-  in
-  let events = ref [] in
+  let socket, arrive = C.socket ~sw ~mono_clock ?peer ?descriptor () in
+  List.iter arrive (arrivals (fun () -> C.create mono_clock));
+  let on_event, events, connections = watch () in
   let leaving, leave = Eio.Promise.create () in
   let stop, set_stop = Eio.Promise.create () in
   let slots = Listener.slots slots in
   let share sw =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
-      { respond = respond ~sleep; on_failure = C.on_failure; report }
+    let application = { (C.application (respond ~sleep)) with report } in
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      serve application)
   in
   let context = ref None in
   let ended =
     Eio.Fiber.fork_promise ~sw (fun () ->
       Eio.Cancel.sub (fun cc ->
         context := Some cc;
-        Listener.run share socket ~stop ~mono_clock ~slots
-          ~on_event:(fun e -> events := Fmt.str "%a" Listener.pp_event e :: !events));
+        Listener.run share socket ~stop ~mono_clock ~slots ~on_event);
       now ())
   in
   fn
@@ -96,7 +71,8 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
       leave = Eio.Promise.resolve leave;
       stop = Eio.Promise.resolve set_stop;
       slots;
-      events = (fun () -> List.rev !events);
+      events;
+      connections;
       ended;
       cancel = (fun () -> Eio.Cancel.cancel (Option.get !context) (Failure "enough"));
     };
@@ -141,7 +117,9 @@ let check_goes_on name ~at ~events arrivals =
 let connections_that_fail_before () =
   List.iter
     (fun error ->
-      check_goes_on (Unix.error_message error) ~at:0. ~events:[] [ Fails (io_error error) ])
+      let exn = io_error error in
+      check_goes_on (Unix.error_message error) ~at:0. [ Fails exn ]
+        ~events:[ "a connection failed before it was accepted: " ^ Printexc.to_string exn ])
     [
       ECONNABORTED; ECONNRESET; EPERM; ENETDOWN; ENOPROTOOPT; EHOSTDOWN; EHOSTUNREACH;
       EOPNOTSUPP; ENETUNREACH; EUNKNOWNERR 64; EUNKNOWNERR 71;
@@ -183,11 +161,13 @@ let limited_connections () =
       t.sleep 9.;
       Alcotest.(check int) "the third one waits" 0 third.bytes_read;
       Alcotest.(check int) "two are open" 2 (Listener.open_connections t.slots);
+      Alcotest.(check (pair int int)) "as was reported" (2, 0) (t.connections ());
       check_events "it is reported once" [ full 2 ] t;
       let closed = List.map C.await_closed !clients in
       Alcotest.(check (list (float 0.))) "it takes the place of another" [ 10.; 10.; 20. ] closed;
       List.iter (fun c -> Alcotest.(check (list int)) "answered" [ 200 ] (statuses c)) !clients;
       Alcotest.(check int) "none is open" 0 (Listener.open_connections t.slots);
+      Alcotest.(check (pair int int)) "as was reported too" (3, 3) (t.connections ());
       check_events "and not again" [ full 2 ] t)
 
 let full_again () =
@@ -229,6 +209,7 @@ let defects () =
         ignore (C.await_closed (Option.get !second));
         Alcotest.(check (list int)) (name ^ ": the next client") [ 200 ]
           (statuses (Option.get !second));
+        Alcotest.(check (pair int int)) (name ^ ": both are closed") (2, 2) (t.connections ());
         check_events name [ full 1; "a connection failed: " ^ Printexc.to_string raised ] t)
   in
   check "it raises" (Failure "oops");
@@ -339,8 +320,8 @@ let socket_options () =
   in
   let cut = C.stream (fun send -> send "a"; failwith "cut") in
   let whole = C.stream (fun send -> send "a") in
-  check "TCP" ~peer:tcp ~domain:PF_INET ~no_delay:true ~reset:false whole;
-  check "TCP, cut" ~peer:tcp ~domain:PF_INET ~no_delay:true ~reset:true cut;
+  check "TCP" ~peer:C.peer ~domain:PF_INET ~no_delay:true ~reset:false whole;
+  check "TCP, cut" ~peer:C.peer ~domain:PF_INET ~no_delay:true ~reset:true cut;
   check "a Unix socket" ~peer:(`Unix "") ~domain:PF_UNIX ~no_delay:false ~reset:false whole
 
 (* -- over the network ---------------------------------------------------- *)
@@ -354,19 +335,18 @@ let with_server ?(limits = Limits.default) respond fn =
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
   let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock
-      { respond; on_failure = C.on_failure; report = ignore_trouble }
+    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock (fun ~peer:_ serve ->
+      serve (C.application respond))
   in
-  let events = ref [] in
+  let on_event, events, _ = watch () in
   Eio.Fiber.both
     (fun () ->
-      Listener.run share socket ~stop ~mono_clock ~slots:(Listener.slots 1000)
-        ~on_event:(fun e -> events := Fmt.str "%a" Listener.pp_event e :: !events))
+      Listener.run share socket ~stop ~mono_clock ~slots:(Listener.slots 1000) ~on_event)
     (fun () ->
       Fun.protect
         ~finally:(fun () -> Eio.Promise.resolve set_stop ())
         (fun () -> fn ~net (Eio.Net.listening_addr socket)));
-  Alcotest.(check (list string)) "nothing to report" [] !events
+  Alcotest.(check (list string)) "nothing to report" [] (events ())
 
 let many_clients () =
   let respond (r : Connection.request) =

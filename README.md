@@ -11,7 +11,6 @@ Kirin doesn't reinvent the wheel. It steals the best patterns from the industry 
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
@@ -75,7 +74,6 @@ Create `main.ml`:
 
 ```ocaml
 let () = Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "<h1>Hello!</h1>");
      ]
@@ -248,7 +246,6 @@ let () =
   let db = open_database ~sw ~env in
   let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
-  @@ Kirin.logger
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
 
@@ -275,7 +272,6 @@ let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.on_problem error_page
   @@ Kirin.router routes
 ```
@@ -295,8 +291,6 @@ Middlewares are handler transformers: `handler -> handler`
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger              (* Log requests/responses *)
-  @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
   @@ Kirin.compress            (* Gzip/deflate compression *)
@@ -315,15 +309,14 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 
 (* On every response, also on the one to an exception *)
-let request_id : Kirin.middleware =
-  Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Request-ID" (generate_id ()) response)
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response -> Kirin.with_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
+to every response. `cors` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 
@@ -362,7 +355,6 @@ addresses of your proxies:
 let () = Kirin.start ~port:8000
   @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
   @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
-  @@ Kirin.logger
   @@ Kirin.router routes
 ```
 
@@ -374,7 +366,6 @@ limit counts for each client. `canonical` sends everybody to one address, also f
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.static "/assets" ~dir:"./public"
   @@ routes
 

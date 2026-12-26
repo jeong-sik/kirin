@@ -173,11 +173,6 @@
  (libraries kirin alcotest))
 
 (test
- (name test_multicore)
- (modules test_multicore)
- (libraries kirin alcotest eio_main))
-
-(test
  (name test_streaming)
  (modules test_streaming)
  (libraries kirin alcotest cstruct eio eio_main))
@@ -274,6 +269,21 @@
  (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
+ (name test_finished)
+ (modules test_finished)
+ (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
+
+(test
+ (name test_provide)
+ (modules test_provide)
+ (libraries kirin alcotest eio test_client test_served))
+
+(test
+ (name test_request_id)
+ (modules test_request_id)
+ (libraries kirin alcotest eio http test_client test_responses test_served unix))
+
+(test
  (name test_proxies)
  (modules test_proxies)
  (libraries kirin alcotest eio qcheck-core qcheck-alcotest str))
@@ -292,6 +302,12 @@
  (name test_ratelimit)
  (modules test_ratelimit)
  (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
+
+(test
+ (name test_logger)
+ (modules test_logger)
+ (libraries kirin alcotest eio eio_main fmt logs mtime.clock.os qcheck-core qcheck-alcotest
+  test_responses threads.posix unix yojson))
 
 (test
  (name test_cors)

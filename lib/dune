@@ -27,6 +27,7 @@
   kirin_mcp
   ocaml-webrtc
   hmap
+  logs
   mtime
   caqti
   caqti-eio

@@ -65,9 +65,7 @@ val start :
 ```
 
 ```ocaml
-let () = Kirin.start ~port:3000
-  @@ Kirin.logger
-  @@ Kirin.router [...]
+let () = Kirin.start ~port:3000 @@ Kirin.router [...]
 ```
 
 `host` and `port` replace those of `config`. `on_ready` gets the address when
@@ -673,9 +671,8 @@ all of them:
 An exception goes through the middlewares as it is: a transaction around the
 handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
 once, and its text goes to the log only. The middlewares of Kirin that add something
-to a response get this one as well: CORS headers are there, the logger has the
-status, a metric counts it. [One of your own](#custom-middleware) does that with
-`on_response`.
+to a response get this one as well: CORS headers are there, a metric counts it.
+[One of your own](#custom-middleware) does that with `on_response`.
 
 An application can answer for exceptions of its own:
 
@@ -879,14 +876,9 @@ patterns has.
 ### Built-in Middleware
 
 ```ocaml
-(** Logger - logs requests and responses *)
-val logger : middleware
-
-(** Timing - adds X-Response-Time header *)
-val timing : middleware
-
 (** Who asks, when there are proxies in front, see Behind a Proxy *)
-val behind_proxies : ?client:string -> ?scheme:string -> ?host:string -> string list -> middleware
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> ?id:string -> string list -> middleware
 
 (** One address for a site, see Behind a Proxy *)
 val canonical : ?from:string list -> string -> middleware
@@ -910,6 +902,9 @@ val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> midd
 (** How many seconds the handlers inside have *)
 val time_limit : float -> middleware
 
+(** What code deep in a view can ask for, see Values for Views *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> middleware
+
 (** Compose middlewares into pipeline *)
 val pipeline : middleware list -> middleware
 ```
@@ -925,6 +920,7 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
+  ?id:string ->       (* X-Request-Id *)
   string list -> middleware
 ```
 
@@ -953,6 +949,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
+| `Request.id` | random | the one of the proxy, or random when it has sent none |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -972,6 +969,7 @@ Some things have to be right outside of the program:
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Request-Id $request_id;
   ```
 - Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
   With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
@@ -1001,6 +999,28 @@ Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 `https://example.com/a?b`. A browser asks again each time, so nobody is left with an
 answer of yesterday. Requests for a host that is not named here are answered as they are,
 because a health check asks for the address of the machine.
+
+### Values for Views
+
+A view that needs to know who is logged in, or the language of the page, would get it
+through every function on the way there. `provide` puts it next to the request instead:
+
+```ocaml
+let language : string Eio.Fiber.key = Eio.Fiber.create_key ()
+
+(* Deep in a view *)
+let greeting () =
+  match Eio.Fiber.get language with
+  | Some "ko" -> "안녕하세요"
+  | Some _ | None -> "Hello"
+
+let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
+let app = Kirin.provide language language_of @@ Kirin.router routes
+```
+
+The value is there in handlers, in the function of a stream or an upgrade, and in
+`Request.background`. It is not there in another domain. `Eio.Fiber.get` works only
+inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
 

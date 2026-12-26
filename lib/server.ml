@@ -15,6 +15,7 @@ type config = {
   notice : float;
   grace : float;
   cleanup : float;
+  on_finished : Finished.t -> unit;
 }
 
 let default_config =
@@ -29,6 +30,7 @@ let default_config =
     notice = 0.;
     grace = 8.;
     cleanup = 5.;
+    on_finished = Logger.finished;
   }
 
 let check config =
@@ -53,30 +55,7 @@ let on_failure head failure =
   let accept =
     Option.bind head (fun (head : Kirin_http.Head.t) -> Http.Header.get head.headers accept_field)
   in
-  Response.to_http ?accept (Failures.response ~line:(Failures.line_of_head head) failure)
-
-let report head (trouble : Connection.trouble) =
-  let line = Failures.line_of_head head and explain = Failures.explain in
-  match trouble with
-  | Not_taken (Lost exn) ->
-    Logger.debug "Connection lost: %s: %s" line (Printexc.to_string exn)
-  | Not_taken Stalled -> Logger.warn "Connection closed, the client reads nothing: %s" line
-  | Not_taken Interrupted ->
-    Logger.error "Response cut short: %s: a call of send was cancelled halfway" line
-  | Writer_failed failure -> Logger.error "Response cut short: %s: %s" line (explain failure)
-  | Upgraded_failed failure ->
-    Logger.error "Failed after the upgrade: %s: %s" line (explain failure)
-  | No_failure_response failure ->
-    Logger.error "No response for a failure: %s: %s" line (explain failure)
-
-let on_event (event : Listener.event) =
-  match event with
-  | Full n -> Logger.warn "%d connections are open, new ones have to wait" n
-  | Cannot_accept exn ->
-    Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
-      (Printexc.to_string exn)
-  | Failed (exn, backtrace) ->
-    Logger.error "Connection ended by a defect: %s" (Failures.with_backtrace exn backtrace)
+  Response.to_http ?accept (Failures.response ~line:(Asked_for.line_of_head head) failure)
 
 (* Serving *)
 
@@ -108,7 +87,7 @@ let background ~sw { in_the_background; _ } fn =
         let backtrace = Printexc.get_raw_backtrace () in
         (match exn with
          | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()
-         | _ -> Logger.error "Failed in the background: %s" (Failures.with_backtrace exn backtrace));
+         | _ -> Logger.error ~backtrace "Failed in the background: %s" (Printexc.to_string exn));
         (* When it was cancelled, that is what the switch has to see, whatever
            [fn] has made of it. *)
         Eio.Fiber.check ())
@@ -116,16 +95,18 @@ let background ~sw { in_the_background; _ } fn =
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let observer = Observer.create ~on_finished:config.on_finished in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
-    let respond request =
-      let req = Request.of_connection ~server request in
+    let respond exchange request =
+      let req = Request.of_connection ~server ~exchange request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
     Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
-      { respond; on_failure; report }
+      (Observer.for_request observer ~respond ~on_failure)
   in
-  Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
+  Listener.run share socket ~stop ~slots:counts.slots ~mono_clock
+    ~on_event:(Observer.on_event observer)
 
 (* Pool and Health measure time on this global clock. *)
 let set_clock env =

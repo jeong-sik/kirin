@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -99,8 +98,6 @@ val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
-val logger : Middleware.t
-
 (** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
 
@@ -111,10 +108,19 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** What code deep in a view can ask for without being passed it, see
+    {!Middleware.provide}. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> Middleware.t
+
 (** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
     it around everything that asks for {!Request.client}. *)
 val behind_proxies :
-  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  ?id:string ->
+  string list ->
+  Middleware.t
 
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t
@@ -127,7 +133,6 @@ val cors :
 val security_headers :
   ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
 
-val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
@@ -312,6 +317,7 @@ module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
 module Schedule = Schedule
 module Health = Health

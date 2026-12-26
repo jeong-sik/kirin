@@ -1,222 +1,211 @@
-(** Kirin Logger - Async Structured Logging (Domain-safe)
+type level = Debug | Info | Warn | Error
 
-    Architecture:
-    - Any domain can emit logs (no Eio effect handlers required).
-    - A dedicated logger domain pops entries from a bounded queue and writes to I/O.
-    - This removes I/O latency from request/worker domains.
-*)
+type entry = {
+  time : float;
+  level : level;
+  source : string option;
+  message : string;
+  context : (string * Yojson.Safe.t) list;
+  backtrace : string option;
+  request_id : string option;
+}
 
-(** Log levels *)
-type level = Debug | Info | Warn | Error | Fatal
+(* -- Settings --------------------------------------------------------------- *)
 
-let string_of_level = function
+type format = [ `Json | `Text ]
+type place = { channel : out_channel; is_terminal : bool }
+
+type settings = {
+  min_level : level;
+  format : format option;
+  output : place;
+  errors : place option;
+  redirect : (entry -> unit) option;
+}
+
+let place channel =
+  let is_terminal =
+    try Unix.isatty (Unix.descr_of_out_channel channel) with Unix.Unix_error _ -> false
+  in
+  { channel; is_terminal }
+
+let settings =
+  Atomic.make
+    { min_level = Info; format = None; output = place stderr; errors = None; redirect = None }
+
+let rec change fn =
+  let before = Atomic.get settings in
+  if not (Atomic.compare_and_set settings before (fn before)) then change fn
+
+let configure ?min_level ?format ?output ?errors () =
+  let or_else before said = if Option.is_some said then said else before in
+  let is_elsewhere = Option.is_some output || Option.is_some errors in
+  change (fun before ->
+    {
+      min_level = Option.value min_level ~default:before.min_level;
+      format = or_else before.format format;
+      output = Option.fold output ~none:before.output ~some:place;
+      errors = or_else before.errors (Option.map place errors);
+      redirect = (if Option.is_some output then None else before.redirect);
+    });
+  if is_elsewhere then Log_writer.flush ()
+
+let redirect fn = change (fun before -> { before with redirect = Some fn })
+let lost = Log_writer.lost
+
+(* -- Lines ------------------------------------------------------------------ *)
+
+let name_of_level = function
   | Debug -> "DEBUG"
   | Info -> "INFO"
   | Warn -> "WARN"
   | Error -> "ERROR"
-  | Fatal -> "FATAL"
 
-(** Log entry structure *)
-type entry = {
-  timestamp : float;
-  level : level;
-  message : string;
-  context : (string * Yojson.Safe.t) list;
-  trace_id : string option;
-  span_id : string option;
-}
+let timestamp time =
+  let t = Unix.gmtime time in
+  let milliseconds = int_of_float ((time -. Float.floor time) *. 1000.) in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (t.tm_year + 1900) (t.tm_mon + 1)
+    t.tm_mday t.tm_hour t.tm_min t.tm_sec milliseconds
 
-(** Current configuration *)
-type config = {
-  min_level : level;
-  format : [`Json | `Text];
-  output : out_channel;
-}
+let text name value = Option.to_list (Option.map (fun text -> (name, `String text)) value)
 
-let current_config = ref {
-  min_level = Info;
-  format = `Json;
-  output = stderr;
-}
-
-(** Shared log queue (bounded to avoid unbounded memory growth). *)
-let max_queue_size = 65536
-
-(* Stdlib.Mutex is intentional here: the logger uses Domain.spawn for a
-   dedicated OS thread. Cross-domain synchronization requires OS-level mutexes,
-   not Eio.Mutex (which is fiber-cooperative). The lock duration is bounded to
-   queue push/pop operations (microseconds), so Eio fiber blocking is minimal. *)
-let queue_mutex = Mutex.create ()
-let queue_cond = Condition.create ()
-let queue : entry Queue.t = Queue.create ()
-
-let output_mutex = Mutex.create ()
-
-let running = ref false
-let logger_domain : unit Domain.t option ref = ref None
-
-let dropped_count = ref 0
-
-(** Format timestamp ISO8601 *)
-let format_time ts = 
-  let tm = Unix.gmtime ts in
-  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ"
-    (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
-    tm.tm_hour tm.tm_min tm.tm_sec (int_of_float ((ts -. floor ts) *. 1000.))
-
-let write_entry (entry : entry) =
-  Mutex.lock output_mutex;
-  Fun.protect
-    ~finally:(fun () -> Mutex.unlock output_mutex)
-    (fun () ->
-      let cfg = !current_config in
-      match cfg.format with
-      | `Json ->
-        let json_fields = [
-          ("timestamp", `String (format_time entry.timestamp));
-          ("level", `String (string_of_level entry.level));
-          ("message", `String entry.message);
-        ] in
-        let json_fields = match entry.trace_id with
-          | Some tid -> ("trace_id", `String tid) :: json_fields
-          | None -> json_fields
-        in
-        let json_fields = match entry.span_id with
-          | Some sid -> ("span_id", `String sid) :: json_fields
-          | None -> json_fields
-        in
-        let json_fields =
-          if entry.context <> [] then ("context", `Assoc entry.context) :: json_fields
-          else json_fields
-        in
-        Yojson.Safe.to_channel cfg.output (`Assoc json_fields);
-        output_string cfg.output "\n";
-        flush cfg.output
-      | `Text ->
-        output_string cfg.output (format_time entry.timestamp);
-        output_string cfg.output " ";
-        output_string cfg.output (string_of_level entry.level);
-        output_string cfg.output " ";
-        output_string cfg.output entry.message;
-        (match entry.trace_id with
-        | None -> ()
-        | Some tid ->
-          output_string cfg.output " trace_id=";
-          output_string cfg.output tid);
-        (match entry.span_id with
-        | None -> ()
-        | Some sid ->
-          output_string cfg.output " span_id=";
-          output_string cfg.output sid);
-        if entry.context <> [] then (
-          output_string cfg.output " context=";
-          Yojson.Safe.to_channel cfg.output (`Assoc entry.context)
-        );
-        output_string cfg.output "\n";
-        flush cfg.output
-    )
-
-let take_entry () : entry option =
-  Mutex.lock queue_mutex;
-  Fun.protect
-    ~finally:(fun () -> Mutex.unlock queue_mutex)
-    (fun () ->
-      while Queue.is_empty queue && !running do
-        Condition.wait queue_cond queue_mutex
-      done;
-      if Queue.is_empty queue then None else Some (Queue.take queue)
-    )
-
-(** The actual writer loop (runs in dedicated domain). *)
-let rec run_logger () =
-  match take_entry () with
-  | None -> ()
-  | Some entry ->
-    (try write_entry entry with Sys_error _ -> ());
-    run_logger ()
-
-(** Shutdown logger gracefully *)
-let shutdown () =
-  let d_opt =
-    Mutex.lock queue_mutex;
-    if !running then running := false;
-    Condition.broadcast queue_cond;
-    let d = !logger_domain in
-    logger_domain := None;
-    Mutex.unlock queue_mutex;
-    d
+(* [says_all]: the values in [context] are in the message already. *)
+let add_text buffer ~says_all entry =
+  Printf.bprintf buffer "%s %-5s " (timestamp entry.time) (name_of_level entry.level);
+  Option.iter (fun source -> Log_text.add buffer (source ^ ": ")) entry.source;
+  Log_text.add buffer entry.message;
+  List.iter
+    (fun (name, value) ->
+      Log_text.add buffer (" " ^ name ^ "=");
+      Log_text.add_value buffer value)
+    ((if says_all then [] else entry.context) @ text "request" entry.request_id);
+  let add_below line =
+    Buffer.add_string buffer "\n  ";
+    Log_text.add buffer line
   in
-  Option.iter Domain.join d_opt;
-  Mutex.lock output_mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock output_mutex) (fun () ->
-    flush !current_config.output
-  )
+  Option.iter
+    (fun backtrace -> List.iter add_below (String.split_on_char '\n' backtrace))
+    entry.backtrace
 
-(** Start the logger background fiber *)
-let start sw =
-  Mutex.lock queue_mutex;
-  let should_start =
-    if !running then false
-    else (
-      running := true;
-      true
-    )
-  in
-  if should_start then (
-    let d = Domain.spawn run_logger in
-    logger_domain := Some d
-  );
-  Mutex.unlock queue_mutex;
+let add_json buffer entry =
+  let context = if entry.context = [] then [] else [ ("context", `Assoc entry.context) ] in
+  Log_text.add_json buffer
+    (`Assoc
+       (List.concat
+          [ [ ("timestamp", `String (timestamp entry.time));
+              ("level", `String (name_of_level entry.level)) ];
+            text "source" entry.source;
+            [ ("message", `String entry.message) ];
+            context;
+            text "request_id" entry.request_id;
+            text "backtrace" entry.backtrace ]))
 
-  (* The one who started it stops it. *)
-  if should_start then Eio.Switch.on_release sw shutdown
+let line format ~says_all entry =
+  let buffer = Buffer.create 256 in
+  (match format with `Text -> add_text buffer ~says_all entry | `Json -> add_json buffer entry);
+  Buffer.add_char buffer '\n';
+  Buffer.contents buffer
 
-(** Emit log entry (Blocking if full) *)
-let emit level message context trace_id =
-  if level >= !current_config.min_level then
-    let ts = Unix.gettimeofday () in
-    let entry = { timestamp=ts; level; message; context; trace_id; span_id=None } in
-    let enqueued =
-      Mutex.lock queue_mutex;
-      Fun.protect
-        ~finally:(fun () -> Mutex.unlock queue_mutex)
-        (fun () ->
-          if !running then (
-            if Queue.length queue >= max_queue_size then (
-              incr dropped_count;
-              false
-            ) else (
-              Queue.add entry queue;
-              Condition.signal queue_cond;
-              true
-            )
-          ) else
-            false
-        )
-    in
-    if not enqueued then (
-      (* Fallback: if the async logger isn't running (or queue is full), write
-         synchronously rather than blocking or growing memory. *)
-      (try write_entry entry with Sys_error _ -> ())
-    )
-(** Configure logger *)
-let configure ?min_level ?format ?output () = 
-  let c = !current_config in
-  current_config := {
-    min_level = Option.value min_level ~default:c.min_level;
-    format = Option.value format ~default:c.format;
-    output = Option.value output ~default:c.output;
+(* -- Entries ---------------------------------------------------------------- *)
+
+(* It is empty in a program that does not record any: see [Printexc.record_backtrace]. *)
+let text_of_backtrace backtrace =
+  match String.trim (Printexc.raw_backtrace_to_string backtrace) with
+  | "" -> None
+  | text -> Some text
+
+let entry ?source ?(ctx = []) ?backtrace level message =
+  {
+    time = Unix.gettimeofday ();
+    level;
+    source;
+    message;
+    context = ctx;
+    backtrace = Option.bind backtrace text_of_backtrace;
+    request_id = Option.map (fun { Exchange.id; _ } -> id) (Exchange.current ());
   }
 
-(** Helper functions *)
-let debug ?(ctx=[]) ?trace_id fmt = 
-  Printf.ksprintf (fun msg -> emit Debug msg ctx trace_id) fmt
+(* This is about nobody's request, although one may have to write it. *)
+let missing lines =
+  let message = Printf.sprintf "%d lines are missing here: nobody has read the log" lines in
+  { (entry Warn message) with request_id = None }
 
-let info ?(ctx=[]) ?trace_id fmt = 
-  Printf.ksprintf (fun msg -> emit Info msg ctx trace_id) fmt
+let write { format; output; errors; _ } ~says_all entry =
+  let { channel; is_terminal } =
+    match entry.level with
+    | Debug | Info -> output
+    | Warn | Error -> Option.value errors ~default:output
+  in
+  let line =
+    line (match format with Some format -> format | None -> if is_terminal then `Text else `Json)
+  in
+  Log_writer.write channel (line ~says_all entry) ~missing:(fun lines ->
+    line ~says_all:false (missing lines))
 
-let warn ?(ctx=[]) ?trace_id fmt = 
-  Printf.ksprintf (fun msg -> emit Warn msg ctx trace_id) fmt
+let emit ?(says_all = false) entry =
+  let settings = Atomic.get settings in
+  match settings.redirect with
+  | None -> write settings ~says_all entry
+  | Some fn -> (
+      try fn entry with
+      | Eio.Cancel.Cancelled _ as exn -> raise exn
+      (* Nothing fails because somebody cannot write about it. *)
+      | _ -> Log_writer.lose_one ())
 
-let error ?(ctx=[]) ?trace_id fmt = 
-  Printf.ksprintf (fun msg -> emit Error msg ctx trace_id) fmt
+let is_written level = level >= (Atomic.get settings).min_level
+
+let log level ?ctx ?backtrace fmt =
+  if is_written level then
+    Printf.ksprintf (fun message -> emit (entry ?ctx ?backtrace level message)) fmt
+  else Printf.ikfprintf ignore () fmt
+
+let debug ?ctx ?backtrace fmt = log Debug ?ctx ?backtrace fmt
+let info ?ctx ?backtrace fmt = log Info ?ctx ?backtrace fmt
+let warn ?ctx ?backtrace fmt = log Warn ?ctx ?backtrace fmt
+let error ?ctx ?backtrace fmt = log Error ?ctx ?backtrace fmt
+
+let finished (request : Finished.t) =
+  if is_written Info then
+    emit ~says_all:true
+      {
+        (entry Info (Finished.to_string request) ~ctx:(Finished.fields request)) with
+        request_id = Some request.id;
+      }
+
+(* -- Logs ------------------------------------------------------------------- *)
+
+let level_of : Logs.level -> level = function
+  | App | Info -> Info
+  | Error -> Error
+  | Warning -> Warn
+  | Debug -> Debug
+
+let value_of (Logs.Tag.V (def, value)) =
+  (Logs.Tag.name def, `String (Format.asprintf "%a" (Logs.Tag.printer def) value))
+
+(* As [Format.kasprintf], but lines end only where the text says so. *)
+let in_one_line fn fmt =
+  let buffer = Buffer.create 256 in
+  let ppf = Format.formatter_of_buffer buffer in
+  Format.pp_set_margin ppf max_int;
+  Format.kfprintf (fun ppf -> Format.pp_print_flush ppf (); fn (Buffer.contents buffer)) ppf fmt
+
+let reporter () =
+  let report src level ~over return message =
+    message (fun ?header ?(tags = Logs.Tag.empty) fmt ->
+      let write text =
+        let header = Option.map (fun text -> ("header", `String text)) header in
+        let ctx = Option.to_list header @ Logs.Tag.fold (fun tag ctx -> value_of tag :: ctx) tags [] in
+        emit (entry (level_of level) text ~source:(Logs.Src.name src) ~ctx);
+        over ();
+        return ()
+      in
+      in_one_line write fmt)
+  in
+  { Logs.report }
+
+(* -- The server ------------------------------------------------------------- *)
+
+let start sw =
+  if Logs.reporter () == Logs.nop_reporter then Logs.set_reporter (reporter ());
+  Eio.Switch.on_release sw (Log_writer.start ())

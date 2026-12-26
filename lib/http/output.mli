@@ -44,3 +44,7 @@ val send_slice : t -> (Cstruct.t -> int) -> unit
 val write : t -> Cstruct.t list -> int
 
 val failure : t -> failure option
+
+(** How many bytes the operating system has taken since the beginning, also those of
+    a call that failed. *)
+val sent : t -> int
