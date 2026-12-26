@@ -206,6 +206,41 @@ let too_late () =
   C.send c "lost";
   Alcotest.(check int) "nobody reads it" 0 (C.bytes_read c)
 
+(* As with a socket: what is cancelled at once has not begun, and the bytes stay. *)
+let its_turn () =
+  T.run @@ fun t ->
+  let c, flow = C.pair t in
+  let at_once fn = Eio.Fiber.first (fun () -> ignore (fn ()); "done") (fun () -> "cancelled") in
+  let buffer = Cstruct.create 10 in
+  C.send c "ping";
+  check_text "a read" "cancelled" (at_once (fun () -> Eio.Flow.single_read flow buffer));
+  Alcotest.(check int) "nothing was read" 0 (C.bytes_read c);
+  check_text "a write" "cancelled" (at_once (fun () -> Eio.Flow.copy_string "pong" flow));
+  check_text "nothing was written" "" (C.received c);
+  let n = Eio.Flow.single_read flow buffer in
+  check_text "the next read" "ping" (Cstruct.to_string buffer ~len:n)
+
+(* A program that waits for its own [close] to end a read would wait for ever. *)
+let closed_while_it_reads () =
+  T.run @@ fun t ->
+  let _, flow = C.pair t in
+  let read () = Eio.Flow.single_read flow (Cstruct.create 10) in
+  let ending =
+    Eio.Fiber.first
+      (fun () ->
+        match read () with
+        | _ | (exception (End_of_file | Eio.Io _)) -> "the read has ended")
+      (fun () ->
+        T.sleep t 1.;
+        Eio.Resource.close flow;
+        T.sleep t 60.;
+        "it still waits")
+  in
+  check_text "closed meanwhile" "it still waits" ending;
+  match read () with
+  | n -> Alcotest.failf "%d bytes from a connection that is closed" n
+  | exception Invalid_argument _ -> ()
+
 let nobody () =
   T.run @@ fun t ->
   match C.connect t origin with
@@ -222,5 +257,7 @@ let tests =
     "without a server", `Quick, pair;
     "a flow", `Quick, flow;
     "too late", `Quick, too_late;
+    "its turn", `Quick, its_turn;
+    "closed while it reads", `Quick, closed_while_it_reads;
     "nobody is there", `Quick, nobody;
   ]

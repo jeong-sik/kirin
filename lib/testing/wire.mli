@@ -26,7 +26,8 @@ val break : way -> unit
 val bytes_read : way -> int
 
 (** [socket ~reads ~writes ()] is one end. When it is closed the other end can read the
-    rest, and not write any more.
+    rest, and not write any more. A read of its own that still waits then goes on waiting,
+    as on a real connection, and one that begins later raises [Invalid_argument].
 
     @param on_write is called with the bytes of each write.
     @param on_end is called once, when this end says that nothing more will come. One that

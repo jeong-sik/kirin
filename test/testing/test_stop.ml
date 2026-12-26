@@ -134,9 +134,10 @@ let in_the_middle () =
     check_seconds (Printf.sprintf "after %d steps" steps) 0. (T.now t -. before);
     Result.is_ok result
   in
-  let results = List.init 50 stop_after in
+  let steps = 200 in
+  let results = List.init steps stop_after in
   Alcotest.(check bool) "the first one was too late" false (List.hd results);
-  Alcotest.(check bool) "the last one was not" true (List.nth results 49)
+  Alcotest.(check bool) "the last one was not" true (List.nth results (steps - 1))
 
 let tests =
   [

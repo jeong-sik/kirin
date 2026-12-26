@@ -246,7 +246,11 @@ module Connection : sig
 
   (** [pair t] is a connection to nobody: the end of the client, and the one for the code
       that plays the server. That code can be a client as well, when the test plays the
-      server. *)
+      server.
+
+      The end for the code is no kinder than a socket is with Eio. A read or a write waits
+      for its turn before it does anything, and a read that still waits when this end is
+      closed goes on waiting. *)
   val pair : network -> t * [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
   (** [flow c] is the end of the client for a library that reads and writes by itself, to

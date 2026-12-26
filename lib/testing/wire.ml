@@ -4,7 +4,7 @@ type way = {
   pieces : string Queue.t;  (* a read gets no more than one of them, and none is empty *)
   mutable used : int;  (* how much of the first one was read *)
   mutable room : int;
-  mutable state : [ `Open | `Ended | `Broken ];
+  mutable state : [ `Open | `Ended | `Broken | `Nobody_reads ];
   mutable bytes_read : int;
   changed : Eio.Condition.t;
 }
@@ -33,7 +33,7 @@ let after_the_end () = failwith "Something was sent after the end of this side o
 let put way bytes =
   match way.state with
   | `Ended -> after_the_end ()
-  | `Broken -> ()
+  | `Broken | `Nobody_reads -> ()
   | `Open ->
     if bytes <> "" then
       change way (fun () ->
@@ -42,6 +42,7 @@ let put way bytes =
 
 let finish way = if way.state = `Open then change way (fun () -> way.state <- `Ended)
 let break way = change way (fun () -> way.state <- `Broken)
+let stop_reading way = change way (fun () -> way.state <- `Nobody_reads)
 let bytes_read way = way.bytes_read
 let is_broken () = Eio.Net.err (Connection_reset Eio_mock.Simulated_failure)
 
@@ -55,7 +56,10 @@ type side = {
   mutable is_closed : bool;
 }
 
+(* As on a real connection, the others get their turn before a read or a write does
+   anything. So one that is cancelled at once does nothing. *)
 let rec read side buffer =
+  Eio.Fiber.yield ();
   let way = side.reads in
   match Queue.peek_opt way.pieces, way.state with
   | _ when not side.listens -> raise End_of_file
@@ -73,7 +77,8 @@ let rec read side buffer =
     n
   | None, `Ended -> raise End_of_file
   | None, `Broken -> raise (is_broken ())
-  | None, `Open ->
+  (* Whoever closes a connection does not end a read of its own that still runs. *)
+  | None, (`Open | `Nobody_reads) ->
     await_change way;
     read side buffer
 
@@ -89,14 +94,16 @@ module Flow = struct
   type t = side
 
   let read_methods = []
-  let single_read = read
+
+  let single_read side buffer =
+    if side.is_closed then invalid_arg "Kirin_testing: this end of the connection is closed";
+    read side buffer
 
   let rec single_write side buffers =
-    (* As on a real connection, the others get their turn first. *)
     Eio.Fiber.yield ();
     let way = side.writes in
     match way.state with
-    | `Broken -> raise (is_broken ())
+    | `Broken | `Nobody_reads -> raise (is_broken ())
     | `Ended -> after_the_end ()
     | `Open when way.room = 0 ->
       await_change way;
@@ -123,7 +130,7 @@ let close side =
   if not side.is_closed then begin
     side.is_closed <- true;
     finish side.writes;
-    break side.reads;
+    stop_reading side.reads;
     side.on_close ()
   end
 
