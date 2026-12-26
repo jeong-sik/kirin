@@ -41,8 +41,7 @@ let authority ?above who =
   let by = match above with Some above -> above.signs | None -> signs in
   { itself = sign who key ~by ~extensions:may_sign; signs }
 
-let server_for host ~by =
-  let key = X509.Private_key.generate `P256 in
+let server_for ?(key = X509.Private_key.generate `P256) host ~by =
   let extensions =
     let names = X509.General_name.(singleton DNS [ host ]) in
     X509.Extension.(
@@ -58,14 +57,17 @@ let name = "example.com"
 let trusted = authority "Test authority"
 let certificate, key = server_for name ~by:trusted
 
-let server ?version ?alpn_protocols ?(shows = [ certificate ], key) () =
-  get (Tls.Config.server ?version ?alpn_protocols ~certificates:(`Single shows) ())
+let server ?version ?ciphers ?groups ?alpn_protocols ?(shows = [ certificate ], key) () =
+  get
+    (Tls.Config.server ?version ?ciphers ?groups ?alpn_protocols ~certificates:(`Single shows) ())
 
-let client ?version ?alpn_protocols ?(trusts = [ trusted.itself ]) ?(wants = name) () =
+let client ?version ?ciphers ?groups ?alpn_protocols ?(trusts = [ trusted.itself ])
+    ?(wants = name) () =
   let authenticator = X509.Authenticator.chain_of_trust ~time:(fun () -> Some (now ())) trusts in
   let peer_name, ip =
     match Ipaddr.of_string wants with
     | Ok address -> None, Some address
     | Error _ -> Some Domain_name.(host_exn (of_string_exn wants)), None
   in
-  get (Tls.Config.client ?version ?alpn_protocols ~authenticator ?peer_name ?ip ())
+  get
+    (Tls.Config.client ?version ?ciphers ?groups ?alpn_protocols ~authenticator ?peer_name ?ip ())
