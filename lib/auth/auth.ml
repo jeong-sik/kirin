@@ -151,3 +151,4 @@ let optional check handler req =
   |> Not_shared.vary check.reads
 
 let everyone handler = handler
+let run check req = check.run req

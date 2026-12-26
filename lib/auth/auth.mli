@@ -164,3 +164,9 @@ val optional :
 (** No check. It returns the handler as it is. *)
 val everyone :
   (Kirin.Request.t -> Kirin.Response.t) -> Kirin.Request.t -> Kirin.Response.t
+
+(** [run check req] is what [check] says about [req], for code that writes its own
+    answers: a function that tells an MCP server who is calling, for example. A
+    handler is better behind {!require}, which also answers those who may not, and
+    keeps shared caches out. *)
+val run : 'p check -> Kirin.Request.t -> ('p, refusal) result

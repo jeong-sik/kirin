@@ -130,6 +130,21 @@ let test_first () =
   | exception Invalid_argument _ -> ()
   | (_ : user Auth.check) -> fail "no checks at all"
 
+(* For code that writes its own answers. *)
+let test_run () =
+  let says what wanted headers =
+    check string what wanted
+      (match Auth.run (Auth.only is_admin by_token) (request headers) with
+       | Ok user -> user.name
+       | Error Auth.Unknown -> "unknown"
+       | Error Auth.Forbidden -> "forbidden"
+       | Error (Auth.Answer _) -> "another answer")
+  in
+  says "an admin" "ann" (bearer "ann-token");
+  says "a member" "forbidden" (bearer "bob-token");
+  says "a wrong token" "unknown" (bearer "eve-token");
+  says "nothing" "unknown" []
+
 (* {1 The login page} *)
 
 let navigate = [ "sec-fetch-mode", "navigate" ]
@@ -276,7 +291,11 @@ let () =
           test_case "challenge" `Quick test_challenge;
         ] );
       ( "combined",
-        [ test_case "and_then, only" `Quick test_combine; test_case "first" `Quick test_first ] );
+        [
+          test_case "and_then, only" `Quick test_combine;
+          test_case "first" `Quick test_first;
+          test_case "run" `Quick test_run;
+        ] );
       ( "login page",
         [
           test_case "who is sent there" `Quick test_login_page;

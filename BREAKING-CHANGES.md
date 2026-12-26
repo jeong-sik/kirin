@@ -856,6 +856,7 @@ was not behind it found nothing there.
 | `Middleware.require_role` | `Auth.only`, for every kind of login and with roles of your own type |
 | `Middleware.any_of` | `Auth.first` |
 | `Middleware.get_user_id`, `get_claims` | the first argument of the handler |
+| `Middleware.extract_bearer_token` | `Auth.run (Auth.bearer verify)`, which returns what `verify` does |
 | `~on_error` | `Error (Auth.Answer response)` from the check |
 
 Somebody who is not known gets a 401 with `WWW-Authenticate`, and somebody who may

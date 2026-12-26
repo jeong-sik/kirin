@@ -1013,6 +1013,8 @@ let routes =
   query as `next`, and `Kirin.redirect_local` leads back to it.
 - The response gets `Cache-Control: private, no-store`, unless the handler has set one
   with `private`, `no-store` or `no-cache`. So no shared cache keeps the page of one user.
+- `Auth.run check req` is what the check says, as a `result`. It is for code that writes
+  its own answers, such as a function that tells an MCP server who is calling.
 
 To make sure that every route names its rule, make the routes with functions that ask for
 it. A route without a rule then does not compile:
