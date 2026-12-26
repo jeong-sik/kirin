@@ -155,6 +155,14 @@ let default_names = [ "server.test", [ "192.0.2.1" ] ]
    second, so the clock goes on also when nothing else will ever happen. *)
 let longest_test = 7. *. 86_400.
 
+(* On the real clock, for a test that never waits and never ends. *)
+let in_a_minute fn =
+  let alarm seconds = ignore (Unix.alarm seconds : int) in
+  let ring _ = failwith "the test takes longer than a minute" in
+  Sys.set_signal Sys.sigalrm (Signal_handle ring);
+  alarm 60;
+  Fun.protect fn ~finally:(fun () -> alarm 0)
+
 (* [run script fn] is [fn client t]. Each connection gets a fiber that runs [script] on
    it; a script ends quietly when the client closes the connection. [look_up] and
    [reach] are called for each name and for each attempt to connect. They may wait or
@@ -162,6 +170,7 @@ let longest_test = 7. *. 86_400.
    there. [today] is the time of the day. *)
 let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ -> ()) ?limits
     ?trust ?allow ?(today = 0.) script fn =
+  in_a_minute @@ fun () ->
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run ~name:"test" @@ fun sw ->
   let mono_clock = Eio.Stdenv.mono_clock env in

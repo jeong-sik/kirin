@@ -17,8 +17,8 @@
     domain. Connections stay open for the requests that follow: up to 8 idle ones for each
     server and 64 in all, for 30 seconds. How many are in use has no limit.
 
-    Every wait has an end, see {!Limits}, and a request that is cancelled closes its
-    connection. *)
+    Every wait has an end, see {!Limits}. A request that is cancelled closes its
+    connection, unless the response was complete already. *)
 
 module Url = Url
 module Limits = Limits
