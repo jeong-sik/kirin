@@ -121,6 +121,27 @@ let test_refusal () =
     [ "POST /pay"; "https://other.example"; "example.com" ];
   check bool "the query is not in the log" false (contains log "1234")
 
+let test_own_errors () =
+  let refused = with_own_errors protected (Kirin.Request.make `POST "/" ~headers:(site "cross-site")) in
+  check int "status" 403 (Kirin.Response.status_code refused);
+  check string "text" "403 Forbidden" (text refused)
+
+(* The proxy asks for its own name of the server, and says which one the browser has used. *)
+let test_behind_a_proxy () =
+  let host = "app:8000" in
+  let headers name =
+    [ "x-forwarded-for", "203.0.113.7"; "x-forwarded-host", name ] @ origin "https://example.com"
+  in
+  let trusting =
+    Kirin.behind_proxies ~host:"X-Forwarded-Host" [ "127.0.0.0/8" ] protected
+  in
+  check_all ~app:trusting ~host
+    [
+      "the site itself", headers "example.com", 200;
+      "a page of another site", headers "other.example", 403;
+    ];
+  check_all ~host [ "nobody has named the proxy", headers "example.com", 403 ]
+
 let () =
   run "Kirin.Cross_origin"
     [
@@ -132,5 +153,7 @@ let () =
           test_case "trusted" `Quick test_trusted;
           test_case "not an origin" `Quick test_not_an_origin;
           test_case "refusal" `Quick test_refusal;
+          test_case "errors of the application" `Quick test_own_errors;
+          test_case "behind a proxy" `Quick test_behind_a_proxy;
         ] );
     ]

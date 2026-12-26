@@ -20,6 +20,20 @@ let logged f =
 
 let contains = Test_responses.contains
 
+(** What people read: the [detail] of a problem, or the whole body. *)
+let text resp =
+  match Kirin.Response.body resp with
+  | Kirin.Response.Problem problem -> Option.value problem.detail ~default:""
+  | Kirin.Response.(String _ | Stream _ | Upgrade _) -> Kirin.Response.body_to_string resp
+
+(** An application whose errors look like this: "404 Not Found". *)
+let with_own_errors handler =
+  Kirin.on_problem
+    (fun _req status problem ->
+      Kirin.html
+        (Printf.sprintf "%d %s" (Http.Status.to_int status) (Kirin.Problem.title ~status problem)))
+    handler
+
 (** The values of a header, one for each line. *)
 let header_lines name resp = Http.Header.get_multi (Kirin.Response.headers resp) name
 

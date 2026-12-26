@@ -27,14 +27,14 @@
     + if the browser says in [Sec-Fetch-Site] that the page is from this origin,
       or that the user did it without a page;
     + if the browser does not send that field, but the host in [Origin] is the
-      [Host] of the request. That is so for browsers from before 2023, and for a
-      site without HTTPS;
+      {!Request.host}. That is so for browsers from before 2023, and for a site
+      without HTTPS;
     + if the request has neither field. Then no browser sent it, but a program,
       and programs do not carry the cookies of a user.
 
     {b Behind a proxy} that changes [Host], the third rule refuses requests from
-    the site itself. Make the proxy pass [Host] on, or put the origin of the site
-    into [trusted].
+    the site itself. Make the proxy pass [Host] on, tell {!Proxies.trust} in which
+    field it writes the host, or put the origin of the site into [trusted].
 
     {b With [Referrer-Policy: no-referrer]} the third rule refuses the forms of the
     site itself as well: a browser then sends [Origin: null] with them. Such a site
@@ -46,8 +46,8 @@
       [SameSite=Lax], which is how {!Cookie.make} declares a cookie, helps there;
     - a browser from before 2023 for which somebody on the network answers in the
       place of [http://example.com]: its page passes the third rule for
-      [https://example.com]. With a [Strict-Transport-Security] header the browser
-      never asks for the page without HTTPS;
+      [https://example.com]. With the [https_for] of {!Security_headers.add} the
+      browser never asks for the page without HTTPS;
     - a script on a page of this site itself;
     - a page whose own host name leads to this server (DNS rebinding). That
       matters on a developer's machine or in an internal network. It takes a
@@ -56,6 +56,9 @@
     An API for pages from everywhere, which knows its callers by a token that they
     put into the request, and not by a cookie, needs no protection. Wrap the other
     routes only.
+
+    The 403 is a {!Response.problem}: a {!Middleware.on_problem} around [protect]
+    decides how it looks.
 
     The rules are those of [CrossOriginProtection] in Go's [net/http].
 
