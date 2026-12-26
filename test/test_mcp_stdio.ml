@@ -133,16 +133,19 @@ let what_goes_wrong () =
         (* The end comes before the end of the line. *)
         Write (M.message ~id:(`Int 3) "ping" []) ]
   in
-  match messages written with
-  | [ no_json; no_message; too_long; failed; no_method; ping ] ->
+  let messages = messages written in
+  Alcotest.(check int) "one answer to each line" 6 (List.length messages);
+  M.check_json "a tool that raises" {|"The tool failed because of an internal error."|}
+    (text_of (answer (`Int 1) messages));
+  M.check_json "and it goes on" "{}" (M.at "result" (answer (`Int 3) messages));
+  match List.filter (fun message -> M.at "id" message = `Null) messages with
+  | [ no_json; no_message; too_long; no_method ] ->
     check_error "no JSON" (-32700) no_json;
     check_error "no message" (-32600) no_message;
     check_error "a line that is too long" (-32600) too_long;
     M.check_json "it says so" {|"Invalid request: the line is too long"|} (M.at "error.message" too_long);
-    M.check_json "a tool that raises" {|"The tool failed because of an internal error."|} (text_of failed);
-    check_error "no method" (-32600) no_method;
-    M.check_json "and it goes on" "{}" (M.at "result" ping)
-  | messages -> Alcotest.failf "%d messages" (List.length messages)
+    check_error "no method" (-32600) no_method
+  | others -> Alcotest.failf "%d answers without an id" (List.length others)
 
 (* Nobody waits for the call of somebody else. *)
 let at_the_same_time () =

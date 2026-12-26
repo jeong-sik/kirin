@@ -311,12 +311,15 @@ let reports_from_another_domain () =
 
 (* -- limits ----------------------------------------------------------------- *)
 
-(* Who may not call does not get to send anything. *)
+(* Who may not call is told so, whether the body comes or not. *)
 let before_the_body () =
   let access = Mcp.access ~id:Fun.id (fun _ -> Error Mcp.Unauthenticated) in
   with_clients (fun ~sleep:_ -> serve_to access []) @@ fun connect ->
   let head = "POST /mcp HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n" in
-  Alcotest.(check int) "refused" 401 (status (send connect head))
+  let c = send connect head in
+  (* So long the server waits for the rest of a body that nobody has read. *)
+  c.sleep (Kirin.Limits.default.close +. 1.1);
+  Alcotest.(check int) "refused" 401 (status c)
 
 let a_long_body () =
   let runs = ref 0 in

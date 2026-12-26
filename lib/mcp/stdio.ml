@@ -3,18 +3,18 @@ let longest_line = Kirin_http.Limits.default.body_size
 
 type line = Line of string | Too_long | End
 
-let rec next_line input =
-  match Eio.Buf_read.line input with
-  | line -> Line line
-  | exception End_of_file -> End
-  | exception Eio.Buf_read.Buffer_limit_exceeded -> skip_line input
-
 (* The rest of a line that does not fit into the buffer. *)
-and skip_line input =
+let skip_line input =
   Eio.Buf_read.skip_while (fun c -> c <> '\n') input;
   match Eio.Buf_read.any_char input with
   | _ -> Too_long
   | exception End_of_file -> End
+
+let next_line input =
+  match Eio.Buf_read.line input with
+  | line -> Line line
+  | exception End_of_file -> End
+  | exception Eio.Buf_read.Buffer_limit_exceeded -> skip_line input
 
 let serve ~principal ~stdin ~stdout server =
   let input = Eio.Buf_read.of_flow stdin ~max_size:longest_line in
