@@ -190,10 +190,12 @@ let check_troubles name expected (c : C.t) =
   Alcotest.(check (list string)) (name ^ ": failures") [] c.failures;
   Alcotest.(check (list string)) (name ^ ": troubles") expected c.troubles
 
+(* A handler, for a request that came over a connection. *)
+let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_connection request))
+
 let with_client ?limits ?last_id respond fn =
   let headers = match last_id with None -> [] | Some id -> [ "Last-Event-ID", id ] in
-  C.with_client ?limits (fun ~sleep request ->
-    respond ~sleep (Kirin.Request.of_connection request))
+  C.with_client ?limits (fun ~sleep -> serve (respond ~sleep))
   @@ fun c ->
   C.send c (C.request ~headers "/events");
   c.sleep 0.01;
@@ -502,11 +504,12 @@ let taking_turns () =
   for _ = 1 to 1000 do Hub.publish hub 1 done;
   let kilobyte = Some (Sse.data (String.make 1000 'x')) in
   let turns = ref 0 in
-  C.with_client_and_switch (fun ~sw ~sleep:_ request ->
+  C.with_client_and_switch (fun ~sw ~sleep:_ ->
+    serve @@ fun req ->
     Eio.Fiber.fork_daemon ~sw (fun () ->
       while true do incr turns; Eio.Fiber.yield () done;
       `Stop_daemon);
-    Sse.follow hub (Kirin.Request.of_connection request) ~snapshot ~event:(fun _ -> kilobyte))
+    Sse.follow hub req ~snapshot ~event:(fun _ -> kilobyte))
   @@ fun c ->
   C.send c (C.request ~headers:[ "Last-Event-ID", id ] "/events");
   while String.length (C.received c) < 1_000_000 do Eio.Fiber.yield () done;

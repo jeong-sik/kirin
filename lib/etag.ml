@@ -91,6 +91,7 @@ let middleware : (Request.t -> Response.t) -> (Request.t -> Response.t) =
     
     match Response.body resp with
     | Stream _ | Upgrade _ -> resp (* ETag not supported for streams yet *)
+    | Problem _ -> resp
     | Response.String body ->
       (* Only add ETag for successful responses with body *)
       if Response.status_code resp = 200 && String.length body > 0 then

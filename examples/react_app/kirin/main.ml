@@ -37,7 +37,7 @@ let api_user req =
   let id = int_of_string_opt id_str |> Option.value ~default:0 in
   match List.find_opt (fun u -> u.id = id) users with
   | Some user -> Kirin.json (user_to_json user)
-  | None -> Kirin.json ~status:`Not_found (`Assoc [("error", `String "User not found")])
+  | None -> Kirin.not_found ~detail:"There is no such user." ()
 
 (** Level 1: Static serving (SPA mode) *)
 let level1_routes () =

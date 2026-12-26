@@ -3,7 +3,7 @@
     @since 1.0.0
     @status stable *)
 
-(** Path parameters extracted from route matching. *)
+(** What the parameters of the pattern stand for in the path. *)
 type params = (string * string) list
 
 (** What a request knows about the server that took it. See the functions
@@ -14,6 +14,9 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
+(** What a router keeps with a request, see {!Private}. *)
+type routing
+
 (** A request. Copies made by the [with_] functions share its body, whose bytes
     can be taken off the connection only once. *)
 type t = private {
@@ -23,9 +26,11 @@ type t = private {
   body : Kirin_http.Body.t;
   peer : Eio.Net.Sockaddr.stream;
   server : server;
-  set_time_limit : float -> unit;
+  time : Kirin_http.Connection.time;
   params : params;
+  rest : string list;
   ctx : Hmap.t;
+  routing : routing;
 }
 
 (** [make meth target] is a request that did not come over a connection, to call
@@ -91,8 +96,11 @@ val body_source : t -> Eio.Flow.source_ty Eio.Resource.t
     body is read. *)
 val set_body_limit : int -> t -> unit
 
+(** {1 Time} *)
+
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
-    response, instead of what {!Kirin_http.Limits.t.handler} has left. *)
+    response, instead of what {!Kirin_http.Limits.t.handler} has left. For a
+    whole route there is {!Middleware.time_limit}. *)
 val set_time_limit : float -> t -> unit
 
 (** {1:server The server} *)
@@ -126,14 +134,33 @@ val stopping : t -> unit Eio.Promise.t
     stop. It may still take new clients for a while, see {!Server.config}. *)
 val server_is_leaving : t -> bool
 
-(** {1 Parameters} *)
+(** {1 The route} *)
 
-(** [param name req] returns the path parameter [name], if present. *)
-val param : string -> t -> string option
+(** [param name req] is what [:name] in the pattern of the route stands for:
+    ["a b"] for ["/files/:name"] and the path ["/files/a%20b"]. It is never
+    empty, but it can be any text, also one with a slash (["%2F"]).
+    @raise No_parameter if the pattern has no [:name]. *)
+val param : string -> t -> string
 
-(** [param_exn name req] returns the path parameter [name].
-    Raises [Failure] if [name] is not found. *)
-val param_exn : string -> t -> string
+(** A handler that asks for a parameter which its route does not have is wrong, and
+    the answer is a 500. But the middlewares of a {!Router.scope} also get requests
+    without a route, which have the parameters of the prefix only. The answer for one
+    that asks for more is then the 404 that the request gets anyway. *)
+exception No_parameter of { name : string; route : string option }
+
+(** [rest req] is what the star at the end of the pattern stands for, one text
+    for each segment: [["css"; "a b.css"]] for ["/assets/*"] and the path
+    ["/assets/css/a%20b.css"]. None of them is ["."] or [".."], but one can have a
+    slash (["%2F"]): look at each before you put a file name together. *)
+val rest : t -> string list
+
+(** [route req] is the pattern of the route that {!Router.router} has found for
+    [req], such as ["/users/:id"], and [None] when it has found none. A
+    middleware around the router sees it when the handler has returned: a
+    counter for each route needs a name that is the same for all users. *)
+val route : t -> string option
+
+(** {1 The query} *)
 
 (** [query name req] is the first value sent under [name] in the query string,
     or [None] if the name was not sent. [?a] and [?a=] both send [""].
@@ -158,7 +185,8 @@ val query_fields : t -> ((string * string) list, Urlencoded.error) result
     the handler of GET for example. *)
 val with_meth : Http.Method.t -> t -> t
 
-(** [with_params params req] returns a copy of [req] with new path parameters. *)
+(** [with_params params req] is [req] with other parameters, to call a handler
+    without a router in a test. *)
 val with_params : params -> t -> t
 
 (** [ctx req] returns the middleware context map. *)
@@ -184,3 +212,38 @@ val content_type : t -> string option
 
 (** [is_json req] returns [true] if the Content-Type indicates JSON. *)
 val is_json : t -> bool
+
+(** {1 For the router}
+
+    No application needs these. *)
+
+module Private : sig
+  (** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
+      not done in the time that was left and was cancelled. *)
+  val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result
+
+  (** [on_route ~pattern ~params ~rest req] is [req] for the handler of a route.
+      {!route} is [pattern] for all copies of [req] from now on. *)
+  val on_route : pattern:string option -> params:params -> rest:string list -> t -> t
+
+  (** What the middlewares of a scope go on to. They are applied once, before there
+      is a request, so the request has to know its way.
+      @raise Invalid_argument from [next req] when a middleware has made [req]
+      itself. *)
+  val next : t -> t -> Response.t
+
+  val with_next : (t -> Response.t) -> t -> t
+
+  (** What the innermost router was given for exceptions. *)
+  val on_exception : t -> (exn -> Printexc.raw_backtrace -> Response.t) option
+
+  (** [with_on_exception fn req] gives [fn] always this [req]. Which middleware asks
+      first is nothing that an application should notice. *)
+  val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
+
+  (** An exception that is on its way out, and the response that the client will get
+      for it. All copies of [req] share it. *)
+  val failure : t -> (exn * Response.t) option
+
+  val set_failure : (exn * Response.t) option -> t -> unit
+end

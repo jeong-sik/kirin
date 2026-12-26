@@ -20,33 +20,65 @@ let apply (mw : t) (handler : Router.handler) = mw handler
 (** Infix operator for middleware composition (same as @@) *)
 let ( >> ) = compose
 
+let on_response change : t = fun handler req ->
+  let fail exn backtrace =
+    let response = change req (Failures.answer req exn backtrace) in
+    Request.Private.set_failure (Some (exn, response)) req;
+    Printexc.raise_with_backtrace exn backtrace
+  in
+  (* When somebody tries the handler again, the same exception is another failure. *)
+  Request.Private.set_failure None req;
+  match Request.Private.within_its_time handler req with
+  | Ok response -> change req response
+  | Error `Timeout -> fail Failures.Too_slow (Printexc.get_callstack 0)
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    if Failures.is_cancelled () then Printexc.raise_with_backtrace exn backtrace
+    else fail exn backtrace
+
 (** Logger middleware - logs request and response *)
 let logger : t = fun handler req ->
   let start_time = Unix.gettimeofday () in
   let meth = Http.Method.to_string (Request.meth req) in
   let path = Request.path req in
   Logger.info "%s %s" meth path;
-  let response = handler req in
-  let elapsed = Unix.gettimeofday () -. start_time in
-  let status = Http.Status.to_int (Response.status response) in
-  Logger.info "%s %s -> %d (%.3fms)" meth path status (elapsed *. 1000.0);
+  let log _ response =
+    let elapsed = Unix.gettimeofday () -. start_time in
+    let status = Http.Status.to_int (Response.status response) in
+    Logger.info "%s %s -> %d (%.3fms)" meth path status (elapsed *. 1000.0);
+    response
+  in
+  on_response log handler req
 
-  response
+let time_limit seconds : t =
+  (* This way round, NaN is refused too. *)
+  if not (seconds > 0.) then invalid_arg "Kirin.time_limit: the time is not more than 0";
+  fun handler req ->
+    Request.set_time_limit seconds req;
+    handler req
 
-(** Error catcher middleware *)
-let catch (error_handler : exn -> Request.t -> Response.t) : t = fun handler req ->
-  try handler req
-  with
-  | Eio.Cancel.Cancelled _ as exn -> raise exn
-  | exn -> error_handler exn req
+(* There may be several of these, and each says something of its own. *)
+let is_kept name =
+  match String.lowercase_ascii name with
+  | "set-cookie" | "vary" -> true
+  | _ -> false
 
-(** Default error handler *)
-let default_error_handler exn _req =
-  Logger.error "Unhandled: %s" (Printexc.to_string exn);
-  Response.server_error ()
-
-(** Catch with default error handler *)
-let catch_default : t = catch default_error_handler
+let on_problem page : t = on_response @@ fun req response ->
+  match Response.body response with
+  | String _ | Stream _ | Upgrade _ -> response
+  | Problem problem ->
+    let page : Response.t = page req (Response.status response) problem in
+    (* What the handler and the middlewares have said stays: Allow, Retry-After,
+       the headers of CORS. *)
+    let is_said_again name = Http.Header.mem page.headers name && not (is_kept name) in
+    let before =
+      List.filter
+        (fun (name, _) -> not (is_said_again name))
+        (Http.Header.to_list (Response.headers response))
+    in
+    { response with
+      headers = Http.Header.of_list (before @ Http.Header.to_list page.headers);
+      body = page.body }
 
 (** CORS middleware *)
 type cors_config = {
@@ -117,16 +149,16 @@ let cors ?(config = default_cors_config) () : t = fun handler req ->
   if is_preflight then
     Response.empty `No_content |> add_cors_headers
   else
-    handler req |> add_cors_headers
+    on_response (fun _ response -> add_cors_headers response) handler req
 
 (** Set custom headers middleware *)
-let with_headers hs : t = fun handler req ->
-  let resp = handler req in
-  Response.with_headers hs resp
+let with_headers hs : t = on_response (fun _ response -> Response.with_headers hs response)
 
 (** Timing header middleware *)
 let timing : t = fun handler req ->
   let start = Unix.gettimeofday () in
-  let resp = handler req in
-  let elapsed = Unix.gettimeofday () -. start in
-  Response.with_header "X-Response-Time" (Printf.sprintf "%.3fms" (elapsed *. 1000.0)) resp
+  let say _ response =
+    let elapsed = Unix.gettimeofday () -. start in
+    Response.with_header "X-Response-Time" (Printf.sprintf "%.3fms" (elapsed *. 1000.0)) response
+  in
+  on_response say handler req

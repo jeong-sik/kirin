@@ -277,7 +277,7 @@ let headers t = Response.headers t
 let is_streaming (t : Response.t) =
   match Response.body t with
   | Stream _ -> true
-  | String _ | Upgrade _ -> false
+  | String _ | Upgrade _ | Problem _ -> false
 
 (** Add a header to streaming response *)
 let with_header name value (t : Response.t) = 

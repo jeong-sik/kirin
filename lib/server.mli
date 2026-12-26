@@ -140,6 +140,15 @@ val stop_on_signal : sw:Eio.Switch.t -> within:float -> unit Eio.Promise.t
     before, and servers can run again. {!start} does this when it returns. *)
 val go_on : unit -> unit
 
+(** [answer handler req] is what the client gets when [handler] serves [req]: when it
+    raises, the response to the exception. This is for the tests of what fails,
+    because a router lets an exception through as any other function does:
+    {[
+      let response = Kirin.Server.answer app (Kirin.Request.make `GET "/broken") in
+      assert (Kirin.Response.status_code response = 500)
+    ]} *)
+val answer : (Request.t -> Response.t) -> Request.t -> Response.t
+
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
     log nor signals. Of [config] it uses [max_connections] and [limits].
