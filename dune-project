@@ -63,7 +63,6 @@ Features:
   (graphql (>= "0.14.0"))
   (graphql_parser (>= "0.14.0"))
   (hmap (>= "0.8"))
-  (mcp_protocol (>= "1.0.0"))
   (ws-direct-core (>= "0.3.0"))
   (bisect_ppx (and (>= 2.8) :with-dev-setup))
   (alcotest (and (>= "1.7.0") :with-test))
