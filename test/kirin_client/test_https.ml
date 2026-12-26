@@ -66,31 +66,36 @@ let accepts ?trust ?today ?(host = "server.test") shows =
     false
   | Error e -> Alcotest.fail (Client.Error.to_string e)
 
-let whom_to_trust () =
-  let check name expected accepted = Alcotest.(check bool) name expected accepted in
+let check_accepted name expected accepted = Alcotest.(check bool) name expected accepted
+
+let for_whom () =
   let by = Certificates.trusted in
   let certificate = Certificates.certificate in
-  check "the right one" true (accepts certificate);
-  check "one for another name" false (accepts (Certificates.server_for "other.test" ~by));
-  check "one for a name below" false (accepts (Certificates.server_for "www.server.test" ~by));
-  check "one for all names below" true
+  check_accepted "the right name" true (accepts certificate);
+  check_accepted "another name" false (accepts (Certificates.server_for "other.test" ~by));
+  check_accepted "a name below" false (accepts (Certificates.server_for "www.server.test" ~by));
+  check_accepted "all names below" true
     (accepts ~host:"www.server.test" (Certificates.server_for "*.server.test" ~by));
-  let two_days = 2. *. Certificates.a_day in
-  check "after its time" false (accepts certificate ~today:(today +. two_days));
-  check "before its time" false (accepts certificate ~today:(today -. two_days));
-  let stranger = Certificates.authority "Test authority" in
-  check "one of an unknown authority" false
-    (accepts (Certificates.server_for "server.test" ~by:stranger));
-  check "unless it is known here" true
-    (accepts (Certificates.server_for "server.test" ~by:stranger) ~trust:(trust stranger.pem));
-  check "one of several authorities" true
-    (accepts certificate ~trust:(trust (stranger.pem ^ by.pem)));
   let for_address = Certificates.server_for "192.0.2.1" ~by in
-  check "one for the address" true (accepts for_address ~host:"192.0.2.1");
-  check "one for another address" false
+  check_accepted "the address" true (accepts for_address ~host:"192.0.2.1");
+  check_accepted "another address" false
     (accepts (Certificates.server_for "192.0.2.2" ~by) ~host:"192.0.2.1");
-  check "one for a name at an address" false (accepts certificate ~host:"192.0.2.1");
-  check "one for the address at a name" false (accepts for_address)
+  check_accepted "a name, at an address" false (accepts certificate ~host:"192.0.2.1");
+  check_accepted "the address, at a name" false (accepts for_address)
+
+let when_and_by_whom () =
+  let certificate = Certificates.certificate in
+  let two_days = 2. *. Certificates.a_day in
+  check_accepted "now" true (accepts certificate);
+  check_accepted "after its time" false (accepts certificate ~today:(today +. two_days));
+  check_accepted "before its time" false (accepts certificate ~today:(today -. two_days));
+  let stranger = Certificates.authority "Test authority" in
+  let of_a_stranger = Certificates.server_for "server.test" ~by:stranger in
+  check_accepted "by an unknown authority" false (accepts of_a_stranger);
+  check_accepted "by one that is known here" true
+    (accepts of_a_stranger ~trust:(trust stranger.pem));
+  check_accepted "by one of several" true
+    (accepts certificate ~trust:(trust (stranger.pem ^ Certificates.trusted.pem)))
 
 let authorities () =
   let refuses name pem =
@@ -218,7 +223,8 @@ let ports () =
 let tests =
   [
     Alcotest.test_case "versions" `Quick versions;
-    Alcotest.test_case "whom to trust" `Quick whom_to_trust;
+    Alcotest.test_case "for whom a certificate is" `Quick for_whom;
+    Alcotest.test_case "when and by whom it is signed" `Quick when_and_by_whom;
     Alcotest.test_case "authorities" `Quick authorities;
     Alcotest.test_case "no TLS" `Quick no_tls;
     Alcotest.test_case "cut or closed" `Quick cut_or_closed;

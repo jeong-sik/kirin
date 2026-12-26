@@ -93,7 +93,6 @@ let () =
   Eio.Switch.run @@ fun sw ->
   let client = Client.create ~sw ~env () in
   Kirin.run ~sw ~env ~port
-  @@ Kirin.logger
   @@ Kirin.router
        [
          Kirin.get "/" home;

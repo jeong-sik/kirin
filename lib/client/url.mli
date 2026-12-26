@@ -21,7 +21,7 @@ type t = private {
 type error =
   | Bad_scheme  (** It does not begin with [http://] or [https://]. *)
   | User_info
-      (** There is a name or a password in front of the host. These belong into the
+      (** There is a name or a password in front of the host. These belong in the
           header field [Authorization]. *)
   | Bad_host
       (** There is no host, or something that is neither a name nor an IP address: a

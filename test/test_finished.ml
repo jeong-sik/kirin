@@ -292,7 +292,8 @@ let the_log () =
     S.entries_of ?min_level (fun () -> received := S.exchange routes (last "/item/42"))
   in
   (match entries_of () with
-   | [ { level = Info; message; context; request_id; source = None; backtrace = None; time = _ } ] ->
+   | [ { level = Info; message; context; request_id; source = None; backtrace = None;
+         trace_id = None; span_id = None; time = _ } ] ->
      check Alcotest.bool message true (String.starts_with ~prefix:"GET /item/42 200 0.0ms " message);
      check Alcotest.string "the route is a value" {|"/item/:id"|}
        (Yojson.Safe.to_string (List.assoc "route" context));
@@ -307,23 +308,14 @@ let the_log () =
 (* In text the values are in the sentence already. *)
 let in_a_line () =
   let request, _ = requests () in
-  let line format =
-    let path = Filename.temp_file "kirin-finished" ".log" in
-    Out_channel.with_open_bin path (fun output ->
-      Logger.configure ~format ~output ();
-      Logger.finished request;
-      Logger.configure ~output:stderr ());
-    let text = In_channel.with_open_bin path In_channel.input_all in
-    Sys.remove path;
-    text
+  let check_line format suffix =
+    match S.lines_of ~format (fun () -> Logger.finished request) with
+    | [ line ] -> check Alcotest.bool line true (String.ends_with ~suffix line)
+    | lines -> Alcotest.failf "%d lines" (List.length lines)
   in
-  let check_end name expected line =
-    check Alcotest.bool (name ^ ": " ^ line) true (String.ends_with ~suffix:(expected ^ "\n") line)
-  in
-  check_end "text" "Z INFO  GET /item/42 200 3.2ms 512B 127.0.0.1 request=a" (line `Text);
-  check_end "JSON"
+  check_line `Text "Z INFO  GET /item/42 200 3.2ms 512B 127.0.0.1 request=a";
+  check_line `Json
     {|"level":"INFO","message":"GET /item/42 200 3.2ms 512B 127.0.0.1","context":{"method":"GET","path":"/item/42","route":"/item/:id","status":200,"seconds":0.00321,"sent":512,"client":"127.0.0.1","ending":"whole"},"request_id":"a"}|}
-    (line `Json)
 
 let test name fn = Alcotest.test_case name `Quick fn
 

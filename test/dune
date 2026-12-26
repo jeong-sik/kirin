@@ -5,7 +5,7 @@
           test_etag_suite test_compress_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_cache_suite
-          test_metrics_suite test_webrtc_suite test_query_suite test_secure_random_suite)
+          test_webrtc_suite test_query_suite test_secure_random_suite)
  (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str unix))
 
 (test
@@ -195,7 +195,18 @@
 (test
  (name test_trace)
  (modules test_trace)
- (libraries kirin alcotest hmap eio eio_main))
+ (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_frames test_responses
+            test_served unix yojson))
+
+(test
+ (name test_observability_examples)
+ (modules test_observability_examples)
+ (libraries kirin alcotest eio eio.mock mtime test_client test_responses test_served yojson))
+
+(test
+ (name test_trace_context)
+ (modules test_trace_context)
+ (libraries kirin alcotest test_client test_responses test_served))
 
 (test
  (name test_no_shell_node_worker)
@@ -272,6 +283,16 @@
  (name test_finished)
  (modules test_finished)
  (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
+
+(test
+ (name test_metrics)
+ (modules test_metrics)
+ (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_served))
+
+(test
+ (name test_server_metrics)
+ (modules test_server_metrics)
+ (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
  (name test_provide)

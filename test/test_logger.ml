@@ -1,8 +1,8 @@
 (* The log: how a line looks, whatever is in it, and what becomes of the lines when
    nobody reads them.
 
-   The log knows no event loop, so it has no clock that a test could turn. One test
-   waits a second for that reason. *)
+   The log knows no event loop, so it has no clock that a test could turn. Two tests
+   take a second or two for that reason. *)
 
 module Logger = Kirin.Logger
 
@@ -14,8 +14,12 @@ let contains = Test_responses.contains
 let seconds_for_a_test = 60
 
 let within_its_time test () =
+  let too_late _ = Alcotest.failf "not within %d seconds" seconds_for_a_test in
+  let behaviour = Sys.signal Sys.sigalrm (Signal_handle too_late) in
   ignore (Unix.alarm seconds_for_a_test : int);
-  Fun.protect test ~finally:(fun () -> ignore (Unix.alarm 0 : int))
+  Fun.protect test ~finally:(fun () ->
+    ignore (Unix.alarm 0 : int);
+    Sys.set_signal Sys.sigalrm behaviour)
 
 (* Gives [fn] a file, and is what it writes there. *)
 let written fn =
@@ -313,6 +317,17 @@ let libraries () =
   check_lines "in JSON"
     [ {|","level":"DEBUG","source":"a.library","message":"x"}|} ]
     (lines_of ~format:`Json (fun () -> Logs.debug ~src:source (fun m -> m "x")));
+  (* What [Logs] asks of a reporter. *)
+  let over = ref 0 and result = ref "" in
+  check_lines "and one that says when it is done"
+    [ {|","level":"INFO","source":"a.library","message":"x"}|} ]
+    (lines_of ~format:`Json (fun () ->
+       result :=
+         (Logger.reporter ()).Logs.report source Logs.Info
+           ~over:(fun () -> incr over)
+           (fun () -> "goes on")
+           (fun m -> m "x")));
+  check Alcotest.(pair int string) "once" (1, "goes on") (!over, !result);
   (* Somebody has a reporter already. *)
   let own = Logs.format_reporter () in
   Logs.set_reporter own;
@@ -365,6 +380,35 @@ let nobody_reads () =
 
 let fill_the_pipe () = for _ = 1 to 100 do Logger.info "%s" (String.make 8000 '.') done
 
+let check_the_pipe read =
+  check Alcotest.int "what has filled the pipe" 100 (List.length (read 100))
+
+(* Without a thread, this one would write, and wait for ever. *)
+let the_end_of_another_server () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  while_a_thread_writes @@ fun () ->
+  Eio.Switch.run Logger.start;
+  fill_the_pipe ();
+  check_the_pipe read
+
+let a_whole_server () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let address, set_address = Eio.Promise.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  let handler _ = fill_the_pipe (); Kirin.text "still here" in
+  Eio.Fiber.both
+    (fun () ->
+      Kirin.run handler ~sw ~env ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address))
+    (fun () ->
+      let flow = Eio.Net.connect ~sw (Eio.Stdenv.net env) (Eio.Promise.await address) in
+      Eio.Flow.copy_string "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n" flow;
+      let answer = Eio.Flow.read_all flow in
+      check Alcotest.bool answer true (contains answer "still here");
+      check_the_pipe read;
+      Eio.Promise.resolve set_stop ())
+
 (* It takes the second that the documentation says. *)
 let nobody_reads_at_the_end () =
   with_pipe @@ fun ~input ~output:_ _ ->
@@ -374,6 +418,22 @@ let nobody_reads_at_the_end () =
   if seconds < 0.9 then Alcotest.failf "it gave up after %gs" seconds;
   (* The thread still waits. Now it finds out that nobody will ever read. *)
   close_in input
+
+(* That second begins again whenever somebody has read. *)
+let a_slow_reader () =
+  with_pipe @@ fun ~input:_ ~output:_ read ->
+  let count = ref 0 and is_slow = ref true in
+  let take lines = count := !count + List.length (read lines) in
+  let reader =
+    Thread.create (fun () ->
+      for _ = 1 to 4 do take 10; Thread.delay 0.4 done;
+      is_slow := false;
+      take 60) ()
+  in
+  while_a_thread_writes fill_the_pipe;
+  check Alcotest.bool "the server has waited" false !is_slow;
+  Thread.join reader;
+  check Alcotest.int "all lines" 100 !count
 
 (* Others have the same pipe and have made it non-blocking. *)
 let a_channel_that_does_not_wait () =
@@ -418,6 +478,13 @@ let several_domains () =
         own)
     (List.init domains Fun.id)
 
+(* The event loop has a handler for the signal that comes when a child ends. On macOS it
+   interrupts whoever waits for that. *)
+let rec how_it_ended child =
+  match Unix.waitpid [] child with
+  | (_ : int), status -> status
+  | exception Unix.Unix_error (EINTR, _, _) -> how_it_ended child
+
 (* This comes before all tests that have a second domain. *)
 let a_forked_process () =
   with_pipe @@ fun ~input ~output:_ _ ->
@@ -438,9 +505,9 @@ let a_forked_process () =
           in
           Unix._exit status
         | child ->
-          (match Unix.waitpid [] child with
-           | _, WEXITED 0 -> ()
-           | _, (WEXITED _ | WSIGNALED _ | WSTOPPED _) -> Alcotest.fail "the child has failed");
+          (match how_it_ended child with
+           | WEXITED 0 -> ()
+           | WEXITED _ | WSIGNALED _ | WSTOPPED _ -> Alcotest.fail "the child has failed");
           close_in input))
   in
   check_lines "its own lines, and at once" [ " INFO  from the child" ] lines_of_child
@@ -488,8 +555,11 @@ let () =
       ( "who writes",
         [
           test "the end of a server" the_end_of_a_server;
+          test "the end of another server" the_end_of_another_server;
           test "nobody reads" nobody_reads;
+          test "a whole server that nobody reads" a_whole_server;
           test "nobody reads at the end" nobody_reads_at_the_end;
+          test "a slow reader" a_slow_reader;
           test "a channel that does not wait" a_channel_that_does_not_wait;
           test "a channel that refuses" a_channel_that_refuses;
           test "signals" signals;

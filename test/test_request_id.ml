@@ -170,20 +170,13 @@ let outside_of_requests () =
 
 let in_a_line () =
   let line format =
-    let path = Filename.temp_file "kirin-request-id" ".log" in
     let id = ref "" in
-    Out_channel.with_open_bin path (fun output ->
-      Logger.configure ~format ~output ();
-      ignore
-        (S.responses
-           (fun ~sleep:_ req ->
-             id := Request.id req;
-             Logger.info "Signed up" ~ctx:[ ("user", `Int 42) ];
-             Kirin.text "ok")
-           (last "/"));
-      Logger.configure ~output:stderr ());
-    let lines = In_channel.with_open_bin path In_channel.input_lines in
-    Sys.remove path;
+    let handler ~sleep:_ req =
+      id := Request.id req;
+      Logger.info "Signed up" ~ctx:[ ("user", `Int 42) ];
+      Kirin.text "ok"
+    in
+    let lines = S.lines_of ~format (fun () -> ignore (S.exchange handler (last "/") : string)) in
     (List.find (fun line -> T.contains line "Signed up") lines, !id)
   in
   let text, id = line `Text in
