@@ -20,6 +20,8 @@ val health_handler : options:options -> 'a -> Kirin.Response.t
 val is_vite_request : string -> bool
 val vite_proxy : port:int -> string -> Kirin.Response.t
 val routes : options:options -> Kirin.Router.route list
+
+(** The data of the page ["/users/:id"] is at ["/_data/users/:id"]. *)
 val data_routes :
   loaders:(string *
            (url:string ->

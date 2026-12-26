@@ -190,6 +190,38 @@ let test_json_exporter_no_attrs () =
   E.export span
 
 (* ============================================================
+   Middleware
+   ============================================================ *)
+
+let test_middleware () =
+  let spans : Kirin.Trace.span list ref = ref [] in
+  let module Keep = struct
+    let export span = spans := span :: !spans
+  end in
+  let app =
+    Kirin.Trace.middleware ~exporter:(module Keep) ()
+    @@ Kirin.router
+         [ Kirin.get "/ok" (fun _ -> Kirin.text "ok");
+           Kirin.get "/down" (fun _ -> Kirin.problem `Service_unavailable);
+           Kirin.get "/boom" (fun _ -> raise Exit) ]
+  in
+  let check_span target ~code ~status =
+    spans := [];
+    let response = Kirin.Server.answer app (Kirin.Request.make `GET target) in
+    match !spans with
+    | [ span ] ->
+      check (option string) (target ^ ": the code") (Some code)
+        (List.assoc_opt "http.status_code" span.attributes);
+      check bool (target ^ ": the status") true (span.status = status);
+      check (option string) (target ^ ": the header") (Some (Kirin.Trace.to_traceparent span))
+        (Kirin.Response.header "traceparent" response)
+    | spans -> failf "%s: %d spans" target (List.length spans)
+  in
+  check_span "/ok" ~code:"200" ~status:`Ok;
+  check_span "/down" ~code:"503" ~status:(`Error "HTTP 503");
+  check_span "/boom" ~code:"500" ~status:(`Error (Printexc.to_string Exit))
+
+(* ============================================================
    Test Suite
    ============================================================ *)
 
@@ -229,5 +261,8 @@ let () =
       test_case "stderr exporter no crash" `Quick test_stderr_exporter_no_crash;
       test_case "json exporter no crash" `Quick test_json_exporter_no_crash;
       test_case "json exporter empty attrs" `Quick test_json_exporter_no_attrs;
+    ];
+    "middleware", [
+      test_case "a span for each request" `Quick test_middleware;
     ];
   ]

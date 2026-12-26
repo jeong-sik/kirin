@@ -10,7 +10,7 @@
       let login = Oauth2.login_handler google ()
 
       let callback req =
-        match Kirin.query_opt "state" req, Kirin.query_opt "code" req with
+        match Kirin.query "state" req, Kirin.query "code" req with
         | None, _ | _, None -> Kirin.redirect "/login"
         | Some state, Some code ->
           Oauth2.verify_state req state (function

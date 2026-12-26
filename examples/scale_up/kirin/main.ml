@@ -25,7 +25,7 @@ let routes = Kirin.router [
 ]
 
 let app =
-  Kirin.Logger.middleware
+  Kirin.logger
   @@ routes
 
 let () =

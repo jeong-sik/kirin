@@ -16,10 +16,11 @@ let () = Kirin.start ~port:8000
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
          let name = Kirin.param "name" req in
-         Kirin.html ("Hello, " ^ name ^ "!"));
+         Kirin.html ("Hello, " ^ Kirin.html_escape name ^ "!"));
        Kirin.get "/api/users/:id" (fun req ->
-         let id = Kirin.param "id" req in
-         Kirin.json (`Assoc [("id", `Int (int_of_string id))]));
+         match int_of_string_opt (Kirin.param "id" req) with
+         | Some id -> Kirin.json (`Assoc [("id", `Int id)])
+         | None -> Kirin.not_found ());
      ]
 ```
 
@@ -27,7 +28,8 @@ let () = Kirin.start ~port:8000
 
 ### Core Web Framework
 - **Direct-style async** - No Lwt monads, just functions
-- **Type-safe routing** - Path params with `:name` syntax
+- **Routing** - The most specific pattern wins, in whatever order the routes are; HEAD, OPTIONS, 405 and `Allow` are answered by the router
+- **Errors in one place** - A handler returns a problem (RFC 9457), and one function decides how all of them look
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
@@ -110,15 +112,25 @@ Kirin.get "/posts/:user_id/:post_id" (fun req ->
   let user_id = Kirin.param "user_id" req in
   let post_id = Kirin.param "post_id" req in
   (* ... *))
+
+(* All that follows: ["css"; "main.css"] for /assets/css/main.css *)
+Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
 ```
+
+Parameters are decoded: `/users/J%C3%BCrgen` has the `id` `Jürgen`. They are what
+somebody typed, so escape them (`Kirin.html_escape`) before they go into a page.
+
+The order of the routes does not matter. `/users/new` goes before `/users/:id`,
+and `/users/:id` before `/users/*`. Two routes for the same requests stop the
+program when it starts.
 
 ### Scoped Routes
 
 ```ocaml
 let auth_middleware handler req =
   match Kirin.header "Authorization" req with
-  | Some _ -> handler req
-  | None -> Kirin.Response.make ~status:`Unauthorized "Unauthorized"
+  | Some token when is_valid token -> handler req
+  | _ -> Kirin.problem `Unauthorized
 
 let admin_routes = Kirin.scope "/admin" [auth_middleware] [
   Kirin.get "/dashboard" dashboard_handler;
@@ -131,16 +143,19 @@ let routes = Kirin.router (
 )
 ```
 
+Everything below `/admin` belongs to the scope and goes through the middlewares,
+also a path that has no route: without a token the answer is 401 and never 404, and
+a route for `/*` outside of the scope does not get it. For middlewares on some routes
+without a common prefix there is `Kirin.through [middleware] routes`.
+
 ## Request Handling
 
 ```ocaml
 (* Path parameters *)
-let id = Kirin.param "id" req
-let name = Kirin.param_opt "name" req  (* Returns option *)
+let id = Kirin.param "id" req             (* string: the pattern has it *)
 
 (* Query parameters *)
-let page = Kirin.query "page" req
-let limit = Kirin.query_opt "limit" req
+let page = Kirin.query "page" req         (* string option *)
 
 (* Headers *)
 let auth = Kirin.header "Authorization" req
@@ -167,8 +182,9 @@ let user =
     and+ tags = field ~default:[] "tags" (list (string ())) in
     { name; age; tags })
 
-(* The handler runs only when the body fits. Otherwise the answer is a 400
-   with all errors: {"errors":[{"path":"name","message":"is required",...}]} *)
+(* The handler runs only when the body fits. Otherwise the answer is a 400 with
+   all errors: {"title":"Bad Request","status":400,"detail":"name is required",
+   "errors":[{"path":"name","message":"is required","code":"required_field"}]} *)
 let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
   Kirin.text ("hello " ^ user.name))
 
@@ -190,9 +206,12 @@ Kirin.json_string {|{"already": "serialized"}|}
 
 (* Status codes *)
 Kirin.empty `No_content
+Kirin.json ~status:`Created (`Assoc [("id", `Int 7)])
+
+(* Errors: see "Errors" below for how they look *)
 Kirin.not_found ()
-Kirin.bad_request ()
-Kirin.server_error ()
+Kirin.bad_request ~detail:"The date is in the past." ()
+Kirin.problem `Conflict ~detail:"Somebody else has this seat."
 
 (* Redirects *)
 Kirin.redirect "/new-url"
@@ -242,6 +261,32 @@ let () =
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
 
+## Errors
+
+A handler says what is wrong. How that looks is decided in one place, for the
+errors of handlers and for those of Kirin itself: a path without a route, a
+method that a path does not have, input that does not fit, a body that is too
+long, an exception, a handler that takes too long.
+
+```ocaml
+let error_page req status problem =
+  Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
+
+let () = Kirin.start ~port:8000
+  @@ Kirin.logger
+  @@ Kirin.on_problem error_page
+  @@ Kirin.router routes
+```
+
+Without `on_problem`, browsers get a small page and all others JSON
+(`application/problem+json`, RFC 9457):
+
+```json
+{"title": "Conflict", "status": 409, "detail": "Somebody else has this seat."}
+```
+
+The text of an exception goes to the log and never to the client.
+
 ## Middleware
 
 Middlewares are handler transformers: `handler -> handler`
@@ -253,9 +298,9 @@ let () = Kirin.start ~port:8000
   @@ Kirin.cors ()             (* CORS headers *)
   @@ Kirin.compress            (* Gzip/deflate compression *)
   @@ Kirin.etag                (* ETag caching *)
+  @@ Kirin.on_problem error_page (* How errors look *)
   @@ Kirin.rate_limit          (* Rate limiting *)
-  @@ Kirin.catch handler       (* Error handling *)
-  @@ routes
+  @@ Kirin.router routes
 ```
 
 ### Custom Middleware
@@ -264,12 +309,18 @@ let () = Kirin.start ~port:8000
 let auth_middleware : Kirin.middleware = fun handler req ->
   match Kirin.header "Authorization" req with
   | Some token when is_valid token -> handler req
-  | _ -> Kirin.Response.make ~status:`Unauthorized "Unauthorized"
+  | _ -> Kirin.problem `Unauthorized
 
-let request_id : Kirin.middleware = fun handler req ->
-  let resp = handler req in
-  Kirin.with_header "X-Request-ID" (generate_id ()) resp
+(* On every response, also on the one to an exception *)
+let request_id : Kirin.middleware =
+  Kirin.on_response (fun _req response ->
+    Kirin.with_header "X-Request-ID" (generate_id ()) response)
 ```
+
+An exception of a handler goes through the middlewares as through any other
+function. So a transaction around the handler is rolled back, and what comes after
+`let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
+to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
 
 ### CORS Configuration
 

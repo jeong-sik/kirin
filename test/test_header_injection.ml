@@ -10,7 +10,7 @@ let client_timeout_s = 5.0
    server, so it reaches the handler with a real CR LF in it. *)
 let injected = "/x%0d%0aSet-Cookie:%20pwn=1"
 
-let value_of req = Kirin.query "v" req
+let value_of req = Option.get (Kirin.query "v" req)
 
 (* /redir redirects to [v]; /note adds [v] as a header with with_header;
    /raw puts [v] into a header without any Response constructor. *)

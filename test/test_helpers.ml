@@ -6,7 +6,7 @@ open Alcotest
 let response_body_to_string body =
   match body with
   | Kirin.Response.String s -> s
-  | Kirin.Response.(Stream _ | Upgrade _) -> "<stream>"
+  | Kirin.Response.(Stream _ | Upgrade _ | Problem _) -> "<stream>"
 
 (** Construct a test request with optional peer, method, headers, and body *)
 let make_test_request ?peer ?(meth = `GET) ?headers ?body path =

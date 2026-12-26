@@ -19,8 +19,15 @@ let length_of_body req = Kirin.text (string_of_int (String.length (Kirin.body re
 
 let wait = Kirin.Time_compat.sleep
 
+(* What a middleware around the router adds, the one for CORS for example: a page
+   from another site can only see an error that has it. *)
+let outside = "x-outside"
+
+let add_outside = Kirin.on_response (fun _ response -> Kirin.Response.set_header outside "yes" response)
+
 let routes =
-  Kirin.router
+  add_outside
+  @@ Kirin.router
     [ Kirin.get "/ok" (fun _ -> Kirin.text "ok");
       Kirin.post "/echo" (fun req -> Kirin.text (Kirin.body req));
       Kirin.post "/length" length_of_body;
@@ -40,7 +47,7 @@ let routes =
         (* Past the constructors, which refuse it. *)
         { (Kirin.text "ok") with headers = Http.Header.of_list [ ("x", "a\r\nset-cookie: b") ] });
       Kirin.get "/seen/:name" (fun req ->
-        let query = Option.value (Kirin.query_opt "q" req) ~default:"-" in
+        let query = Option.value (Kirin.query "q" req) ~default:"-" in
         let from_loopback =
           match Kirin.Request.peer req with
           | `Tcp (address, _) -> address = Eio.Net.Ipaddr.V4.loopback
@@ -66,21 +73,25 @@ let check_answers what expected answers =
   Alcotest.(check (list (pair int string))) what expected
     (List.map (fun r -> (r.T.status, T.body r)) answers)
 
-let error_message r =
-  Alcotest.(check (option string)) "an error is JSON" (Some "application/json; charset=utf-8")
-    (T.header "content-type" r);
-  match Yojson.Safe.from_string (T.body r) with
-  | `Assoc [ ("error", `String message) ] -> message
-  | _ -> Alcotest.failf "not an error: %s" (T.body r)
+(* Without a detail there is nothing in it about the reason. *)
+let problem ?detail ~status title =
+  Yojson.Safe.to_string
+    (`Assoc
+      ([ ("title", `String title); ("status", `Int status) ]
+       @ Option.fold detail ~none:[] ~some:(fun detail -> [ ("detail", `String detail) ])))
 
-(* [wire] is answered with an error, and the connection serves another
-   request if [goes_on]. *)
-let check_error what wire ~status ~message ~goes_on =
+(* [wire] is answered with an error, which goes through the middlewares around the
+   router if it [is_inside], and the connection serves another request if
+   [goes_on]. *)
+let check_error what wire ~status ~title ?detail ~is_inside ~goes_on () =
   match exchange (wire ^ get ~headers:close "/ok") with
   | [] -> Alcotest.failf "%s: no answer" what
   | error :: next ->
-    Alcotest.(check (pair int string)) what (status, message)
-      (error.T.status, error_message error);
+    Alcotest.(check (pair int string)) what (status, problem ?detail ~status title)
+      (error.T.status, T.body error);
+    Alcotest.(check (list (option string))) (what ^ ": headers")
+      [ Some "application/problem+json"; (if is_inside then Some "yes" else None) ]
+      [ T.header "content-type" error; T.header outside error ];
     check_answers (what ^ ": then") (if goes_on then [ (200, "ok") ] else []) next
 
 let limits () =
@@ -88,20 +99,37 @@ let limits () =
     (exchange (post ~headers:close "/length" (String.make body_size 'x')));
   check_error "a longer body"
     (post "/length" (String.make (body_size + 1) 'x'))
-    ~status:413 ~message:"the body is longer than 64 bytes" ~goes_on:false;
+    ~status:413 ~title:"Content Too Large" ~detail:"the body is longer than 64 bytes" ~is_inside:true
+    ~goes_on:false ();
   check_answers "a request with its own limit" [ (200, "100000") ]
     (exchange (post ~headers:close "/length/any" (String.make 100_000 'x')));
-  check_error "a slow handler" (get "/slow") ~status:504 ~message:"Request timeout" ~goes_on:true;
+  check_error "a slow handler" (get "/slow") ~status:504 ~title:"Gateway Timeout" ~is_inside:true
+    ~goes_on:true ();
   check_answers "a handler with its own limit" [ (200, "done") ]
     (exchange (get ~headers:close "/patient"))
 
 let failing_handlers () =
-  let check what path =
-    check_error what (get path) ~status:500 ~message:"Internal server error" ~goes_on:true
+  let check what path ~is_inside =
+    check_error what (get path) ~status:500 ~title:"Internal Server Error" ~is_inside ~goes_on:true ()
   in
-  check "a handler that raises" "/boom";
-  check "a writer that raises before it sends" "/boom/stream";
-  check "a header that would split the response" "/bad-header"
+  check "a handler that raises" "/boom" ~is_inside:true;
+  (* The server finds these out when it sends the response. *)
+  check "a writer that raises before it sends" "/boom/stream" ~is_inside:false;
+  check "a header that would split the response" "/bad-header" ~is_inside:false
+
+(* A person gets a page, from the router and from the server. *)
+let errors_for_a_browser () =
+  let headers = "Accept: text/html,*/*;q=0.8\r\n" ^ close in
+  let check wire status heading =
+    match exchange wire with
+    | [ error ] ->
+      Alcotest.(check (pair int (option string))) heading (status, Some "text/html; charset=utf-8")
+        (error.T.status, T.header "content-type" error);
+      Alcotest.(check bool) (heading ^ " in " ^ T.body error) true (T.contains (T.body error) heading)
+    | answers -> Alcotest.failf "%s: %d answers" heading (List.length answers)
+  in
+  check (get ~headers "/nothing") 404 "<h1>404 Not Found</h1>";
+  check (get ~headers "/boom/stream") 500 "<h1>500 Internal Server Error</h1>"
 
 (* What [f] writes to the log. The logger is not started here, so it writes at
    once. *)
@@ -116,15 +144,24 @@ let log_of f =
 let check_log what wanted log =
   Alcotest.(check bool) (Printf.sprintf "%s: %S in %S" what wanted log) true (T.contains log wanted)
 
+let occurrences text log =
+  let rec count_from i =
+    match T.find_from log text i with
+    | None -> 0
+    | Some found -> 1 + count_from (found + 1)
+  in
+  count_from 0
+
 (* The reason of a failure is for the log. The query of a request is not: it can
    hold what belongs to the user alone. *)
 let the_log () =
   let query = "token=a-token" in
-  let check what wire wanted =
+  let check ?(routes = routes) what wire wanted =
     let log =
       log_of (fun () -> ignore (T.exchange ~config routes (wire ^ get ~headers:close "/ok") : string))
     in
-    check_log what wanted log;
+    (* Once, although a middleware and the server ask for the response. *)
+    Alcotest.(check int) (Printf.sprintf "%s: %S in %S" what wanted log) 1 (occurrences wanted log);
     Alcotest.(check bool) (what ^ ": no query") false (T.contains log query)
   in
   check "a handler that raises" (get ("/boom?" ^ query)) ("Failed: GET /boom: Failure(\"" ^ secret);
@@ -132,16 +169,29 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes"
+    "Refused: POST /length: the body is longer than 64 bytes";
+  let routes =
+    let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
+    add_outside
+    @@ Kirin.router ~on_exception:(fun _ _ _ -> failwith "the alarm is broken")
+         (Kirin.get "/ok" (fun _ -> Kirin.text "ok")
+          :: Kirin.get "/boom" (fun _ -> failwith secret)
+          :: Kirin.scope "/items" [ find_item ] [ Kirin.get "/:id" (fun _ -> Kirin.text "item") ])
+  in
+  check ~routes "on_exception fails: the first exception" (get ("/boom?" ^ query))
+    ("Failed: GET /boom: Failure(\"" ^ secret);
+  check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
+    "Failed: GET /boom: Failure(\"the alarm is broken";
+  check ~routes "a parameter without a route" (get ("/items?" ^ query))
+    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
-  let check what wire ~status ~message =
-    check_error what wire ~status ~message ~goes_on:false
+  let check what wire detail =
+    check_error what wire ~status:400 ~title:"Bad Request" ~detail ~is_inside:false ~goes_on:false ()
   in
-  check "no host" "GET /ok HTTP/1.1\r\n\r\n" ~status:400
-    ~message:"missing, repeated or malformed Host";
+  check "no host" "GET /ok HTTP/1.1\r\n\r\n" "missing, repeated or malformed Host";
   check "two lengths" "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
-    ~status:400 ~message:"Content-Length is repeated or is not a number"
+    "Content-Length is repeated or is not a number"
 
 (* With cohttp-eio, some bytes of a long body could arrive replaced by earlier
    ones. *)
@@ -154,7 +204,7 @@ let long_requests () =
        (post ~headers "/echo" body ^ post ~headers:(headers ^ close) "/echo" body))
 
 let what_a_handler_sees () =
-  check_answers "the request" [ (200, "/seen/a%20b a%20b c d /seen/a%20b?q=c%20d loopback") ]
+  check_answers "the request" [ (200, "/seen/a%20b a b c d /seen/a%20b?q=c%20d loopback") ]
     (exchange (get ~headers:close "/seen/a%20b?q=c%20d"))
 
 (* Pool, Cache and Health measure time on this clock. *)
@@ -251,7 +301,7 @@ let listen ~sw net = Eio.Net.listen net ~sw ~backlog:8 (`Tcp (Eio.Net.Ipaddr.V4.
 (* [response], and [open_] counts the clients that get its body at the moment. *)
 let counted open_ (response : Kirin.Response.t) =
   match response.body with
-  | String _ | Upgrade _ -> Alcotest.fail "not a stream"
+  | String _ | Upgrade _ | Problem _ -> Alcotest.fail "not a stream"
   | Stream { length; write } ->
     let write streamed =
       incr open_;
@@ -546,6 +596,7 @@ let () =
     [ ( "server",
         [ case "limits" limits;
           case "handlers that fail" failing_handlers;
+          case "errors for a browser" errors_for_a_browser;
           case "the log" the_log;
           case "malformed requests" malformed_requests;
           case "long requests" long_requests;

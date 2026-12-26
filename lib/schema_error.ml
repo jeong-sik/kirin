@@ -117,8 +117,6 @@ let entry ~path ~name text : Yojson.Safe.t =
       ("message", `String text);
       ("code", `String name) ]
 
-let answer entries : Yojson.Safe.t = `Assoc [ ("errors", `List entries) ]
-
-let to_json errors =
+let to_json errors : Yojson.Safe.t =
   let entry_of error = entry ~path:error.path ~name:(name_of error.code) (message error) in
-  answer (List.map entry_of errors)
+  `List (List.map entry_of errors)
