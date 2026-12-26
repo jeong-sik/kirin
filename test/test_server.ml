@@ -458,6 +458,12 @@ let signals_with_stop () =
   Alcotest.(check bool) "SIGTERM is as it was" true
     (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore)
 
+(* Somebody stops it before it listens. All that matters is that it returns. *)
+let stopped_at_once () =
+  in_a_switch @@ fun ~sw ~env ->
+  Kirin.run ~config ~port:0 ~stop:(Eio.Promise.create_resolved ()) ~sw ~env routes
+    ~on_ready:(fun _ -> ())
+
 (* A signal is for the whole program: it has to end, unless it says that it goes on. *)
 let after_a_signal () =
   let before = Sys.signal Sys.sigterm Signal_ignore in
@@ -612,6 +618,7 @@ let () =
       ( "run",
         [ case "a free port" a_free_port;
           case "signals are left to the caller" signals_with_stop;
+          case "stopped at once" stopped_at_once;
           case "after a signal" after_a_signal;
           case "work in the background" work_in_the_background;
           case "work without end" endless_work;
