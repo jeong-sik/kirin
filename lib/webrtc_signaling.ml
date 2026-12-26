@@ -1,185 +1,182 @@
-(** WebRTC Signaling server implementation *)
+module Rooms = Map.Make (String)
 
-(** Signaling message type *)
-type message =
-  | SdpOffer of { from_peer : string; sdp : string }
-  | SdpAnswer of { from_peer : string; sdp : string }
-  | IceCandidate of { from_peer : string; candidate : Webrtc_config.ice_candidate }
-  | Join of { peer_id : string; room : string }
-  | Leave of { peer_id : string }
-  | Error of { message : string }
+(* How many bytes have not been read yet, and who has to do something about it when
+   there are too many. *)
+module Pile = struct
+  type t = { bytes : int Atomic.t; changed : Eio.Condition.t }
 
-(** Encode message to JSON *)
-let encode_message msg =
-  let json = match msg with
-    | SdpOffer { from_peer; sdp } ->
-      `Assoc [
-        ("type", `String "offer");
-        ("from", `String from_peer);
-        ("sdp", `String sdp);
-      ]
-    | SdpAnswer { from_peer; sdp } ->
-      `Assoc [
-        ("type", `String "answer");
-        ("from", `String from_peer);
-        ("sdp", `String sdp);
-      ]
-    | IceCandidate { from_peer; candidate } ->
-      `Assoc [
-        ("type", `String "ice-candidate");
-        ("from", `String from_peer);
-        ("candidate", `Assoc [
-          ("candidate", `String candidate.Webrtc_config.candidate);
-          ("sdpMid", match candidate.Webrtc_config.sdp_mid with Some s -> `String s | None -> `Null);
-          ("sdpMLineIndex", match candidate.Webrtc_config.sdp_mline_index with Some i -> `Int i | None -> `Null);
-        ]);
-      ]
-    | Join { peer_id; room } ->
-      `Assoc [
-        ("type", `String "join");
-        ("peerId", `String peer_id);
-        ("room", `String room);
-      ]
-    | Leave { peer_id } ->
-      `Assoc [
-        ("type", `String "leave");
-        ("peerId", `String peer_id);
-      ]
-    | Error { message } ->
-      `Assoc [
-        ("type", `String "error");
-        ("message", `String message);
-      ]
-  in
-  Yojson.Safe.to_string json
+  let limit = 1024 * 1024
+  let create () = { bytes = Atomic.make 0; changed = Eio.Condition.create () }
 
-let message_of_json json =
-  try
-    let open Yojson.Safe.Util in
-    let msg_type = json |> member "type" |> to_string in
-    match msg_type with
-    | "offer" ->
-      let from_peer = json |> member "from" |> to_string in
-      let sdp = json |> member "sdp" |> to_string in
-      Ok (SdpOffer { from_peer; sdp })
-    | "answer" ->
-      let from_peer = json |> member "from" |> to_string in
-      let sdp = json |> member "sdp" |> to_string in
-      Ok (SdpAnswer { from_peer; sdp })
-    | "ice-candidate" ->
-      let from_peer = json |> member "from" |> to_string in
-      let cand = json |> member "candidate" in
-      let candidate : Webrtc_config.ice_candidate = {
-        candidate = cand |> member "candidate" |> to_string;
-        sdp_mid = cand |> member "sdpMid" |> to_string_option;
-        sdp_mline_index = cand |> member "sdpMLineIndex" |> to_int_option;
-        ufrag = None;
-      } in
-      Ok (IceCandidate { from_peer; candidate })
-    | "join" ->
-      let peer_id = json |> member "peerId" |> to_string in
-      let room = json |> member "room" |> to_string in
-      Ok (Join { peer_id; room })
-    | "leave" ->
-      let peer_id = json |> member "peerId" |> to_string in
-      Ok (Leave { peer_id })
-    | t ->
-      Result.Error (Printf.sprintf "Unknown message type: %s" t)
-  with
-  | Yojson.Safe.Util.Type_error (msg, _) -> Result.Error (Printf.sprintf "Decode error: %s" msg)
+  let add t bytes =
+    ignore (Atomic.fetch_and_add t.bytes bytes : int);
+    Eio.Condition.broadcast t.changed
 
-(** Decode message from JSON *)
-let decode_message json_str =
-  match Json.parse json_str with
-  | Ok json -> message_of_json json
-  | Result.Error error -> Result.Error ("JSON parse error: " ^ Json.error_message error)
+  let is_high t = Atomic.get t.bytes >= limit
 
-(** Signaling room state *)
-type room = {
+  (* Waits until it [is_high], or is not. *)
+  let await t ~is_high:wanted =
+    Eio.Condition.loop_no_mutex t.changed (fun () ->
+      if Bool.equal (is_high t) wanted then Some () else None)
+end
+
+type letter = { text : string; pile : Pile.t  (* it counts there *) }
+
+type peer = {
   id : string;
-  peers : (string, unit) Hashtbl.t;
-  mutex : Eio.Mutex.t;
+  about : Yojson.Safe.t;
+  inbox : letter Eio.Stream.t;  (* what its client has not read yet *)
+  (* Its signals in the inboxes of others. When they are too many, it is this one who
+     has to wait: nobody can fill the inbox of another one. *)
+  sent : Pile.t;
+  (* Who has come and gone, in its own inbox. Nobody can wait with that, so a client
+     that does not read has to go. *)
+  news : Pile.t;
 }
 
-type server = {
-  rooms : (string, room) Hashtbl.t;
-  mutex : Eio.Mutex.t;
+type t = {
+  max_peers : int;
+  (* Whoever changes a room tells the others in it before it lets go of this, so
+     everybody sees the same things in the same order. *)
+  lock : Mutex.t;
+  mutable rooms : peer list Rooms.t;  (* no list is empty *)
 }
 
-let create_server () = {
-  rooms = Hashtbl.create 16;
-  mutex = Eio.Mutex.create ();
-}
+(* An offer with audio and video has less than 10 KB. *)
+let max_message = 64 * 1024
 
-(* Lock ordering: [server.mutex] first, then [room.mutex], in every
-   function that takes both. Nobody acquires [server.mutex] while holding
-   [room.mutex], so no deadlock is possible.
+(* 96 bits: nobody can guess the id of another one. *)
+let id_bytes = 12
 
-   [join_room] and [leave_room] hold [server.mutex] for the whole
-   operation. If [join_room] released it between finding the room and
-   adding the peer, a concurrent last [leave_room] could drop the room
-   from [server.rooms] in that gap, and the joiner would land in a room no
-   lookup can reach any more. *)
+(* https://www.iana.org/assignments/websocket/#close-code-number *)
+let unsupported_data = 1003
+let policy_violation = 1008
+let try_again_later = 1013
 
-(* Caller must hold [server.mutex]. *)
-let find_or_add_room_locked server room_id =
-  match Hashtbl.find_opt server.rooms room_id with
-  | Some r -> r
-  | None ->
-    let r = {
-      id = room_id;
-      peers = Hashtbl.create 8;
-      mutex = Eio.Mutex.create ();
-    } in
-    Hashtbl.replace server.rooms room_id r;
-    r
+let create ?(max_peers = max_int) () =
+  if max_peers < 1 then invalid_arg "Webrtc_signaling.create: max_peers is less than 1";
+  { max_peers; lock = Mutex.create (); rooms = Rooms.empty }
 
-let get_or_create_room server room_id =
-  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
-    find_or_add_room_locked server room_id)
+let rooms t =
+  Mutex.protect t.lock (fun () -> t.rooms)
+  |> Rooms.bindings
+  |> List.map (fun (room, peers) -> (room, List.length peers))
 
-let join_room server ~room_id ~peer_id =
-  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
-    let room = find_or_add_room_locked server room_id in
-    Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
-      Hashtbl.replace room.peers peer_id ()))
+(* -- Messages --------------------------------------------------------------- *)
 
-let leave_room server ~room_id ~peer_id =
-  (* Hold the server lock long enough to (a) find the room safely
-     against concurrent [join_room] mutation, and (b) collect the
-     room from [server.rooms] when the last peer leaves.  Without
-     the cleanup, a stream of unique [room_id]s — easy to drive
-     from untrusted Join messages — accumulates entries forever
-     and never frees them, even after every peer disconnects. *)
-  Eio.Mutex.use_rw ~protect:true server.mutex (fun () ->
-    match Hashtbl.find_opt server.rooms room_id with
-    | None -> ()
-    | Some room ->
-      Eio.Mutex.use_rw ~protect:true room.mutex (fun () ->
-        Hashtbl.remove room.peers peer_id;
-        if Hashtbl.length room.peers = 0 then
-          Hashtbl.remove server.rooms room_id))
+let message kind members = Yojson.Safe.to_string (`Assoc (("type", `String kind) :: members))
+let introduce peer = [ ("id", `String peer.id); ("about", peer.about) ]
 
-let get_peers server room_id =
-  (* Snapshot the room reference under [server.mutex], then read
-     its peer set under [room.mutex].  Reading [server.rooms]
-     directly without the lock could observe a half-built bucket
-     while a concurrent [get_or_create_room] / [leave_room] is
-     mutating the table. *)
-  let room_opt =
-    Eio.Mutex.use_ro server.mutex (fun () ->
-      Hashtbl.find_opt server.rooms room_id)
-  in
-  match room_opt with
-  | None -> []
-  | Some room ->
-    Eio.Mutex.use_ro room.mutex (fun () ->
-      Hashtbl.fold (fun id _ acc -> id :: acc) room.peers [])
+(* https://www.w3.org/TR/webrtc/#dom-rtciceserver *)
+let ice_server { Webrtc_config.urls; username; credential } =
+  let text name = function Some value -> [ (name, `String value) ] | None -> [] in
+  `Assoc
+    ((("urls", `List (List.map (fun url -> `String url) urls)) :: text "username" username)
+     @ text "credential" credential)
 
-(** [room_exists server room_id] reports whether [room_id] is
-    currently tracked.  Useful for tests that need to verify the
-    empty-room cleanup contract without inspecting the internal
-    [server.rooms] Hashtbl directly. *)
-let room_exists server room_id =
-  Eio.Mutex.use_ro server.mutex (fun () ->
-    Hashtbl.mem server.rooms room_id)
+let welcome me others ice_servers =
+  message "welcome"
+    [ ("id", `String me.id);
+      ("peers", `List (List.map (fun peer -> `Assoc (introduce peer)) others));
+      ("iceServers", `List (List.map ice_server ice_servers)) ]
+
+let signal =
+  Schema.(
+    obj
+      (let+ receiver = field "to" (string ())
+       and+ data = field "data" json in
+       (receiver, data)))
+
+let read text =
+  match Json.parse text with
+  | Ok json -> Result.map_error Schema.Error.summary (Schema.decode signal json)
+  | Error error -> Error ("the message must be JSON: " ^ Json.error_message error)
+
+(* -- Rooms ------------------------------------------------------------------ *)
+
+let put letter peer =
+  Pile.add letter.pile (String.length letter.text);
+  Eio.Stream.add peer.inbox letter
+
+let is_read letter = Pile.add letter.pile (-String.length letter.text)
+let tell text peer = put { text; pile = peer.news } peer
+
+(* With the lock. *)
+let peers t room = Option.value (Rooms.find_opt room t.rooms) ~default:[]
+
+(* Who is there already, or [None] when there is no place left. *)
+let enter t room me =
+  let news = message "joined" (introduce me) in
+  Mutex.protect t.lock (fun () ->
+    let others = peers t room in
+    if List.compare_length_with others t.max_peers >= 0 then None
+    else begin
+      t.rooms <- Rooms.add room (me :: others) t.rooms;
+      List.iter (tell news) others;
+      Some others
+    end)
+
+let rec throw_away inbox =
+  match Eio.Stream.take_nonblocking inbox with
+  | Some letter ->
+    is_read letter;
+    throw_away inbox
+  | None -> ()
+
+let leave t room me =
+  let news = message "left" [ ("id", `String me.id) ] in
+  Mutex.protect t.lock (fun () ->
+    match List.filter (fun peer -> peer != me) (peers t room) with
+    | [] -> t.rooms <- Rooms.remove room t.rooms
+    | others ->
+      t.rooms <- Rooms.add room others t.rooms;
+      List.iter (tell news) others);
+  (* Nobody finds the inbox any more, and somebody may wait because of it. *)
+  throw_away me.inbox
+
+let pass_on t room me receiver data =
+  Pile.await me.sent ~is_high:false;
+  let text = message "signal" [ ("from", `String me.id); ("data", data) ] in
+  Mutex.protect t.lock (fun () ->
+    peers t room
+    |> List.find_opt (fun peer -> String.equal peer.id receiver)
+    |> Option.iter (put { text; pile = me.sent }))
+
+(* -- One connection --------------------------------------------------------- *)
+
+let rec listen t room me ws =
+  match Websocket.receive ws with
+  | None -> ()
+  | Some (Binary _) -> Websocket.close ws ~code:unsupported_data ~reason:"messages are JSON texts"
+  | Some (Text text) -> (
+      match read text with
+      | Ok (receiver, data) ->
+        pass_on t room me receiver data;
+        listen t room me ws
+      | Error why -> Websocket.close ws ~code:policy_violation ~reason:why)
+
+let rec deliver me ws =
+  let letter = Eio.Stream.take me.inbox in
+  Fun.protect
+    ~finally:(fun () -> is_read letter)
+    (fun () -> Websocket.send ws (Text letter.text));
+  deliver me ws
+
+let join ?origins ?(about = `Null) ?(ice_servers = []) t ~room req =
+  Websocket.upgrade ?origins ~max_message req (fun ws ->
+    let me =
+      { id = Kirin_secure_random.random_hex id_bytes; about; inbox = Eio.Stream.create max_int;
+        sent = Pile.create (); news = Pile.create () }
+    in
+    match enter t room me with
+    | None -> Websocket.close ws ~code:try_again_later ~reason:"the room is full"
+    | Some others ->
+      Fun.protect ~finally:(fun () -> leave t room me) (fun () ->
+        Eio.Fiber.any
+          [ (fun () -> listen t room me ws);
+            (fun () ->
+              Websocket.send ws (Text (welcome me others ice_servers));
+              deliver me ws);
+            (fun () ->
+              Pile.await me.news ~is_high:true;
+              Websocket.close ws ~code:policy_violation ~reason:"you do not read what comes") ]))

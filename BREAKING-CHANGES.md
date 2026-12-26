@@ -363,8 +363,7 @@ line of text from it.
 Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
 numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
 escape, and more than 128 arrays and objects inside each other. The handlers for
-GraphQL, MCP and tRPC, `Webrtc.Signaling.decode_message` and `Jwt.decode` refuse
-the same texts.
+GraphQL, MCP and tRPC, and `Jwt.decode`, refuse the same texts.
 
 #### Migration
 
@@ -1719,24 +1718,38 @@ let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ()
 let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ~max_size:2_097_152 ()
 ```
 
-### `WebRTC.Signaling` drops a room when its last peer leaves
+### `WebRTC.Signaling` passes on what browsers send
 
-`leave_room` now removes a room from `server.rooms` when its last peer
-leaves (#122). A `room` returned by `get_or_create_room` is a snapshot.
-A peer added to it directly after the room was dropped is not seen by
-`get_peers` or `room_exists`. Before, rooms were never removed, so a
-handle stayed valid.
+`Kirin.WebRTC.signaling_handler` answered the handshake of a WebSocket and read
+nothing after it, so no two browsers ever found each other through it (#138). It is
+gone (#PR), with `stun_servers_handler` and `routes`, and with what `WebRTC.Signaling`
+had for applications that did the rest themselves: `create_server`, `join_room`,
+`leave_room`, `get_peers`, `room_exists`, `get_or_create_room`, `message`,
+`encode_message` and `decode_message`.
+
+`WebRTC.Signaling.join` does all of it in a route of the application, which so decides
+who may come:
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let room = Kirin.WebRTC.Signaling.get_or_create_room server "r1" in
-Hashtbl.replace room.Kirin.WebRTC.Signaling.peers "p2" ()
+let routes = Kirin.WebRTC.routes ()
 
-(* After: join through the server *)
-Kirin.WebRTC.Signaling.join_room server ~room_id:"r1" ~peer_id:"p2"
+(* After *)
+let relay = Kirin.WebRTC.Signaling.create ()
+
+let join req =
+  Kirin.WebRTC.Signaling.join relay req
+    ~room:(Kirin.param "room" req)
+    ~ice_servers:Kirin.WebRTC.default_ice_servers
+
+let routes = [ Kirin.get "/webrtc/:room" join ]
 ```
+
+The page does not have to ask for the STUN servers: they are in the first message,
+and there are none without `~ice_servers`. The other messages have changed as well,
+see the [API guide](docs/API.md#signaling).
 
 ### TanStack `default_error_handler` takes a request and hides the exception
 

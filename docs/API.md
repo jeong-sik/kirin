@@ -17,7 +17,9 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Templates](#templates)
 - [Internationalization](#internationalization)
 - [WebSocket](#websocket)
+- [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
+- [WebRTC](#webrtc)
 - [Multipart Forms](#multipart-forms)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
@@ -468,7 +470,8 @@ val Kirin.Schema.decode_pairs :
 
 An error is `{ path : string list; code : Schema.Error.code }`, where `code` is a
 closed variant such as `Too_long { max_length = 100 }`. `Schema.Error.message` is
-the text for people, and `Schema.Error.to_json` the list `errors` above.
+the text for people, `Schema.Error.summary` one line about a list of errors, and
+`Schema.Error.to_json` the list `errors` above.
 
 A page for people shows the errors itself:
 
@@ -1926,6 +1929,73 @@ Proxies close connections that are quiet, and without a try nobody finds out tha
 a client is gone.
 
 Every open stream counts in `max_connections`.
+
+---
+
+## WebRTC
+
+### Signaling
+
+`Kirin.WebRTC.Signaling` lets the browsers in a room find each other. After that they
+talk directly, without the server. The interface file has the details, and
+`examples/webrtc_chat` is a page that uses it.
+
+```ocaml
+type t
+val create : ?max_peers:int -> unit -> t   (* as many as like *)
+
+(** The response that brings the client into the room, for as long as its
+    WebSocket connection lasts. *)
+val join :
+  ?origins:Websocket.origins ->              (* `Same_host *)
+  ?about:Yojson.Safe.t ->                    (* what the others learn about it *)
+  ?ice_servers:Kirin.WebRTC.ice_servers ->   (* none *)
+  t -> room:string -> Request.t -> Response.t
+
+val rooms : t -> (string * int) list         (* how many are in each *)
+```
+
+`join` is the last step of a handler. Who may come is decided before it:
+
+```ocaml
+let relay = Kirin.WebRTC.Signaling.create ~max_peers:8 ()
+
+let call req =
+  match user_of req with
+  | None -> Kirin.problem `Unauthorized
+  | Some user ->
+    Kirin.WebRTC.Signaling.join relay req
+      ~room:(Kirin.param "room" req)
+      ~about:(`Assoc [ ("name", `String user.name) ])
+      ~ice_servers:(turn_servers_for user)
+```
+
+| The browser gets | when |
+|---|---|
+| `{"type": "welcome", "id": …, "peers": [{"id": …, "about": …}], "iceServers": […]}` | it has come. These are its own id, who is there already, and what `new RTCPeerConnection` takes |
+| `{"type": "joined", "id": …, "about": …}` | somebody else has come |
+| `{"type": "left", "id": …}` | somebody has gone |
+| `{"type": "signal", "from": …, "data": …}` | somebody has sent `data` |
+
+It sends `{"to": …, "data": …}` with the id of another one. `data` is any JSON value:
+the offers, answers and candidates are the business of the pages. The one who comes
+later calls those in its `welcome`, so that not both begin.
+
+| The code at the end | says |
+|---|---|
+| 1013 | the room is full |
+| 1008 | a message was not as above, or 1 MiB of news about the others is unread |
+| 1003, 1009 | a message was binary, or had more than 64 KiB |
+
+While 1 MiB of what a client has sent to others is unread, the server takes no more
+from it. A room is in the memory of one process.
+
+### An End in OCaml
+
+`Kirin.WebRTC.Peer` wraps `ocaml-webrtc`, for a program that is one of the two ends
+itself. It is for experiments: it has no certificate, and does not check that of the
+other end. Whoever is on the way between the two can read and change everything, and
+browsers refuse the connection.
 
 ---
 

@@ -17,7 +17,7 @@ Source-incompatible changes and their migrations are listed in
 - **Password**: a salt is 32 bytes from `/dev/urandom` instead of a hash of the time, `Random.int` and the PID. (#97)
 - **Password**: the cost of a hash does not depend on the length of the password. Before, every iteration hashed the whole password again: with 1 MB an iteration took 6,900 µs of CPU time, with 8 bytes 2.5 µs, so one request could keep a core busy for more than an hour. Now it takes 1.2 µs for both (Apple M3 Max, OCaml 5.4.0). (#162)
 - **Password**: `hash` and `verify` take an `Eio.Executor_pool.t` and compute there. Before, a login stopped every other request of its domain for more than a second of CPU time. (#162)
-- **Random values**: WebRTC peer ids are `peer_` followed by 24 hex characters from `/dev/urandom`. The React CSP nonce uses 16 bytes from `/dev/urandom`. The new `Kirin.Secure_random` (`random_bytes`, `random_string`, `random_base64url`, `random_hex`) backs these values, the auth module and MCP session ids. (#98)
+- **Random values**: the ids of WebRTC peers are 24 hex characters from `/dev/urandom`. The React CSP nonce uses 16 bytes from `/dev/urandom`. The new `Kirin.Secure_random` (`random_bytes`, `random_string`, `random_base64url`, `random_hex`) backs these values, the auth module and MCP session ids. (#98)
 - **GraphQL**: `execute` returns `Error` when variables nest deeper than 64 levels. `handler`, `middleware` and `batched_handler` report it as a GraphQL error. (#101)
 - **CSRF**: a rejected request gets the 403 body `CSRF validation failed`. The specific reason is logged as a warning. (#103)
 - **JWT middleware**: the default `on_error` answers 401 with `{"error":"Unauthorized"}` and logs the reason for a rejected token. A missing token is not logged. A custom `~on_error` still receives the reason. (#104)
@@ -63,7 +63,7 @@ Source-incompatible changes and their migrations are listed in
 - **Cluster**: the supervisor waits `min_restart_interval` (default 1.0 s) before respawning a slot that crashed sooner than that. After `max_consecutive_crashes` (default 10) such crashes in a row, it stops the other workers and raises `Crash_loop`. A worker exits with status 0 when its entry point returns and 1 when it raises. (#119)
 - **Jobs**: `retry_delay` is applied before each retry. A job waiting for its retry stays `Pending` in the queue and holds no worker. `stop` records such a job as `Failed` with its last exception. (#120)
 - **Health**: a check that raises reports `Unhealthy` and the other checks still run. The exception text is logged, not served. `ready_handler` returns 503 after `set_ready t false`. (#121)
-- **WebRTC signaling**: `leave_room` removes a room when its last peer leaves. `join_room`, `leave_room` and `get_peers` find rooms under the server mutex. New `room_exists`. (#122)
+- **WebRTC signaling**: what a browser sends reaches the other one. Before, `signaling_handler` answered the handshake and read nothing after it, so no two browsers ever found each other, and nobody left a room. (#138, #PR)
 - **Backpressure**: a `Drop_newest` push on a full buffer discards the item instead of spinning. `Buffer.create` and `Channel.create` raise `Invalid_argument` when `capacity <= 0`. `Channel.close` wakes waiting `send` and `recv` calls, which raise `Channel_closed`. A `Buffer_overflow` no longer poisons the buffer mutex. (#123)
 - **Compress**: `parse_accept_encoding` reads coding names case-insensitively and honours RFC 9110 weights, `*` and `x-gzip`. It picks the acceptable coding with the highest weight, gzip on a tie. (#124)
 - **Server**: `Kirin.run` and `Server.serve` set the `Time_compat` clock, as `Kirin.start` already did. (#129)
@@ -144,6 +144,8 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **WebRTC signaling**: `Kirin.WebRTC.Signaling.join` brings a browser into a room, where it learns who else is there and can send to each of them. The application chooses the path, who may come, and what the others see of somebody. `examples/webrtc_chat` is a chat over data channels. (#PR)
+- **Schema**: `Schema.Error.summary` is one line about a list of errors. (#PR)
 - **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
 - **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
 - **Errors**: `Kirin.problem` says what is wrong, and `Kirin.on_problem` how errors look, for those of handlers and for those of Kirin. Without it, browsers get a small page and others JSON (RFC 9457). New `Kirin.Problem`. (#169)
@@ -179,6 +181,7 @@ Source-incompatible changes and their migrations are listed in
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
+- **WebRTC signaling**: `signaling_handler`, `stun_servers_handler`, `routes`, and the rooms and messages of `WebRTC.Signaling` are gone, for `WebRTC.Signaling.join`. (#PR)
 - **CORS**: `` Kirin.cors (`Only [ "https://app.example.com" ])`` names the pages that may read responses. A page may use the methods and header fields that it asks for, so there are no lists of them. `Middleware.cors_config` and `default_cors_config` are gone. (#172)
 - **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about clients that have left is removed; before, it stayed until the program called `Store.cleanup`. (#171)
 - **WebSocket**: `` `Same_host`` compares with `Request.host`, and a port that is the usual one counts as none. (#171)
