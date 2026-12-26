@@ -35,11 +35,10 @@ and wake =
 
 (* [mutex] is for [idle]. Nobody waits while holding it. *)
 type t = {
+  fibers : Fibers.t;
   network : Network.t;
   allow : Eio.Net.Ipaddr.v4v6 -> bool;
   clock : Eio.Time.Mono.ty Eio.Resource.t;
-  openings : (unit -> unit) Eio.Stream.t;  (* to run in the domain of the client *)
-  closing : unit Eio.Promise.t;
   mutex : Mutex.t;
   mutable idle : stay list;  (* the last one used first *)
 }
@@ -49,7 +48,16 @@ let longest_idle = 30.
 let most_idle_for_one_origin = 8
 let most_idle = 64
 
-let closing t = t.closing
+let create fibers ~clock ~allow network =
+  {
+    fibers;
+    network;
+    allow;
+    clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
+    mutex = Mutex.create ();
+    idle = [];
+  }
+
 let transport socket = socket.transport
 
 (* The change of [idle] is one step for the other domains. *)
@@ -168,7 +176,7 @@ let open_connection t url (over, set_over) =
 
 let connect t url =
   let ((over, set_over) as opening) = Eio.Promise.create () in
-  Eio.Stream.add t.openings (fun () -> open_connection t url opening);
+  Fibers.start t.fibers (fun () -> open_connection t url opening);
   match Eio.Promise.await over with
   | Opened socket -> Ok socket
   | Refused reason -> Error reason
@@ -183,32 +191,6 @@ let connect t url =
       | Some (Refused _ | Raised _) | None -> ()
     end;
     Printexc.raise_with_backtrace exn backtrace
-
-let create ~sw ~clock ~allow network =
-  Eio.Switch.check sw;
-  let closing, set_closing = Eio.Promise.create () in
-  let t =
-    {
-      network;
-      allow;
-      clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
-      openings = Eio.Stream.create max_int;
-      closing;
-      mutex = Mutex.create ();
-      idle = [];
-    }
-  in
-  let rec open_connections () =
-    let run = Eio.Stream.take t.openings in
-    Eio.Fiber.fork_daemon ~sw (fun () ->
-      run ();
-      `Stop_daemon);
-    open_connections ()
-  in
-  Eio.Fiber.fork_daemon ~sw open_connections;
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Fun.protect Eio.Fiber.await_cancel ~finally:(Eio.Promise.resolve set_closing));
-  t
 
 (* {1 Idle connections} *)
 

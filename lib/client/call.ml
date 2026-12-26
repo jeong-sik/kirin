@@ -1,6 +1,7 @@
 module Timers = Kirin_http.Timers
 
 type client = {
+  fibers : Fibers.t;
   connections : Connections.t;
   secure : Secure.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
@@ -8,9 +9,11 @@ type client = {
 }
 
 let client ~sw ~clock ~mono_clock ~trust ~allow network =
+  let fibers = Fibers.create ~sw in
   {
-    connections = Connections.create ~sw ~clock:mono_clock ~allow network;
-    secure = Secure.create trust ~clock;
+    fibers;
+    connections = Connections.create fibers ~clock:mono_clock ~allow network;
+    secure = Secure.create fibers trust ~clock;
     clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
     mono_clock = (mono_clock :> Eio.Time.Mono.ty Eio.Resource.t);
   }
@@ -79,7 +82,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
 
 let run client message ~limits ~redirects ~retries use =
   let sent = ref false in
-  let closing = Connections.closing client.connections in
+  let closing = Fibers.closing client.fibers in
   let result =
     if Eio.Promise.is_resolved closing then None
     else

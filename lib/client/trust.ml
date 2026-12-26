@@ -38,8 +38,9 @@ let decode_known pem =
 
 let read_those_of_the_system () =
   match Ca_certs.trust_anchors () with
-  (* It raises this for a variable without a value, as in "SSL_CERT_FILE=". *)
-  | Error (`Msg why) | (exception Invalid_argument why) -> Error why
+  | Error (`Msg why) -> Error why
+  (* Such as [Invalid_argument] for a variable without a value: "SSL_CERT_FILE=". *)
+  | exception exn -> Error (Printexc.to_string exn)
   | Ok pem -> (
     match decode_known pem with
     | [] -> Error "the operating system has none"
