@@ -117,10 +117,15 @@ type state =
 
 let is_from_client id = id land 1 = 1
 
+(* Whether both sides have said that they are done (§5.1). A client has the end of a response
+   before the fiber of the request gets to {!close}. The stream is closed for it, so it has to
+   be closed for this side too. *)
+let is_done stream = Outbox.has_ended stream.out && Inbox.is_finished stream.inbox
+
 let state t id =
   match Hashtbl.find_opt t.streams id with
-  | Some stream -> Open stream
-  | None ->
+  | Some stream when not (is_done stream) -> Open stream
+  | Some _ | None ->
     if id > t.last_seen || not (is_from_client id) then Idle
     else if Ended_here.mem t.ended_here id then Ended_here
     else Closed
@@ -154,9 +159,6 @@ let remove t stream why =
   Inbox.cut stream.inbox;
   Hashtbl.remove t.streams stream.id;
   if Hashtbl.length t.streams = 0 then rest t
-
-(* Whether both sides have said that they are done (§5.1). *)
-let is_done stream = Outbox.has_ended stream.out && Inbox.is_finished stream.inbox
 
 (* The response is over. If the stream is not, [code] tells the client why it ends. With
    [No_error] that is a whole response before the end of the request: nobody needs the rest
@@ -318,8 +320,6 @@ let answer t stream request ~start =
       ~failure:(fun () -> Outbox.failure stream.out)
       (fun answer -> Option.iter (close t stream) (Answer.for_client answer (run answer))))
 
-(* A client has the end of a response before the fiber of the request gets to {!close}. It
-   does not count that stream any more, so this side must not do so either. *)
 let is_full t =
   let { Limits.streams; _ } = limits t in
   let count _ stream n = if is_done stream then n else n + 1 in
