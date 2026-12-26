@@ -5,14 +5,16 @@ module Cookie = Kirin.Cookie
 
 let ( let* ) = Result.bind
 
-let error_message = function
-  | Denied -> "the user did not agree"
-  | Not_started -> "this browser has not started the login"
-  | Refused { code; description } ->
-    String.concat ": " ("the provider refused" :: code :: Option.to_list description)
-  | Unreachable why -> "no answer: " ^ why
-  | Bad_answer what -> what
-  | Bad_id_token error -> "the id_token is not valid: " ^ Jwt.error_message error
+let error_message error =
+  Log_text.one_line
+    (match error with
+     | Denied -> "the user did not agree"
+     | Not_started -> "this browser has not started the login"
+     | Refused { code; description } ->
+       String.concat ": " ("the provider refused" :: code :: Option.to_list description)
+     | Unreachable why -> "no answer: " ^ why
+     | Bad_answer what -> what
+     | Bad_id_token error -> "the id_token is not valid: " ^ Jwt.error_message error)
 
 type provider = {
   client : client;

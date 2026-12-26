@@ -205,7 +205,13 @@ let test_critical () =
   in
   check outcome "an extension" (Error (Jwt.Critical [ "b64"; "exp" ])) (with_crit {|["b64","exp"]|});
   check outcome "no names" (Error (Jwt.Critical [])) (with_crit "[]");
-  check outcome "no list" (Error Jwt.Malformed) (with_crit {|"b64"|})
+  check outcome "no list" (Error Jwt.Malformed) (with_crit {|"b64"|});
+  (* Nobody has signed this text yet. *)
+  match with_crit {|["b\nc"]|} with
+  | Error error ->
+    check string "one line for the log" "it needs extensions that are not supported: b c"
+      (Jwt.error_message error)
+  | Ok _ -> fail "an extension that nobody knows"
 
 let test_type () =
   let with_typ typ = token (good_claims ()) ~header:(Printf.sprintf {|{"alg":"HS256"%s}|} typ) in

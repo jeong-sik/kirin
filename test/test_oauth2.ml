@@ -324,8 +324,11 @@ let test_verified () =
   check_verified "yes" (Some true) (verified ());
   check_verified "no" (Some false) (verified ~changes:[ "email_verified", `Bool false ] ());
   check_verified "not said" (Some false) (verified ~without:[ "email_verified" ] ());
-  check_verified "a text is not the boolean of the standard" (Some false)
+  check_verified "yes, in a text" (Some true)
     (verified ~changes:[ "email_verified", `String "true" ] ());
+  check_verified "no, in a text" (Some false)
+    (verified ~changes:[ "email_verified", `String "false" ] ());
+  check_verified "a number" (Some false) (verified ~changes:[ "email_verified", `Int 1 ] ());
   check_verified "no address" None (verified ~without:[ "email" ] ())
 
 (* {1 Other providers} *)
@@ -544,6 +547,12 @@ let test_messages () =
     check bool "which field" true (contains message "token_type");
     check bool "no token" false (contains message "secret-token")
 
+(* The text of a refusal comes from the address that the browser has opened. *)
+let test_one_line () =
+  let refused = Oauth2.Refused { code = "a\r\nb"; description = Some "\"가\"\nd" } in
+  check string "no line break" "the provider refused: a  b: \"가\" d"
+    (Oauth2.error_message refused)
+
 (* {1 The page after the login} *)
 
 let test_return_to () =
@@ -697,7 +706,9 @@ let () =
           test_case "custom" `Quick test_custom;
         ] );
       ( "answers",
-        [ test_case "wrong" `Quick test_answers; test_case "messages" `Quick test_messages ] );
+        [ test_case "wrong" `Quick test_answers;
+          test_case "messages" `Quick test_messages;
+          test_case "one line" `Quick test_one_line ] );
       ( "after it",
         [
           test_case "return_to" `Quick test_return_to;

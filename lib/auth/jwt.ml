@@ -144,20 +144,21 @@ type error = Jwt_text.error =
   | Not_yet_valid
   | Wrong_claims of Schema.Error.t list
 
-let error_message = function
-  | Malformed -> "it is not a JSON Web Token"
-  | Repeated name -> Printf.sprintf "it has %S twice" name
-  | Critical names ->
-    Printf.sprintf "it needs extensions that are not supported: %s" (String.concat ", " names)
-  | No_key -> "no key has its algorithm and its key id"
-  | Wrong_signature -> "the signature is wrong"
-  | Wrong_type -> "it has another type"
-  | Wrong_issuer -> "it is from another issuer"
-  | Wrong_audience -> "it is for somebody else"
-  | No_expiry -> "it has no expiry"
-  | Expired -> "it has expired"
-  | Not_yet_valid -> "it is not valid yet"
-  | Wrong_claims errors -> Log_text.schema_errors errors
+let error_message error =
+  Log_text.one_line
+    (match error with
+     | Malformed -> "it is not a JSON Web Token"
+     | Repeated name -> Printf.sprintf "it has \"%s\" twice" name
+     | Critical names -> "it needs extensions that are not supported: " ^ String.concat ", " names
+     | No_key -> "no key has its algorithm and its key id"
+     | Wrong_signature -> "the signature is wrong"
+     | Wrong_type -> "it has another type"
+     | Wrong_issuer -> "it is from another issuer"
+     | Wrong_audience -> "it is for somebody else"
+     | No_expiry -> "it has no expiry"
+     | Expired -> "it has expired"
+     | Not_yet_valid -> "it is not valid yet"
+     | Wrong_claims errors -> Log_text.schema_errors errors)
 
 (* RFC 7515 section 4.1.9: a media type, for which "application/" can be left out. *)
 let check_type typ header =

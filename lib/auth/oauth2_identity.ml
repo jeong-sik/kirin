@@ -56,8 +56,12 @@ let identity_of_claims =
        and+ verified = optional "email_verified" json
        and+ name = optional "name" (string ())
        and+ picture = optional "picture" (string ()) in
-       (* Only the boolean of the standard counts. *)
-       let verified = Option.equal Yojson.Safe.equal verified (Some (`Bool true)) in
+       (* The standard has a boolean. Some providers, such as Apple, may send a text. *)
+       let verified =
+         match verified with
+         | Some (`Bool true | `String "true") -> true
+         | Some _ | None -> false
+       in
        let email = Option.map (fun address -> { address; verified }) address in
        fun claims -> { issuer; subject; email; name; picture; claims }))
 
