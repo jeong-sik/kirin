@@ -15,7 +15,8 @@ type frames = [ `Same_origin | `Nobody | `Only of string list | `Anybody ]
 
 (** [add handler] adds these header fields to all responses of [handler], also to
     errors. What a response has already stays as it is: a page with a
-    [Content-Security-Policy] of its own says itself who may show it.
+    [Content-Security-Policy] or an [X-Frame-Options] of its own says itself who may
+    show it.
 
     - [X-Content-Type-Options: nosniff]: a browser takes the [Content-Type] as it is.
       Otherwise it may run an uploaded text as a script.
@@ -40,7 +41,8 @@ val add :
   Middleware.t
 
 (** [script_hash script] is how a [csp] allows one script inside of a page: that with
-    exactly the text [script] between [<script>] and [</script>].
+    exactly the text [script] between [<script>] and [</script>]. A line may end in LF, CR
+    or both: to a browser, they are the same.
 
     {[
       let csp = "script-src 'self' " ^ Kirin.Security_headers.script_hash theme_js

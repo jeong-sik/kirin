@@ -471,7 +471,7 @@ let test_handler () =
     | Some _ -> failwith "expected None for empty path"
   );
   let removed = ref 0 in
-  let respond ?body meth target =
+  let respond ?(headers = [ ("Content-Type", "application/json") ]) ?body meth target =
     let router =
       Router.create ()
       |> Router.query ~path:"echo"
@@ -487,10 +487,11 @@ let test_handler () =
            ~output_type:TNull
            (fun _ctx _ -> Ok (incr removed))
     in
-    Handler.create_handler ~ctx_factory:ignore router (Kirin.Request.make ?body meth target)
+    Handler.create_handler ~ctx_factory:ignore router
+      (Kirin.Request.make ~headers ?body meth target)
   in
-  let answer ?body meth target =
-    let response = respond ?body meth target in
+  let answer ?headers ?body meth target =
+    let response = respond ?headers ?body meth target in
     let body =
       match Kirin.Response.body response with
       | Kirin.Response.String text -> text
@@ -534,6 +535,26 @@ let test_handler () =
     check_refused `DELETE "/trpc/remove" "GET, HEAD, POST";
     assert_true "nothing ran" (!removed = 0);
     assert_eq "a POST" {|200 {"result":{"data":null}}|} (answer `POST "/trpc/remove");
+    assert_true "it ran" (!removed = 1)
+  );
+  (* Other sites can send a form, or a body without a type, with the cookies of a user. *)
+  test "a POST has to be JSON" (fun () ->
+    removed := 0;
+    let form = {|{"id":1,"path":"remove","input":"="}|} ^ "\r\n" in
+    let refused =
+      {|415 {"error":{"message":"The Content-Type of a POST has to be application/json","code":-32015}}|}
+    in
+    List.iter
+      (fun headers ->
+        assert_eq "a call" refused (answer `POST "/trpc/remove" ~headers ~body:form);
+        assert_eq "a call without a body" refused (answer `POST "/trpc/remove" ~headers);
+        assert_eq "a batch" refused (answer `POST "/trpc/batch" ~headers ~body:("[" ^ form ^ "]")))
+      [ []; [ ("Content-Type", "text/plain") ];
+        [ ("Content-Type", "application/x-www-form-urlencoded") ] ];
+    assert_true "nothing ran" (!removed = 0);
+    assert_eq "parameters are fine" {|200 {"result":{"data":null}}|}
+      (answer `POST "/trpc/remove" ~body:form
+         ~headers:[ ("Content-Type", "Application/JSON; charset=utf-8") ]);
     assert_true "it ran" (!removed = 1)
   );
   test "a GET for something that is not there gets a 404" (fun () ->
