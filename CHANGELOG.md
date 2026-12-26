@@ -152,6 +152,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **TLS**: new library `kirin.tls`. `Flow` is a connection with TLS 1.2 or 1.3 for servers and for clients, on top of `ocaml-tls`. Several fibers may write while another one reads, a read or a write that is cancelled does no harm, and a connection that was cut is told apart from one that has ended. `Certificate` reads a chain and a key from files, takes new ones while the server runs, and makes certificates for development. The server does not use it yet. (#177)
 - **WebRTC signaling**: `Kirin.WebRTC.Signaling.join` brings a browser into a room, where it learns who else is there and can send to each of them. The application chooses the path, who may come, and what the others see of somebody. `examples/webrtc_chat` is a chat over data channels. (#173)
 - **Schema**: `Schema.Error.summary` is one line about a list of errors. (#173)
 - **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
@@ -210,6 +211,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Shutdown`, whose work the server does now; `Health.register`, `is_ready` and `ready_status`; `Cluster.spawn_worker`, `create_socket` and the types `t` and `worker`. (#166)
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
+- **Dependencies**: `kirin.tls` needs `tls` >= 2.1.5, `x509` >= 1.2.0, `ptime`, `domain-name` and `ipaddr`. `grpc-direct` and `ocaml-webrtc` brought all of them before. (#177)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
 - **Tests**: the database tests run on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, and through PgBouncer in transaction mode when `KIRIN_TEST_PGBOUNCER` holds the URI of the proxy, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#165)
 
