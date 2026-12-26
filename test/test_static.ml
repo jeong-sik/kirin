@@ -258,12 +258,13 @@ let test_one_form () =
 
 let test_inside_compress () =
   with_files [ "app.js", script ] @@ fun dir ->
-  let app = Kirin.compress (Kirin.static (Static.load_exn ~at:"/" dir) not_a_file) in
+  both ~at:"/" dir @@ fun kind files ->
+  let app = Kirin.compress (Kirin.static files not_a_file) in
   let ask headers = app (Kirin.Request.make ~headers `GET "/app.js") in
   let first = ask with_gzip in
-  check string "compressed once" script (Test_responses.gunzip (body first));
+  check string (kind ^ ": compressed once") script (Test_responses.gunzip (body first));
   let tag = Option.get (header "etag" first) in
-  check int "still good" 304 (status (ask (("If-None-Match", tag) :: with_gzip)))
+  check int (kind ^ ": still good") 304 (status (ask (("If-None-Match", tag) :: with_gzip)))
 
 (* -- Memory ------------------------------------------------------------------------------- *)
 
@@ -336,13 +337,21 @@ let test_memory_for_many_pictures () =
   in
   (* Both scripts are the same, so they need one gzip form. *)
   let compressed = String.length (Kirin.Compress.gzip script) in
-  let files, log = load (String.length script) in
-  check (option string) "the script" (Some "gzip") (coding files "/app.js");
-  check (option string) "the other one" (Some "gzip") (coding files "/app%20copy.js");
-  let in_memory = (String.length script - compressed) / String.length picture in
-  let is_in_memory (name, _) = is_in_memory (ask files ("/" ^ name)) in
-  check int "pictures in the memory" in_memory (List.length (List.filter is_in_memory pictures));
-  says log [ {|"INFO"|}; Printf.sprintf "%d of the 12 files" (12 - in_memory) ];
+  let test ~scripts =
+    let files, log = load ((scripts + 1) * String.length script) in
+    check (option string) "the script" (Some "gzip") (coding files "/app.js");
+    check (option string) "the other one" (Some "gzip") (coding files "/app%20copy.js");
+    let count targets =
+      List.length (List.filter (fun target -> is_in_memory (ask files target)) targets)
+    in
+    check int "scripts as they are" scripts (count [ "/app.js"; "/app%20copy.js" ]);
+    let room = String.length script - compressed in
+    let in_memory = count (List.map (fun (name, _) -> "/" ^ name) pictures) in
+    check int "pictures" (room / String.length picture) in_memory;
+    says log [ {|"INFO"|}; Printf.sprintf "%d of the 12 files" (12 - scripts - in_memory) ]
+  in
+  test ~scripts:0;
+  test ~scripts:1;
   let files, log = load (String.length script - 1) in
   check (option string) "no room to compress it" None (coding files "/app.js");
   says log [ {|"WARN"|}; "app copy.js"; "without gzip" ];

@@ -92,12 +92,15 @@ let test_growing_file () =
   grows (String.make 65536 'a');
   grows (String.make 200_000 'a')
 
+let largest_that_is_read_at_once = 65536
+
 (* A small file is read at once, so its version and its content belong together. *)
 let test_other_file_before_sending () =
-  with_file "abcdef" @@ fun path ->
+  let content = String.make largest_that_is_read_at_once 'a' in
+  with_file content @@ fun path ->
   let first = ask path in
   write path "abc";
-  check string "a shorter one" "abcdef" (body first);
+  check bool "a shorter one" true (String.equal content (body first));
   let second = ask path in
   replace path "xyz";
   check string "another one" "abc" (body second);
@@ -106,8 +109,9 @@ let test_other_file_before_sending () =
   check string "none" "xyz" (body third)
 
 (* A larger one is opened when it is sent. *)
+let large c = String.make (largest_that_is_read_at_once + 1) c
+
 let test_other_large_file_before_sending () =
-  let large c = String.make 65537 c in
   with_file (large 'a') @@ fun path ->
   let first = ask path in
   write path "abc";
@@ -116,6 +120,30 @@ let test_other_large_file_before_sending () =
   let second = ask path in
   replace path (large 'b');
   check string "another one" "" (Stream_body.sent_before_failure second)
+
+(* Each file is as long as the one before, and has the same time, which some build tools set.
+   Another file has another number, and one that was written into has changed later. *)
+let test_version_of_a_large_file () =
+  let tag path = Option.get (header "etag" (ask path)) in
+  let with_old_time path = Unix.utimes path 1_000_000_000. 1_000_000_000. in
+  with_file (large 'a') @@ fun path ->
+  with_old_time path;
+  let first = tag path in
+  check string "the same file" first (tag path);
+  replace path (large 'b');
+  with_old_time path;
+  let second = tag path in
+  check bool "another file" false (String.equal first second);
+  let changed () = (Unix.stat path).st_ctime in
+  let before = changed () in
+  let write_again () =
+    write path (large 'c');
+    with_old_time path
+  in
+  write_again ();
+  (* The clock of a file system has steps of some milliseconds. *)
+  while changed () = before do write_again () done;
+  check bool "another content" false (String.equal second (tag path))
 
 (* A deployment at any moment while the handler runs. *)
 let test_other_file_in_the_handler () =
@@ -231,6 +259,7 @@ let () =
         [
           case "answer" test_file;
           case "version" test_version;
+          case "version of a large file" test_version_of_a_large_file;
           case "HEAD" test_head;
           case "no file" test_no_file;
           case "a directory that may not be searched" test_forbidden_directory;
