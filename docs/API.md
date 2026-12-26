@@ -12,6 +12,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Middleware](#middleware)
 - [Static Files](#static-files)
 - [Cookies](#cookies)
+- [Passwords](#passwords)
 - [Templates](#templates)
 - [WebSocket](#websocket)
 - [Server-Sent Events](#server-sent-events)
@@ -530,68 +531,218 @@ let () = Kirin.start ~port:8000
 
 ## Cookies
 
-### Reading Cookies
+A cookie is declared once, when the program starts. The declaration sets, reads
+and deletes it.
+
+### Declaring
 
 ```ocaml
-(** Get cookie value *)
-val cookie : string -> Request.t -> string option
+val Cookie.make :
+  ?domain:string -> ?path:string -> ?max_age:int -> ?secure:bool ->
+  ?http_only:bool -> ?same_site:[ `Strict | `Lax | `None ] -> string -> Cookie.t
+```
 
-(** Get all cookies *)
+| Option | Default | Meaning |
+|---|---|---|
+| `domain` | the host that sets it | also send it to the subdomains of this domain |
+| `path` | `/` | send it for this path and below only |
+| `max_age` | until the browser closes | keep it for this many seconds |
+| `secure` | `true` | HTTPS only. `~secure:false` is for development over plain HTTP |
+| `http_only` | `true` | hide it from JavaScript |
+| `same_site` | `` `Lax `` | when to send it with requests that other sites trigger |
+
+`make` raises `Invalid_argument` for a declaration that no browser would honour,
+such as a `__Host-` name with a domain.
+
+A browser tells cookies apart by name, domain and path. When a release changes
+the domain or the path of a declaration, browsers keep the cookie of before and
+send both. Give the cookie a new name as well, or delete it with the old
+declaration too, wherever the new one is set or deleted:
+
+```ocaml
+let old_theme = Kirin.Cookie.make "theme"
+let theme = Kirin.Cookie.make ~domain:"example.com" "theme"
+
+let dark_handler _req =
+  Kirin.redirect "/" |> Kirin.delete_cookie old_theme |> Kirin.set_cookie theme "dark"
+```
+
+### Reading, Setting and Deleting
+
+```ocaml
+(** The value, if the request carries the cookie. When it carries the name more
+    than once, this is the first one. Which one a browser sends first is not
+    defined *)
+val cookie : Cookie.t -> Request.t -> string option
+
+(** Name and value of every cookie in the request *)
 val cookies : Request.t -> (string * string) list
 
-(** Get signed cookie (HMAC-verified) *)
-val cookie_signed : string -> Request.t -> string option
-```
+(** Any string is allowed as a value and comes back unchanged *)
+val set_cookie : Cookie.t -> string -> Response.t -> Response.t
 
-### Setting Cookies
-
-```ocaml
-(** Set cookie on response *)
-val set_cookie : ?attrs:Cookie.attributes -> string -> string -> Response.t -> Response.t
-
-(** Delete cookie *)
-val delete_cookie : ?path:string -> string -> Response.t -> Response.t
-
-(** Set signed cookie *)
-val set_cookie_signed : ?attrs:Cookie.attributes -> string -> string -> Response.t -> Response.t
-
-(** Set cookie signing secret (call at startup) *)
-val set_cookie_secret : string -> unit
-```
-
-### Cookie Attributes
-
-```ocaml
-type attributes = {
-  max_age : int option;
-  expires : string option;
-  domain : string option;
-  path : string option;           (* Default: "/" *)
-  secure : bool;                  (* Default: false *)
-  http_only : bool;               (* Default: true *)
-  same_site : [`Strict | `Lax | `None] option;  (* Default: `Lax *)
-}
+(** Make the browser forget the cookie *)
+val delete_cookie : Cookie.t -> Response.t -> Response.t
 ```
 
 **Example:**
 ```ocaml
-(* Set secret at startup *)
-let () = Kirin.set_cookie_secret "your-32-character-minimum-secret"
+let theme = Kirin.Cookie.make ~max_age:(365 * 24 * 3600) "theme"
+
+let dark_handler _req = Kirin.redirect "/" |> Kirin.set_cookie theme "dark"
+let reset_handler _req = Kirin.redirect "/" |> Kirin.delete_cookie theme
+
+let home_handler req =
+  match Kirin.cookie theme req with
+  | Some "dark" -> Kirin.html dark_page
+  | Some _ | None -> Kirin.html light_page
+```
+
+### Signed Cookies
+
+The client can read a signed cookie but not change it. The signature
+(HMAC-SHA256) covers the name, the time the value was set, how long it is valid,
+and the value.
+
+```ocaml
+(** The key signs. Cookies signed with a previous one are still accepted *)
+val Cookie.Signed.key : ?previous:string list -> string -> Cookie.Signed.key
+
+(** The server accepts a value for [valid_for] seconds after it was set. The
+    options are those of [Cookie.make] *)
+val Cookie.Signed.make :
+  ?domain:string -> ?path:string -> ?max_age:int -> ?secure:bool ->
+  ?http_only:bool -> ?same_site:[ `Strict | `Lax | `None ] ->
+  key:Cookie.Signed.key -> valid_for:int -> string -> Cookie.Signed.t
+
+val cookie_signed :
+  ?clock:_ Eio.Time.clock -> Cookie.Signed.t -> Request.t ->
+  (string, [ `Missing | `Invalid | `Expired ]) result
+
+val set_cookie_signed :
+  ?clock:_ Eio.Time.clock -> Cookie.Signed.t -> string -> Response.t -> Response.t
+
+val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
+```
+
+**Example:**
+```ocaml
+let login =
+  let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_KEY") in
+  Kirin.Cookie.Signed.make ~key ~valid_for:3600 "__Host-login"
 
 let login_handler req =
   let user_id = authenticate req in
-  Kirin.html "Welcome!"
-  |> Kirin.set_cookie_signed "session" user_id
-  |> Kirin.set_cookie "preferences" "dark_mode"
+  Kirin.redirect "/" |> Kirin.set_cookie_signed login user_id
 
 let logout_handler _req =
-  Kirin.redirect "/"
-  |> Kirin.delete_cookie "session"
+  Kirin.redirect "/" |> Kirin.delete_cookie_signed login
 
 let protected_handler req =
-  match Kirin.cookie_signed "session" req with
-  | Some user_id -> serve_content user_id
-  | None -> Kirin.redirect "/login"
+  match Kirin.cookie_signed login req with
+  | Ok user_id -> serve_content user_id
+  | Error (`Missing | `Invalid | `Expired) -> Kirin.redirect "/login"
+```
+
+- `valid_for` ends the value on the server. `max_age` is how long the browser
+  keeps the cookie; without it, the browser forgets it when it closes.
+- When a release changes `valid_for`, the shorter time counts for the values that
+  browsers hold already.
+- A key is random and at least 32 bytes long: `openssl rand -hex 32` prints one.
+  Whoever knows it can sign any value, so keep it out of the source code.
+- Use the key for nothing but cookies. `Kirin_auth.Csrf` needs a secret of its
+  own: its tokens sign text that the client chose, which can be made to look like
+  a cookie.
+- Replacing a key takes three releases. Then nobody is logged out, not even while
+  servers of two releases run side by side:
+  1. Add the new key to `~previous`.
+  2. Sign with the new key, and put the old one into `~previous`.
+  3. Drop the old key, once the values that it signed are no longer valid.
+- When the request carries the name more than once, the valid value that was set
+  last is taken. A planted cookie without a valid signature does not hide the real
+  one, but somebody who has an account can plant their own cookie from another
+  subdomain. A name that starts with `__Host-` prevents it: browsers accept such a
+  cookie from this host only.
+- The clocks of the servers may differ by five minutes. A value from a server
+  whose clock was further ahead is `` `Expired ``.
+- The value is not encrypted.
+- A logout deletes the cookie in the browser. A copy that someone else made
+  works until it expires. To end a login everywhere, keep it on the server, for
+  example with `Kirin_auth.Session`.
+
+---
+
+## Passwords
+
+`Kirin_auth.Password` (library `kirin.auth`) stores passwords as
+PBKDF2-HMAC-SHA256 hashes (RFC 8018).
+
+```ocaml
+(** A text to store: $pbkdf2-sha256$i=600000,l=32$salt$hash *)
+val hash : pool:Eio.Executor_pool.t -> ?iterations:int -> string -> string
+
+(** [verify ~pool password stored] *)
+val verify :
+  pool:Eio.Executor_pool.t -> string -> string ->
+  (bool, [ `Malformed_hash | `Too_many_iterations of int ]) result
+
+(** Whether a stored hash is out of date *)
+val needs_rehash : ?iterations:int -> string -> bool
+```
+
+A hash is slow to compute on purpose. `hash` and `verify` compute on a pool of
+other domains, so the server goes on with its other requests. Create one pool
+when the app starts. `Kirin.start` starts Eio itself and gives the app nothing to
+make a pool with, so an app with passwords starts Eio and serves with
+`Kirin.run`, which serves from one domain:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let pool =
+    Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
+  in
+  Kirin.run ~sw ~env (routes ~pool)
+```
+
+To serve from several domains, as `Kirin.start` does, run `Kirin.Server.serve` in
+each of them on one socket. `Logger.start` and `set_fs` keep log output and file
+access from blocking a domain; `Kirin.start` calls them too:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  Kirin.Logger.start sw;
+  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+  let domains = Eio.Stdenv.domain_mgr env in
+  let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
+  let socket =
+    Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
+      (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
+  in
+  let serve () = Kirin.Server.serve ~env ~socket handler in
+  let elsewhere () = Eio.Domain_manager.run domains serve in
+  Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
+```
+
+A job on the pool must not call `hash` or `verify` with the same pool. It would
+wait for a free worker while it keeps one busy.
+
+`needs_rehash` is `true` for a hash that Kirin stored before 3.0 and for one with
+fewer iterations than the default. A login is the only time when the password is
+known, so replace such a hash there:
+
+```ocaml
+let log_in ~pool user password =
+  match Password.verify ~pool password user.password_hash with
+  | Ok true ->
+    if Password.needs_rehash user.password_hash then
+      save_password_hash user (Password.hash ~pool password);
+    welcome user
+  | Ok false -> wrong_password ()
+  | Error (`Malformed_hash | `Too_many_iterations _) -> ask_for_a_new_password user
 ```
 
 ---

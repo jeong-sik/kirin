@@ -1,24 +1,5 @@
-(** OAuth2 Client
-
-    OAuth2 Authorization Code flow implementation.
-    Supports common providers (Google, GitHub, etc.) and custom providers.
-
-    {b Example:}
-    {[
-      let google = Oauth2.Provider.google
-        ~client_id:"xxx.apps.googleusercontent.com"
-        ~client_secret:"xxx"
-        ~redirect_uri:"https://myapp.com/auth/callback" in
-
-      (* Step 1: Redirect to authorization *)
-      let auth_url = Oauth2.authorization_url google ~scope:["openid"; "email"] in
-
-      (* Step 2: Handle callback *)
-      let code = Kirin.Request.query req "code" in
-      let tokens = Oauth2.exchange_code google code in
-      let user_info = Oauth2.get_user_info google tokens.access_token
-    ]}
-*)
+(** OAuth2 Client: the Authorization Code flow for common providers (Google,
+    GitHub, Discord, Microsoft) and custom ones. *)
 
 (** {1 Types} *)
 
@@ -281,39 +262,17 @@ let exchange_code_params_pkce provider code verifier =
 
 (** {1 Route Helpers} *)
 
-(** Create login route handler.
+let state_cookie = Kirin.Cookie.make ~max_age:600 "__Host-oauth_state"
 
-    @param secure controls the [Secure] flag on the [oauth_state]
-           cookie. Defaults to [true]. The OAuth state cookie is the
-           sole CSRF guard for the callback — if it leaks to a
-           cleartext channel a network attacker can read it and
-           forge a callback that satisfies [verify_state]. Local-dev
-           callers using plain HTTP can pass [~secure:false] but
-           production must keep the default. *)
-let login_handler provider ?(scope = []) ?(secure = true) () =
+let login_handler provider ?(scope = []) ?(state_cookie = state_cookie) () =
   fun _req ->
     let (url, state) = authorization_url ~scope provider in
-    (* Store state in session for verification *)
-    let attrs = Kirin.Cookie.{
-      default_attributes with
-      secure;
-      http_only = true;
-      same_site = Some `Lax;
-      max_age = Some 600;
-    } in
-    Kirin.Response.redirect url
-    |> Kirin.Cookie.set ~attrs "oauth_state" state
+    Kirin.Response.redirect url |> Kirin.Cookie.set state_cookie state
 
-(** Verify state parameter.
-
-    Returns [true] only when the [oauth_state] cookie is present and
-    its value byte-equals [state]. OCaml's [=] on strings stops at the
-    first differing byte, which lets a measuring attacker recover the
-    stored state prefix by prefix; [Eqaf.equal] takes the same time for
-    any two strings of equal length. It returns [false] at once on a
-    length mismatch, which reveals only the state length, and that is
-    fixed by [generate_state]. *)
-let verify_state req state =
-  match Kirin.Cookie.get "oauth_state" req with
-  | Some stored -> Eqaf.equal stored state
-  | None -> false
+(* A state is never empty, so an emptied cookie holds none. *)
+let verify_state ?(state_cookie = state_cookie) req state respond =
+  match Kirin.Cookie.get state_cookie req with
+  | None | Some "" -> respond (Error `Missing)
+  | Some stored when Eqaf.equal stored state ->
+    Kirin.Cookie.delete state_cookie (respond (Ok ()))
+  | Some _ -> respond (Error `Mismatch)

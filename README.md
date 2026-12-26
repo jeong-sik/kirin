@@ -33,7 +33,7 @@ let () = Kirin.start ~port:8000
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
 - **Template engine** - Mustache-like syntax with HTML escaping
-- **Cookie handling** - HMAC-signed cookies for security
+- **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **File uploads** - Multipart form-data parsing
 - **Static files** - With MIME type detection and caching
 - **Rate limiting** - Token bucket algorithm
@@ -147,9 +147,9 @@ let body = Kirin.body req                 (* Raw string *)
 let json = Kirin.json_body req            (* Result of Yojson.Safe.t *)
 let form = Kirin.form_body req            (* (string * string list) list *)
 
-(* Cookies *)
-let session = Kirin.cookie "session" req
-let signed = Kirin.cookie_signed "token" req  (* HMAC-verified *)
+(* Cookies: see "Cookies" below for how [theme] and [login] are declared *)
+let choice = Kirin.cookie theme req        (* string option *)
+let user = Kirin.cookie_signed login req   (* Ok value, or Error with the reason *)
 ```
 
 ## Response Helpers
@@ -176,10 +176,13 @@ Kirin.html "content"
 |> Kirin.with_header "X-Custom" "value"
 |> Kirin.with_status `Created
 
-(* Set cookies *)
+(* Cookies *)
 Kirin.html "content"
-|> Kirin.set_cookie "session" "abc123"
-|> Kirin.set_cookie_signed "token" "secure-value"
+|> Kirin.set_cookie theme "dark"
+|> Kirin.set_cookie_signed login "user-42"
+
+Kirin.redirect "/"
+|> Kirin.delete_cookie_signed login
 
 (* HTMX support *)
 Kirin.htmx ~target:"#main" ~swap:"innerHTML" "<div>Updated</div>"
@@ -400,22 +403,40 @@ let upload_handler req =
     Kirin.bad_request ~body:"Invalid multipart data" ()
 ```
 
-## Cookie Security
+## Cookies
+
+A cookie is declared once, when the program starts. The declaration sets, reads
+and deletes it.
 
 ```ocaml
-(* Set secret at startup (minimum 32 characters) *)
-let () = Kirin.set_cookie_secret "your-secure-secret-key-at-least-32-chars"
+let theme = Kirin.Cookie.make ~max_age:(365 * 24 * 3600) "theme"
+
+(* The user can read a signed cookie, but not change it, use its value under
+   another name or use it longer than [valid_for]. *)
+let login =
+  let key = Kirin.Cookie.Signed.key (Sys.getenv "COOKIE_KEY") in  (* openssl rand -hex 32 *)
+  Kirin.Cookie.Signed.make ~key ~valid_for:3600 "__Host-login"
 
 let login_handler req =
   let user_id = authenticate req in
-  Kirin.html "Logged in!"
-  |> Kirin.set_cookie_signed "session" user_id
+  Kirin.redirect "/" |> Kirin.set_cookie_signed login user_id
+
+let logout_handler _req =
+  Kirin.redirect "/" |> Kirin.delete_cookie_signed login
 
 let protected_handler req =
-  match Kirin.cookie_signed "session" req with
-  | Some user_id -> (* ... *)
-  | None -> Kirin.redirect "/login"
+  match Kirin.cookie_signed login req with
+  | Ok user_id -> serve_content user_id
+  | Error (`Missing | `Invalid | `Expired) -> Kirin.redirect "/login"
 ```
+
+Cookies are `Secure`, `HttpOnly` and `SameSite=Lax` unless the declaration says
+otherwise. For development over plain HTTP, declare them with `~secure:false` and
+a name that does not start with `__Host-`.
+
+A logout deletes the cookie in the browser. A copy that someone else made works
+until it expires. To end a login everywhere, keep it on the server, for example
+with `Kirin_auth.Session`.
 
 ## Philosophy
 

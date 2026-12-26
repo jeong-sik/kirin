@@ -32,10 +32,19 @@ val jwt_with_claims :
   Kirin.Request.t -> Kirin.Response.t
 val session :
   store:Session.store ->
+  ?cookie:Kirin.Cookie.t ->
   ?user_key:string ->
   ?on_error:(Kirin.Request.t -> Kirin.Response.t) ->
   (Kirin.Request.t -> Kirin.Response.t) ->
   Kirin.Request.t -> Kirin.Response.t
+(** [session ~store handler] calls [handler] when the session of the request
+    has a value for [user_key] (default ["user_id"]). {!get_user_id} then
+    returns that value. Any other request gets the answer of [on_error], by
+    default a redirect to [/login].
+
+    [cookie] is the cookie that holds the session id. An app that passes one to
+    {!Session.middleware} passes the same one here. *)
+
 type api_key_location = Header of string | Query of string | Bearer
 type api_key_validator = string -> string option
 val api_key :

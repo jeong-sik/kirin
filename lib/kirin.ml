@@ -107,9 +107,9 @@ let cookie = Cookie.get
 let cookies = Cookie.get_all
 let set_cookie = Cookie.set
 let delete_cookie = Cookie.delete
-let cookie_signed = Cookie.get_signed
-let set_cookie_signed = Cookie.set_signed
-let set_cookie_secret = Cookie.set_secret
+let cookie_signed = Cookie.Signed.get
+let set_cookie_signed = Cookie.Signed.set
+let delete_cookie_signed = Cookie.Signed.delete
 
 (** {1 Compression} *)
 

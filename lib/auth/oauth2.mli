@@ -1,3 +1,26 @@
+(** OAuth2 Authorization Code flow: the requests to a provider and the reading
+    of its answers. The app sends the token request with its own HTTP client.
+    Here that is [post url body], which returns the JSON of the answer:
+
+    {[
+      let google =
+        Oauth2.Provider.google ~client_id ~client_secret
+          ~redirect_uri:"https://app.example.com/auth/callback"
+
+      let login = Oauth2.login_handler google ()
+
+      let callback req =
+        match Kirin.query_opt "state" req, Kirin.query_opt "code" req with
+        | None, _ | _, None -> Kirin.redirect "/login"
+        | Some state, Some code ->
+          Oauth2.verify_state req state (function
+            | Error (`Missing | `Mismatch) -> Kirin.redirect "/login"
+            | Ok () ->
+              post google.token_url (Oauth2.token_request_body google code)
+              |> Oauth2.try_parse_tokens
+              |> log_in)
+    ]} *)
+
 type provider = {
   name : string;
   client_id : string;
@@ -104,16 +127,41 @@ val authorization_url_pkce :
   provider -> string * string * string
 val exchange_code_params_pkce :
   provider -> string -> string -> (string * string) list
-val login_handler :
-  provider -> ?scope:string list -> ?secure:bool -> unit -> 'a -> Kirin.Response.t
-(** [login_handler provider ?scope ?secure ()] returns the handler.
-    [secure] defaults to [true]: the [oauth_state] cookie is the sole
-    CSRF guard for the callback, so it must never travel cleartext.
-    Local-dev callers on plain HTTP can opt out with [~secure:false]. *)
+val state_cookie : Kirin.Cookie.t
+(** The cookie that holds the state between {!login_handler} and
+    {!verify_state} unless [?state_cookie] names another:
+    [__Host-oauth_state], kept for 10 minutes. It is [Secure]. Development over
+    plain HTTP needs a cookie of another name, declared with [~secure:false]
+    and passed to both functions. *)
 
-val verify_state : Kirin.Request.t -> string -> bool
-(** Compares the [oauth_state] cookie with the [state] value returned by
-    the OAuth provider using [Eqaf.equal], whose running time does not
-    depend on where two equal-length values differ. This removes the
-    prefix-leak timing oracle that OCaml's [=] would expose on every
-    callback. Returns [false] when the cookie is missing. *)
+val login_handler :
+  provider ->
+  ?scope:string list ->
+  ?state_cookie:Kirin.Cookie.t ->
+  unit ->
+  Kirin.Request.t ->
+  Kirin.Response.t
+(** [login_handler provider ()] is a handler that sends the user to the
+    provider. It puts a new state into the address and into the cookie. The
+    cookie is what ties the callback to the browser that started the login. *)
+
+val verify_state :
+  ?state_cookie:Kirin.Cookie.t ->
+  Kirin.Request.t ->
+  string ->
+  ((unit, [ `Missing | `Mismatch ]) result -> Kirin.Response.t) ->
+  Kirin.Response.t
+(** [verify_state req state respond] compares [state], which the provider sent
+    back, with the state cookie of [req], and is the response that [respond]
+    gives for the outcome.
+    - [Ok ()]: this browser started the login. The response also removes the
+      cookie, so the browser cannot use the same state again. With a
+      [state_cookie] whose name does not start with [__Host-], another
+      subdomain could have planted the state of its own login.
+    - [Error `Missing]: there is no state cookie. The login is finished
+      already, took longer than the cookie lives, or began in another browser.
+    - [Error `Mismatch]: the callback belongs to another login. The cookie
+      stays, so that a forged callback does not cancel a login in progress.
+
+    What [respond] raises passes through, and the cookie then stays. How long
+    the comparison takes does not tell where the two values differ. *)

@@ -54,8 +54,8 @@ let bytes_to_hex s =
 let generate_id () =
   bytes_to_hex (Kirin.Secure_random.random_string 32)
 
-(** Default session cookie name *)
-let default_cookie_name = "kirin_session"
+(** Default session cookie *)
+let default_cookie = Kirin.Cookie.make ~same_site:`Strict "__Host-kirin_session"
 
 (** {1 Memory Store} *)
 
@@ -175,31 +175,14 @@ let regenerate store old_id =
 (** {1 Request Integration} *)
 
 (** Get session ID from request cookie *)
-let get_id_from_request ?(cookie_name = default_cookie_name) req =
-  Kirin.Cookie.get cookie_name req
+let get_id_from_request ?(cookie = default_cookie) req = Kirin.Cookie.get cookie req
 
 (** Set session cookie on response *)
-let set_session_cookie ?(cookie_name = default_cookie_name) ?(path = "/")
-    ?(http_only = true) ?(secure = true) ?(same_site = `Strict)
-    ?max_age session_id resp =
-  let attrs = Kirin.Cookie.{
-    default_attributes with
-    path = Some path;
-    http_only;
-    secure;
-    same_site = Some same_site;
-    max_age;
-  } in
-  Kirin.Cookie.set ~attrs cookie_name session_id resp
+let set_session_cookie ?(cookie = default_cookie) session_id resp =
+  Kirin.Cookie.set cookie session_id resp
 
 (** Clear session cookie *)
-let clear_session_cookie ?(cookie_name = default_cookie_name) ?(path = "/") resp =
-  let attrs = Kirin.Cookie.{
-    default_attributes with
-    path = Some path;
-    max_age = Some 0;
-  } in
-  Kirin.Cookie.set ~attrs cookie_name "" resp
+let clear_session_cookie ?(cookie = default_cookie) resp = Kirin.Cookie.delete cookie resp
 
 (** {1 Middleware} *)
 
@@ -221,10 +204,9 @@ let clear_session_cookie ?(cookie_name = default_cookie_name) ?(path = "/") resp
     "session was just created" event, not the "cookie was missing"
     event. The two conditions used to coincide before expiry was
     possible. *)
-let middleware ?(cookie_name = default_cookie_name) ?(create_if_missing = true)
-    ?(secure = true) store =
+let middleware ?cookie ?(create_if_missing = true) store =
   fun handler req ->
-    let cookie_id = get_id_from_request ~cookie_name req in
+    let cookie_id = get_id_from_request ?cookie req in
     let existing_id =
       match cookie_id with
       | Some id when Option.is_some (store.get id) -> Some id
@@ -241,10 +223,9 @@ let middleware ?(cookie_name = default_cookie_name) ?(create_if_missing = true)
     else
       let resp = handler req in
       if is_new then
-        set_session_cookie ~cookie_name ~secure session_id resp
+        set_session_cookie ?cookie session_id resp
       else
         resp
 
 (** Get session ID from request cookie *)
-let get_id ?(cookie_name = default_cookie_name) req =
-  get_id_from_request ~cookie_name req
+let get_id = get_id_from_request

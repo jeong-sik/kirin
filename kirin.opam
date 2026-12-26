@@ -65,7 +65,7 @@ depends: [
   "mcp_protocol" {>= "1.0.0"}
   "ws-direct-core" {>= "0.3.0"}
   "bisect_ppx" {>= "2.8" & with-dev-setup}
-  "alcotest" {with-test}
+  "alcotest" {>= "1.7.0" & with-test}
   "qcheck-core" {>= "0.21" & with-test}
   "qcheck-alcotest" {>= "0.21" & with-test}
   "odoc" {with-doc}

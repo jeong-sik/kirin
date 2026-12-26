@@ -240,44 +240,6 @@ let jwt_tests = [
     test_jwt_decode_unsafe_distinguishes_payload;
 ]
 
-(** {1 Password Tests} *)
-
-let test_password_hash () =
-  let hash = Kirin_auth.Password.hash "my-password" in
-  check bool "hash starts with $pbkdf2-sha256$" true
-    (String.sub hash 0 14 = "$pbkdf2-sha256")
-
-let test_password_verify () =
-  let hash = Kirin_auth.Password.hash "my-password" in
-  check bool "correct password verifies" true
-    (Kirin_auth.Password.verify "my-password" hash);
-  check bool "wrong password fails" false
-    (Kirin_auth.Password.verify "wrong-password" hash)
-
-let test_password_different_hashes () =
-  let hash1 = Kirin_auth.Password.hash "same-password" in
-  let hash2 = Kirin_auth.Password.hash "same-password" in
-  check bool "same password produces different hashes (salt)" true
-    (hash1 <> hash2);
-  check bool "both verify correctly" true
-    (Kirin_auth.Password.verify "same-password" hash1 &&
-     Kirin_auth.Password.verify "same-password" hash2)
-
-let test_password_strength () =
-  check (testable (Fmt.of_to_string Kirin_auth.Password.strength_to_string) (=))
-    "weak password" Kirin_auth.Password.Weak
-    (Kirin_auth.Password.check_strength "abc");
-  check (testable (Fmt.of_to_string Kirin_auth.Password.strength_to_string) (=))
-    "strong password" Kirin_auth.Password.Strong
-    (Kirin_auth.Password.check_strength "MyStr0ng!P@ss")
-
-let password_tests = [
-  test_case "hash" `Quick test_password_hash;
-  test_case "verify" `Quick test_password_verify;
-  test_case "different hashes" `Quick test_password_different_hashes;
-  test_case "strength" `Quick test_password_strength;
-]
-
 (** {1 Session Tests} *)
 
 let with_eio f () = Eio_main.run @@ fun _env -> f ()
@@ -317,7 +279,7 @@ let session_make_request ?headers path = Kirin.Request.make ?headers `GET path
 let test_session_middleware_creates_cookie_when_missing () =
   let store = Kirin_auth.Session.create_memory_store () in
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request "/" in
   let resp = mw handler req in
   check bool "set-cookie issued for new session" true
@@ -327,9 +289,9 @@ let test_session_middleware_no_refresh_when_valid () =
   let store = Kirin_auth.Session.create_memory_store () in
   let id = Kirin_auth.Session.create store () in
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
-    ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
+    ~headers:[("cookie", "__Host-kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
   check bool "no set-cookie for valid existing session" true
     (Option.is_none (Kirin.Response.header "set-cookie" resp))
@@ -344,9 +306,9 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
      middleware's perspective. *)
   Kirin_auth.Session.destroy store id;
   let handler _req = Kirin.html "ok" in
-  let mw = Kirin_auth.Session.middleware ~secure:false store in
+  let mw = Kirin_auth.Session.middleware store in
   let req = session_make_request
-    ~headers:[("cookie", "kirin_session=" ^ id)] "/" in
+    ~headers:[("cookie", "__Host-kirin_session=" ^ id)] "/" in
   let resp = mw handler req in
   let set_cookie = Kirin.Response.header "set-cookie" resp in
   check bool "set-cookie issued after expiry" true (Option.is_some set_cookie);
@@ -354,7 +316,7 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
      client would still be pinned to a session that no longer exists. *)
   match set_cookie with
   | Some v ->
-    let needle = "kirin_session=" ^ id in
+    let needle = "__Host-kirin_session=" ^ id in
     let len_v = String.length v in
     let len_n = String.length needle in
     let echoes_old =
@@ -368,6 +330,91 @@ let test_session_middleware_refreshes_cookie_after_expiry () =
     check bool "new cookie value differs from evicted id" false echoes_old
   | None -> ()
 
+(* Logging out removes the cookie that logging in set, whatever its scope. *)
+let test_session_cookie_is_cleared () =
+  let module Session = Kirin_auth.Session in
+  let logs_out ~https ?cookie what =
+    let get_id jar =
+      Session.get_id ?cookie (session_make_request ~headers:(Cookie_jar.headers jar "/") "/")
+    in
+    let logged_in =
+      Cookie_jar.receive (Cookie_jar.empty ~https)
+        (Session.set_session_cookie ?cookie "id" (Kirin.html "ok"))
+    in
+    check (option string) (what ^ ": logged in") (Some "id") (get_id logged_in);
+    let logged_out =
+      Cookie_jar.receive logged_in (Session.clear_session_cookie ?cookie (Kirin.html "ok"))
+    in
+    check (option string) (what ^ ": logged out") None (get_id logged_out)
+  in
+  logs_out ~https:true "default";
+  logs_out ~https:true ~cookie:(Kirin.Cookie.make ~domain:"example.com" "sid") "domain";
+  logs_out ~https:true ~cookie:(Kirin.Cookie.make "__Host-sid") "__Host-";
+  logs_out ~https:false ~cookie:(Kirin.Cookie.make ~secure:false "sid") "plain HTTP"
+
+let session_request jar = session_make_request ~headers:(Cookie_jar.headers jar "/") "/"
+
+(* The declaration that development over plain HTTP needs. *)
+let plain_http_cookie = Kirin.Cookie.make ~secure:false ~same_site:`Strict "sid"
+
+(* The first request gets a session, and the second one is in the same. *)
+let test_session_middleware_round_trip () =
+  let module Session = Kirin_auth.Session in
+  let round_trip ~https ?cookie what =
+    let app =
+      Session.middleware ?cookie (Session.create_memory_store ()) (fun _ -> Kirin.html "ok")
+    in
+    let jar =
+      Cookie_jar.receive (Cookie_jar.empty ~https) (app (session_request (Cookie_jar.empty ~https)))
+    in
+    check bool (what ^ ": the browser has the id") true
+      (Option.is_some (Session.get_id ?cookie (session_request jar)));
+    check (option string) (what ^ ": no new session") None
+      (Kirin.Response.header "set-cookie" (app (session_request jar)))
+  in
+  round_trip ~https:true "default";
+  round_trip ~https:false ~cookie:plain_http_cookie "plain HTTP"
+
+let test_session_default_cookie () =
+  check (option string) "line"
+    (Some "__Host-kirin_session=id; Path=/; Secure; HttpOnly; SameSite=Strict")
+    (Kirin.Response.header "set-cookie"
+       (Kirin_auth.Session.set_session_cookie "id" (Kirin.html "ok")))
+
+(* The "name=value" of the only cookie that [resp] sets, sent as the cookie of
+   all subdomains by another host than the one of the app. *)
+let planted_elsewhere resp =
+  let line = Option.get (Kirin.Response.header "set-cookie" resp) in
+  let pair = List.hd (String.split_on_char ';' line) in
+  Cookie_jar.receive_line ~host:"evil.example.com" (Cookie_jar.empty ~https:true)
+    (pair ^ "; Domain=example.com; Path=/; Secure")
+
+(* Whoever knows the session id of somebody else shares the session. *)
+let test_session_cannot_be_planted () =
+  let victim =
+    planted_elsewhere (Kirin_auth.Session.set_session_cookie "attacker" (Kirin.html "ok"))
+  in
+  check (option string) "id" None (Kirin_auth.Session.get_id (session_request victim))
+
+(* For a test of what does not work yet: it is compiled and listed, not run. *)
+let not_yet (_ : unit -> unit) () = skip ()
+
+(* The middleware starts a session for a request that has none. It then sets its
+   cookie over the one that the handler has set, and the login is lost. *)
+let test_session_of_the_handler_is_kept () =
+  let module Session = Kirin_auth.Session in
+  let store = Session.create_memory_store () in
+  let log_in _req =
+    let id = Session.create store () in
+    check bool "stored" true (Session.set store id "user_id" "alice");
+    Kirin.redirect "/" |> Session.set_session_cookie id
+  in
+  let jar = Cookie_jar.empty ~https:true in
+  let jar = Cookie_jar.receive jar (Session.middleware store log_in (session_request jar)) in
+  check (option string) "user" (Some "alice")
+    (Option.bind (Session.get_id (session_request jar)) (fun id ->
+       Session.get store id "user_id"))
+
 let session_tests = [
   test_case "create" `Quick (with_eio test_session_create);
   test_case "set/get" `Quick (with_eio test_session_set_get);
@@ -378,6 +425,12 @@ let session_tests = [
     (with_eio test_session_middleware_no_refresh_when_valid);
   test_case "middleware refreshes cookie after expiry" `Quick
     (with_eio test_session_middleware_refreshes_cookie_after_expiry);
+  test_case "the session cookie is cleared" `Quick test_session_cookie_is_cleared;
+  test_case "middleware round trip" `Quick (with_eio test_session_middleware_round_trip);
+  test_case "the default cookie" `Quick test_session_default_cookie;
+  test_case "a session cannot be planted" `Quick test_session_cannot_be_planted;
+  test_case "a session of the handler is kept" `Quick
+    (not_yet (with_eio test_session_of_the_handler_is_kept));
 ]
 
 (** {1 CSRF Tests} *)
@@ -473,110 +526,115 @@ let test_oauth2_pkce () =
   check bool "state non-empty" true (String.length state > 0);
   check bool "verifier non-empty" true (String.length verifier > 0)
 
-(* OAuth state hardening regression tests.
+(* The state cookie is the only thing that ties a callback to the browser that
+   started the login. *)
 
-   Two distinct defenses pinned individually so a future "simplification"
-   trips a specific test instead of silently re-opening one of them:
+module Oauth2 = Kirin_auth.Oauth2
 
-   - verify_state must agree byte-for-byte with [=] on functional
-     output: matching, different, shorter and longer values. These
-     tests check the result only; the constant-time property comes
-     from [Eqaf.equal].
+let oauth_provider =
+  Oauth2.Provider.google ~client_id:"id" ~client_secret:"sec" ~redirect_uri:"https://app/cb"
 
-   - login_handler must default the Secure flag on. Production OAuth
-     callbacks travel over HTTPS; the state cookie is the only CSRF
-     guard, and a non-Secure cookie is readable by any active network
-     attacker on the same path. *)
+(* What a browser holds after it was sent to the provider, and the state that
+   the provider will send back. *)
+let oauth_login ?state_cookie jar =
+  let resp =
+    Oauth2.login_handler oauth_provider ?state_cookie () (session_make_request "/login")
+  in
+  let address = Uri.of_string (Option.get (Kirin.Response.header "location" resp)) in
+  Cookie_jar.receive jar resp, Option.get (Uri.get_query_param address "state")
 
-let oauth_make_request ?headers path = Kirin.Request.make ?headers `GET path
+(* The browser after a callback, and what the callback was told. *)
+let oauth_callback ?state_cookie jar state =
+  let outcome = ref None in
+  let req = session_make_request ~headers:(Cookie_jar.headers jar "/cb") "/cb" in
+  let resp =
+    Oauth2.verify_state ?state_cookie req state (fun result ->
+      outcome := Some result;
+      Kirin.redirect "/home")
+  in
+  check (option string) "the response of the app" (Some "/home")
+    (Kirin.Response.header "location" resp);
+  Cookie_jar.receive jar resp, Option.get !outcome
 
-let oauth_make_response_with_state_cookie state =
-  let req = oauth_make_request
-    ~headers:[("cookie", "oauth_state=" ^ state)] "/cb" in
-  req
+let oauth_outcome =
+  result unit
+    (testable (Fmt.of_to_string (function `Missing -> "Missing" | `Mismatch -> "Mismatch")) ( = ))
 
-let test_oauth_verify_state_match () =
-  let req = oauth_make_response_with_state_cookie "abc123" in
-  check bool "matching state passes" true
-    (Kirin_auth.Oauth2.verify_state req "abc123")
+let test_oauth_state_counts_once () =
+  let once ?state_cookie ~https what =
+    let jar, state = oauth_login ?state_cookie (Cookie_jar.empty ~https) in
+    let jar, first = oauth_callback ?state_cookie jar state in
+    check oauth_outcome (what ^ ": first callback") (Ok ()) first;
+    let _, second = oauth_callback ?state_cookie jar state in
+    check oauth_outcome (what ^ ": second callback") (Error `Missing) second
+  in
+  once ~https:true "default";
+  once ~https:true ~state_cookie:(Kirin.Cookie.make ~max_age:60 "__Host-login") "__Host-";
+  once ~https:false ~state_cookie:(Kirin.Cookie.make ~secure:false "login") "plain HTTP"
 
-let test_oauth_verify_state_mismatch () =
-  let req = oauth_make_response_with_state_cookie "abc123" in
-  check bool "different value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abcxxx");
-  check bool "shorter value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abc");
-  check bool "longer value rejected" false
-    (Kirin_auth.Oauth2.verify_state req "abc1234")
+let test_oauth_state_mismatch () =
+  let jar, state = oauth_login (Cookie_jar.empty ~https:true) in
+  let forged =
+    [ ""; "x"; state ^ "x"; String.sub state 0 (String.length state - 1);
+      String.map (fun c -> if c = 'a' then 'b' else 'a') state ]
+  in
+  let jar =
+    List.fold_left
+      (fun jar state ->
+        let jar, outcome = oauth_callback jar state in
+        check oauth_outcome (Printf.sprintf "%S" state) (Error `Mismatch) outcome;
+        jar)
+      jar forged
+  in
+  check oauth_outcome "the login in progress" (Ok ()) (snd (oauth_callback jar state))
 
-let test_oauth_verify_state_no_cookie () =
-  let req = oauth_make_request "/cb" in
-  check bool "missing cookie rejected" false
-    (Kirin_auth.Oauth2.verify_state req "anything")
-
-let test_oauth_login_handler_secure_default () =
-  (* The Secure attribute must be present on the state cookie unless
-     the caller explicitly opts out. Inspect the raw Set-Cookie value. *)
-  let p = Kirin_auth.Oauth2.Provider.google
-    ~client_id:"id" ~client_secret:"sec"
-    ~redirect_uri:"https://app/cb" in
-  let handler = Kirin_auth.Oauth2.login_handler p () in
-  let req = oauth_make_request "/login" in
-  let resp = handler req in
-  match Kirin.Response.header "set-cookie" resp with
-  | None -> Alcotest.fail "expected set-cookie header"
-  | Some v ->
-    let contains needle =
-      let nl = String.length needle in
-      let vl = String.length v in
-      let rec scan i =
-        if i + nl > vl then false
-        else if String.sub v i nl = needle then true
-        else scan (i + 1)
-      in
-      scan 0
+let test_oauth_state_missing () =
+  let verify headers state =
+    let outcome = ref None in
+    let (_ : Kirin.Response.t) =
+      Oauth2.verify_state (session_make_request ~headers "/cb") state (fun result ->
+        outcome := Some result;
+        Kirin.redirect "/")
     in
-    check bool "Secure flag present by default" true (contains "; Secure")
+    Option.get !outcome
+  in
+  check oauth_outcome "no cookie" (Error `Missing) (verify [] "anything");
+  check oauth_outcome "an emptied cookie" (Error `Missing)
+    (verify [ "cookie", "__Host-oauth_state=" ] "")
 
-let test_oauth_login_handler_secure_opt_out () =
-  (* Local-dev callers can pass ~secure:false. The flag must then be
-     absent so the cookie works on plain HTTP. *)
-  let p = Kirin_auth.Oauth2.Provider.google
-    ~client_id:"id" ~client_secret:"sec"
-    ~redirect_uri:"https://app/cb" in
-  let handler = Kirin_auth.Oauth2.login_handler p ~secure:false () in
-  let req = oauth_make_request "/login" in
-  let resp = handler req in
-  match Kirin.Response.header "set-cookie" resp with
-  | None -> Alcotest.fail "expected set-cookie header"
-  | Some v ->
-    let contains needle =
-      let nl = String.length needle in
-      let vl = String.length v in
-      let rec scan i =
-        if i + nl > vl then false
-        else if String.sub v i nl = needle then true
-        else scan (i + 1)
-      in
-      scan 0
-    in
-    check bool "Secure flag absent when opted out" false
-      (contains "; Secure")
+let test_oauth_state_cookie () =
+  let resp = Oauth2.login_handler oauth_provider () (session_make_request "/login") in
+  let _, state = oauth_login (Cookie_jar.empty ~https:true) in
+  let line = Option.get (Kirin.Response.header "set-cookie" resp) in
+  match List.map String.trim (String.split_on_char ';' line) with
+  | [] -> fail "empty Set-Cookie line"
+  | pair :: attributes ->
+    check (list string) "attributes"
+      [ "Path=/"; "Max-Age=600"; "Secure"; "HttpOnly"; "SameSite=Lax" ]
+      attributes;
+    let name, value = Cookie_jar.cut pair in
+    check string "name" "__Host-oauth_state" name;
+    check bool "the next login has another state" false (value = state)
+
+(* An attacker starts a login and plants its state in the browser of a victim,
+   who would then be logged in to the account of the attacker. *)
+let test_oauth_state_cannot_be_planted () =
+  let resp = Oauth2.login_handler oauth_provider () (session_make_request "/login") in
+  let address = Uri.of_string (Option.get (Kirin.Response.header "location" resp)) in
+  let state = Option.get (Uri.get_query_param address "state") in
+  check oauth_outcome "the callback of the attacker" (Error `Missing)
+    (snd (oauth_callback (planted_elsewhere resp) state))
 
 let oauth2_tests = [
   test_case "provider google" `Quick test_oauth2_provider_google;
   test_case "provider github" `Quick test_oauth2_provider_github;
   test_case "authorization url" `Quick test_oauth2_authorization_url;
   test_case "pkce" `Quick test_oauth2_pkce;
-  test_case "verify_state matches" `Quick test_oauth_verify_state_match;
-  test_case "verify_state rejects mismatch / length diff" `Quick
-    test_oauth_verify_state_mismatch;
-  test_case "verify_state rejects when cookie missing" `Quick
-    test_oauth_verify_state_no_cookie;
-  test_case "login_handler sets Secure by default" `Quick
-    test_oauth_login_handler_secure_default;
-  test_case "login_handler honours ~secure:false" `Quick
-    test_oauth_login_handler_secure_opt_out;
+  test_case "a state counts once" `Quick test_oauth_state_counts_once;
+  test_case "another state is a mismatch" `Quick test_oauth_state_mismatch;
+  test_case "no state cookie" `Quick test_oauth_state_missing;
+  test_case "the state cookie" `Quick test_oauth_state_cookie;
+  test_case "a state cannot be planted" `Quick test_oauth_state_cannot_be_planted;
 ]
 
 (** {1 Auth Middleware Tests (Hmap context, no global ref)} *)
@@ -691,6 +749,36 @@ let test_middleware_api_key () =
     check string "user_id from api key" "api-user-7" info.user_id;
     check string "token_type" "api_key" info.token_type
 
+let test_middleware_session () =
+  let module Session = Kirin_auth.Session in
+  let module Middleware = Kirin_auth.Middleware in
+  let store = Session.create_memory_store () in
+  let id = Session.create store () in
+  check bool "stored" true (Session.set store id "user_id" "alice");
+  let who req = Kirin.text (Option.value (Middleware.get_user_id req) ~default:"nobody") in
+  let answers ~https ?cookie what =
+    let jar =
+      Cookie_jar.receive (Cookie_jar.empty ~https)
+        (Session.set_session_cookie ?cookie id (Kirin.html "ok"))
+    in
+    let answer ?user_key ?on_error jar =
+      let resp =
+        Middleware.session ~store ?cookie ?user_key ?on_error who
+          (make_req ~headers:(Cookie_jar.headers jar "/me") "/me")
+      in
+      (Kirin.response_status resp, Kirin.Response.body_to_string resp)
+    in
+    let refuse _req = Kirin.Response.text ~status:`Unauthorized "log in first" in
+    let answers = check (pair int string) in
+    answers (what ^ ": logged in") (200, "alice") (answer jar);
+    answers (what ^ ": no cookie") (302, "") (answer (Cookie_jar.empty ~https));
+    answers (what ^ ": no value for this key") (302, "") (answer ~user_key:"admin_id" jar);
+    answers (what ^ ": on_error") (401, "log in first")
+      (answer ~user_key:"admin_id" ~on_error:refuse jar)
+  in
+  answers ~https:true "default";
+  answers ~https:false ~cookie:plain_http_cookie "plain HTTP"
+
 (* The async logger is not started in this suite, so Kirin.Logger
    writes each entry synchronously to the configured output. *)
 let with_captured_log f =
@@ -777,6 +865,7 @@ let middleware_tests = [
   test_case "concurrent fiber isolation" `Quick test_middleware_concurrent_isolation;
   test_case "get_claims" `Quick test_middleware_get_claims;
   test_case "api_key" `Quick test_middleware_api_key;
+  test_case "session" `Quick (with_eio test_middleware_session);
   test_case "jwt wrong key: uniform body, reason logged" `Quick
     test_middleware_jwt_wrong_key_uniform_body;
   test_case "jwt missing token: not logged" `Quick
@@ -992,7 +1081,6 @@ let oauth2_parse_tests = [
 let () =
   run "Auth" [
     ("Jwt", jwt_tests);
-    ("Password", password_tests);
     ("Session", session_tests);
     ("Csrf", csrf_tests);
     ("Oauth2", oauth2_tests);

@@ -1,139 +1,141 @@
-(** Password Hashing
+module Sha256 = Digestif.SHA256
 
-    Secure password hashing using PBKDF2-SHA256.
-    Includes timing-safe comparison to prevent timing attacks.
-
-    {b Example:}
-    {[
-      let hash = Password.hash "my-password" in
-      if Password.verify "my-password" hash then
-        (* authenticated *)
-    ]}
-*)
-
-(** {1 Configuration} *)
-
-(** Default iterations for PBKDF2 (OWASP 2023 recommendation: 600,000) *)
 let default_iterations = 600_000
 
-(** Salt length in bytes *)
+(* 16 times the default: room to raise the cost for years, and still an end to
+   what a damaged row can ask for. *)
+let max_iterations = 10_000_000
+
+(* Bytes. *)
 let salt_length = 32
+let hash_length = Sha256.digest_size
 
-(** Hash output length in bytes *)
-let hash_length = 32
+(** {1 PBKDF2-HMAC-SHA256} *)
 
-(** {1 Helpers} *)
+(* HMAC (RFC 2104) for one key. Both states have taken in the padded key, so
+   the cost of a MAC does not depend on the length of the key. *)
+type mac = { inner : Sha256.ctx; outer : Sha256.ctx }
 
-(** Generate a cryptographically random salt.
+(* The bytes that SHA-256 takes in at a time. *)
+let block_length = 64
 
-    Previous implementation hashed [Unix.gettimeofday] + [Random.int] +
-    [Unix.getpid] — all predictable inputs. [Random] is Mersenne Twister
-    (not a CSPRNG) and only seeded by [Random.self_init], which mixes
-    in weak entropy. The result was a salt with limited effective
-    entropy that an attacker could approximate by guessing the second
-    and PID, enabling precomputed rainbow-table attacks against the
-    password column even though the values *looked* random.
-
-    [Kirin.Secure_random.random_string] reads directly from [/dev/urandom],
-    which is the kernel CSPRNG with full system-entropy backing. *)
-let generate_salt () =
-  Kirin.Secure_random.random_string salt_length
-
-(** Bytes to hex string *)
-let bytes_to_hex bytes =
-  let hex = Bytes.create (String.length bytes * 2) in
-  String.iteri (fun i c ->
-    let byte = Char.code c in
-    let hi = byte lsr 4 in
-    let lo = byte land 0x0f in
-    let to_hex n = if n < 10 then Char.chr (n + 48) else Char.chr (n + 87) in
-    Bytes.set hex (i * 2) (to_hex hi);
-    Bytes.set hex (i * 2 + 1) (to_hex lo)
-  ) bytes;
-  Bytes.to_string hex
-
-(** Hex string to bytes *)
-let hex_to_bytes hex =
-  let len = String.length hex / 2 in
-  let bytes = Bytes.create len in
-  for i = 0 to len - 1 do
-    let hi = String.get hex (i * 2) in
-    let lo = String.get hex (i * 2 + 1) in
-    let to_int c =
-      let code = Char.code c in
-      if code >= 48 && code <= 57 then code - 48
-      else if code >= 97 && code <= 102 then code - 87
-      else if code >= 65 && code <= 70 then code - 55
-      else failwith "Invalid hex character"
-    in
-    Bytes.set bytes i (Char.chr ((to_int hi lsl 4) lor to_int lo))
-  done;
-  Bytes.to_string bytes
-
-(** PBKDF2-HMAC-SHA256 *)
-let pbkdf2 ~password ~salt ~iterations ~dk_len =
-  Digestif.SHA256.hmac_string ~key:password salt
-  |> fun init_u ->
-  let rec iterate u acc count =
-    if count >= iterations then acc
-    else
-      let next_u = Digestif.SHA256.hmac_string ~key:password (Digestif.SHA256.to_raw_string u) in
-      let acc_raw = Digestif.SHA256.to_raw_string acc in
-      let u_raw = Digestif.SHA256.to_raw_string next_u in
-      (* XOR accumulator with current U *)
-      let xored = Bytes.create (String.length acc_raw) in
-      String.iteri (fun i c ->
-        Bytes.set xored i (Char.chr (Char.code c lxor Char.code (String.get u_raw i)))
-      ) acc_raw;
-      iterate next_u (Digestif.SHA256.of_raw_string (Bytes.to_string xored)) (count + 1)
+let mac_with key =
+  let key =
+    if String.length key > block_length then Sha256.(to_raw_string (digest_string key)) else key
   in
-  let result = iterate init_u init_u 1 in
-  String.sub (Digestif.SHA256.to_raw_string result) 0 dk_len
+  let after pad =
+    String.init block_length (fun i ->
+      Char.chr (pad lxor if i < String.length key then Char.code key.[i] else 0))
+    |> Sha256.feed_string Sha256.empty
+  in
+  { inner = after 0x36; outer = after 0x5c }
 
-(** Timing-safe string comparison *)
-let constant_time_compare a b =
-  let len_a = String.length a in
-  let len_b = String.length b in
-  let result = ref (len_a lxor len_b) in
-  for i = 0 to min len_a len_b - 1 do
-    result := !result lor (Char.code (String.get a i) lxor Char.code (String.get b i))
+let mac { inner; outer } message =
+  let digest state text = Sha256.(to_raw_string (get (feed_string state text))) in
+  digest outer (digest inner message)
+
+let xor_into sum text =
+  for word = 0 to (hash_length / 8) - 1 do
+    let i = 8 * word in
+    Bytes.set_int64_ne sum i (Int64.logxor (Bytes.get_int64_ne sum i) (String.get_int64_ne text i))
+  done
+
+(* The function F of RFC 8018 section 5.2, for a first message that the caller
+   has put together. *)
+let block with_password ~iterations first =
+  let u = ref (mac with_password first) in
+  let sum = Bytes.of_string !u in
+  for _ = 2 to iterations do
+    u := mac with_password !u;
+    xor_into sum !u
   done;
-  !result = 0
+  Bytes.unsafe_to_string sum
 
-(** {1 Main API} *)
+let pbkdf2 ~password ~salt ~iterations ~dk_len =
+  if iterations < 1 then invalid_arg "Password.pbkdf2: iterations must be positive";
+  if dk_len < 1 || dk_len > 0xffff_ffff * hash_length then
+    invalid_arg "Password.pbkdf2: dk_len must be positive and at most (2^32 - 1) * 32";
+  let with_password = mac_with password in
+  let numbered i =
+    let number = Bytes.create 4 in
+    Bytes.set_int32_be number 0 (Int32.of_int i);
+    block with_password ~iterations (salt ^ Bytes.unsafe_to_string number)
+  in
+  let blocks = (dk_len + hash_length - 1) / hash_length in
+  String.sub (String.concat "" (List.init blocks (fun i -> numbered (i + 1)))) 0 dk_len
 
-(** Hash format: $pbkdf2-sha256$iterations$salt$hash *)
-type hash_result = string
+(** {1 Stored hashes} *)
 
-(** Hash a password *)
-let hash ?(iterations = default_iterations) password =
-  let salt = generate_salt () in
-  let derived = pbkdf2 ~password ~salt ~iterations ~dk_len:hash_length in
-  Printf.sprintf "$pbkdf2-sha256$%d$%s$%s"
-    iterations
-    (bytes_to_hex salt)
-    (bytes_to_hex derived)
+(* Kirin before 3.0 left the number of the block out of the first message. *)
+type scheme = Rfc_8018 | Unnumbered
 
-(** Verify a password against a hash *)
-let verify password hash_str =
-  match String.split_on_char '$' hash_str with
-  | [""; "pbkdf2-sha256"; iter_str; salt_hex; hash_hex] ->
-      (try
-        let iterations = int_of_string iter_str in
-        let salt = hex_to_bytes salt_hex in
-        let expected_hash = hex_to_bytes hash_hex in
-        let derived = pbkdf2 ~password ~salt ~iterations ~dk_len:hash_length in
-        constant_time_compare derived expected_hash
-      with Failure _ | Invalid_argument _ -> false)
-  | _ -> false
+type stored = { scheme : scheme; iterations : int; salt : string; hash : string }
 
-(** Check if hash needs rehashing (iterations changed) *)
-let needs_rehash ?(iterations = default_iterations) hash_str =
-  match String.split_on_char '$' hash_str with
-  | [""; "pbkdf2-sha256"; iter_str; _; _] ->
-      (try int_of_string iter_str < iterations
-       with Failure _ -> true)
-  | _ -> true
+let derive scheme ~password ~salt ~iterations =
+  match scheme with
+  | Rfc_8018 -> pbkdf2 ~password ~salt ~iterations ~dk_len:hash_length
+  | Unnumbered -> block (mac_with password) ~iterations salt
+
+let id = "pbkdf2-sha256"
+
+let to_b64 = Base64.encode_string ~pad:false
+
+(* [Base64.decode] drops what is left over at the end of a cut text. *)
+let of_b64 text =
+  match Base64.decode ~pad:false text with
+  | Ok bytes when String.equal (to_b64 bytes) text -> Some bytes
+  | Ok _ | Error (`Msg _) -> None
+
+(* 32 bytes, the length of the salt and of the hash that Kirin stored before
+   3.0. *)
+let of_hex text = Option.map Sha256.to_raw_string (Sha256.consistent_of_hex_opt text)
+
+let decimal text =
+  if String.for_all (function '0' .. '9' -> true | _ -> false) text then int_of_string_opt text
+  else None
+
+type error = [ `Malformed_hash | `Too_many_iterations of int ]
+
+let parse text : (stored, error) result =
+  let fields =
+    match String.split_on_char '$' text with
+    | [ ""; name; params; salt; hash ] when String.equal name id -> (
+      match List.map (String.split_on_char '=') (String.split_on_char ',' params) with
+      | [ [ "i"; i ]; [ "l"; l ] ] when decimal l = Some hash_length ->
+        Some (Rfc_8018, decimal i, of_b64 salt, of_b64 hash)
+      | [ [ i ] ] -> Some (Unnumbered, decimal i, of_hex salt, of_hex hash)
+      | _ -> None)
+    | _ -> None
+  in
+  match fields with
+  | Some (scheme, Some iterations, Some salt, Some hash)
+    when iterations >= 1 && salt <> "" && String.length hash = hash_length ->
+    if iterations > max_iterations then Error (`Too_many_iterations iterations)
+    else Ok { scheme; iterations; salt; hash }
+  | _ -> Error `Malformed_hash
+
+(* The work never waits for anything, so it takes a whole worker. *)
+let run_on pool work = Eio.Executor_pool.submit_exn pool ~weight:1.0 work
+
+let hash ~pool ?(iterations = default_iterations) password =
+  if iterations < 1 || iterations > max_iterations then
+    invalid_arg
+      (Printf.sprintf "Password.hash: iterations must be between 1 and %d" max_iterations);
+  run_on pool (fun () ->
+    let salt = Kirin.Secure_random.random_string salt_length in
+    let hash = derive Rfc_8018 ~password ~salt ~iterations in
+    Printf.sprintf "$%s$i=%d,l=%d$%s$%s" id iterations hash_length (to_b64 salt) (to_b64 hash))
+
+let verify ~pool password stored =
+  Result.map
+    (fun { scheme; iterations; salt; hash } ->
+      run_on pool (fun () -> Eqaf.equal hash (derive scheme ~password ~salt ~iterations)))
+    (parse stored)
+
+let needs_rehash ?(iterations = default_iterations) stored =
+  match parse stored with
+  | Ok { scheme = Rfc_8018; iterations = used; _ } -> used < iterations
+  | Ok { scheme = Unnumbered; _ } | Error _ -> true
 
 (** {1 Strength Checking} *)
 
