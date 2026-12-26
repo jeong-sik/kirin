@@ -470,8 +470,9 @@ let test_handler () =
     | None -> ()
     | Some _ -> failwith "expected None for empty path"
   );
-  let answer ?body meth target =
-    let echo =
+  let removed = ref 0 in
+  let respond ?(headers = [ ("Content-Type", "application/json") ]) ?body meth target =
+    let router =
       Router.create ()
       |> Router.query ~path:"echo"
            ~input:Procedure.string_input
@@ -479,8 +480,18 @@ let test_handler () =
            ~input_type:TString
            ~output_type:TString
            (fun _ctx text -> Ok text)
+      |> Router.mutation ~path:"remove"
+           ~input:Procedure.json_input
+           ~output:Procedure.unit_output
+           ~input_type:TNull
+           ~output_type:TNull
+           (fun _ctx _ -> Ok (incr removed))
     in
-    let response = Handler.create_handler ~ctx_factory:ignore echo (Kirin.Request.make ?body meth target) in
+    Handler.create_handler ~ctx_factory:ignore router
+      (Kirin.Request.make ~headers ?body meth target)
+  in
+  let answer ?headers ?body meth target =
+    let response = respond ?headers ?body meth target in
     let body =
       match Kirin.Response.body response with
       | Kirin.Response.String text -> text
@@ -509,6 +520,45 @@ let test_handler () =
     refused "query" (answer `GET "/trpc/echo?input=hello");
     refused "body" (answer `POST "/trpc/echo" ~body:"{");
     refused "deeply nested" (answer `POST "/trpc/echo" ~body:(String.make 1_000_000 '['))
+  );
+  test "only a POST runs a mutation" (fun () ->
+    let check_refused meth target allow =
+      let response = respond meth target in
+      let what = Http.Method.to_string meth ^ " " ^ target in
+      assert_eq (what ^ ", status") "405" (string_of_int (Kirin.Response.status_code response));
+      assert_eq (what ^ ", allow") allow
+        (Option.value (Kirin.Response.header "allow" response) ~default:"nothing")
+    in
+    List.iter
+      (fun target -> List.iter (fun meth -> check_refused meth target "POST") [ `GET; `HEAD ])
+      [ "/trpc/remove"; "/trpc/remove?input=null"; "/trpc/remove?input=%7B%22id%22%3A1%7D"; "/trpc/remove?input=%7B" ];
+    check_refused `DELETE "/trpc/remove" "GET, HEAD, POST";
+    assert_true "nothing ran" (!removed = 0);
+    assert_eq "a POST" {|200 {"result":{"data":null}}|} (answer `POST "/trpc/remove");
+    assert_true "it ran" (!removed = 1)
+  );
+  (* Other sites can send a form, or a body without a type, with the cookies of a user. *)
+  test "a POST has to be JSON" (fun () ->
+    removed := 0;
+    let form = {|{"id":1,"path":"remove","input":"="}|} ^ "\r\n" in
+    let refused =
+      {|415 {"error":{"message":"The Content-Type of a POST has to be application/json","code":-32015}}|}
+    in
+    List.iter
+      (fun headers ->
+        assert_eq "a call" refused (answer `POST "/trpc/remove" ~headers ~body:form);
+        assert_eq "a call without a body" refused (answer `POST "/trpc/remove" ~headers);
+        assert_eq "a batch" refused (answer `POST "/trpc/batch" ~headers ~body:("[" ^ form ^ "]")))
+      [ []; [ ("Content-Type", "text/plain") ];
+        [ ("Content-Type", "application/x-www-form-urlencoded") ] ];
+    assert_true "nothing ran" (!removed = 0);
+    assert_eq "parameters are fine" {|200 {"result":{"data":null}}|}
+      (answer `POST "/trpc/remove" ~body:form
+         ~headers:[ ("Content-Type", "Application/JSON; charset=utf-8") ]);
+    assert_true "it ran" (!removed = 1)
+  );
+  test "a GET for something that is not there gets a 404" (fun () ->
+    assert_eq "status" "404" (String.sub (answer `GET "/trpc/nothing") 0 3)
   );
   test "a batch that is too long gets a 400" (fun () ->
     let calls = List.init 11 (fun id -> Printf.sprintf {|{"id":%d,"path":"echo","input":"a"}|} id) in
