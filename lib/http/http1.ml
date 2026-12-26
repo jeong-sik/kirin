@@ -169,6 +169,7 @@ let send_response c answer version (head : Head.t) ~body ~on_upgrade (response :
     let streams = match content with Pieces _ -> true | Nothing | Bytes _ -> false in
     let goes_on = could_go_on && (streams || settle c answer body) in
     send_whole c answer (Some (version, head)) ~closes:(not goes_on) response;
+    Answer.ends answer;
     if goes_on && ((not streams) || settle c answer body) then Next_request
     else if wants_connection_kept || Body.left body <> Some 0 then Linger
     else Close

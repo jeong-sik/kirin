@@ -1160,6 +1160,24 @@ let durations () =
     c.sleep 30.;
     C.send c last)
 
+(* When the response has left, the server still waits for the rest of the request. What
+   happens then changes nothing about the response. *)
+let after_a_response () =
+  let respond ~sleep:_ _ = C.stream (fun send -> send "ok") in
+  let check name happens =
+    C.with_client respond @@ fun c ->
+    C.send c (announce 5);
+    c.sleep 1.5;
+    happens c;
+    ignore (C.await_closed c : float);
+    check_answers name [ (200, "ok") ] c;
+    check_endings name [ "POST / 200 whole" ] c;
+    Alcotest.(check (list (float 0.1))) (name ^ ": how long it took") [ 0. ] (seconds c)
+  in
+  check "the rest does not come" ignore;
+  check "the client leaves" C.leave;
+  check "the server is cancelled" (fun c -> c.cancel ())
+
 (* A response that waits for its turn counts from then on. *)
 let one_after_the_other () =
   let respond ~sleep _ = sleep 10.; C.text "ok" in
@@ -1387,6 +1405,7 @@ let tests =
     Alcotest.test_case "sends of two fibers" `Quick sends_do_not_mix;
     Alcotest.test_case "a send after the end" `Quick send_after_the_end;
     Alcotest.test_case "how long it took" `Quick durations;
+    Alcotest.test_case "after a response" `Quick after_a_response;
     Alcotest.test_case "how long each of two took" `Quick one_after_the_other;
     Alcotest.test_case "requests without a handler" `Quick requests_without_a_handler;
     Alcotest.test_case "the last word on a response" `Quick the_last_word;
