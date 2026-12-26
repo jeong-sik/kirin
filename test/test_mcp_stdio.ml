@@ -201,6 +201,30 @@ let the_end () =
   in
   Alcotest.(check int) "the answers that are there go out" 3 (List.length (messages written))
 
+(* The pipes of a real program. They hold less than one of these messages. *)
+let over_pipes () =
+  let long = String.make 200_000 'x' in
+  let written =
+    Eio_main.run @@ fun _ ->
+    Eio.Switch.run @@ fun sw ->
+    let stdin, input = Eio_unix.pipe sw in
+    let output, stdout = Eio_unix.pipe sw in
+    let written = Eio.Fiber.fork_promise ~sw (fun () -> Eio.Flow.read_all output) in
+    let write message = Eio.Flow.copy_string (message ^ "\n") input in
+    Eio.Fiber.both
+      (fun () ->
+        write (M.initialize ());
+        write (M.message ~id:(`Int 1) "tools/call" (M.call "echo" (say long)));
+        Eio.Flow.close input)
+      (fun () ->
+        Mcp.stdio (Mcp.server ~name:"test" ~version:"1" [ echo ]) ~principal:() ~stdin ~stdout;
+        Eio.Flow.close stdout);
+    Eio.Promise.await_exn written
+  in
+  let messages = messages written in
+  M.check_json "a handshake" {|"2025-11-25"|} (M.at "result.protocolVersion" (answer (`Int 0) messages));
+  Alcotest.(check bool) "a long answer" true (text_of (answer (`Int 1) messages) = `String long)
+
 let who_is_calling () =
   let who = Mcp.tool "who" ~description:"" (Schema.return ()) (fun call () -> Ok [ Mcp.text (Mcp.principal call) ]) in
   let written, _ = talk_as "the user" (fun ~sleep:_ -> [ who ]) [ call "who" [] ] in
@@ -213,4 +237,4 @@ let () =
         [ case "both eras" both_eras; case "what goes wrong" what_goes_wrong;
           case "at the same time" at_the_same_time; case "taken back" taken_back;
           case "in the middle of a line" in_the_middle_of_a_line; case "the end" the_end;
-          case "who is calling" who_is_calling ] ) ]
+          case "over pipes" over_pipes; case "who is calling" who_is_calling ] ) ]
