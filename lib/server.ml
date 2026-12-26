@@ -187,7 +187,7 @@ let url : Eio.Net.Sockaddr.stream -> string = function
     let host = Format.asprintf (if is_v4 ip then "%a" else "[%a]") Eio.Net.Ipaddr.pp ip in
     Printf.sprintf "http://%s:%d" host port
 
-let announce address = Printf.printf "🦒 Kirin running on %s\n%!" (url address)
+let announce address = Logger.info "🦒 Kirin running on %s" (url address)
 
 (* Stopping *)
 

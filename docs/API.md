@@ -64,7 +64,7 @@ let () = Kirin.start ~port:3000
 ```
 
 `host` and `port` replace those of `config`. `on_ready` gets the address when
-clients can connect. By default it prints the URL.
+clients can connect. By default a line in the log has the URL.
 
 ### `Kirin.run`
 
