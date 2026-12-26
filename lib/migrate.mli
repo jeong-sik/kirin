@@ -16,8 +16,20 @@
       let migrate db =
         match Kirin.Migrate.up db migrations with
         | Ok versions -> Kirin.Logger.info "%d migrations applied" (List.length versions)
+        | Error { error = Newer_version version; _ } ->
+          Kirin.Logger.warn "The database is at version %d already" version
         | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
     ]}
+
+    {b Releases.} An instance of the old release can start on a database that the
+    new one has changed already: while a deployment replaces one instance after
+    the other, or when the new release is taken back. It then gets
+    [Newer_version], and can go on, as here, if the change left it what it needs.
+    For that, a release adds what it needs, and removes only what the release
+    before it does not use any more. [Unknown_version] means that the list and
+    the database have different histories, and is a reason to stop. So give a new
+    migration a version above all others: a lower one looks like this to the old
+    release.
 
     PostgreSQL and SQLite only. The applied versions are recorded in the table
     {!table_name}.
@@ -57,13 +69,36 @@ val migration : version:int -> name:string -> up:string -> down:string -> migrat
 
     kirin runs the script and records it in one transaction, so that a script
     that fails leaves nothing behind. A script cannot contain [BEGIN], [COMMIT]
-    or [ROLLBACK]; savepoints are fine. On SQLite, [PRAGMA foreign_keys] does
-    nothing in a transaction, and so nothing in a migration.
+    or [ROLLBACK]; savepoints are fine.
 
     On PostgreSQL the connection is closed after the script, so that nothing
-    that the script changes with [SET] reaches the app. [version] is at most
-    2147483647 there: a date such as 20261225 fits, a date with the time does
-    not.
+    that the script changes with [SET] reaches the app. A value that [ALTER TYPE
+    ... ADD VALUE] gives to an enum type can be used from the next migration on,
+    not in the same script.
+
+    On SQLite a script cannot contain three statements that SQLite refuses or
+    ignores in a transaction: [VACUUM], [PRAGMA journal_mode = ...] and [PRAGMA
+    foreign_keys = ...]. The last one matters if the app has switched foreign
+    keys on, and a script replaces a table that others refer to: [DROP TABLE]
+    deletes its rows first, and with them those that refer to them with [ON
+    DELETE CASCADE]. Switch the keys off around {!val-up}, while nobody else uses
+    the database:
+    {[
+      let set_foreign_keys db value =
+        match
+          Kirin.Db.use db (fun (module C) ->
+            C.exec (Kirin.Db.exec_req ("PRAGMA foreign_keys = " ^ value)) ())
+        with
+        | Ok () -> ()
+        | Error error -> failwith (Kirin.Db.error_to_string error)
+
+      let migrate_without_foreign_keys db =
+        set_foreign_keys db "OFF";
+        migrate db;
+        set_foreign_keys db "ON"
+    ]}
+    [VACUUM] works in the same way. [PRAGMA journal_mode = WAL] returns a row, so
+    it needs {!Db.find_req} in place of {!Db.exec_req}.
 
     Do not change [up] after it was applied somewhere, not even its indentation:
     {!val-up} compares its {!compute_checksum} with the recorded one. *)
@@ -93,7 +128,7 @@ val without_transaction : migration -> migration
     leaves an index of that name that does not work.
 
     It takes a second connection, so [max_size] of the database has to be at
-    least 2. SQLite has no such statements, and there this is an error. *)
+    least 2. On SQLite this is an error. *)
 
 (** {1 Errors} *)
 
@@ -105,14 +140,21 @@ type error =
   | Changed_script of int
       (** This version was applied with another text of [up]. See
           {!migration_with_checksum}. *)
+  | Newer_version of int
+      (** Every migration of the list is applied, and others above them: a newer
+          release has changed the database. This is the highest version. *)
   | Unknown_version of int
-      (** This version is applied, and the list does not have it. While a new
-          release starts, an instance of the old one can meet this. *)
+      (** This version is applied, and the list does not have it. The list has a
+          higher one, or one that is not applied. *)
   | No_end of { version : int; line : int; opened_by : string }
       (** A quote or a comment of the script starts there and does not end. *)
   | Transaction_control of { version : int; line : int }
       (** The statement that starts there would start or end a transaction. *)
+  | Outside_transaction of { version : int; line : int }
+      (** SQLite refuses or ignores the statement that starts there, because a
+          script runs in a transaction, see {!val-migration}. *)
   | Needs_postgresql of int  (** {!without_transaction} on SQLite. *)
+  | Needs_two_connections of int  (** {!without_transaction} and [max_size = 1]. *)
 
 type failure = {
   finished : int list;
@@ -122,7 +164,8 @@ type failure = {
 }
 
 val error_to_string : error -> string
-(** For a log. It can contain SQL, and no password. *)
+(** For a log. It can contain the statement that failed, and what the database
+    says about it: also a password, if the script sets one. *)
 
 val failure_to_string : failure -> string
 
@@ -137,6 +180,15 @@ val up : Db.t -> migration list -> (int list, failure) result
     [Database] and [Migration_failed] means that this call found it before its
     first migration, or that another process has changed what is applied in the
     meantime. *)
+
+val mark_applied : Db.t -> up_to:int -> migration list -> (int list, error) result
+(** [mark_applied db ~up_to migrations] records the migrations up to this version
+    as applied without running them, and returns the versions that were not
+    recorded before. It does not look whether the tables are there.
+
+    This is for a database that got its tables in another way, and is done once,
+    by hand: in the start of a server it would leave a new database without
+    tables. {!val-up} then goes on from there. *)
 
 type target =
   | Last of int  (** That many migrations, from the highest applied version. *)
@@ -170,7 +222,9 @@ val pp_status : status list -> string
 
 val table_name : string
 (** On PostgreSQL the table is found through the [search_path] of the
-    connection. *)
+    connection. A table of kirin 2 has a [version] of type [INTEGER], which ends
+    at 2147483647: [ALTER TABLE _kirin_migrations ALTER COLUMN version TYPE
+    BIGINT] makes room for versions such as 20261225120000. *)
 
 val compute_checksum : string -> string
 (** MD5, as hexadecimal digits. *)

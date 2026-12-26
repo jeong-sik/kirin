@@ -1,4 +1,5 @@
-(** Kirin.Db on SQLite and PostgreSQL. See {!Db_support} for the databases. *)
+(** Kirin.Db on SQLite and PostgreSQL: statements, transactions and sessions. See
+    {!Db_support} for the databases, and [test_db_connect.ml] for opening. *)
 
 open Alcotest
 open Db_support
@@ -20,13 +21,6 @@ let stored_as_reported db result ~if_ok ~if_error =
   | Error (#Db.error as error) ->
     ignore (Db.error_to_string error);
     stored db "stored after Error" if_error
-
-let contains text part =
-  let length = String.length part in
-  let rec from i =
-    i + length <= String.length text && (String.sub text i length = part || from (i + 1))
-  in
-  from 0
 
 let create_items db =
   ok
@@ -73,9 +67,8 @@ let test_exception =
 
 let slow backend =
   one_int
-    (match backend with
-     | Postgres | Postgres_unprepared -> "SELECT 1 FROM pg_sleep(0.3)"
-     | Sqlite_memory | Sqlite_file ->
+    (if is_postgres backend then "SELECT 1 FROM pg_sleep(0.3)"
+     else
        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) \
         SELECT count(*) FROM n")
 
@@ -118,17 +111,30 @@ let test_cancelled_between_statements =
   stored db "the transaction is rolled back" [];
   check int "nothing stays lent" 0 (Db.stats db).lent
 
-let test_unique_violation =
-  with_items @@ fun _ db ->
-  ok (Db.use db (fun c -> add c "a"));
-  match Db.use db (fun c -> add c "a") with
-  | Ok () -> fail "stored twice"
-  | Error ((`Request_failed _ | `Response_failed _) as error) ->
-    (match Caqti_error.cause error with
-     | #Caqti_error.integrity_constraint_violation -> ()
-     | (#Caqti_error.insufficient_resources | `Unspecified__don't_match) as cause ->
-       fail (Caqti_error.show_cause cause))
-  | Error error -> fail (Db.error_to_string error)
+let show_cause ppf cause = Format.pp_print_string ppf (Caqti_error.show_cause cause)
+
+let test_cause_of_a_duplicate backend =
+  with_items
+    (fun _ db ->
+      let cause sql =
+        match Db.use db (fun (module C) -> C.exec (command sql) ()) with
+        | Error ((`Request_failed _ | `Response_failed _) as error) -> Caqti_error.cause error
+        | Error error -> fail (Db.error_to_string error)
+        | Ok () -> failf "%s: stored twice" sql
+      in
+      let is_cause = check (testable show_cause ( = )) in
+      ok
+        (Db.use db (fun (module C) ->
+           let* () =
+             C.exec (command "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE)") ()
+           in
+           C.exec (command "INSERT INTO users VALUES (1, 'ann')") ()));
+      is_cause "a UNIQUE column" `Unique_violation (cause "INSERT INTO users VALUES (2, 'ann')");
+      is_cause "a PRIMARY KEY"
+        (if is_postgres backend then `Unique_violation
+         else `Integrity_constraint_violation__don't_match)
+        (cause "INSERT INTO users VALUES (1, 'bob')"))
+    backend
 
 let expect_violation = function
   | Ok () -> fail "reported as stored"
@@ -154,11 +160,7 @@ let test_commit_fails backend =
       let run (module C : Db.CONNECTION) sql = C.exec (command sql) () in
       ok
         (Db.use db (fun c ->
-           let* () =
-             match backend with
-             | Sqlite_memory | Sqlite_file -> run c "PRAGMA foreign_keys = ON"
-             | Postgres | Postgres_unprepared -> Ok ()
-           in
+           let* () = if is_postgres backend then Ok () else run c "PRAGMA foreign_keys = ON" in
            run c
              "CREATE TABLE notes (item TEXT REFERENCES items (name) DEFERRABLE INITIALLY DEFERRED)"));
       let violate c = run c "INSERT INTO notes VALUES ('missing')" in
@@ -188,6 +190,58 @@ let test_savepoint =
        expect_violation (add c "taken");
        C.exec (command "ROLLBACK TO SAVEPOINT attempt") ()));
   stored db "the transaction goes on after the savepoint" [ "new"; "taken" ]
+
+(* {2 Requests that are not sent} *)
+
+let error_of (module C : Db.CONNECTION) request =
+  match C.exec request () with
+  | Ok () -> fail "it was accepted"
+  | Error error -> Db.error_to_string error
+
+let refused message ~because c request =
+  let text = error_of c request in
+  check bool (Printf.sprintf "%s: %S" message text) true (contains text because)
+
+(* If one of them were sent, the transaction would end, or PostgreSQL would
+   refuse everything after it. *)
+let test_transaction_control =
+  with_items @@ fun _ db ->
+  let send_all c =
+    List.iter
+      (fun sql -> refused sql ~because:"Kirin.Db.transaction" c (command sql))
+      [ "BEGIN"; "begin immediate"; "START TRANSACTION"; "COMMIT"; "END"; "ROLLBACK";
+        "/* ; */ ROLLBACK"; "-- ;\nROLLBACK;" ]
+  in
+  ok (Db.use db (fun c -> send_all c; add c "outside"));
+  ok (Db.transaction db (fun c -> let* () = add c "inside" in send_all c; Ok ()));
+  (match Db.transaction db (fun c -> let* () = add c "undone" in send_all c; Error `Stop) with
+   | Error `Stop -> ()
+   | Ok () | Error #Db.error -> fail "the error is lost");
+  stored db "as if they had not been there" [ "inside"; "outside" ]
+
+(* SQLite would start a transaction. *)
+let test_savepoint_without_a_transaction =
+  with_items @@ fun _ db ->
+  ok
+    (Db.use db (fun c ->
+       refused "SAVEPOINT" ~because:"needs a transaction" c (command "SAVEPOINT s");
+       add c "a"));
+  stored db "the connection goes on" [ "a" ]
+
+let test_several_statements_in_a_request =
+  with_items @@ fun _ db ->
+  let two = "INSERT INTO items (name) VALUES ('a'); INSERT INTO items (name) VALUES ('b')" in
+  let prepared = Db.Infix.(Db.Type.unit ->. Db.Type.unit) two in
+  let oneshot = Db.Infix.(Db.Type.unit ->. Db.Type.unit) ~oneshot:true two in
+  ok
+    (Db.use db (fun ((module C) as c) ->
+       refused "prepared" ~because:"one statement" c prepared;
+       refused "oneshot" ~because:"one statement" c oneshot;
+       let* () = C.exec (command "INSERT INTO items (name) VALUES ('c;d')") () in
+       C.exec (command "INSERT INTO items (name) VALUES ('e');") ()));
+  stored db "a semicolon alone is no second statement" [ "c;d"; "e" ]
+
+(* {2 More transactions} *)
 
 let test_exception_caught_in_a_transaction =
   with_items @@ fun _ db ->
@@ -326,8 +380,6 @@ let test_after_the_switch backend () =
    | Ok _ -> fail "a closed connection was lent");
   check health "after" unhealthy (Db.health_check db ())
 
-let pass clock seconds = Eio_mock.Clock.set_time clock (Eio.Time.now clock +. seconds)
-
 (* Hold the only connection while [f] runs. *)
 let while_busy db f =
   let release, set_release = Eio.Promise.create () in
@@ -345,7 +397,7 @@ let while_busy db f =
       Eio.Promise.resolve set_release ())
 
 let test_waiting_has_a_limit backend =
-  let clock = Eio_mock.Clock.make () in
+  let clock = Eio_mock.Clock.Mono.make () in
   let config =
     { Db.default_config with max_size = 1; acquire_timeout = 4.0; connect_timeout = 2.0 }
   in
@@ -373,10 +425,13 @@ let common backend =
     case "an exception rolls back" test_exception;
     case "cancelled during a statement" test_cancelled_during_a_statement;
     case "cancelled between statements" test_cancelled_between_statements;
-    case "unique violation" test_unique_violation;
+    case "the cause of a duplicate" test_cause_of_a_duplicate;
     case "ignored error in a transaction" test_ignored_error_in_a_transaction;
     case "commit fails" test_commit_fails;
     case "savepoint" test_savepoint;
+    case "BEGIN, COMMIT and ROLLBACK as statements" test_transaction_control;
+    case "a savepoint without a transaction" test_savepoint_without_a_transaction;
+    case "several statements in one request" test_several_statements_in_a_request;
     case "caught exception in a transaction" test_exception_caught_in_a_transaction;
     case "transaction left open" test_transaction_left_open;
     case "misused transaction" test_misused_transaction;
@@ -392,7 +447,7 @@ let common backend =
 
 type postgres = {
   admin : Db.t;  (* a connection of its own, to look from outside *)
-  clock : Eio_mock.Clock.t;
+  clock : Eio_mock.Clock.Mono.t;
   connect : Db.config -> Db.t;  (* runs on [clock] *)
   sessions : unit -> int;  (* those of [connect], as the server counts them *)
 }
@@ -410,7 +465,7 @@ let on_postgres ?(backend = Postgres) f () =
       to_string
         (add_query_params' (of_string uri) [ ("application_name", name); ("sslpassword", "hush") ]))
   in
-  let clock = Eio_mock.Clock.make () in
+  let clock = Eio_mock.Clock.Mono.make () in
   f
     {
       admin;
@@ -600,7 +655,7 @@ let with_silent_server f () =
   in_event_loop @@ fun full_env env ->
   with_relay full_env uri @@ fun uri cut ->
   Eio.Switch.run @@ fun sw ->
-  let clock = Eio_mock.Clock.make () in
+  let clock = Eio_mock.Clock.Mono.make () in
   let db = ok (Db.connect ~sw ~env:(with_clock clock env) uri) in
   f db ~cut ~pass:(pass clock)
 
@@ -639,19 +694,26 @@ let test_idle_connections_are_closed =
   pass t.clock 60.0;
   wait_until (fun () -> t.sessions () = 0)
 
+let test_max_age =
+  on_postgres @@ fun t ->
+  let db = t.connect { Db.default_config with max_age = 60.0 } in
+  let first = session db in
+  pass t.clock 59.0;
+  yield ();
+  check int "the same session" first (session db);
+  pass t.clock 1.0;
+  yield ();
+  check bool "a new one, although the first still works" true (session db <> first)
+
 let test_max_size =
   on_postgres @@ fun t ->
   let db = t.connect { Db.default_config with max_size = 2 } in
-  let sessions =
-    Eio.Fiber.List.map
-      (fun _ ->
-        ok
-          (Db.use db (fun (module C) ->
-             let* (_ : int) = C.find (one_int "SELECT 1 FROM pg_sleep(0.05)") () in
-             C.find backend_pid ())))
-      (List.init 6 Fun.id)
-  in
-  check int "two sessions served six callers" 2 (List.length (List.sort_uniq compare sessions))
+  let first, second = two_sessions db in
+  check bool "two at the same time" true (first <> second);
+  let sessions = Eio.Fiber.List.map (fun _ -> session db) (List.init 6 Fun.id) in
+  check (list int) "they serve six callers at once" []
+    (List.filter (fun pid -> pid <> first && pid <> second) sessions);
+  check int "sessions on the server" 2 (t.sessions ())
 
 let test_prepared_statements backend expected =
   on_postgres ~backend @@ fun t ->
@@ -690,6 +752,15 @@ let test_time_limit_is_restored =
        check string "restored after it" "15s" (limit_of c);
        Ok ()))
 
+(* A proxy would give the setting to other clients. *)
+let test_no_settings_without_prepared_statements =
+  on_postgres ~backend:Postgres_unprepared @@ fun t ->
+  let db = t.connect Db.default_config in
+  let limits c = ok (Db.use db (fun connection -> c connection; Ok (limit_of connection))) in
+  check string "what the server is configured for" "0" (limits ignore);
+  check string "after a call" "0"
+    (limits (fun (module C) -> ok (C.set_statement_timeout (Some 60.0))))
+
 let test_isolation =
   on_postgres @@ fun t ->
   let db = t.connect Db.default_config in
@@ -706,7 +777,7 @@ let test_isolation =
 (* {1 SQLite} *)
 
 let test_memory_database_stays =
-  let clock = Eio_mock.Clock.make () in
+  let clock = Eio_mock.Clock.Mono.make () in
   with_items ~change_env:(with_clock clock)
     (fun _ db ->
       ok (Db.use db (fun c -> add c "a"));
@@ -753,6 +824,29 @@ let test_transaction_ended_by_sqlite =
       stored db "the next transaction is stored" [ "next"; "taken" ])
     Sqlite_memory
 
+(* SQLite refuses two of them in a transaction, and ignores the pragma about
+   foreign keys. *)
+let test_statements_outside_a_transaction =
+  with_items
+    (fun _ db ->
+      let foreign_keys (module C : Db.CONNECTION) =
+        ok (C.find (one_int "PRAGMA foreign_keys") ())
+      in
+      ok
+        (Db.use db (fun ((module C) as c) ->
+           check int "off at first" 0 (foreign_keys c);
+           let* () = C.exec (command "PRAGMA foreign_keys = ON") () in
+           C.exec (command "VACUUM") ()));
+      ok
+        (Db.transaction db (fun c ->
+           List.iter
+             (fun sql -> refused sql ~because:"Kirin.Db.use" c (command sql))
+             [ "VACUUM"; "PRAGMA foreign_keys = OFF"; "PRAGMA journal_mode = WAL" ];
+           check int "on" 1 (foreign_keys c);
+           add c "a"));
+      stored db "the transaction goes on" [ "a" ])
+    Sqlite_file
+
 (* Two databases on one file stand for two programs. *)
 let with_two_programs ?(config = Db.default_config) f () =
   with_uri Sqlite_file @@ fun uri ->
@@ -787,137 +881,15 @@ let test_waiting_for_a_lock_has_a_limit =
        Ok ()));
   stored second "the other program is not harmed" [ "a" ]
 
-(* {1 Without a server} *)
-
-let connect_failure ~sw ~env ?config uri =
-  match Db.connect ~sw ~env ?config uri with
-  | Ok _ -> fail "expected an error"
-  | Error (`Connect_failed _ as error) -> (error :> Db.error)
-  | Error error -> fail (Db.error_to_string error)
-
-let test_unreachable_server () =
-  in_event_loop @@ fun _ env ->
-  Eio.Switch.run @@ fun sw ->
-  let error =
-    connect_failure ~sw ~env "postgresql://bob:s3cret@127.0.0.1:1/shop?sslpassword=hush"
-  in
-  let log = Db.error_to_string error in
-  let in_log part = check bool (part ^ " in " ^ log) true (contains log part) in
-  let not_in_log part = check bool ("no " ^ part) false (contains log part) in
-  in_log "127.0.0.1:1/shop";
-  in_log "refused";
-  not_in_log "s3cret";
-  not_in_log "hush";
-  check string "for a response" "The database is not available." (Db.public_message error)
-
-(* A socket on this computer, and the URI of a database there. *)
-let listen ~sw env =
-  let socket =
-    Eio.Net.listen ~sw ~backlog:1 (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
-  in
-  match Eio.Net.listening_addr socket with
-  | `Unix _ -> fail "not a TCP address"
-  | `Tcp (_, port) ->
-    ( socket,
-      Printf.sprintf "postgresql://127.0.0.1:%d/shop?sslmode=disable&gssencmode=disable" port )
-
-(* The kernel accepts the connection, and then nobody answers. *)
-let test_connect_timeout () =
-  in_event_loop @@ fun full_env env ->
-  Eio.Switch.run @@ fun sw ->
-  let _, uri = listen ~sw full_env in
-  let config = { Db.default_config with connect_timeout = 1.0 } in
-  ignore (connect_failure ~sw ~env ~config uri : Db.error)
-
-(* A proxy whose own server is gone accepts the login and then closes the
-   connection. It has a domain of its own here, because libpq connects with a
-   blocking call. *)
-let test_closed_after_the_login () =
-  in_event_loop @@ fun full_env env ->
-  Eio.Switch.run @@ fun sw ->
-  let socket, uri = listen ~sw full_env in
-  let proxy answer () =
-    while true do
-      Eio.Switch.run @@ fun sw ->
-      let client, _ = Eio.Net.accept ~sw socket in
-      let login = Eio.Buf_read.of_flow client ~max_size:10_000 in
-      let length = Int32.to_int (Eio.Buf_read.BE.uint32 login) in
-      ignore (Eio.Buf_read.take (length - 4) login : string);
-      Eio.Flow.copy_string answer client
-    done
-  in
-  let login_is_ok = "R\000\000\000\008\000\000\000\000"
-  and version = "S\000\000\000\025server_version\00015.17\000"
-  and ready = "Z\000\000\000\005I" in
-  List.iter
-    (fun answer ->
-      Eio.Fiber.first
-        (fun () -> Eio.Domain_manager.run (Eio.Stdenv.domain_mgr full_env) (proxy answer))
-        (fun () ->
-          match Db.connect ~sw ~env uri with
-          | Ok _ -> fail "expected an error"
-          | Error (`Connect_failed _ | `Post_connect _) -> ()
-          | Error error -> fail (Db.error_to_string error)
-          | exception exn -> failf "it raised %s" (Printexc.to_string exn)))
-    [ login_is_ok ^ version ^ ready; login_is_ok ^ ready ]
-
-(* Each is an error, and none is an exception. *)
-let test_wrong_addresses () =
-  in_event_loop @@ fun _ env ->
-  List.iter
-    (fun uri ->
-      match Eio.Switch.run (fun sw -> Result.map ignore (Db.connect ~sw ~env uri)) with
-      | Ok () -> failf "%S was accepted" uri
-      | Error (`Load_rejected _ | `Load_failed _ | `Connect_rejected _ | `Connect_failed _) -> ()
-      | Error error -> failf "%S: %s" uri (Db.error_to_string error)
-      | exception exn -> failf "%S raised %s" uri (Printexc.to_string exn))
-    [
-      "";
-      "shop.db";
-      "mysql://localhost/shop";
-      "postgresql://localhost:port/shop";
-      "postgresql://localhost/shop?no_such_parameter=1";
-      "postgresql://localhost/shop?notice_processing=loud";
-      "postgresql:///shop?host=/no/such/folder";
-      "sqlite3:/no/such/folder/shop.db";
-    ]
-
-let test_invalid_config () =
-  in_event_loop @@ fun _ env ->
-  Eio.Switch.run @@ fun sw ->
-  let refused name config =
-    match Db.connect ~sw ~env ~config "sqlite3::memory:" with
-    | Ok _ | Error _ -> failf "%s was accepted" name
-    | exception Invalid_argument _ -> ()
-  in
-  refused "max_size 0" { Db.default_config with max_size = 0 };
-  refused "idle_timeout 0" { Db.default_config with idle_timeout = 0.0 };
-  refused "connect_timeout 0" { Db.default_config with connect_timeout = 0.0 };
-  refused "statement_timeout nan" { Db.default_config with statement_timeout = nan };
-  refused "acquire_timeout -1" { Db.default_config with acquire_timeout = -1.0 }
-
-let test_public_messages () =
-  let uri = Uri.of_string "postgresql://bob@db.internal/shop" in
-  let secret = Caqti_error.Msg "relation \"salaries\" does not exist" in
-  let query = "SELECT * FROM salaries" in
-  let expect (error : Db.error) text = check string "message" text (Db.public_message error) in
-  expect `Pool_timeout "The database is busy. Please try again later.";
-  expect `Pool_closed "The server is shutting down.";
-  expect (Caqti_error.load_failed ~uri secret) "The database is not available.";
-  expect (Caqti_error.connect_failed ~uri secret) "The database is not available.";
-  expect (Caqti_error.request_failed ~uri ~query secret)
-    "The database could not process the request.";
-  expect (Caqti_error.response_rejected ~uri ~query secret)
-    "The database could not process the request."
-
 let () =
   let case name f = test_case name `Quick f in
-  Alcotest.run "Db"
+  run "Db"
     [
       ("SQLite in memory", common Sqlite_memory);
       ("SQLite file", common Sqlite_file);
       ("PostgreSQL", common Postgres);
       ("PostgreSQL without prepared statements", common Postgres_unprepared);
+      ("PgBouncer in transaction mode", common Pgbouncer);
       ( "PostgreSQL sessions",
         [
           case "server restarted while idle" test_restart_while_idle;
@@ -936,26 +908,21 @@ let () =
           case "silent while idle" test_silent_while_idle;
           case "silent in a transaction" test_silent_in_a_transaction;
           case "idle_timeout" test_idle_connections_are_closed;
+          case "max_age" test_max_age;
           case "max_size" test_max_size;
           case "prepared statements" (test_prepared_statements Postgres true);
           case "no prepared statements" (test_prepared_statements Postgres_unprepared false);
           case "the time limit is restored" test_time_limit_is_restored;
+          case "no settings without prepared statements"
+            test_no_settings_without_prepared_statements;
           case "isolation" test_isolation;
         ] );
       ( "SQLite only",
         [
           case "a database in memory stays" test_memory_database_stays;
           case "a transaction that SQLite has ended" test_transaction_ended_by_sqlite;
+          case "outside a transaction only" test_statements_outside_a_transaction;
           case "two programs read and write" test_two_programs_read_and_write;
           case "waiting for a lock has a limit" test_waiting_for_a_lock_has_a_limit;
-        ] );
-      ( "without a server",
-        [
-          case "unreachable" test_unreachable_server;
-          case "connect_timeout" test_connect_timeout;
-          case "closed after the login" test_closed_after_the_login;
-          case "wrong addresses" test_wrong_addresses;
-          case "invalid config" test_invalid_config;
-          case "public messages" test_public_messages;
         ] );
     ]
