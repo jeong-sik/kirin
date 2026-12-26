@@ -77,7 +77,7 @@ let names_that_are_none () =
   let refused names =
     match Kirin.hosts names with
     | exception Invalid_argument _ -> ()
-    | _ -> Alcotest.failf "accepted: %s" (String.concat ", " names)
+    | (_ : Kirin.Middleware.t) -> Alcotest.failf "accepted: %s" (String.concat ", " names)
   in
   refused [];
   List.iter
