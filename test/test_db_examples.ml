@@ -255,7 +255,8 @@ let test_serializable =
   in
   Eio.Fiber.both take_a_ticket take_a_ticket;
   check (list int) "two tickets" [ 0; 1 ] (ints db "SELECT number FROM tickets ORDER BY number");
-  check int "one transaction ran twice" 3 !runs
+  (* PostgreSQL may refuse both of them the first time. *)
+  check bool "a transaction ran again" true (!runs > 2)
 
 let test_sqlstate =
   with_database @@ fun _ db ->
