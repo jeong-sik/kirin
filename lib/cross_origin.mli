@@ -58,7 +58,8 @@
     routes only.
 
     The 403 is a {!Response.problem}: a {!Middleware.on_problem} around [protect]
-    decides how it looks.
+    decides how it looks. In the log, the line about the request says which page it was
+    from, and for which host it came.
 
     The rules are those of [CrossOriginProtection] in Go's [net/http].
 

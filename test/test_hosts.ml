@@ -63,7 +63,7 @@ let over_a_connection () =
   let status_line = List.hd (String.split_on_char '\r' received) in
   Alcotest.(check string) "the status" "HTTP/1.1 421 Misdirected Request" status_line;
   Alcotest.(check (list string)) "the body"
-    [ {|{"title":"Misdirected Request","status":421,"detail":"This server does not answer for this host"}|} ]
+    [ {|{"title":"Misdirected Request","status":421,"detail":"This server does not answer for this host."}|} ]
     (List.map T.body (T.responses received));
   Alcotest.(check int) "the handler" 0 !asked;
   match !lines with

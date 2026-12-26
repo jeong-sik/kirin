@@ -21,7 +21,7 @@ let refuse host =
   let why = "This server does not answer for this host" in
   let host = Option.fold host ~none:"none" ~some:Fun.id in
   Exchange.refused (Exchange.current ()) (Printf.sprintf "%s (host: %s)" why host);
-  Response.problem misdirected ~detail:why
+  Response.problem misdirected ~detail:(why ^ ".")
 
 let only names =
   if names = [] then invalid_arg "Kirin.hosts: a server without a name answers nobody";
