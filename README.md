@@ -445,8 +445,9 @@ let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
 ```
 
 `Mcp.anyone` lets every program call that reaches the server. With `Mcp.access` a
-function says who is calling, and the tools get to know it. Web pages may call only
-from `localhost`, unless `~origins` says otherwise.
+function says who is calling, and the tools get to know it. `Mcp.server_for` can
+give each caller other tools. Web pages may call only from `localhost`, unless
+`~origins` says otherwise.
 
 The same server runs over stdio with `Mcp.stdio`. [examples/mcp_server](examples/mcp_server/main.ml)
 does both, and the [API reference](docs/API.md#model-context-protocol) says what is
