@@ -521,7 +521,22 @@ let what_time_it_is () =
   let after = Unix.gettimeofday () in
   let { Trace.began; ended; _ } = named "work" !exported in
   let is_now time = before -. 1. < float_of_int time /. 1e9 && float_of_int time /. 1e9 < after +. 1. in
-  check Alcotest.bool "nanoseconds since 1970" true (is_now began && is_now ended && began <= ended)
+  check Alcotest.bool "nanoseconds since 1970" true (is_now began && is_now ended && began <= ended);
+  (* Somebody sets the time of the machine back while the span runs. *)
+  let tracer, exported = tracer () in
+  Eio_mock.Backend.run (fun () ->
+    let clock = Eio_mock.Clock.make () and mono_clock = Eio_mock.Clock.Mono.make () in
+    Eio_mock.Clock.set_time clock 1000.;
+    Trace.exporting tracer ~clock ~mono_clock (fun () ->
+      Trace.span "work" (fun () ->
+        Eio_mock.Clock.set_time clock 400.;
+        Eio_mock.Clock.Mono.set_time mono_clock (Mtime.of_uint64_ns 3_000_000_000L))));
+  let { Trace.began; ended; _ } = named "work" !exported in
+  check
+    Alcotest.(pair int int)
+    "from the 1000th second to the 1003rd"
+    (1_000_000_000_000, 1_003_000_000_000)
+    (began, ended)
 
 (* -- For OpenTelemetry ------------------------------------------------------ *)
 

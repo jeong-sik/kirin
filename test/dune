@@ -187,8 +187,8 @@
 (test
  (name test_trace)
  (modules test_trace)
- (libraries kirin alcotest eio eio.mock eio_main test_client test_frames test_responses test_served
-            unix yojson))
+ (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_frames test_responses
+            test_served unix yojson))
 
 (test
  (name test_observability_examples)
