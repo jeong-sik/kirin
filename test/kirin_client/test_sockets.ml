@@ -1,4 +1,4 @@
-(* The client and real servers on this machine: that of Kirin, and one with TLS. *)
+(* The client and real servers on this machine. Those with TLS are in test_authorities.ml. *)
 
 module Client = Kirin_client
 
