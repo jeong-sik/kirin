@@ -176,15 +176,25 @@ let test_fields_of_304 () =
   in
   check field_list "the time if there is no tag" [ "last-modified", date ] (fields without_tag)
 
-(* A cache takes the fields of a 304 over. Without a tag nobody can ask for one that lacks
-   something. The log says it once for each field. *)
-let test_fields_that_a_304_would_lack () =
-  let fields =
-    [
-      "Cache-Control", "private, max-age=60"; "Content-Location", "/page"; "Expires", date;
-      "Vary", "Accept-Language";
-    ]
+(* What a cache takes over from a 304. *)
+let taken_over =
+  [
+    "Cache-Control", "private, max-age=60"; "Content-Location", "/page"; "Expires", date;
+    "Vary", "Accept-Language";
+  ]
+
+(* The log says it only once for each field, so this test is before the next one. *)
+let test_without_a_version () =
+  let ask field =
+    ignore
+      (Conditional.respond (request []) (fun () -> Response.with_headers [ field ] (Kirin.text ""))
+        : Response.t)
   in
+  check (list string) "nobody can ask for a 304" []
+    (Logged.by (fun () -> List.iter ask taken_over))
+
+(* Without a tag nobody can ask for a 304 that lacks something. *)
+let test_fields_that_a_304_would_lack () =
   let ask ?(headers = []) (name, value) =
     Conditional.respond ~etag:(Etag.strong "v1") ~last_modified:time ~headers (request [])
       (fun () ->
@@ -202,12 +212,13 @@ let test_fields_that_a_304_would_lack () =
   in
   let log =
     Logged.by (fun () ->
-      List.iter is_sent fields;
-      List.iter is_sent fields)
+      List.iter is_sent taken_over;
+      List.iter is_sent taken_over)
   in
-  check int "lines in the log" (List.length fields) (List.length log);
+  check int "lines in the log" (List.length taken_over) (List.length log);
   let names (name, _) line = Test_responses.contains line (name ^ ", but ~headers") in
-  check bool "one for each" true (List.for_all (fun field -> List.exists (names field) log) fields)
+  check bool "one for each" true
+    (List.for_all (fun field -> List.exists (names field) log) taken_over)
 
 (* RFC 9530: a Content-Digest is about the bytes of this one answer, a Repr-Digest about the whole
    content. *)
@@ -462,6 +473,7 @@ let () =
         [
           case "200" test_fields_of_200;
           case "304" test_fields_of_304;
+          case "a page without a version" test_without_a_version;
           case "fields that a 304 would lack" test_fields_that_a_304_would_lack;
           case "digests" test_digests;
           case "412" test_fields_of_412;
