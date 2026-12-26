@@ -32,8 +32,8 @@ let attribute name value =
   check_name ~fn:"attribute" name;
   match String.lowercase_ascii name with
   | "srcdoc" -> invalid_arg "Html.attribute: a page inside of srcdoc is for a_srcdoc"
-  | "href" | "src" | "action" | "formaction" | "data" -> address_in name value
-  | _ when String.starts_with ~prefix:"on" name ->
+  | "href" | "xlink:href" | "src" | "action" | "formaction" | "data" -> address_in name value
+  | lowercase when String.starts_with ~prefix:"on" lowercase ->
     invalid_arg (Printf.sprintf "Html.attribute: the program of %s is for a_on" name)
   | _ -> value_of name value
 
@@ -48,7 +48,7 @@ let a_aria name value =
   value_of ("aria-" ^ name) value
 
 let a_role = value_of "role"
-let a_srcdoc page = value_of "srcdoc" (Html_text.escape (to_string page))
+let a_srcdoc page = value_of "srcdoc" (to_string page)
 
 let way_to_send name (way : [ `GET | `POST | `Dialog ]) =
   value_of name (match way with `GET -> "get" | `POST -> "post" | `Dialog -> "dialog")
@@ -101,7 +101,7 @@ let a_shadowrootserializable = flag "shadowrootserializable"
 let a_switch = flag "switch"
 
 let a_cols = number "cols"
-let a_colspan = number "rowspan"
+let a_colspan = number "colspan"
 let a_headingoffset = number "headingoffset"
 let a_height = number "height"
 let a_maxlength = number "maxlength"
@@ -267,7 +267,7 @@ let address = container "address"
 
 let p = container "p"
 let hr = void "hr"
-let pre attributes content = container "pre" attributes content
+let pre attributes content = container "pre" attributes (extra_line_break :: content)
 let blockquote = container "blockquote"
 let ol = container "ol"
 let ul = container "ul"
@@ -386,7 +386,7 @@ let as_it_is ~fn name ~without attributes content =
 
 (* After [<!--], a [<script] in the program can make browsers look over the end tag.
    https://html.spec.whatwg.org/multipage/scripting.html#restrictions-for-contents-of-script-elements *)
-let inline_script = as_it_is ~fn:"inline_script" "script" ~without:[ "</script" ]
+let inline_script = as_it_is ~fn:"inline_script" "script" ~without:[ "</script"; "<!--" ]
 let style = as_it_is ~fn:"style" "style" ~without:[ "</style" ]
 let script attributes = container "script" attributes []
 

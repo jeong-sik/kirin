@@ -22,7 +22,7 @@ let respond ?status ~layout part req =
 
 let redirect address req =
   depends_on_request
-    (if Request.wants_fragment req then
+    (if Request.is_htmx req then
        (* htmx gives the address to the browser, which would run a script in it. *)
        Kirin.empty `No_content
        |> Kirin.Response.set_header "HX-Redirect" (Ascii.address (Kirin.Url.block_script address))
@@ -38,8 +38,8 @@ let shown_answers : Yojson.Safe.t =
   `List
     [ answer "204" ~swap:false [];
       answer "[23].." ~swap:true [];
-      answer "[45].." ~swap:false [ ("error", `Bool true) ];
-      answer "422" ~swap:true [] ]
+      answer "422" ~swap:true [];
+      answer "[45].." ~swap:false [ ("error", `Bool true) ] ]
 
 let config ?(settings = []) () =
   let settings =
@@ -61,8 +61,7 @@ let include_ = hx "include"
 let vals fields = hx "vals" (json_object fields)
 
 let headers fields =
-  let field (name, value) = Printf.sprintf "%S:%S" name value in
-  hx "headers" ("{" ^ String.concat "," (List.map field fields) ^ "}")
+  hx "headers" (json_object (List.map (fun (name, value) -> (name, `String value)) fields))
 
 let confirm = hx "confirm"
 let prompt = hx "prompt"
@@ -78,7 +77,7 @@ let select = hx "select"
 
 let swap_oob ?target part =
   let style = Swap.to_string (part :> Swap.t) in
-  hx "swap-oob" (match target with None -> style | Some selector -> style ^ " " ^ selector)
+  hx "swap-oob" (match target with None -> style | Some selector -> style ^ ":" ^ selector)
 
 let in_history name (which : [ `Requested | `Unchanged | `Address of string ]) =
   hx name

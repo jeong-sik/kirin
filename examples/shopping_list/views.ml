@@ -37,7 +37,7 @@ let address_to what id = Kirin.Url.path [ "items"; id; what ]
 
 let item (id, ({ name; amount } : Items.item)) =
   [ textf "%d × %s" amount name;
-    a [ Hx.get (address_to "edit" id) ] [ text "Change" ];
+    a [ a_href (address_to "edit" id); Hx.get (address_to "edit" id) ] [ text "Change" ];
     form
       [ a_method `POST; a_action (address_to "delete" id); Hx.post (address_to "delete" id);
         Hx.confirm (Printf.sprintf "Delete %s?" name) ]
