@@ -478,6 +478,13 @@ let several_domains () =
         own)
     (List.init domains Fun.id)
 
+(* The event loop has a handler for the signal that comes when a child ends. On macOS it
+   interrupts whoever waits for that. *)
+let rec how_it_ended child =
+  match Unix.waitpid [] child with
+  | (_ : int), status -> status
+  | exception Unix.Unix_error (EINTR, _, _) -> how_it_ended child
+
 (* This comes before all tests that have a second domain. *)
 let a_forked_process () =
   with_pipe @@ fun ~input ~output:_ _ ->
@@ -498,9 +505,9 @@ let a_forked_process () =
           in
           Unix._exit status
         | child ->
-          (match Unix.waitpid [] child with
-           | _, WEXITED 0 -> ()
-           | _, (WEXITED _ | WSIGNALED _ | WSTOPPED _) -> Alcotest.fail "the child has failed");
+          (match how_it_ended child with
+           | WEXITED 0 -> ()
+           | WEXITED _ | WSIGNALED _ | WSTOPPED _ -> Alcotest.fail "the child has failed");
           close_in input))
   in
   check_lines "its own lines, and at once" [ " INFO  from the child" ] lines_of_child
