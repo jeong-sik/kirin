@@ -173,12 +173,23 @@ let test_fields_of_304 () =
   in
   check field_list "the time if there is no tag" [ "last-modified", date ] (fields without_tag)
 
+(* It is not the page, so nobody should keep it as such, or save it as a file. *)
 let test_fields_of_412 () =
-  let response = page [ "If-Match", {|"v0"|} ] in
-  check int "status" 412 (status response);
-  check field_list "nothing about the version"
-    [ "content-type", "text/plain; charset=utf-8" ]
-    (fields response)
+  let asks_for_another_version = [ "If-Match", {|"v0"|} ] in
+  let is what expected response =
+    check int what 412 (status response);
+    check field_list what (("content-type", "text/plain; charset=utf-8") :: expected) (fields response)
+  in
+  is "before the page is made" [] (page asks_for_another_version);
+  let ready =
+    Kirin.html "<p>"
+    |> Kirin.with_etag (Etag.strong "v1")
+    |> Kirin.with_header "Cache-Control" "public, max-age=60"
+    |> Kirin.with_header "Vary" "Accept-Language"
+    |> Kirin.attachment "page.html"
+  in
+  is "instead of a page that is ready" [ "vary", "Accept-Language" ]
+    (Kirin.etag (fun _ -> ready) (request asks_for_another_version))
 
 let test_answer_to_a_change () =
   let response =
