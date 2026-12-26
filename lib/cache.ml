@@ -39,6 +39,11 @@ let checked_ttl name ttl =
 let seconds time = Int64.to_float (Mtime.to_uint64_ns time) /. 1e9
 let default_max_size = 1000
 
+(* Clients can often choose the keys. If the hash function was the same in every
+   program, they could look for keys that share one place in the table, and make
+   it slow. *)
+let table () = Hashtbl.create ~random:true 64
+
 let create ?clock ?(max_size = default_max_size) ?(default_ttl = infinity) () =
   if max_size < 0 then invalid_arg "Cache.create: max_size is negative";
   let now =
@@ -51,9 +56,9 @@ let create ?clock ?(max_size = default_max_size) ?(default_ttl = infinity) () =
     max_size;
     default_ttl = checked_ttl "create" default_ttl;
     mutex = Mutex.create ();
-    entries = Hashtbl.create 64;
+    entries = table ();
     by_use = Lwt_dllist.create ();
-    running = Hashtbl.create 16;
+    running = table ();
     hits = 0;
     misses = 0;
     evictions = 0;

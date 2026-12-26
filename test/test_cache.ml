@@ -29,6 +29,17 @@ let test_keys () =
   check value "the same content" (Some "seven") (Cache.get cache (key 7));
   check value "another one" None (Cache.get cache (key 8))
 
+(* [remove_if] looks at the entries in the order of the table, and that depends on
+   the hash function. *)
+let test_hash_function () =
+  let order () =
+    let cache = Cache.create () and seen = ref [] in
+    for key = 1 to 100 do Cache.set cache key "value" done;
+    Cache.remove_if cache (fun key _ -> seen := key :: !seen; false);
+    !seen
+  in
+  check bool "the same in two caches" false (List.equal Int.equal (order ()) (order ()))
+
 let test_default_size () = check int "1000" 1000 (Cache.stats (Cache.create ())).max_size
 
 let test_refused_settings () =
@@ -338,6 +349,7 @@ let () =
         [
           case "before the server starts" test_before_the_server;
           case "keys" test_keys;
+          case "keys that a client chooses" test_hash_function;
           case "default size" test_default_size;
           case "refused settings" test_refused_settings;
           case "no room" test_no_room;
