@@ -40,6 +40,18 @@ let test_flow () =
   | Stream { length; write = _ } -> check (option int) "length" (Some 6) length
   | String _ | Upgrade _ -> fail "not a stream"
 
+(* A slow client takes long for each block, so there is no copy of more than one slice. *)
+let test_long_buffer () =
+  let long = String.init 200_000 (fun i -> Char.chr (i mod 251)) in
+  let blocks =
+    Stream_body.blocks
+      (Response.stream_flow (fun sink ->
+         Eio.Flow.write sink [ Cstruct.empty ];
+         Eio.Flow.write sink [ Cstruct.empty; Cstruct.of_string long ]))
+  in
+  check bool "all of it" true (String.equal long (String.concat "" blocks));
+  check bool "in slices" true (List.for_all (fun block -> String.length block <= 65536) blocks)
+
 let () =
   let case name test = test_case name `Quick test in
   run "Streaming"
@@ -50,5 +62,6 @@ let () =
           case "status and headers" test_headers;
           case "refused" test_refused;
           case "a sink of Eio" test_flow;
+          case "a long buffer" test_long_buffer;
         ] );
     ]

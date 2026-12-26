@@ -146,9 +146,15 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
 module Body_sink = struct
   type t = string -> unit
 
+  (* A buffer can be as long as a file. So each call takes one slice of it, and whoever writes
+     calls again for the rest. *)
   let single_write send buffers =
-    List.iter (fun buffer -> send (Cstruct.to_string buffer)) buffers;
-    Cstruct.lenv buffers
+    match Cstruct.shiftv buffers 0 with
+    | [] -> send ""; 0
+    | buffer :: _ ->
+      let length = min (Cstruct.length buffer) Kirin_http.Output.slice_size in
+      send (Cstruct.to_string ~len:length buffer);
+      length
 
   let copy send ~src = Eio.Flow.Pi.simple_copy ~single_write send ~src
 end
