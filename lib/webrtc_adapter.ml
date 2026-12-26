@@ -3,15 +3,6 @@
     Thin wrapper around ocaml-webrtc, following the grpc.ml pattern.
     Protocol modules are re-exported directly; Kirin helpers bridge types.
 
-    {b Example - Signaling Server:}
-    {[
-      let () = Kirin.start ~port:8080
-        @@ Kirin.logger
-        @@ Kirin.router [
-             Kirin.WebRTC.signaling_handler ();
-           ]
-    ]}
-
     {b Example - Peer Connection:}
     {[
       let peer = Kirin.WebRTC.create_peer ~role:Client () in
@@ -25,10 +16,7 @@
 (* Types from Webrtc_config *)
 include Webrtc_config
 
-(* Signaling server — Kirin-specific *)
-module Signaling = struct
-  include Webrtc_signaling
-end
+module Signaling = Webrtc_signaling
 
 (** {1 Protocol Module Re-exports}
 
@@ -50,8 +38,7 @@ module Peer = Webrtc.Webrtc_eio
 
 (** {1 Kirin-Style Helpers} *)
 
-(** Placeholder DTLS fingerprint (all zeros).
-    Not suitable for real DTLS negotiation — for signaling/testing only. *)
+(* {!Peer} has no certificate whose fingerprint this could be. *)
 let placeholder_dtls_fingerprint =
   { Sdp.hash_func = "sha-256"
   ; Sdp.fingerprint =
@@ -88,11 +75,6 @@ let create_datachannel peer ~label =
 let send_datachannel peer channel data =
   Peer.send_channel peer channel (Bytes.of_string data)
 
-(** Create an SDP offer for signaling.
-    Uses the peer's ICE credentials with a {b placeholder} DTLS fingerprint
-    (all zeros). The generated SDP is {b not suitable for real DTLS negotiation}.
-    For production WebRTC connections, use {!Peer.connect} which performs
-    actual DTLS handshake with proper certificate fingerprints. *)
 let create_offer peer =
   let ufrag, pwd = Peer.get_local_credentials peer in
   let sdp =
@@ -102,10 +84,6 @@ let create_offer peer =
   in
   { sdp_type = Offer; sdp = Sdp.to_string sdp }
 
-(** Create an SDP answer from a remote offer SDP string.
-    Uses a {b placeholder} DTLS fingerprint (all zeros) — not suitable for
-    real DTLS negotiation. For production use, see {!Peer.connect}.
-    Returns [Error] if SDP parsing fails. *)
 let create_answer peer ~remote_sdp =
   match Sdp.parse remote_sdp with
   | Error e -> Error (Printf.sprintf "Failed to parse remote SDP: %s" e)
@@ -118,43 +96,3 @@ let create_answer peer ~remote_sdp =
         ~fingerprint:placeholder_dtls_fingerprint
     in
     Ok { sdp_type = Answer; sdp = Sdp.to_string sdp }
-
-(** {1 HTTP/WebSocket Handlers} *)
-
-(** Random bytes in a peer id. The peer id is the routing key for signaling
-    messages, so it comes from the OS CSPRNG: 12 bytes are 96 bits, and a
-    client cannot predict another peer's id from its own. *)
-let peer_id_random_bytes = 12
-
-(** Create signaling server WebSocket handler. *)
-let signaling_handler () =
-  let server = Signaling.create_server () in
-  fun req ->
-    let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
-    let room_id = Request.query "room" req |> Option.value ~default:"default" in
-    Websocket.upgrade req (fun ws ->
-      Signaling.join_room server ~room_id ~peer_id;
-      Fun.protect
-        ~finally:(fun () ->
-          Eio.Cancel.protect (fun () -> Signaling.leave_room server ~room_id ~peer_id))
-        (fun () -> Websocket.iter ignore ws))
-    |> Response.with_header "X-Peer-Id" peer_id
-
-(** STUN server info endpoint. Returns configured ICE servers as JSON. *)
-let stun_servers_handler _req =
-  let servers = List.map (fun s ->
-    `Assoc [
-      ("urls", `List (List.map (fun u -> `String u) s.urls));
-    ]
-  ) default_ice_servers in
-  Response.json (`Assoc [("iceServers", `List servers)])
-
-(** {1 Routes Helper} *)
-
-(** Create WebRTC signaling routes:
-    - [GET /webrtc/signaling] -- signaling WebSocket endpoint
-    - [GET /webrtc/stun-servers] -- STUN server info endpoint *)
-let routes () = [
-  Router.get "/webrtc/signaling" (signaling_handler ());
-  Router.get "/webrtc/stun-servers" stun_servers_handler;
-]

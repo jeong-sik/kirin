@@ -36,6 +36,7 @@ let () = Kirin.start ~port:8000
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **File uploads** - Multipart form-data parsing

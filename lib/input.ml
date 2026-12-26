@@ -51,17 +51,6 @@ let unreadable_name : Kirin_http.Body.error -> string = function
   | Bad_chunk -> "bad_chunk"
   | Timed_out -> "timed_out"
 
-(* For everybody who shows only the [detail] of a problem. *)
-let first_in_words (errors : Schema.Error.t list) =
-  let in_words (error : Schema.Error.t) =
-    let subject = match error.path with [] -> "the input" | path -> String.concat "." path in
-    subject ^ " " ^ Schema.Error.message error
-  in
-  match errors with
-  | [] -> None
-  | [ error ] -> Some (in_words error)
-  | error :: _ :: _ -> Some (in_words error ^ " (and more)")
-
 let response error =
   let answer ?detail errors =
     Response.problem (status error) ?detail ~members:[ ("errors", errors) ]
@@ -75,7 +64,8 @@ let response error =
   match error with
   | Unreadable error -> unreadable error
   | Invalid errors ->
-    answer ?detail:(first_in_words errors) (Schema.Error.to_json errors)
+    (* [detail] is for everybody who shows nothing else of a problem. *)
+    answer ~detail:(Schema.Error.summary errors) (Schema.Error.to_json errors)
   | Not_a_form ->
     one "not_a_form"
       "the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data"

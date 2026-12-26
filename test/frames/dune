@@ -1,0 +1,4 @@
+; What a WebSocket client sends and sees, for tests with test_client.
+(library
+ (name test_frames)
+ (libraries alcotest fmt test_client test_responses))

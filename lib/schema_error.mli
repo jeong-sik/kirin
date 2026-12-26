@@ -31,6 +31,7 @@ type code =
 type t = { path : string list; code : code }
 
 val message : t -> string
+val summary : t list -> string
 val to_json : t list -> Yojson.Safe.t
 
 (** An item of {!to_json} for another error: [name] is for programs, and the text

@@ -30,9 +30,8 @@ type connection_state = Webrtc.Webrtc_eio.connection_state =
 
 (** {1 Signaling Types}
 
-    These types are used for WebSocket signaling (JSON exchange) and are
-    intentionally lightweight. See {!sdp_candidate_of_signaling} to convert
-    to structured ocaml-webrtc types. *)
+    See {!sdp_candidate_of_signaling} to convert to structured ocaml-webrtc
+    types. *)
 
 (** ICE candidate for signaling. The [candidate] field contains the SDP
     candidate attribute string (e.g. ["candidate:... typ host ..."]). *)
