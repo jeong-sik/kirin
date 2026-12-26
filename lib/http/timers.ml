@@ -37,10 +37,13 @@ let expire limit =
 
 let set limit seconds = limit.due <- from_now limit.group seconds
 
+let check_domain t =
+  if Domain.self () <> t.domain then
+    invalid_arg "Kirin_http: a connection is used in another domain than its own"
+
 let after t seconds on_end =
   (* The list would break without a word, sooner or later. *)
-  if Domain.self () <> t.domain then
-    invalid_arg "Kirin_http.Timers: a limit begins in another domain than its connection";
+  check_domain t;
   let limit = { group = t; due = from_now t seconds; on_end; place = None } in
   limit.place <- Some (Lwt_dllist.add_r limit t.limits);
   Option.iter (fun wake -> Eio.Promise.resolve wake ()) t.on_first;

@@ -34,6 +34,10 @@ val create : timers:Timers.t -> slices:Slices.t -> limit:float -> _ Eio.Flow.sin
     [Cancelled], the later ones [Failed Interrupted]. *)
 val send : t -> string list -> unit
 
+(** [send_slice t fill] lends a buffer of {!slice_size} bytes to [fill], and sends the
+    first ones of them, as many as [fill] says. It fails as {!send} does. *)
+val send_slice : t -> (Cstruct.t -> int) -> unit
+
 (** [write t buffers] writes some bytes of [buffers], as
     {!Eio.Flow.single_write} does, with the time limit of {!send}. When it is
     cancelled it has written nothing, and that is no failure. *)

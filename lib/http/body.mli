@@ -58,6 +58,18 @@ val of_string : string -> t
 val of_connection :
   Input.t -> Framing.t -> ensure:(int -> unit) -> limit:int -> t
 
+(** What has arrived of a body, seen in the buffer where it is. *)
+type decoder = {
+  view : limit:int -> Cstruct.t;
+      (** Waits until there is something, and is empty at the end of the body. It raises
+          [Failed], also when the body is longer than [limit]. *)
+  consume : int -> unit;  (** Takes that many bytes of the last view. *)
+}
+
+(** [read_by decoder ~length ~limit] is a body of which the client has announced
+    [length]. *)
+val read_by : decoder -> length:int option -> limit:int -> t
+
 (** The bytes a chunked body may spend on chunk extensions and trailer fields,
     which are read and dropped: 16 KiB. *)
 val max_chunk_extras : int

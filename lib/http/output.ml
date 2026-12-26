@@ -73,12 +73,21 @@ let locked t fn =
     Option.iter (fun failure -> raise (Failed failure)) t.failure;
     fn ())
 
-let send t pieces =
+(* [fn slice], after which nothing can follow if it was cancelled. *)
+let with_slice t fn =
   locked t (fun () ->
     Slices.lend t.slices (fun slice ->
-      try send_through t slice pieces
+      try fn slice
       with exn when Option.is_none t.failure ->
         t.failure <- Some Interrupted;
         raise exn))
+
+let send t pieces = with_slice t (fun slice -> send_through t slice pieces)
+
+let send_slice t fill =
+  with_slice t (fun slice ->
+    match fill slice with
+    | 0 -> ()
+    | used -> attempt t (fun sink -> Eio.Flow.write sink [ Cstruct.sub slice 0 used ]))
 
 let write t buffers = locked t (fun () -> attempt t (fun sink -> Eio.Flow.single_write sink buffers))
