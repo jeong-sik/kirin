@@ -7,7 +7,8 @@ type t = Eio.Net.Ipaddr.v4v6
 
 (** [parse text] is the address that [text] stands for, such as ["192.0.2.1"] or
     ["2001:db8::1"], and [None] for anything else. An IPv4 address that is written
-    as one of IPv6, ["::ffff:192.0.2.1"], is the IPv4 address. *)
+    as one of IPv6, ["::ffff:192.0.2.1"], is the IPv4 address. ["010.0.0.1"] is
+    none: some programs read it as [10.0.0.1], others as [8.0.0.1]. *)
 val parse : string -> t option
 
 val to_string : t -> string
