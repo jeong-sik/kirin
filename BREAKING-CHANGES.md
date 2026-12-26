@@ -1040,8 +1040,7 @@ let pool =
 ### `Db.connect` returns a database with its own connections
 
 `Db.connect` returns a `Db.t`, which replaces the Caqti pool that `with_pool`
-handed out (#165). `use`, `transaction`, `health_check` and `Db_events.notify`
-take it.
+handed out (#165). `use`, `transaction` and `health_check` take it.
 
 - `Db.error` is ``[ Caqti_error.t | `Pool_timeout | `Pool_closed ]``. Before, its
   constructors held only a text. `Caqti_error.cause` tells a unique violation
@@ -1153,6 +1152,27 @@ let create_users =
   Kirin.Migrate.migration_with_checksum ~version:1 ~name:"create_users"
     ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY) -- the accounts"
     ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
+```
+
+### `Db_events` is gone
+
+`Db_events.create` and `subscribe` never connected to a database (#165). They
+made up a notification every five seconds. `notify` is a statement that you can
+send yourself.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let tell pool id = Kirin.Db_events.notify pool "orders" (string_of_int id)
+
+(* After. It returns a number, because Caqti cannot read what pg_notify returns. *)
+let notify =
+  Kirin.Db.find_req Kirin.Db.Type.(t2 string string) Kirin.Db.Type.int
+    "SELECT 1 FROM pg_notify(?, ?)"
+
+let tell db id =
+  Kirin.Db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
 ```
 
 ### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program

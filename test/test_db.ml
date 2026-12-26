@@ -703,21 +703,6 @@ let test_isolation =
   check string "read committed" "read committed" (level ~isolation:Db.Read_committed ());
   check string "what the server is configured for" "read committed" (level ())
 
-let test_notify backend () =
-  with_uri backend @@ fun uri ->
-  in_event_loop @@ fun _ env ->
-  Eio.Switch.run @@ fun sw ->
-  let db = ok (Db.connect ~sw ~env uri) in
-  let listener = new Postgresql.connection ~conninfo:uri () in
-  Fun.protect ~finally:(fun () -> listener#finish) @@ fun () ->
-  ignore (listener#exec ~expect:[ Postgresql.Command_ok ] "LISTEN kirin_test");
-  ok (Kirin.Db_events.notify db "kirin_test" "hello");
-  ignore (listener#exec ~expect:[ Postgresql.Tuples_ok ] "SELECT 1");
-  match listener#notifies with
-  | None -> fail "no notification arrived"
-  | Some { Postgresql.Notification.name; extra; _ } ->
-    check (pair string string) "notification" ("kirin_test", "hello") (name, extra)
-
 (* {1 SQLite} *)
 
 let test_memory_database_stays =
@@ -956,7 +941,6 @@ let () =
           case "no prepared statements" (test_prepared_statements Postgres_unprepared false);
           case "the time limit is restored" test_time_limit_is_restored;
           case "isolation" test_isolation;
-          case "notify" (test_notify Postgres);
         ] );
       ( "SQLite only",
         [

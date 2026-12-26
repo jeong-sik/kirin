@@ -75,7 +75,6 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: when the database ends a transaction because of an error, as SQLite does when the disk is full, the rest of the transaction gets an error. Before, those statements were stored without it. (#165)
 - **Db**: `idle_timeout` and `connect_timeout` work, waiting for a connection and running a statement have a limit, and a connection that died with a restarted server is replaced before it is lent. (#165)
 - **Db**: one database can be used from several domains. Before, a statement from another domain ran and then raised, and its connection was lost to the pool. (#165)
-- **Db_events**: `notify` returns `Ok` after it sent the notification. Before, it always returned an error. (#165)
 - **Migrate**: a migration may have several statements. Before, with Caqti older than 2.3, SQLite ran only the second one, and the migration was recorded as applied. PostgreSQL ran all of them, but `up` returned an error and did not record the migration. (#165)
 - **Migrate**: a migration and its record are one transaction. Before, a script that failed or a process that stopped halfway left changes that no record knew about, and the next `up` failed on them. (#165)
 - **Migrate**: two processes that start together apply each migration once. Before, both ran the same scripts. (#165)
@@ -163,6 +162,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Server.config.stream_read_timeout`, which nothing read; `Stream.write_to_buffer` and `Stream.to_response` (`Kirin.stream_to_response`), which did nothing; the helpers that framed chunks by hand in `Stream`, `Kirin_solid.Streaming` and `Kirin_vue.Streaming`. (#155)
 - **Removed**: `Kirin.websocket`, `Websocket.middleware`, `Websocket.handler` and `ws_echo_handler`, which answered with a 101 and then left the connection to nobody (#159); the functions of `Websocket` for single frames and handshakes, `Kirin.ws_*`, `Kirin.is_websocket_upgrade` and `Kirin.websocket_upgrade` (#160).
 - **Removed**: `Sse.Broadcaster`, `Sse.handler`, `Sse.response` and `Sse.response_legacy`, in favour of `Hub`, `Sse.follow` and `Sse.stream`; `Sse.middleware`, which did nothing; `Kirin.sse` and `Kirin.sse_*`, which are functions of `Kirin.Sse`. (#161)
+- **Removed**: `Db_events`. Its listener never connected to a database: it made up a notification every five seconds. (#165)
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
