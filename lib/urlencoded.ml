@@ -54,7 +54,7 @@ let encode pairs =
   let add part =
     String.iter
       (function
-        | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '*' | '+' | '-' | '.' | '_') as c ->
+        | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '*' | '-' | '.' | '_') as c ->
           Buffer.add_char text c
         | ' ' -> Buffer.add_char text '+'
         | c -> Printf.bprintf text "%%%02X" (Char.code c))
