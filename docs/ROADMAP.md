@@ -50,7 +50,7 @@ lib/
 │   └── shutdown.ml    - Graceful shutdown
 │
 ├── Database (Phase 12)
-│   ├── db.ml          - Caqti-eio connection pooling
+│   ├── db.ml          - PostgreSQL and SQLite through Caqti
 │   ├── migrate.ml     - Version-tracked migrations
 │   └── query.ml       - Type-safe query builder
 │
@@ -320,11 +320,11 @@ lib/
 **Goal**: 데이터베이스 통합
 
 - [x] Caqti-eio integration (connection pooling, transactions)
-- [x] Migration system (version-tracked, checksum validation)
+- [x] Migration system (one transaction per version, checksums, a lock between processes)
 - [x] Type-safe query builder (select, join, insert, update, delete)
-- [x] Multi-database support (PostgreSQL, SQLite, MariaDB)
+- [x] PostgreSQL and SQLite
 - [x] Health check integration
-- [x] 29 database tests (18 Query, 7 Migrate, 4 Db)
+- [x] Database tests on SQLite, and on PostgreSQL when `KIRIN_TEST_POSTGRES` is set
 
 ---
 
