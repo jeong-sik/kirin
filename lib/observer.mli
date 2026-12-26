@@ -1,6 +1,6 @@
 (** What a server tells about its work, to whoever wants to know. *)
 
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 
 type t
 
@@ -19,10 +19,10 @@ val while_open : t -> max_connections:int -> (unit -> 'a) -> 'a
 val for_request :
   t ->
   clock:Span.clock ->
-  respond:(Exchange.t -> Connection.request -> Kirin_http.Response.t) ->
-  on_failure:(Kirin_http.Head.t option -> Connection.failure -> Kirin_http.Response.t) ->
+  respond:(Exchange.t -> Application.request -> Kirin_http.Response.t) ->
+  on_failure:(Kirin_http.Head.t option -> Application.failure -> Kirin_http.Response.t) ->
   peer:Eio.Net.Sockaddr.stream ->
-  (Connection.application -> unit) ->
+  (Application.t -> unit) ->
   unit
 
 (** For {!Kirin_http.Listener.run}. *)
