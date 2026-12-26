@@ -1,0 +1,234 @@
+// HTTP/2 between Kirin and programs of others: the test suite h2spec
+// (https://github.com/summerwind/h2spec), Node and curl. Needs Node 22, a curl that
+// knows HTTP/2, h2spec 2.6.0 and a build of the server:
+//
+//   dune build ./test/http2/server.exe
+//   H2SPEC=path/to/h2spec node test/http2/check.mjs
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http2 from 'node:http2';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { after, before, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const program = join(root, '_build/default/test/http2/server.exe');
+const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR } = http2.constants;
+const mega = 1_000_000;
+
+let directory;
+let server;
+let ports;
+let ca;
+
+before(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'kirin-http2-'));
+  server = spawn(program, [directory], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const [line] = await once(createInterface(server.stdout), 'line');
+  const [, secure, plain] = line.match(/^TLS (\d+), plain (\d+)$/);
+  ports = { secure, plain };
+  ca = await readFile(join(directory, 'kirin-authority.pem'));
+}, { timeout: 10_000 });
+
+after(async () => {
+  if (server.exitCode === null) server.kill('SIGKILL');
+  await rm(directory, { recursive: true });
+});
+
+// -- h2spec -------------------------------------------------------------------
+
+// RFC 7540 had priorities, and a stream that depends on itself was an error (section
+// 5.3.1). RFC 9113 has taken them out: Kirin does not look at what a client says about
+// them (section 5.3.2).
+const known = [
+  'http2/5.3.1 Sends HEADERS frame that depends on itself',
+  'http2/5.3.1 Sends PRIORITY frame that depend on itself',
+];
+
+async function h2spec(port, ...options) {
+  const report = join(directory, `h2spec-${port}.xml`);
+  const args = ['--strict', '--host', 'localhost', '--port', port, '--junit-report', report];
+  const output = await new Promise((resolve, reject) => {
+    execFile(process.env.H2SPEC, [...args, ...options], (error, stdout) => {
+      // It ends with 1 when a case has failed.
+      if (error && error.code !== 1) reject(error); else resolve(stdout);
+    });
+  });
+  const cases = [...(await readFile(report, 'utf8')).matchAll(
+    /<testcase package="([^"]*)" classname="([^"]*)"[^>]*>([^]*?)<\/testcase>/g,
+  )].map(([, section, name, result]) => ({ name: `${section} ${name}`, result }));
+  const failed = cases.filter(({ result }) => /<(failure|error)>/.test(result));
+  const skipped = cases.filter(({ result }) => /<skipped>/.test(result));
+  assert(cases.length > 140, `only ${cases.length} cases: ${output}`);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(failed.map(({ name }) => name).sort(), known, output);
+}
+
+test('h2spec with TLS', { timeout: 120_000 }, () => h2spec(ports.secure, '--tls', '--insecure'));
+test('h2spec without TLS', { timeout: 120_000 }, () => h2spec(ports.plain));
+
+// -- Node ---------------------------------------------------------------------
+
+async function connect(options) {
+  const session = http2.connect(`https://localhost:${ports.secure}`, { ca, ...options });
+  await once(session, 'connect');
+  return session;
+}
+
+// The status, the header fields and the body of the answer.
+async function answer(stream) {
+  const [{ ':status': status, ...headers }] = await once(stream, 'response');
+  const pieces = [];
+  for await (const piece of stream) pieces.push(piece);
+  return { status, headers, body: Buffer.concat(pieces) };
+}
+
+const get = (session, path) => answer(session.request({ ':path': path }));
+
+function post(session, path, body, headers) {
+  const stream = session.request({ ':method': 'POST', ':path': path, ...headers });
+  stream.end(body);
+  return answer(stream);
+}
+
+// [name] with a connection of its own.
+function withNode(name, fn, options) {
+  test(`Node: ${name}`, { timeout: 20_000 }, async () => {
+    const session = await connect(options);
+    try {
+      await fn(session);
+    } finally {
+      session.destroy();
+    }
+  });
+}
+
+withNode('a page', async session => {
+  assert.equal(session.alpnProtocol, 'h2');
+  const { status, headers, body } = await get(session, '/');
+  assert.equal(status, 200);
+  assert.equal(headers['content-length'], '12');
+  assert.equal(body.toString(), 'hello, world');
+});
+
+withNode('what the request says', async session => {
+  const header = async (name, headers) =>
+    (await answer(session.request({ ':path': `/header/${name}`, ...headers }))).body.toString();
+  assert.equal(await header('host'), `localhost:${ports.secure}`);
+  // They arrive as two fields (RFC 9113, section 8.2.3).
+  assert.equal(await header('cookie', { cookie: ['a=1', 'b=2'] }), 'a=1; b=2');
+});
+
+withNode('no body', async session => {
+  const { status, headers, body } =
+    await answer(session.request({ ':method': 'HEAD', ':path': '/long/1000' }));
+  assert.equal(status, 200);
+  assert.equal(headers['content-length'], '1000');
+  assert.equal(body.length, 0);
+  assert.equal((await get(session, '/nowhere')).status, 404);
+});
+
+// Kirin allows 100 at a time.
+withNode('300 requests at once', async session => {
+  const numbers = Array.from({ length: 300 }, (_, i) => String(i));
+  const answers = await Promise.all(numbers.map(n => get(session, `/number/${n}`)));
+  assert.deepEqual(answers.map(({ body }) => body.toString()), numbers);
+});
+
+withNode('ten bodies at once, there and back', async session => {
+  const bodies = Array.from({ length: 10 }, () => randomBytes(3 * mega));
+  const answers = await Promise.all(bodies.map(body => post(session, '/echo', body)));
+  answers.forEach(({ body }, i) => assert(body.equals(bodies[i])));
+});
+
+withNode('a body with trailers', async session => {
+  const stream =
+    session.request({ ':method': 'POST', ':path': '/echo' }, { waitForTrailers: true });
+  stream.on('wantTrailers', () => stream.sendTrailers({ 'x-checksum': '1' }));
+  stream.end('hello');
+  assert.equal((await answer(stream)).body.toString(), 'hello');
+});
+
+withNode('a client that takes little at a time', async session => {
+  const { body } = await get(session, '/long/100000');
+  assert.equal(body.length, 100_000);
+}, { settings: { initialWindowSize: 1000 } });
+
+withNode('one of two responses is not wanted any more', async session => {
+  const unwanted = session.request({ ':path': `/long/${100 * mega}` });
+  await once(unwanted, 'data');
+  const wanted = get(session, `/long/${3 * mega}`);
+  unwanted.close(NGHTTP2_CANCEL);
+  assert.equal((await wanted).body.length, 3 * mega);
+});
+
+withNode('events, until the client has enough', async session => {
+  const events = session.request({ ':path': '/events' });
+  let text = '';
+  events.on('data', piece => { text += piece; });
+  while (!text.includes('data: 3\n')) await once(events, 'data');
+  events.close(NGHTTP2_CANCEL);
+  assert.match(text, /^data: 1\n\ndata: 2\n\ndata: 3\n/);
+  while ((await get(session, '/listeners')).body.toString() !== '0') await sleep(10);
+});
+
+withNode('a ping', session => promisify(session.ping.bind(session))());
+
+// -- curl ---------------------------------------------------------------------
+
+async function curl(...args) {
+  const { stdout } = await promisify(execFile)(
+    'curl', ['--silent', '--show-error', '--write-out', ' %{http_version} %{http_code}', ...args]);
+  return stdout;
+}
+
+const curlSecure = (path, ...args) =>
+  curl('--cacert', join(directory, 'kirin-authority.pem'), ...args,
+    `https://localhost:${ports.secure}${path}`);
+
+const curlPlain = (path, ...args) => curl(...args, `http://localhost:${ports.plain}${path}`);
+
+test('curl with TLS', { timeout: 20_000 }, async () => {
+  assert.equal(await curlSecure('/', '--http2'), 'hello, world 2 200');
+  assert.equal(await curlSecure('/', '--http1.1'), 'hello, world 1.1 200');
+});
+
+test('curl without TLS', { timeout: 20_000 }, async () => {
+  assert.equal(await curlPlain('/', '--http2-prior-knowledge'), 'hello, world 2 200');
+  assert.equal(await curlPlain('/', '--http1.1'), 'hello, world 1.1 200');
+  // It asks whether the server wants to change to HTTP/2, which RFC 9113 has taken out.
+  assert.equal(await curlPlain('/', '--http2'), 'hello, world 1.1 200');
+});
+
+test('curl sends a file', { timeout: 20_000 }, async () => {
+  const [sent, received] = ['sent', 'received'].map(name => join(directory, name));
+  const body = randomBytes(5 * mega);
+  await writeFile(sent, body);
+  assert.equal(
+    await curlSecure('/echo', '--http2', '--data-binary', `@${sent}`, '--output', received),
+    ' 2 200');
+  assert(body.equals(await readFile(received)));
+});
+
+// -- The end ------------------------------------------------------------------
+
+test('a server that stops finishes what it has begun', { timeout: 20_000 }, async () => {
+  const session = await connect();
+  const slow = get(session, '/slow');
+  await get(session, '/');
+  const goaway = once(session, 'goaway');
+  const closed = once(session, 'close');
+  const exit = once(server, 'exit');
+  server.kill('SIGTERM');
+  assert.equal((await goaway)[0], NGHTTP2_NO_ERROR);
+  assert.equal((await slow).body.toString(), 'done');
+  await closed;
+  assert.deepEqual(await exit, [0, null]);
+});
