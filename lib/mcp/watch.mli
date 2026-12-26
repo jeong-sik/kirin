@@ -28,13 +28,13 @@ val found : 'p t -> string option -> unit
 
 (** [attempt t fn] is [fn ()], which runs functions of the application. When that
     raises, the log says so, the call is {!over}, and this is [None]. It raises only
-    [Cancelled], when somebody cancels the fiber. Then the call is over too.
+    [Cancelled], when somebody cancels the fiber. Then the call is over too. *)
+val attempt : 'p t -> (unit -> 'a) -> 'a option
 
-    [what] has failed then, for the log (default: the one of {!found}). *)
-val attempt : ?what:string -> 'p t -> (unit -> 'a) -> 'a option
-
-(** Raises [Cancelled] when somebody has cancelled the fiber. *)
-val check_fiber : unit -> unit
+(** [prepare t what fn] is the same for something that comes before the call, and has
+    the name [what] in the log. When the fiber was cancelled meanwhile, it raises
+    [Cancelled], also if [fn] has not noticed. *)
+val prepare : 'p t -> string -> (unit -> 'a) -> 'a option
 
 (** [over t outcome] is the end of the call, and comes once. It returns when the
     application has heard of it. What that raises goes to the log. *)

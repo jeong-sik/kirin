@@ -47,15 +47,8 @@ let make ?title ?instructions ~name ~version features =
 let choose server_of = Chosen server_of
 let rec plain t principal = match t with Plain t -> t | Chosen server_of -> plain (server_of principal) principal
 
-(* The server for the caller, or [None] when choosing it raises. The client may have
-   left meanwhile, and the function of the application need not have noticed. Then
-   the call is over here: in a cancelled fiber it would not begin, and nobody would
-   hear of it. *)
-let for_caller t watch =
-  Watch.attempt watch ~what:"choosing a server" (fun () ->
-    let chosen = plain t (Watch.principal watch) in
-    Watch.check_fiber ();
-    chosen)
+(* The server for the caller, or [None] when choosing it raises. *)
+let for_caller t watch = Watch.prepare watch "choosing a server" (fun () -> plain t (Watch.principal watch))
 
 let has = function [] -> false | _ :: _ -> true
 let has_resources t = has t.resources || has t.templates

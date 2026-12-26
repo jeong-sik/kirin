@@ -82,7 +82,8 @@ let refuse t (error : Jsonrpc.error) =
   over t (Call.Refused error.message);
   error
 
-let attempt ?what t fn =
+(* [what ()] has failed when [fn] raises. *)
+let guard t ~what fn =
   match fn () with
   | value -> Some value
   | exception exn ->
@@ -90,6 +91,16 @@ let attempt ?what t fn =
     (match check_fiber () with
      | () -> ()
      | exception cancelled -> over t Call.Cancelled; raise cancelled);
-    log_failure (match what with Some what -> what | None -> in_words t) exn backtrace;
+    log_failure (what ()) exn backtrace;
     over t (Call.Raised (exn, backtrace));
     None
+
+let attempt t fn = guard t ~what:(fun () -> in_words t) fn
+
+(* The client may have left meanwhile, and [fn] need not have noticed. In a cancelled
+   fiber the call would not begin, and nobody would hear of it. *)
+let prepare t what fn =
+  guard t ~what:(fun () -> what) (fun () ->
+    let value = fn () in
+    check_fiber ();
+    value)

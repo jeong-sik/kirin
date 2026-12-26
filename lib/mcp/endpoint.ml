@@ -130,7 +130,7 @@ let request t req principal id meth params =
       | Unknown_method error -> respond id (Error error)
       | At_once reply -> respond id reply
       | Work work -> (
-        match Watch.attempt watch ~what:"the id of the caller" (fun () -> client_of t req principal) with
+        match Watch.prepare watch "the id of the caller" (fun () -> client_of t req principal) with
         | None -> respond id Server.internal_error
         | Some None -> run req id params (fun ~report -> Some (work ~report))
         | Some (Some client) ->

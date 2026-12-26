@@ -229,26 +229,33 @@ let the_client_leaves () =
     log := In_channel.with_open_bin path In_channel.input_all);
   Alcotest.(check bool) ("that is no failure of the tool: " ^ !log) false (T.contains !log "failed")
 
-(* Who looks for the server need not notice that nobody waits any more. *)
+(* The functions that the application is asked before a call need not notice that
+   nobody waits any more. *)
 let the_client_leaves_before_the_call () =
   let runs = ref 0 in
   let heard = ref [] in
+  let on_finished (call : unit Mcp.finished) = heard := (call.asked, call.outcome = Mcp.Cancelled) :: !heard in
   let tool = Mcp.tool "tool" ~description:"" (Schema.return ()) (fun _ () -> incr runs; Ok []) in
-  let serve ~sleep =
-    let choose () =
-      Eio.Cancel.protect (fun () -> sleep 5.);
-      Mcp.server ~name:"test" ~version:"1" [ tool ]
+  let server = Mcp.server ~name:"test" ~version:"1" [ tool ] in
+  let check name request routes =
+    heard := [];
+    let serve ~sleep =
+      let slowly value = Eio.Cancel.protect (fun () -> sleep 5.); value in
+      Kirin.router (routes ~slowly)
     in
-    let on_finished (call : unit Mcp.finished) = heard := (call.asked, call.outcome = Mcp.Cancelled) :: !heard in
-    Kirin.router (Mcp.routes (Mcp.server_for choose) ~on_finished ~access:Mcp.anyone)
+    with_clients serve @@ fun connect ->
+    let c = send connect request in
+    c.sleep 2.;
+    C.leave c;
+    c.sleep 5.;
+    Alcotest.(check int) (name ^ ": the tool does not run") 0 !runs;
+    Alcotest.(check (list (pair string bool))) (name ^ ": whoever listens") [ ("tool", true) ] !heard
   in
-  with_clients serve @@ fun connect ->
-  let c = send connect (call "tool" []) in
-  c.sleep 2.;
-  C.leave c;
-  c.sleep 5.;
-  Alcotest.(check int) "the tool does not run" 0 !runs;
-  Alcotest.(check (list (pair string bool))) "whoever listens hears of it" [ ("tool", true) ] !heard
+  check "the server" (call "tool" []) (fun ~slowly ->
+    Mcp.routes (Mcp.server_for (fun () -> slowly server)) ~on_finished ~access:Mcp.anyone);
+  check "the id of the caller" (call_in "one" "tool" []) (fun ~slowly ->
+    let access = Mcp.access ~id:(fun () -> slowly "") (fun _ -> Ok ()) in
+    Mcp.routes server ~on_finished ~access)
 
 let taken_back () =
   let ended = ref None in
