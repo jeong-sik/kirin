@@ -156,6 +156,8 @@ let opened pool conn =
   locked pool (fun () ->
     pool.opening <- pool.opening - 1;
     offer pool slot ~now);
+  (* The next one may be opened now. *)
+  Eio.Semaphore.release pool.bell;
   slot
 
 (* Tell everybody who waits: another attempt would most likely fail in the same
@@ -296,7 +298,8 @@ let give_back pool slot =
   let now = now pool in
   locked pool (fun () ->
     pool.lent <- pool.lent - 1;
-    offer pool slot ~now)
+    if now >= slot.opened_at ++ pool.max_age then Eio.Promise.resolve slot.close ()
+    else offer pool slot ~now)
 
 let discard pool slot =
   locked pool (fun () ->

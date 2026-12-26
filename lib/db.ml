@@ -90,6 +90,7 @@ let check_config (config : config) =
 (* [create] with a switch that ends together with [sw], or before that, when the
    function that comes with the result is called. *)
 let on_own_switch ~sw create =
+  Eio.Switch.check sw;
   let ended, set_ended = Eio.Promise.create () in
   let created, set_created = Eio.Promise.create () in
   Eio.Fiber.fork_daemon ~sw (fun () ->

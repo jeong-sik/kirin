@@ -306,7 +306,7 @@ let settle session =
 let rec text_of : Caqti_query.t -> string = function
   | L text -> text
   | S parts -> String.concat "" (List.map text_of parts)
-  | P _ | V _ | Q _ -> ";"
+  | P _ | V _ | Q _ -> "?"
   | other -> Caqti_query.show other
 
 (* Why [query] is not sent, if there is a reason. kirin has to know when a
@@ -320,7 +320,8 @@ let objection session query =
         "kirin starts and ends transactions: use Kirin.Db.transaction, or start, commit and \
          rollback of the connection"
     | One Savepoint, None -> Some "a savepoint needs a transaction"
-    | One Outside_transaction, Some _ -> None
+    | One Outside_transaction, Some _ ->
+      Some "SQLite refuses or ignores this in a transaction: send it in Kirin.Db.use"
     | Several, (None | Some _) -> Some "a request holds one statement, and this one has several"
   in
   match session.server with
@@ -428,7 +429,7 @@ let forbid_reconnecting session =
     ~query:(fun () -> "BEGIN")
     ~within:session.connect_timeout
     (fun () ->
-      if session.prepared_statements || session.usable then
+      if session.prepared_statements then
         let* () = C.start () in
         run "COMMIT"
       else
@@ -458,7 +459,6 @@ let with_limits server uri ~connect_timeout ~statement_timeout =
     Uri.add_query_param' (Uri.remove_query_param uri name) (name, string_of_int value)
   in
   match server with
-  | Postgresql when Uri.get_query_param uri "connect_timeout" <> None -> uri
   | Postgresql -> set "connect_timeout" (whole connect_timeout ~per_second:1.0 ~no_limit:0)
   | Sqlite ->
     (* SQLite reads a C int. *)
