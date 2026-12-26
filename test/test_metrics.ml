@@ -85,6 +85,12 @@ let numbers_of_others () =
   n := 3.;
   check_value "and now" (Some (-3.)) metrics "b"
 
+let info () =
+  let metrics = M.create () in
+  let build = [ ("version", "1.4.2"); ("commit", "b1946ac") ] in
+  M.info metrics "app_build_info" ~help:"" build;
+  check_value "always 1" (Some 1.) ~labels:build metrics "app_build_info"
+
 let histograms () =
   let metrics = M.create () in
   let weights = M.histogram metrics "weight" ~help:"" ~buckets:[ 1.; 2.5 ] in
@@ -377,6 +383,7 @@ let () =
           test "counters" counters;
           test "gauges" gauges;
           test "numbers of others" numbers_of_others;
+          test "info" info;
           test "histograms" histograms;
           test "how long it takes" how_long_it_takes;
           test "several domains" several_domains;

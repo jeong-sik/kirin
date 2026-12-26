@@ -148,6 +148,10 @@ let gauge_of t name ~help read = make_number t `Gauge name ~help (fun () -> Some
 let set (gauge : _ gauge) value x = Atomic.set (cell_of gauge value) x
 let add (gauge : _ gauge) value x = add_to (cell_of gauge value) x
 
+let info t name ~help labels =
+  let labels = List.map (fun (label, text) -> (label, fun () -> text)) labels in
+  set (gauge_by t name ~help labels) () 1.
+
 (* -- Histograms ------------------------------------------------------------- *)
 
 (* What OpenTelemetry advises for http.server.request.duration. *)

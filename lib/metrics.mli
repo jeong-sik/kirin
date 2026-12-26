@@ -118,6 +118,15 @@ val add : 'a gauge -> 'a -> float -> unit
        (fun () -> float (Queue.length mails))]. *)
 val gauge_of : t -> string -> help:string -> (unit -> float) -> unit
 
+(** [info t name ~help labels] is a gauge that is always 1, and says something with its
+    labels, such as which version of a program runs:
+    {[
+      let build = [ ("version", "1.4.2"); ("commit", "b1946ac") ]
+      let () = Kirin.Metrics.info metrics "app_build_info" ~help:"What runs here." build
+    ]}
+    {!Health.create} takes the same list. *)
+val info : t -> string -> help:string -> (string * string) list -> unit
+
 (** {1 Histograms} *)
 
 (** How values are distributed, such as the time that something takes. Prometheus computes

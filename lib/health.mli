@@ -30,8 +30,11 @@ type t
     because anybody may ask.
 
     The texts of [Degraded] and [Unhealthy] are sent.
+
+    [build] is what {!handler} says about the program, for whoever wants to know if the new
+    version is there already: [~build:[ ("version", "1.4.2"); ("commit", "b1946ac") ]].
     @raise Invalid_argument when a name is there twice. *)
-val create : ?within:float -> (string * check) list -> t
+val create : ?within:float -> ?build:(string * string) list -> (string * check) list -> t
 
 (** [set_ready t false] says that the server is not ready, whatever the checks
     say, for example until it has filled its caches. *)
@@ -71,7 +74,8 @@ val ready_handler : t -> Request.t -> Response.t
 (** What each check says, and for how many seconds the server has been running.
     503 when a check is [Unhealthy].
     {v
-      {"status":"degraded","uptime":12.5,
+      {"status":"degraded","build":{"version":"1.4.2"},"uptime":12.5,
        "details":{"disk":{"status":"degraded","error":"90% full"}}}
-    v} *)
+    v}
+    Without a [build] that part is not there. *)
 val handler : t -> Request.t -> Response.t
