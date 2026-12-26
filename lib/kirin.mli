@@ -47,6 +47,8 @@ val json_string : ?status:Http.Status.t -> string -> Response.t
 val empty : Http.Status.t -> Response.t
 val redirect : ?status:Http.Status.t -> string -> Response.t
 val redirect_permanent : string -> Response.t
+val redirect_local :
+  ?status:Http.Status.t -> default:string -> string option -> Response.t
 
 (** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
 val problem :
@@ -289,6 +291,9 @@ module Static = Static
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress

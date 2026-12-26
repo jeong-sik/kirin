@@ -363,7 +363,7 @@ line of text from it.
 Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
 numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
 escape, and more than 128 arrays and objects inside each other. The handlers for
-GraphQL, MCP and tRPC, and `Jwt.decode`, refuse the same texts.
+GraphQL, MCP and tRPC, and `Jwt.verify`, refuse the same texts.
 
 #### Migration
 
@@ -941,8 +941,8 @@ forgets the cookie when it closes, unless the declaration has a `~max_age`.
 - `Cookie.Signed.get` and `Cookie.Signed.set` replace `Cookie.get_signed` and
   `Cookie.set_signed`.
 - `Cookie.sign` and `Cookie.verify` are gone. For other signed text, such as a
-  link in a mail, there is `Kirin_auth.Jwt`; see the second example. An app that
-  still has to accept the links it has sent before needs a copy of the old
+  link in a mail, there is `Kirin.Signed` (#168); see the second example. An app
+  that still has to accept the links it has sent before needs a copy of the old
   `verify` for them.
 
 **Signed cookies that browsers hold from before are ``Error `Invalid``.** Where
@@ -979,8 +979,8 @@ let who req =
 let log_out _req = Kirin.redirect "/" |> Kirin.delete_cookie_signed login
 ```
 
-A link in a mail says what it is for in `aud`, so that a token for something else
-does not pass:
+A link in a mail is signed for a purpose and a time, so that a text that was signed
+for something else does not pass. One key is enough for cookies and links:
 
 ```ocaml
 (* Before *)
@@ -988,81 +988,297 @@ let link user = user ^ "." ^ Kirin.Cookie.sign user
 let user_of_link text = Kirin.Cookie.verify text
 
 (* After *)
-let secret = Sys.getenv "LINK_SECRET"
-
-let link user =
-  let exp = Unix.time () +. (30. *. 86400.) in
-  Kirin_auth.Jwt.encode ~secret ~aud:"unsubscribe" ~sub:user ~exp ~payload:(`Assoc []) ()
-
-let user_of_link text =
-  match Kirin_auth.Jwt.decode ~secret text with
-  | Ok { claims = { aud = Some "unsubscribe"; sub; _ }; _ } -> sub
-  | Ok _ | Error _ -> None
+let key = Kirin.Signed.key (Sys.getenv "COOKIE_KEY")
+let unsubscribe = Kirin.Signed.make ~key ~valid_for:(30 * 24 * 3600) "unsubscribe"
+let link user = Kirin.Signed.sign unsubscribe user
+let user_of_link text = Result.to_option (Kirin.Signed.verify unsubscribe text)
 ```
 
-### `Oauth2.verify_state` answers the callback
+### A session holds one value of your own type
 
-`verify_state` returned a `bool` and left the state cookie in the browser. It
-now takes the function that answers the callback, and removes the cookie from
-the response that this function returns for a valid state (#136, #162). The
-function gets `Ok ()`, ``Error `Missing`` or ``Error `Mismatch``.
-`login_handler` takes a `Request.t`, not a value of any type.
+`Session.create` declares a kind of session, once, when the program starts. What a
+session stores is a value of a type of your own, which a `Kirin.Schema` reads, and
+not a table of texts (#168). There is no middleware any more, and no session id in a
+handler:
 
-The state cookie is named `__Host-oauth_state` instead of `oauth_state`, so that
-other subdomains cannot set it (#162). A login that is under way during the update
-ends with ``Error `Missing`` and has to be started again.
+- `Session.start` begins a session with its data and puts the cookie on the
+  response. The id is new each time, so `regenerate` is gone.
+- `Auth.require (Session.check sessions)` gives the data to a handler.
+- `Session.update` changes them. Two requests at the same time do not lose each
+  other's change, and what one of them takes out, the other one does not get.
+- `Session.stop` ends the session and removes the cookie.
 
-The cookie is `Secure` (#115). A browser drops it when it arrives over plain
-HTTP, and every login ends with ``Error `Missing``. For development over plain
-HTTP, pass a cookie that is declared with `~secure:false` to both functions.
+The last argument of `create` says what the sessions are for, such as `"login"`. No other
+kind of session in the same store may have the same text, also not one of another program
+with the same database: the id of one kind is not accepted for another one.
+
+A visitor gets a session, and a cookie, when something is stored, and not before.
+The middleware made one for everybody, but what the handler of that first request
+stored was lost (#135).
+
+The server ends a session `idle` seconds after its last request, and `lifetime`
+seconds after its start. Before, it had no end, unless the application called
+`cleanup` or passed `~expires_in`.
+
+`Session_store.memory` keeps 100,000 sessions at most. `Session_store.database`
+keeps them in PostgreSQL or SQLite and comes with its migration. A store of your own
+is a record of four functions, `Session_store.t`, which gets a hash of the id.
+
+**All users log in once more after the update.** The cookie is `__Host-session`, not
+`kirin_session`, so that other subdomains cannot set it. It is `SameSite=Lax`, not
+`Strict`, so that a link from another site does not log anybody out.
+
+**Look for GET routes that change something, and make them POST.** `Strict` protected
+them: a link on another site opened them without the cookie. With `Lax` the cookie comes
+along, and `Cross_origin.protect` lets every GET pass, so such a link acts in the name of
+whoever follows it.
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let callback req =
-  if Oauth2.verify_state req (Kirin.query "state" req) then finish_login req
+let store = Session.create_memory_store ()
+
+let log_in user req =
+  (match Session.get_id req with
+   | Some id -> ignore (Session.set store id "user_id" user.id)
+   | None -> ());
+  Kirin.redirect "/account"
+
+let log_out req =
+  Option.iter (Session.destroy store) (Session.get_id req);
+  Session.clear_session_cookie (Kirin.redirect "/")
+
+let account req =
+  match Option.bind (Session.get_id req) (fun id -> Session.get store id "user_id") with
+  | Some user_id -> Kirin.text ("You are " ^ user_id)
+  | None -> Kirin.redirect "/login"
+
+let app = Session.middleware store (Kirin.router [ Kirin.get "/account" account ])
+
+(* After *)
+type login = { user_id : string }
+
+let sessions =
+  Session.create
+    ~store:(Session_store.memory ())
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `String user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (string ()) in
+         { user_id }))
+    "login"
+
+let log_in user req =
+  Session.start sessions req { user_id = user.id } (Kirin.redirect "/account")
+
+let log_out req = Session.stop sessions req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text ("You are " ^ user_id)
+
+let app =
+  Kirin.router
+    [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check sessions) account) ]
+```
+
+### `Kirin.Cross_origin` takes the place of `Csrf`
+
+Forms need no token (#168). `Kirin.Cross_origin.protect` goes around the application
+once, and refuses a request that a page of another site made a browser send. It looks
+at `Sec-Fetch-Site`, and for browsers from before 2023 at `Origin` and `Host`. Take
+`Csrf.hidden_input` and `Csrf.meta_tag` out of the pages.
+
+GET, HEAD and OPTIONS always pass, so a handler for them must not change anything.
+Behind a proxy that changes `Host`, tell `behind_proxies ~host` in which field it writes
+the host, or put the origin of the site into `~trusted`. The documentation of the module
+says which clients are not protected.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let app = Csrf.middleware ~secret (fun req -> Session.get_id req) (Kirin.router routes)
+
+let form ~session_id =
+  "<form method=\"post\">" ^ Csrf.hidden_input ~secret ~session_id () ^ "...</form>"
+
+(* After *)
+let app = Kirin.Cross_origin.protect (Kirin.router routes)
+let form = "<form method=\"post\">...</form>"
+```
+
+### `Auth` takes the place of `Middleware`
+
+A check finds out who sends a request, and gives a value of a type that the
+application chooses. `Auth.require check handler` calls `handler` with it (#168).
+`Middleware` put the id of the user into the request as a text, and a handler that
+was not behind it found nothing there.
+
+| Before | After |
+|--------|-------|
+| `Middleware.jwt ~secret` | `Auth.require (Auth.bearer verify)`; `verify` calls `Jwt.verify` |
+| `Middleware.session ~store` | `Auth.require ~login:"/login" (Session.check sessions)` |
+| `Middleware.api_key ~validate` | `Auth.require (Auth.api_key verify)` |
+| `Middleware.optional_jwt ~secret` | `Auth.optional check` |
+| `Middleware.require_role` | `Auth.only`, for every kind of login and with roles of your own type |
+| `Middleware.any_of` | `Auth.first` |
+| `Middleware.get_user_id`, `get_claims` | the first argument of the handler |
+| `Middleware.extract_bearer_token` | `Auth.run (Auth.bearer verify)`, which returns what `verify` does |
+| `~on_error` | `Error (Auth.Answer response)` from the check |
+
+Somebody who is not known gets a 401 with `WWW-Authenticate`, and somebody who may
+not a 403. `on_problem` decides how both look, as with all errors. They never say what
+was wrong with a token. `Middleware` logged that as a warning. Now the function that you
+give to `bearer` does it, as in the example below. The response of a handler behind a
+check gets `Cache-Control: private, no-store`, unless it says something else that keeps
+shared caches out.
+
+A key in the query, `Query name`, is gone: addresses end up in logs. `Auth.make` can
+read a request in any way.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let me req = Kirin.text (Option.get (Middleware.get_user_id req))
+
+let protected = Middleware.jwt ~secret
+let admin = Middleware.require_role ~role_claim:"role" ~required_roles:[ "admin" ]
+
+let routes =
+  [ Kirin.get "/api/me" (protected me);
+    Kirin.post "/api/users" (protected (admin add_user)) ]
+
+(* After *)
+type role = Member | Admin
+type caller = { user_id : string; role : role }
+
+let caller =
+  let schema =
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "sub" (string ~min_length:1 ())
+         and+ role = field "role" (enum [ ("member", Member); ("admin", Admin) ]) in
+         { user_id; role }))
+  in
+  Auth.bearer (fun token ->
+    Jwt.verify [ key ] ~issuer ~audience schema token
+    |> Result.map_error (fun error ->
+         Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+         Auth.Unknown))
+
+let admin = Auth.only (fun { role; _ } -> role = Admin) caller
+let me { user_id; _ } _req = Kirin.text user_id
+
+let routes =
+  [ Kirin.get "/api/me" (Auth.require caller me);
+    Kirin.post "/api/users" (Auth.require admin add_user) ]
+```
+
+### `Jwt.sign` and `Jwt.verify` take the place of `encode` and `decode`
+
+`verify` has to be told what to accept: the keys, the issuer and the audience (#168).
+A `Kirin.Schema` reads the claims, so a token without a user is an error and not the
+user `""`. An error is a closed variant; `Jwt.error_message` makes a line for the log.
+
+`verify` refuses what `decode` accepted:
+
+- a token without `exp`, unless `~require_exp:false` is given;
+- a token without `iss` or `aud`, or with others than the ones asked for;
+- a claim that is there twice;
+- a header with `crit`;
+- `exp` or `nbf` that is not a number. Before, a token with
+  `"exp": "1767225600"` never expired (#116).
+
+A key has to be as long as the hash (RFC 7518, 3.2): 32 bytes for HS256, 48 for HS384
+and 64 for HS512. `Jwt.hs256`, `hs384` and `hs512` raise `Invalid_argument` for a
+shorter one. Whoever has a token can try out short keys until one fits.
+
+`exp` and `nbf` have a leeway of 60 seconds, because clocks differ. `~leeway:0` is as
+before.
+
+`decode_unsafe`, `get_claim`, `subject`, `is_expired`, `time_to_expiry` and the
+functions for base64url are gone.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let token user =
+  Jwt.encode ~secret ~sub:user.id ~exp:(Unix.time () +. 3600.) ~payload:(`Assoc []) ()
+
+let user_of token =
+  match Jwt.decode ~secret token with
+  | Ok { claims = { sub; _ }; _ } -> sub
+  | Error _ -> None
+
+(* After *)
+let key = Jwt.hs256 (Sys.getenv "JWT_KEY")
+let issuer = "https://example.com" and audience = "https://api.example.com"
+let token user = Jwt.sign key ~issuer ~audience ~valid_for:3600 [ ("sub", `String user.id) ]
+
+let user_of token =
+  Jwt.verify [ key ] ~issuer ~audience Kirin.Schema.(obj (field "sub" (string ()))) token
+  |> Result.to_option
+```
+
+### `Oauth2.start` and `Oauth2.finish` are the whole login
+
+Kirin 2 sent the browser to the provider and left the rest to the application.
+`Oauth2.finish` exchanges the code, checks the `id_token`, asks who the user is, and
+gives an `identity` (#168). It needs an HTTP client, which is a function that sends a
+request. `Oauth2.refresh` gets new tokens.
+
+- `Oauth2.google`, `github`, `discord`, `microsoft`, `openid` and `custom` make a
+  provider, in the place of `Oauth2.Provider`.
+- Kirin makes and checks `state`, `nonce` and the PKCE verifier itself. A callback
+  counts once (#136). `generate_state`, `verify_state`, `login_handler`,
+  `authorization_url`, `exchange_code_params` and the functions like them are gone.
+- `identity.email` says whether the address is verified. If it is not, anybody can
+  have entered it, so do not look for a user by it.
+- `identity.issuer` and `identity.subject` name the account. For Google, GitHub and
+  Discord, `subject` is the `id` that `user_info` had. For Microsoft it is another
+  text: the `id` of Microsoft Graph is the claim `oid`, which is in
+  `identity.claims`.
+
+The cookie of a login is `__Host-oauth-<provider>` and `Secure`. For development, it
+is neither when the `redirect_uri` starts with `http://`. A login that is under way
+during the update ends with `Not_started`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let google =
+  Oauth2.Provider.google ~client_id ~client_secret
+    ~redirect_uri:"https://app.example.com/login/done"
+
+let log_in req = Oauth2.login_handler google () req
+
+let logged_in req =
+  if Oauth2.verify_state req (Kirin.query "state" req) then
+    (* exchange the code, and ask for the user *)
+    finish_login req
   else Kirin.redirect "/login"
 
 (* After *)
-let callback req =
-  Oauth2.verify_state req (Kirin.query "state" req) (function
-    | Ok () -> finish_login req
-    | Error (`Missing | `Mismatch) -> Kirin.redirect "/login")
+let google =
+  Oauth2.google
+    { id = client_id; secret = client_secret;
+      redirect_uri = "https://app.example.com/login/done" }
 
-(* After: development over plain HTTP *)
-let state_cookie = Kirin.Cookie.make ~secure:false ~max_age:600 "oauth_state"
-let login = Oauth2.login_handler provider ~state_cookie ()
-let callback req =
-  Oauth2.verify_state ~state_cookie req (Kirin.query "state" req) (function
-    | Ok () -> finish_login req
-    | Error (`Missing | `Mismatch) -> Kirin.redirect "/login")
-```
+let log_in _req = Oauth2.start google
 
-### `Session` takes a declared cookie
-
-`Session.middleware`, `get_id`, `get_id_from_request`, `set_session_cookie`
-and `clear_session_cookie` take `?cookie` instead of `?cookie_name`, `?path`,
-`?secure`, `?http_only`, `?same_site` and `?max_age` (#162).
-`Session.default_cookie_name` is gone. `Middleware.session`, which read
-`kirin_session` only, takes `?cookie` too. An app that passes a cookie to one of
-these functions passes it to all of them.
-
-The default, `Session.default_cookie`, has the attributes of before and a new name:
-`__Host-kirin_session` instead of `kirin_session`, so that other subdomains cannot
-set it. **Sessions of the old name end with the update.** An app whose store keeps
-sessions over a restart can go on with them by passing a cookie of the old name.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let sessions = Session.middleware ~cookie_name:"sid" ~secure:false store
-
-(* After *)
-let cookie = Kirin.Cookie.make ~secure:false ~same_site:`Strict "sid"
-let sessions = Session.middleware ~cookie store
-let members_only handler = Middleware.session ~store ~cookie handler
+let logged_in ~http req =
+  Oauth2.finish ~http google req (function
+    | Ok { identity; _ } ->
+      Session.start sessions req { user_id = find_or_add_user identity }
+        (Kirin.redirect "/account")
+    | Error (Denied | Not_started) -> Kirin.redirect "/login"
+    | Error error ->
+      Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
+      Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 ```
 
 ### Password hashes are computed on a pool
@@ -1085,8 +1301,7 @@ passwords, needs a copy of the old function to read what those keys protect.
 
 The helpers `salt_length`, `hash_length`, `generate_salt`, `bytes_to_hex`,
 `hex_to_bytes`, `constant_time_compare` and `hash_result` are gone. For random
-bytes there is `Kirin.Secure_random`, for the comparison `Eqaf.equal` from the
-`eqaf` library.
+bytes there is `Kirin.Secure_random`, for the comparison `Kirin.Secret.equal`.
 
 #### Migration
 
@@ -1550,62 +1765,6 @@ let () =
   with Kirin.Cluster.Crash_loop { worker; crashes } ->
     prerr_endline (Printf.sprintf "worker %d crashed %d times in a row" worker crashes);
     exit 1
-```
-
-### `Jwt.decode` rejects claims with the wrong JSON type
-
-`Jwt.decode` now returns `Error "Invalid claim: <name>"` when a standard
-claim has the wrong JSON type (#116). `iss`, `sub`, `aud` and `jti` must
-be a string or `null`. `exp`, `nbf` and `iat` must be a finite number or
-`null`. Before, a non-number `exp`, `nbf` or `iat` was read as absent.
-A token with `"exp": "1767225600"` therefore never expired.
-
-A token is also expired when `exp` equals the current time
-(`exp <= now`). Before, it was accepted at that instant.
-
-`Jwt.encode ~exp` writes a number. A token is affected when its payload
-carries a time claim as a string, either through `~payload` or from
-another issuer.
-
-#### Migration
-
-```ocaml
-(* Before: decode accepted this token, and it never expired *)
-let token =
-  Kirin_auth.Jwt.encode ~secret
-    ~payload:(`Assoc [ ("sub", `String "u1"); ("exp", `String "1767225600") ]) ()
-
-(* After: decode returns Error "Invalid claim: exp" for the token above.
-   Pass time claims as numbers. *)
-let token =
-  Kirin_auth.Jwt.encode ~secret ~payload:(`Assoc [ ("sub", `String "u1") ])
-    ~exp:1767225600.0 ()
-```
-
-### The JWT middleware no longer sends the rejection reason
-
-`Kirin_auth.Middleware.jwt` and `jwt_with_claims` now answer a rejected
-request with 401 `{"error":"Unauthorized"}` when `~on_error` is not
-given (#104). Before, the body carried the reason, such as
-`{"error":"Token expired"}`. The reason is logged as a warning instead.
-
-A client that read the reason, for example to refresh on
-`Token expired`, now gets the same body for every failure. Treat every
-401 as a reason to refresh, or pass `~on_error` to choose what the
-client sees. `~on_error` still receives the reason.
-
-#### Migration
-
-```ocaml
-(* Before: the default body named the reason *)
-let protected = Kirin_auth.Middleware.jwt ~secret handler
-
-(* After: send a reason code for an expired token only *)
-let on_error _req msg =
-  let code = if msg = "Token expired" then "token_expired" else "unauthorized" in
-  Kirin.Response.json ~status:`Unauthorized (`Assoc [ ("error", `String code) ])
-
-let protected = Kirin_auth.Middleware.jwt ~secret ~on_error handler
 ```
 
 ### Header values with CR, LF or NUL raise `Invalid_argument`
