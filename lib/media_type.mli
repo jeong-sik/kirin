@@ -25,9 +25,12 @@ val default : table
     of a name, or if [content_type] is not a media type. *)
 val add : ext:string -> ?compresses:bool -> string -> table -> table
 
-(** [of_name table name] is the Content-Type for a file with this name. For an
-    ending that is not in the table it is [application/octet-stream], which
-    browsers save instead of showing it. *)
+(** [find table name] is the Content-Type for a file with this name, or [None] when its
+    ending is not in the table. *)
+val find : table -> string -> string option
+
+(** [of_name table name] is the same, with [application/octet-stream] for the others.
+    Browsers save such a file instead of showing it. *)
 val of_name : table -> string -> string
 
 (** [compresses table content_type] is [true] when gzip makes this type smaller.

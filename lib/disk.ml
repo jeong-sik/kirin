@@ -27,19 +27,51 @@ let is_same ~may_grow (before : Unix.stats) (now : Unix.stats) =
   if may_grow then now.st_size >= before.st_size
   else now.st_size = before.st_size && now.st_mtime = before.st_mtime
 
+let has_changed path = raise (Unreadable { path; reason = "the file has changed" })
+
+type now = Whole of string | Larger of file | Gone
+
+(* All of a small file, unless something else is at its path by now. *)
+let whole { path; stats } =
+  reading path @@ fun () ->
+  if_there @@ fun () ->
+  (* For a pipe, opening would wait without O_NONBLOCK. *)
+  let fd = Unix.openfile path [ O_RDONLY; O_NONBLOCK; O_CLOEXEC ] 0 in
+  Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
+  let content = Bytes.create stats.st_size in
+  let rec is_filled_from at =
+    match Unix.read fd content at (stats.st_size - at) with
+    | 0 -> at = stats.st_size
+    | n -> is_filled_from (at + n)
+  in
+  if is_same ~may_grow:true stats (Unix.fstat fd) && is_filled_from 0 then
+    Some (Bytes.unsafe_to_string content)
+  else None
+
+let now look =
+  let rec from ~look_again =
+    match look () with
+    | None -> Gone
+    | Some file when file.stats.st_size > block_size -> Larger file
+    | Some file -> (
+        match whole file with
+        | Some content -> Whole content
+        | None -> if look_again then from ~look_again:false else has_changed file.path)
+  in
+  from ~look_again:true
+
 let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
-  let changed () = raise (Unreadable { path; reason = "the file has changed" }) in
   let fd = reading path (fun () -> Unix.openfile path [ O_RDONLY; O_CLOEXEC ] 0) in
   (* Without a thread, because a fiber that is cancelled gets none. *)
   Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
   reading path (fun () ->
-    if not (is_same ~may_grow stats (Unix.fstat fd)) then changed ();
+    if not (is_same ~may_grow stats (Unix.fstat fd)) then has_changed path;
     ignore (Unix.lseek fd part.first SEEK_SET));
   let rec from left =
     if left > 0 then begin
       let block = Bytes.create (min left block_size) in
       match reading path (fun () -> Unix.read fd block 0 (Bytes.length block)) with
-      | 0 -> changed ()
+      | 0 -> has_changed path
       | n ->
         take (Bytes.sub_string block 0 n);
         from (left - n)

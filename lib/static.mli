@@ -9,7 +9,8 @@
              (Static.url assets "app.css"))
 
       let () =
-        Kirin.start @@ Kirin.static assets @@ Kirin.router [ Kirin.get "/" page ]
+        Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag
+        @@ Kirin.router [ Kirin.get "/" page ]
     ]}
 
     {!url} returns [/assets/app.3f2a9c1d.css]. The name contains the beginning of
@@ -25,8 +26,10 @@
 
     GET and HEAD get a file with its media type, an ETag and [Accept-Ranges]. A
     client that has the file gets a 304, and one that asks for a part gets a 206.
-    Everything else goes on to the next handler: other methods, names that are not
-    there, and paths that are not below [at].
+    [X-Content-Type-Options: nosniff] keeps browsers from taking a file for
+    something else than its media type says. Everything else goes on to the next
+    handler: other methods, names that are not there, and paths that are not below
+    [at].
 
     A path that ends in a slash is the [index.html] of that directory. Without the
     slash it is a redirect to it.
@@ -53,26 +56,39 @@ val error_to_string : error -> string
 (** [load ~at dir] reads the files in [dir] and in the directories below it. They
     are for the URLs below [at], such as ["/assets"] or ["/"].
 
-    {b Memory.} Files stay in memory until there are [memory] bytes of them
-    (default: 64 MiB), the small ones first. Text is also there with gzip, which
-    counts too, and goes to the clients that take it. The other files are read
-    from the disk while they are sent. When one of them is not the same as at the
-    start any more, the request fails, because its URL promises the old content.
-    The error is in the log.
+    {b Memory.} At most [memory] bytes (default: 64 MiB) stay in memory: first each
+    text with gzip, for the clients that take it, then the texts as they are, then
+    the other files. The small ones come first. What does not fit is read from the
+    disk while it is sent, and a text for which there was no room has no form with
+    gzip. The log says so, once. When a file on the disk is not the same as at the
+    start any more, the request fails, because its URL promises the old content. The
+    error is in the log.
 
     {b Time.} This takes as long as reading, hashing and compressing the files, so
     call it before the server starts.
 
     @param types the media types (default: {!Media_type.default})
     @param cache what a browser may do with the URL without the hash, for the name
-      of a file (default: {!Cache_control.no_cache}). A build tool that puts
-      hashes into names itself can have {!Cache_control.immutable} here.
+      of a file (default: {!Cache_control.no_cache}). Some build tools put a hash
+      into names themselves. Those files can have {!Cache_control.immutable}:
+      {[
+        fun name ->
+          if String.starts_with ~prefix:"assets/" name then Cache_control.immutable
+          else Cache_control.no_cache
+      ]}
+      A page such as [index.html] never can: it keeps its name when it changes, and
+      browsers would show the old one for a year.
+    @param for_one_user [true] when not everybody may see these files (default:
+      [false]). Without it a CDN in front of the server keeps them, and gives them
+      to anybody who has the URL. With it only browsers may keep them: every policy
+      is the one of {!Cache_control.for_one_user}. See {!middleware}.
     @param hidden names such as [".well-known"] that are shown although they
       start with a dot
     @raise Invalid_argument if [at] is not a path that starts with a slash. *)
 val load :
   ?types:Media_type.table ->
   ?cache:(string -> Cache_control.t) ->
+  ?for_one_user:bool ->
   ?hidden:string list ->
   ?memory:int ->
   at:string ->
@@ -84,6 +100,7 @@ val load :
 val load_exn :
   ?types:Media_type.table ->
   ?cache:(string -> Cache_control.t) ->
+  ?for_one_user:bool ->
   ?hidden:string list ->
   ?memory:int ->
   at:string ->
@@ -95,13 +112,17 @@ val load_exn :
     A page of the old release can ask a server of the new one for the file of
     before, and the other way round. That is a 404, and a page without its style
     until the user reloads it. The answer is not another version of the file: a
-    service worker or a CDN could keep that under the wrong name for good. Such a
-    404 has [Cache-Control: no-store], so that nobody remembers it.
+    service worker or a CDN could keep that under the wrong name for good. Whatever
+    the next handler answers to such a name gets [Cache-Control: no-store], unless
+    it has a policy already. So nobody remembers it.
 
     To avoid it, keep the files of the last release: copy each one into the
     directory of the new release under the name that it had in its URL, such as
-    [app.3f2a9c1d.css]. The hash is the first 8 digits that [sha256sum app.css]
-    prints. *)
+    [app.3f2a9c1d.css]. {!urls} has all of them. The hash is the first 8 digits that
+    [sha256sum app.css] prints.
+
+    A reload only helps when the page is made again, and is not a 304 for what the
+    browser has: see {!version}. *)
 
 (** {1 Files that change}
 
@@ -109,10 +130,15 @@ val load_exn :
 
 (** [live ~at dir] looks into [dir] at each request. [dir] can also be made later.
 
-    {!url} returns the name without a hash, so the same pages work with both. The
-    version of a file is its size and its times on this machine. Nothing is
-    compressed. When the system does not let this program read a file, the request
-    fails, and the reason is in the log.
+    {!url} returns the name without a hash, so the same pages work with both. When
+    the system does not let this program read a file, the request fails, and the
+    reason is in the log.
+
+    A file up to 64 KiB is read at once, and its version is its content. A larger one
+    is read while it is sent, and its version is its size and its times on this
+    machine. If another file takes its place just before it is sent, the request
+    fails. There are no forms with gzip here. {!Kirin.compress} around it compresses
+    the small texts for each request.
 
     {b Uploads.} A page or an SVG that a user uploads can run scripts, and they may
     do what every page of its host may do. So show uploads on a host of their own,
@@ -125,7 +151,7 @@ val live :
   string ->
   t
 
-(** {1 Use} *)
+(** {1 URLs} *)
 
 (** [url t name] is the URL of a file, for example of ["css/app.css"].
     @raise Invalid_argument if there is no such file. So a mistake shows at the
@@ -133,16 +159,63 @@ val live :
     and not as a dead link. *)
 val url : t -> string -> string
 
-(** [middleware t next] answers for the files, and [next] for the rest. To show
-    the files to some users only, use [middleware t (fun _ -> Kirin.not_found ())]
-    as the handler of a route. *)
+(** [urls t] is the name and the URL of every file that {!load} has read, sorted by
+    name, such as [("app.css", "/assets/app.3f2a9c1d.css")]. A service worker needs
+    this list, and so does a script that copies the files for the next release. It is
+    empty for {!live}. *)
+val urls : t -> (string * string) list
+
+(** [version t] is a text for all the URLs of [t]. It changes when one of the files
+    does. A page that names these files is another page then, although its own content
+    is the same, so this belongs into its tag: see {!Etag.weak}. The URLs of {!live}
+    never change, and nor does their version. *)
+val version : t -> string
+
+(** {1 Handlers} *)
+
+(** [middleware t next] answers for the files, and [next] for the rest.
+
+    To show files to some users only, load them with [~for_one_user:true], and put this
+    behind the check:
+    {[
+      let papers = Static.load_exn ~for_one_user:true ~at:"/members" "members"
+
+      let members =
+        Kirin.scope "/members" [ only_members ]
+          [ Kirin.get "/*" (Static.middleware papers (fun _ -> Kirin.not_found ())) ]
+    ]} *)
 val middleware : t -> (Request.t -> Response.t) -> Request.t -> Response.t
 
-(** {1 One file} *)
+(** [page t name] is a handler that answers every request with the file [name], in all
+    its forms and with its policy. It is for an application that runs in one page and
+    knows its paths itself:
+    {[
+      let files = Static.load_exn ~at:"/" "dist"
 
-(** [file path] is a handler for one file, which is read while it is sent. It looks
-    for the file at each request, and answers 404 when it is not there. Ranges and
-    ETag work as above.
+      let () =
+        Kirin.start @@ Kirin.static files
+        @@ Kirin.router
+             [
+               Kirin.get "/api/users" users;
+               Kirin.get "/*" (Static.page files "index.html");
+             ]
+    ]}
+
+    {b Files that are not there.} A path like [/assets/app.3f2a9c1d.js], of another
+    release, must not get the page: a browser would run it as a script, and a CDN would
+    keep it under this name. So the answer is a 404 when the path ends like a file: when
+    the table of [t] has another media type for this ending than for the page.
+
+    An application can also have such paths, for example [/files/report.pdf] when it
+    shows documents. When somebody opens one, the browser names the type of a page in
+    the Accept field. For a script or a picture it does not. Then the answer is the page
+    after all. Both answers have [Cache-Control: no-store], because the next release may
+    have a file there.
+    @raise Invalid_argument if there is no such file when the handler is made. *)
+val page : t -> string -> Request.t -> Response.t
+
+(** [file path] is a handler for one file. It looks for the file at each request, and
+    answers 404 when it is not there. The rest is as for {!live}.
     {[
       Kirin.get "/favicon.ico" (Kirin.file "public/favicon.ico");
       Kirin.get "/report" (fun req ->
