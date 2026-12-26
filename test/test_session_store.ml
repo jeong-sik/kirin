@@ -108,7 +108,7 @@ let test_full () =
   add store "10" (until 10);
   add store "20" (until 20);
   let keys () = List.filter (fun key -> Option.is_some (find store key)) [ "10"; "20"; "30"; "40" ] in
-  let warning = "store is full" in
+  let warning = "memory is full" in
   let log = logged (fun () -> add store ~now:5 "40" (until 40)) in
   check (list string) "without the first one to expire" [ "20"; "30"; "40" ] (keys ());
   check bool "it says so" true (contains log warning);

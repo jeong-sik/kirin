@@ -478,9 +478,10 @@ let own_user =
            email = Some { address; verified = false } }))
 
 let own =
-  Oauth2.custom client ~name:"own" ~authorize_url:"https://own.example/authorize"
+  Oauth2.custom ~name:"own" ~authorize_url:"https://own.example/authorize"
     ~token_url:"https://own.example/token" ~scopes:[] ~user_url:"https://own.example/me"
     (fun json -> Kirin.Schema.decode own_user json |> Result.map (fun identity -> identity json))
+    client
 
 let test_custom () =
   let started = start own in
