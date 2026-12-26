@@ -521,8 +521,10 @@ let what_time_it_is () =
   let after = Unix.gettimeofday () in
   let { Trace.began; ended; _ } = named "work" !exported in
   let is_now time = before -. 1. < float_of_int time /. 1e9 && float_of_int time /. 1e9 < after +. 1. in
-  check Alcotest.bool "nanoseconds since 1970" true (is_now began && is_now ended && began <= ended);
-  (* Somebody sets the time of the machine back while the span runs. *)
+  check Alcotest.bool "nanoseconds since 1970" true (is_now began && is_now ended && began <= ended)
+
+(* Somebody sets the time of the machine back while the span runs. *)
+let the_time_goes_back () =
   let tracer, exported = tracer () in
   Eio_mock.Backend.run (fun () ->
     let clock = Eio_mock.Clock.make () and mono_clock = Eio_mock.Clock.Mono.make () in
@@ -642,6 +644,7 @@ let () =
           test "a server that is cancelled" a_server_that_is_cancelled;
           test "several domains" several_domains;
           test "what time it is" what_time_it_is;
+          test "the time goes back" the_time_goes_back;
           test "for OpenTelemetry" otlp;
         ] );
     ]

@@ -196,6 +196,18 @@ let several_servers () =
       check_number "two at the same time" 6. metrics "kirin_connections_limit"));
   check_number "all of them" 3. metrics "kirin_connections_total"
 
+(* Another program looks at this one, when all is open that it needs itself. *)
+let check_descriptors now =
+  let input, output =
+    Unix.open_process_args "/bin/sh"
+      [| "sh"; "-c"; "read go; ls /proc/$0/fd"; string_of_int (Unix.getpid ()) |]
+  in
+  output_string output "go\n";
+  flush output;
+  let descriptors = List.length (In_channel.input_lines input) in
+  check number "as many as ls sees" (float descriptors) (now ());
+  ignore (Unix.close_process (input, output) : Unix.process_status)
+
 let the_process () =
   let metrics = M.create () in
   S.with_server ~config:(config metrics) (fun ~sleep:_ _ -> Kirin.text "ok") @@ fun _ ->
@@ -220,6 +232,7 @@ let the_process () =
   let before = now "process_open_fds" in
   In_channel.with_open_bin Sys.executable_name (fun _ ->
     check number "one more descriptor" (before +. 1.) (now "process_open_fds"));
+  if Sys.file_exists "/proc/self/fd" then check_descriptors (fun () -> now "process_open_fds");
   check_true "a heap" (now "ocaml_gc_heap_bytes" > 100_000.);
   check number "no line of the log is lost" (float (Kirin.Logger.lost ())) (now "kirin_log_lines_lost_total");
   let memory = S.number metrics "process_resident_memory_bytes" in
