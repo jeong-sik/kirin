@@ -1,0 +1,6 @@
+; Used by Kirin.Migrate. A library of its own, because kirin does not export the
+; module and its tests have to reach it.
+(library
+ (name kirin_sql_script)
+ (package kirin)
+ (instrumentation (backend bisect_ppx)))

@@ -1,592 +1,344 @@
-(** Kirin Connection Pool
-
-    Generic, high-performance connection pool for managing expensive resources
-    like database connections, HTTP clients, or any reusable connections.
-
-    {b Features:}
-    - Generic over any connection type
-    - Configurable pool size (min/max)
-    - Health checks with configurable interval
-    - Idle connection timeout
-    - Wait queue when pool is exhausted
-    - Thread-safe via Eio Mutex
-    - Direct-style async (no callbacks)
-
-    {b Example - Database Pool:}
-    {[
-      let pool = Pool.create
-        ~min_size:2
-        ~max_size:10
-        ~create:(fun () -> Db.connect "postgres://localhost/mydb")
-        ~destroy:(fun conn -> Db.close conn)
-        ~validate:(fun conn -> Db.ping conn)
-        ()
-
-      (* Use a connection *)
-      Pool.use pool (fun conn ->
-        Db.query conn "SELECT * FROM users")
-    ]}
-
-    {b Example - HTTP Client Pool:}
-    {[
-      let http_pool = Pool.create
-        ~max_size:20
-        ~create:(fun () -> Http_client.create ())
-        ~destroy:(fun client -> Http_client.close client)
-        ()
-
-      Pool.use http_pool (fun client ->
-        Http_client.get client "https://api.example.com/data")
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Pool configuration *)
-type config = {
-  min_size : int;           (** Minimum connections to keep (default: 1) *)
-  max_size : int;           (** Maximum connections allowed (default: 10) *)
-  idle_timeout : float;     (** Seconds before idle connection is closed (default: 300.0) *)
-  max_wait_time : float;    (** Max seconds to wait for connection (default: 30.0) *)
-  health_check_interval : float;  (** Seconds between health checks (default: 60.0) *)
-}
-
-(** Pool statistics *)
-type stats = {
-  total_connections : int;      (** Total connections created *)
-  active_connections : int;     (** Currently in use *)
-  idle_connections : int;       (** Available in pool *)
-  waiting_requests : int;       (** Requests waiting for connection *)
-  total_acquisitions : int;     (** Total successful acquires *)
-  total_timeouts : int;         (** Total timeout errors *)
-  total_errors : int;           (** Total connection errors *)
-}
-
-(** Pooled connection wrapper *)
-type 'a pooled = {
-  conn : 'a;
-  created_at : float;
-  mutable last_used : float;
-  mutable use_count : int;
-}
-
-(** Connection pool *)
-type 'a t = {
-  config : config;
-  create : unit -> 'a;
-  destroy : 'a -> unit;
-  validate : ('a -> bool) option;
-  mutable connections : 'a pooled list;
-  mutable in_use : int;
-  mutable waiting : int;
-  mutable stats : stats;
-  mutex : Eio.Mutex.t;
-  condition : Eio.Condition.t;
-}
-
-(** Pool errors *)
-type error =
+type 'err error =
   | Timeout
-  | Pool_exhausted
-  | Connection_failed of string
-  | Validation_failed
-  | Clock_not_set
+  | Closed
+  | Connect of 'err
 
-exception Pool_error of error
-
-(** {1 Configuration} *)
-
-(** Default pool configuration *)
-let default_config = {
-  min_size = 1;
-  max_size = 10;
-  idle_timeout = 300.0;
-  max_wait_time = 30.0;
-  health_check_interval = 60.0;
+(* An open connection. The fiber that opened it waits for [closing] and then
+   closes it. Resolving [close] is the only way to ask for that. *)
+type 'conn slot = {
+  conn : 'conn;
+  opened_at : float;
+  mutable idle_since : float;
+  mutable ending : bool;  (* its switch was cancelled: do not lend it again *)
+  closing : unit Eio.Promise.t;
+  close : unit Eio.Promise.u;
 }
 
-(** {1 Pool Creation} *)
+type ('conn, 'err) answer =
+  | Lend of 'conn slot
+  | Refuse of 'err error
+  | Raise of exn * Printexc.raw_backtrace  (* [connect] raised this. *)
 
-(** Create a new connection pool.
+(* Waiting callers by ticket number, so that the smallest is the first. *)
+module Tickets = Map.Make (Int)
 
-    @param min_size Minimum connections to maintain (default: 1)
-    @param max_size Maximum connections allowed (default: 10)
-    @param idle_timeout Seconds before closing idle connection (default: 300)
-    @param max_wait_time Max seconds to wait when pool exhausted (default: 30)
-    @param create Function to create a new connection
-    @param destroy Function to close a connection
-    @param validate Optional function to check connection health
-*)
-let create
-    ?(min_size = 1)
-    ?(max_size = 10)
-    ?(idle_timeout = 300.0)
-    ?(max_wait_time = 30.0)
-    ?(health_check_interval = 60.0)
-    ~create
-    ~destroy
-    ?validate
-    () =
-  let config = {
-    min_size;
-    max_size;
-    idle_timeout;
-    max_wait_time;
-    health_check_interval;
-  } in
-  let stats = {
-    total_connections = 0;
-    active_connections = 0;
-    idle_connections = 0;
-    waiting_requests = 0;
-    total_acquisitions = 0;
-    total_timeouts = 0;
-    total_errors = 0;
-  } in
-  {
-    config;
-    create;
-    destroy;
-    validate;
-    connections = [];
-    in_use = 0;
-    waiting = 0;
-    stats;
-    mutex = Eio.Mutex.create ();
-    condition = Eio.Condition.create ();
-  }
+(* [mutex] guards the mutable fields, those of the slots included. It is held
+   for a few reads and writes at a time and never while a fiber waits or while
+   code of the user runs, so a cancellation cannot leave it locked. A waiting
+   caller leaves [waiters] and gets its answer under one lock: it is either in
+   [waiters] or its promise is resolved. *)
+type ('conn, 'err) t = {
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  connect : sw:Eio.Switch.t -> ('conn, 'err) result;
+  check : 'conn -> bool;
+  min_size : int;
+  max_size : int;
+  idle_timeout : float;
+  max_age : float;
+  acquire_timeout : float;
+  mutex : Mutex.t;
+  mutable closed : bool;
+  mutable size : int;  (* idle, lent, opening, and those being closed *)
+  mutable opening : int;
+  mutable lent : int;
+  mutable idle : 'conn slot list;  (* the last one used first *)
+  mutable waiters : ('conn, 'err) answer Eio.Promise.u Tickets.t;
+  next_ticket : int Atomic.t;
+  mutable refill_at : float;  (* no opening for [min_size] before this time *)
+  bell : Eio.Semaphore.t;  (* rung when there may be a connection to open *)
+}
 
-(** {1 Internal Helpers} *)
+(* The pause before the pool tries again to open a connection for [min_size]. *)
+let refill_pause = 1.0
 
-let now () = Time_compat.now ()
+let locked pool f = Mutex.protect pool.mutex f
 
-(** Run [f] with the mutex locked.
+let now pool = Eio.Time.now pool.clock
 
-    Every [f] passed here only reads and writes pool fields: it never calls
-    a user callback ([create], [destroy], [validate]) and never blocks, so it
-    cannot raise and disable ("poison") the mutex.  The lock is taken inside
-    [Eio.Cancel.protect] because [use_rw ~protect] still lets the wait for
-    the lock be cancelled, and the sections that give a reserved slot back
-    must run even in a fiber that is being cancelled. *)
-let with_lock mutex f =
-  Eio.Cancel.protect (fun () -> Eio.Mutex.use_rw ~protect:false mutex f)
+(* Wait until [promise] is resolved, but not longer than until [time]. *)
+let await_until pool time promise =
+  if time = infinity then ignore (Eio.Promise.await promise)
+  else
+    Eio.Fiber.first
+      (fun () -> ignore (Eio.Promise.await promise))
+      (fun () -> Eio.Time.sleep_until pool.clock time)
 
-(** Create a new pooled connection *)
-let create_pooled pool =
-  let conn = pool.create () in
-  let time = now () in
-  {
-    conn;
-    created_at = time;
-    last_used = time;
-    use_count = 0;
-  }
+(* {1 State changes, all called with the mutex held} *)
 
-(** Validate a connection if validator is set *)
-let is_valid pool pooled =
-  match pool.validate with
-  | None -> true
-  | Some validate ->
-    try validate pooled.conn
-    with Eio.Io _ | Failure _ -> false
+let take_waiter pool =
+  match Tickets.min_binding_opt pool.waiters with
+  | None -> None
+  | Some (ticket, waiter) ->
+    pool.waiters <- Tickets.remove ticket pool.waiters;
+    Some waiter
 
-(** Check if connection is too old *)
-let is_expired pool ~now pooled =
-  let age = now -. pooled.last_used in
-  age > pool.config.idle_timeout
-
-(** Update stats *)
-let update_stats pool f =
-  pool.stats <- f pool.stats
-
-(** {2 Slot reservation}
-
-    [in_use] counts reserved slots: connections handed out, plus those the
-    pool is creating, checking or destroying outside the lock.  A slot is
-    reserved under the lock before any user callback runs, and given back
-    under the lock afterwards, whatever the callback did.  So
-    [in_use + List.length connections] never passes [max_size] while
-    callbacks run without the lock held. *)
-
-(** What {!try_reserve} reserved.  The caller owns one slot either way and
-    must end it with exactly one of {!restore_idle}, {!unreserve} or
-    {!discard}, or hand the connection out. *)
-type 'a reservation =
-  | Reuse of 'a pooled  (** an idle connection, not yet checked *)
-  | Create              (** room for a new connection *)
-
-(** Whether {!try_reserve} would succeed.  Call with the mutex held. *)
-let can_reserve pool =
-  match pool.connections with
-  | _ :: _ -> true
-  | [] -> pool.in_use < pool.config.max_size
-
-let try_reserve pool =
-  with_lock pool.mutex (fun () ->
-    match pool.connections with
-    | pooled :: rest ->
-      pool.connections <- rest;
-      pool.in_use <- pool.in_use + 1;
-      Some (Reuse pooled)
-    | [] when pool.in_use < pool.config.max_size ->
-      pool.in_use <- pool.in_use + 1;
-      Some Create
-    | [] -> None)
-
-(** Suspend until {!can_reserve} holds, with the check and the [await] under
-    one lock so that no [broadcast] is missed in between.  Nothing is
-    reserved here, so a caller that is cancelled while waiting has nothing to
-    give back.  [use_ro] unlocks rather than poisons the mutex when [await]
-    raises [Cancelled]; [waiting] is restored on every exit, so the state is
-    consistent then. *)
-let await_reservable pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    if not (can_reserve pool) then begin
-      pool.waiting <- pool.waiting + 1;
-      Fun.protect
-        ~finally:(fun () -> pool.waiting <- pool.waiting - 1)
-        (fun () ->
-          while not (can_reserve pool) do
-            Eio.Condition.await pool.condition pool.mutex
-          done)
-    end)
-
-(** Take the idle connections matching [pred] off the idle list, reserving a
-    slot for each. *)
-let take_idle pool pred =
-  with_lock pool.mutex (fun () ->
-    let taken, kept = List.partition pred pool.connections in
-    pool.connections <- kept;
-    pool.in_use <- pool.in_use + List.length taken;
-    taken)
-
-(** Put reserved connections back at the head of the idle list, in order. *)
-let restore_idle pool pooleds =
-  with_lock pool.mutex (fun () ->
-    pool.in_use <- pool.in_use - List.length pooleds;
-    pool.connections <- pooleds @ pool.connections;
-    Eio.Condition.broadcast pool.condition)
-
-(** Give back [slots] reserved slots that never got a connection, counting
-    [errors] failed [create] calls. *)
-let unreserve pool ~slots ~errors =
-  with_lock pool.mutex (fun () ->
-    pool.in_use <- pool.in_use - slots;
-    update_stats pool (fun s -> { s with total_errors = s.total_errors + errors });
-    Eio.Condition.broadcast pool.condition)
-
-(** Destroy reserved connections, then give their slots back.
-
-    [destroy] runs outside the lock and protected from cancellation, the way
-    [Eio.Switch.on_release] runs cleanup, so a connection the pool drops is
-    always closed and its slot always returned.  A [destroy] that raises is
-    counted in [total_errors] and logged rather than raised: the connection
-    is gone either way, and the caller (often an [acquire] that only met a
-    stale connection) cannot do anything about it.  [Cancelled] is the
-    exception: it is raised again after the bookkeeping. *)
-let discard pool pooleds =
-  let failures =
-    List.filter_map
-      (fun pooled ->
-        match Eio.Cancel.protect (fun () -> pool.destroy pooled.conn) with
-        | () -> None
-        | exception exn -> Some (exn, Printexc.get_raw_backtrace ()))
-      pooleds
-  in
-  let count = List.length pooleds in
-  with_lock pool.mutex (fun () ->
-    pool.in_use <- pool.in_use - count;
-    update_stats pool (fun s ->
-      { s with
-        total_connections = s.total_connections - count;
-        total_errors = s.total_errors + List.length failures;
-      });
-    Eio.Condition.broadcast pool.condition);
-  List.iter
-    (fun (exn, bt) ->
-      match exn with
-      | Eio.Cancel.Cancelled _ -> Printexc.raise_with_backtrace exn bt
-      | _ -> Logger.warn "Pool: destroy failed: %s" (Printexc.to_string exn))
-    failures
-
-(** {1 Pool Operations} *)
-
-(** Get current pool statistics *)
-let stats pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    { pool.stats with
-      active_connections = pool.in_use;
-      idle_connections = List.length pool.connections;
-      waiting_requests = pool.waiting;
-    }
-  )
-
-(** Get pool size info *)
-let size pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    (pool.in_use, List.length pool.connections, pool.config.max_size)
-  )
-
-(** [Time_compat.sleep] without a clock does not suspend the fiber: it
-    either blocks the whole domain in [Unix.sleepf] (mcp_protocol 1.2.0) or
-    raises [Failure] (later versions).  So the clock is checked before
-    waiting, at the moment a wait is needed: [create] is often called at
-    module initialisation, before any clock exists. *)
-let require_clock () =
-  if not (Time_compat.has_clock ()) then raise (Pool_error Clock_not_set)
-
-(** Wait for a slot until [deadline] and reserve it.
-
-    The wait is [Eio.Time.with_timeout] spelled out with [Time_compat.sleep],
-    because the global clock is only reachable through [Time_compat].
-    [require_clock] runs right before [Fiber.first], which starts the sleep
-    at once without letting another fiber of this domain run, so the sleep
-    sees the clock that was checked.
-
-    The race only waits; the slot is reserved afterwards by [try_reserve]
-    in this fiber.  That matters because [Fiber.first] drops a branch's
-    result when both branches finish or when the caller is cancelled, and
-    a slot reserved inside it would leak. *)
-let reserve pool ~deadline =
-  let rec loop () =
-    match try_reserve pool with
-    | Some reservation -> reservation
+(* [slot] is free: lend it to the first waiter, or keep it for the next. *)
+let offer pool slot ~now =
+  if pool.closed || slot.ending then Eio.Promise.resolve slot.close ()
+  else
+    match take_waiter pool with
+    | Some waiter ->
+      pool.lent <- pool.lent + 1;
+      Eio.Promise.resolve waiter (Lend slot)
     | None ->
-      let remaining = deadline -. now () in
-      if remaining <= 0.0 then begin
-        with_lock pool.mutex (fun () ->
-          update_stats pool (fun s -> { s with total_timeouts = s.total_timeouts + 1 }));
-        raise (Pool_error Timeout)
-      end;
-      require_clock ();
-      Eio.Fiber.first
-        (fun () -> Time_compat.sleep remaining)
-        (fun () -> await_reservable pool);
-      loop ()
+      slot.idle_since <- now;
+      pool.idle <- slot :: pool.idle
+
+let close_idle pool slot =
+  pool.idle <- List.filter (fun other -> other != slot) pool.idle;
+  Eio.Promise.resolve slot.close ()
+
+(* Close [slot] if it is idle and was idle for too long or is too old. *)
+let retire_if_due pool slot ~now =
+  let spare () = List.length pool.idle + pool.lent + pool.opening > pool.min_size in
+  if
+    List.memq slot pool.idle
+    && (now >= slot.opened_at +. pool.max_age
+        || (now >= slot.idle_since +. pool.idle_timeout && spare ()))
+  then close_idle pool slot
+
+(* When to look at [slot] again after [retire_if_due] left it open. A time that
+   has passed then does not matter: the connection is lent, and [give_back]
+   looks at its age, or it is needed for [min_size]. *)
+let next_look pool slot ~now =
+  let or_later time ~later = if time > now then time else later in
+  let idle_since = if List.memq slot pool.idle then slot.idle_since else now in
+  Float.min
+    (or_later (slot.opened_at +. pool.max_age) ~later:infinity)
+    (or_later (idle_since +. pool.idle_timeout) ~later:(now +. pool.idle_timeout))
+
+let shut pool =
+  pool.closed <- true;
+  List.iter (fun slot -> Eio.Promise.resolve slot.close ()) pool.idle;
+  pool.idle <- [];
+  Tickets.iter (fun _ waiter -> Eio.Promise.resolve waiter (Refuse Closed)) pool.waiters;
+  pool.waiters <- Tickets.empty
+
+(* How many connections to open now. They count from here on. *)
+let reserve_openings pool ~now =
+  let for_waiters = Tickets.cardinal pool.waiters - pool.opening in
+  let for_minimum = if now >= pool.refill_at then pool.min_size - pool.size else 0 in
+  let count = max 0 (min (max for_waiters for_minimum) (pool.max_size - pool.size)) in
+  pool.size <- pool.size + count;
+  pool.opening <- pool.opening + count;
+  count
+
+(* {1 The fibers of the pool} *)
+
+let opened pool conn =
+  let closing, close = Eio.Promise.create () in
+  let now = now pool in
+  let slot = { conn; opened_at = now; idle_since = now; ending = false; closing; close } in
+  locked pool (fun () ->
+    pool.opening <- pool.opening - 1;
+    offer pool slot ~now);
+  slot
+
+(* Tell the first waiter. Nobody waits when the connection was meant for
+   [min_size], when the waiter gave up, or when the pool is closed. *)
+let opening_failed pool answer ~reason =
+  let now = now pool in
+  let unheard =
+    locked pool (fun () ->
+      pool.opening <- pool.opening - 1;
+      pool.refill_at <- now +. refill_pause;
+      match take_waiter pool with
+      | Some waiter -> Eio.Promise.resolve waiter answer; false
+      | None -> not pool.closed)
   in
-  loop ()
+  if unheard then Logger.warn "Pool: cannot open a connection: %s" reason
 
-(** Acquire a connection from the pool.
-
-    Blocks while the pool is at max capacity, for at most [max_wait_time]
-    seconds on the [Time_compat] clock, and wakes as soon as a [release]
-    frees a slot.  Raises [Pool_error Timeout] when the time runs out, and
-    [Pool_error Clock_not_set] at once if it has to wait but no clock is
-    set.  [create] and [validate] run outside the pool lock, on a slot
-    reserved for this caller; if they raise, the slot is given back first. *)
-let acquire pool =
-  let deadline = now () +. pool.config.max_wait_time in
-  let rec loop () =
-    match reserve pool ~deadline with
-    | Reuse pooled ->
-      begin match
-        (not (is_expired pool ~now:(now ()) pooled)) && is_valid pool pooled
-      with
-      | true ->
-        pooled.last_used <- now ();
-        pooled.use_count <- pooled.use_count + 1;
-        with_lock pool.mutex (fun () ->
-          update_stats pool (fun s ->
-            { s with total_acquisitions = s.total_acquisitions + 1 }));
-        pooled
-      | false ->
-        (* Stale: drop it and try the next idle connection, or create one. *)
-        discard pool [pooled];
-        loop ()
-      | exception exn ->
-        let bt = Printexc.get_raw_backtrace () in
-        discard pool [pooled];
-        Printexc.raise_with_backtrace exn bt
-      end
-    | Create ->
-      begin match create_pooled pool with
-      | pooled ->
-        pooled.use_count <- 1;
-        with_lock pool.mutex (fun () ->
-          update_stats pool (fun s ->
-            { s with
-              total_connections = s.total_connections + 1;
-              total_acquisitions = s.total_acquisitions + 1;
-            }));
-        pooled
-      | exception exn ->
-        let bt = Printexc.get_raw_backtrace () in
-        let errors = match exn with Eio.Cancel.Cancelled _ -> 0 | _ -> 1 in
-        unreserve pool ~slots:1 ~errors;
-        Printexc.raise_with_backtrace exn bt
-      end
+(* Return when the connection has to be closed. *)
+let rec stay pool slot =
+  let now = now pool in
+  let look_at =
+    locked pool (fun () ->
+      retire_if_due pool slot ~now;
+      next_look pool slot ~now)
   in
-  loop ()
+  if not (Eio.Promise.is_resolved slot.closing) then
+    match await_until pool look_at slot.closing with
+    | () -> stay pool slot
+    | exception Eio.Cancel.Cancelled _ ->
+      (* The switch of the pool ends, or a fiber that [connect] started for this
+         connection failed. A borrower may still use the connection. *)
+      locked pool (fun () ->
+        slot.ending <- true;
+        if List.memq slot pool.idle then close_idle pool slot);
+      Eio.Cancel.protect (fun () -> Eio.Promise.await slot.closing)
 
-(** Release a connection back to the pool *)
-let release pool pooled =
-  pooled.last_used <- now ();
-  match is_valid pool pooled with
-  | true ->
-    let kept =
-      with_lock pool.mutex (fun () ->
-        (* Room is short only when [ensure_minimum] overfilled the pool
-           ([min_size > max_size]). *)
-        let room =
-          pool.in_use - 1 + List.length pool.connections < pool.config.max_size
-        in
-        if room then begin
-          pool.in_use <- pool.in_use - 1;
-          pool.connections <- pooled :: pool.connections;
-          Eio.Condition.broadcast pool.condition
-        end;
-        room)
-    in
-    if not kept then discard pool [pooled]
-  | false -> discard pool [pooled]
+(* The life of one connection, for which [reserve_openings] made room. *)
+let keep pool =
+  let was_opened = ref false in
+  (match
+     Eio.Switch.run @@ fun sw ->
+     match pool.connect ~sw with
+     | Error err -> Some err
+     | Ok conn ->
+       was_opened := true;
+       stay pool (opened pool conn);
+       None
+   with
+   | None -> ()
+   | Some err ->
+     opening_failed pool (Refuse (Connect err)) ~reason:"connect returned an error"
+   | exception exn ->
+     let bt = Printexc.get_raw_backtrace () in
+     if not !was_opened then begin
+       if Eio.Fiber.is_cancelled () then locked pool (fun () -> shut pool);
+       opening_failed pool (Raise (exn, bt)) ~reason:(Printexc.to_string exn)
+     end
+     else
+       match exn with
+       | Eio.Cancel.Cancelled _ -> ()
+       | _ -> Logger.warn "Pool: a connection failed: %s" (Printexc.to_string exn));
+  locked pool (fun () -> pool.size <- pool.size - 1);
+  Eio.Semaphore.release pool.bell
+
+let rec open_connections pool ~sw =
+  let now = now pool in
+  let count, look_at =
+    locked pool (fun () ->
+      let count = reserve_openings pool ~now in
+      (count, if pool.size < pool.min_size then pool.refill_at else infinity))
+  in
+  for _ = 1 to count do
+    Eio.Fiber.fork_daemon ~sw (fun () -> keep pool; `Stop_daemon)
+  done;
+  if look_at = infinity then Eio.Semaphore.acquire pool.bell
+  else
+    Eio.Fiber.first
+      (fun () -> Eio.Semaphore.acquire pool.bell)
+      (fun () -> Eio.Time.sleep_until pool.clock look_at);
+  open_connections pool ~sw
+
+(* {1 Interface} *)
+
+let create ~sw ~clock ?(min_size = 0) ?(max_size = 10) ?(idle_timeout = 300.0)
+    ?(max_age = infinity) ?(acquire_timeout = 30.0) ?(check = fun _ -> true) connect =
+  if max_size < 1 then invalid_arg "Pool.create: max_size must be at least 1";
+  if min_size < 0 || min_size > max_size then
+    invalid_arg "Pool.create: min_size must be between 0 and max_size";
+  if not (idle_timeout > 0.0 && max_age > 0.0) then
+    invalid_arg "Pool.create: idle_timeout and max_age must be positive";
+  if not (acquire_timeout >= 0.0) then
+    invalid_arg "Pool.create: acquire_timeout must not be negative";
+  Eio.Switch.check sw;
+  let pool =
+    {
+      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+      connect; check; min_size; max_size; idle_timeout; max_age; acquire_timeout;
+      mutex = Mutex.create ();
+      closed = false; size = 0; opening = 0; lent = 0; idle = [];
+      waiters = Tickets.empty; next_ticket = Atomic.make 0; refill_at = neg_infinity;
+      bell = Eio.Semaphore.make 0;
+    }
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Fun.protect
+      ~finally:(fun () -> locked pool (fun () -> shut pool))
+      (fun () -> open_connections pool ~sw));
+  pool
+
+type ('conn, 'err) reply =
+  | Now of ('conn, 'err) answer
+  | Idle of 'conn slot
+  | Wait of ('conn, 'err) answer Eio.Promise.t
+
+(* Take an idle connection if [or_idle], or get in line with [ticket]. *)
+let ask pool ~ticket ~or_idle =
+  locked pool (fun () ->
+    if pool.closed then Now (Refuse Closed)
+    else
+      match pool.idle with
+      | slot :: rest when or_idle ->
+        pool.idle <- rest;
+        pool.lent <- pool.lent + 1;
+        Idle slot
+      | [] | _ :: _ ->
+        let answer, waiter = Eio.Promise.create () in
+        pool.waiters <- Tickets.add ticket waiter pool.waiters;
+        if pool.size < pool.max_size then Eio.Semaphore.release pool.bell;
+        Wait answer)
+
+let give_back pool slot =
+  let now = now pool in
+  locked pool (fun () ->
+    pool.lent <- pool.lent - 1;
+    if now >= slot.opened_at +. pool.max_age then Eio.Promise.resolve slot.close ()
+    else offer pool slot ~now)
+
+let discard pool slot =
+  locked pool (fun () ->
+    pool.lent <- pool.lent - 1;
+    Eio.Promise.resolve slot.close ())
+
+let await_answer pool ~deadline ~ticket answer =
+  let leave () =
+    locked pool (fun () ->
+      pool.waiters <- Tickets.remove ticket pool.waiters;
+      Eio.Promise.peek answer)
+  in
+  match await_until pool deadline answer with
+  | () -> Option.value (leave ()) ~default:(Refuse Timeout)
   | exception exn ->
     let bt = Printexc.get_raw_backtrace () in
-    discard pool [pooled];
+    (match leave () with
+     | Some (Lend slot) -> give_back pool slot
+     | Some (Refuse _ | Raise _) | None -> ());
     Printexc.raise_with_backtrace exn bt
 
-(** Use a connection with the pooled wrapper (includes metadata).
+(* After a check that failed, the caller does not take another idle connection.
+   All of them may be dead, and a check of a connection on which nothing arrives
+   any more takes until its time limit. *)
+let rec borrow pool ~deadline ~ticket ~or_idle =
+  match ask pool ~ticket ~or_idle with
+  | Now answer -> answer
+  | Wait answer -> await_answer pool ~deadline ~ticket answer
+  | Idle slot ->
+    (match pool.check slot.conn with
+     | true -> Lend slot
+     | false -> discard pool slot; borrow pool ~deadline ~ticket ~or_idle:false
+     | exception exn ->
+       let bt = Printexc.get_raw_backtrace () in
+       discard pool slot;
+       Printexc.raise_with_backtrace exn bt)
 
-    Not [Fun.protect ~finally:release]: [release] runs the user [validate]
-    outside the lock, where it can raise (for example [Cancelled] when [f]
-    was cancelled), and [Fun.protect] would turn that into
-    [Fun.Finally_raised].  When both [f] and [release] raise, the two
-    exceptions are combined the way [Eio.Switch] combines them. *)
-let use_pooled pool f =
-  let pooled = acquire pool in
-  match f pooled with
-  | result ->
-    release pool pooled;
-    result
-  | exception exn ->
-    let bt = Printexc.get_raw_backtrace () in
-    begin match release pool pooled with
-    | () -> Printexc.raise_with_backtrace exn bt
-    | exception release_exn ->
-      let exn, bt =
-        Eio.Exn.combine (exn, bt) (release_exn, Printexc.get_raw_backtrace ())
-      in
-      Printexc.raise_with_backtrace exn bt
-    end
-
-(** Use a connection from the pool with automatic release.
-
-    The connection is automatically returned to the pool when the
-    function completes, even if an exception is raised.
-
-    {[
-      Pool.use pool (fun conn ->
-        Db.query conn "SELECT * FROM users")
-    ]}
-*)
 let use pool f =
-  use_pooled pool (fun pooled -> f pooled.conn)
+  let deadline = now pool +. pool.acquire_timeout in
+  let ticket = Atomic.fetch_and_add pool.next_ticket 1 in
+  match borrow pool ~deadline ~ticket ~or_idle:true with
+  | Refuse error -> Error error
+  | Raise (exn, bt) -> Printexc.raise_with_backtrace exn bt
+  | Lend slot ->
+    (* [borrow] can return a connection although the caller was cancelled
+       meanwhile. Nobody has touched it yet. *)
+    if Eio.Fiber.is_cancelled () then give_back pool slot;
+    Eio.Fiber.check ();
+    (match f slot.conn with
+     | result -> give_back pool slot; Ok result
+     | exception exn ->
+       let bt = Printexc.get_raw_backtrace () in
+       discard pool slot;
+       Printexc.raise_with_backtrace exn bt)
 
-(** {1 Pool Maintenance} *)
+type stats = {
+  idle : int;
+  lent : int;
+  opening : int;
+  waiting : int;
+}
 
-(** Remove idle connections that have exceeded idle_timeout *)
-let cleanup_idle pool =
-  let expired = take_idle pool (is_expired pool ~now:(now ())) in
-  discard pool expired;
-  List.length expired
+let stats (pool : _ t) =
+  locked pool (fun () ->
+    {
+      idle = List.length pool.idle;
+      lent = pool.lent;
+      opening = pool.opening;
+      waiting = Tickets.cardinal pool.waiters;
+    })
 
-(** Ensure minimum connections are maintained *)
-let ensure_minimum pool =
-  let needed =
-    with_lock pool.mutex (fun () ->
-      let current = pool.in_use + List.length pool.connections in
-      let needed = max 0 (pool.config.min_size - current) in
-      pool.in_use <- pool.in_use + needed;
-      needed)
-  in
-  (* [remaining] slots are still reserved for the connections not yet made. *)
-  let rec fill created remaining =
-    if remaining = 0 then created
-    else
-      match create_pooled pool with
-      | pooled ->
-        with_lock pool.mutex (fun () ->
-          pool.in_use <- pool.in_use - 1;
-          pool.connections <- pooled :: pool.connections;
-          update_stats pool (fun s ->
-            { s with total_connections = s.total_connections + 1 });
-          Eio.Condition.broadcast pool.condition);
-        fill (created + 1) (remaining - 1)
-      | exception (Eio.Io _ | Failure _) ->
-        unreserve pool ~slots:1 ~errors:1;
-        fill created (remaining - 1)
-      | exception exn ->
-        let bt = Printexc.get_raw_backtrace () in
-        unreserve pool ~slots:remaining ~errors:0;
-        Printexc.raise_with_backtrace exn bt
-  in
-  fill 0 needed
-
-(** Validate all idle connections, removing invalid ones *)
-let validate_all pool =
-  let idle = take_idle pool (fun _ -> true) in
-  let rec partition valid invalid = function
-    | [] -> (List.rev valid, invalid)
-    | pooled :: rest ->
-      match is_valid pool pooled with
-      | true -> partition (pooled :: valid) invalid rest
-      | false -> partition valid (pooled :: invalid) rest
-      | exception exn ->
-        (* Put back what passed or was not checked yet; drop the rest. *)
-        let bt = Printexc.get_raw_backtrace () in
-        restore_idle pool (List.rev_append valid rest);
-        discard pool (pooled :: invalid);
-        Printexc.raise_with_backtrace exn bt
-  in
-  let valid, invalid = partition [] [] idle in
-  restore_idle pool valid;
-  discard pool invalid;
-  List.length invalid
-
-(** {1 Pool Lifecycle} *)
-
-(** Initialize the pool with minimum connections *)
-let init pool =
-  ignore (ensure_minimum pool)
-
-(** Close all idle connections.  Connections in use are not closed here;
-    [release] returns them to the idle list as usual. *)
-let shutdown pool =
-  discard pool (take_idle pool (fun _ -> true))
-
-(** {1 Error Handling} *)
-
-(** Convert error to string *)
-let error_to_string = function
-  | Timeout -> "Connection pool timeout"
-  | Pool_exhausted -> "Connection pool exhausted"
-  | Connection_failed msg -> Printf.sprintf "Connection failed: %s" msg
-  | Validation_failed -> "Connection validation failed"
-  | Clock_not_set ->
-    "Connection pool must wait but no Eio clock is set: call \
-     Time_compat.set_clock (Eio.Stdenv.clock env) or run under Kirin.start"
-
-(** {1 Utilities} *)
-
-(** Get connection metadata *)
-let connection_info pooled =
-  let age = now () -. pooled.created_at in
-  let idle = now () -. pooled.last_used in
-  (age, idle, pooled.use_count)
-
-(** Check if pool has available connections *)
-let has_available pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    List.length pool.connections > 0 || pool.in_use < pool.config.max_size
-  )
-
-(** Get number of idle connections *)
-let idle_count pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    List.length pool.connections
-  )
-
-(** Get number of active connections *)
-let active_count pool =
-  Eio.Mutex.use_ro pool.mutex (fun () ->
-    pool.in_use
-  )
+let pp_error pp_connect_error ppf = function
+  | Timeout -> Format.pp_print_string ppf "no connection came free in time"
+  | Closed -> Format.pp_print_string ppf "the connection pool is closed"
+  | Connect err -> Format.fprintf ppf "cannot open a connection: %a" pp_connect_error err

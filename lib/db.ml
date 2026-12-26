@@ -1,182 +1,149 @@
-(** Kirin Database Adapter (Phase 12)
-
-    Provides database connectivity with Kirin-style APIs using Caqti-eio.
-
-    {b Features:}
-    - Connection pooling with automatic management
-    - Transaction support with rollback
-    - Direct-style async queries (Eio)
-    - Support for PostgreSQL, SQLite, MariaDB
-
-    {b Example - Basic Query:}
-    {[
-      Kirin.Db.with_pool ~sw ~env "postgresql://localhost/mydb" (fun pool ->
-        Kirin.Db.use pool (fun (module C : Kirin.Db.CONNECTION) ->
-          let req = Caqti_request.find Caqti_type.int Caqti_type.string
-            "SELECT name FROM users WHERE id = ?" in
-          C.find req 1))
-    ]}
-
-    {b Example - Transaction:}
-    {[
-      Kirin.Db.transaction pool (fun (module C : Kirin.Db.CONNECTION) ->
-        let insert = Caqti_request.exec
-          Caqti_type.(t2 string int)
-          "INSERT INTO users (name, age) VALUES (?, ?)" in
-        let* () = C.exec insert ("Alice", 30) in
-        C.exec insert ("Bob", 25))
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Database error type *)
-type error =
-  | Connection_failed of string
-  | Query_failed of string
-  | Transaction_failed of string
-  | Pool_exhausted
-  | Timeout
-  | Invalid_uri of string
-
-(** Convert error to string *)
-let error_to_string = function
-  | Connection_failed msg -> Printf.sprintf "Connection failed: %s" msg
-  | Query_failed msg -> Printf.sprintf "Query failed: %s" msg
-  | Transaction_failed msg -> Printf.sprintf "Transaction failed: %s" msg
-  | Pool_exhausted -> "Connection pool exhausted"
-  | Timeout -> "Database operation timed out"
-  | Invalid_uri msg -> Printf.sprintf "Invalid database URI: %s" msg
-
-(** Connection module type (Caqti compatible) *)
 module type CONNECTION = Caqti_eio.CONNECTION
 
-(** Pool type *)
-type pool = (Caqti_eio.connection, Caqti_error.t) Caqti_eio.Pool.t
+type connection = (module CONNECTION)
 
-(** Pool configuration *)
-type pool_config = {
+type config = {
   max_size : int;
-  idle_timeout : float option;  (** seconds *)
-  connect_timeout : float option;  (** seconds *)
+  idle_timeout : float;
+  acquire_timeout : float;
+  connect_timeout : float;
+  statement_timeout : float;
+  prepared_statements : bool;
 }
 
-(** Default pool configuration *)
 let default_config = {
   max_size = 10;
-  idle_timeout = Some 300.0;  (* 5 minutes *)
-  connect_timeout = Some 30.0;
+  idle_timeout = 300.0;
+  acquire_timeout = 10.0;
+  connect_timeout = 5.0;
+  statement_timeout = 15.0;
+  prepared_statements = true;
 }
 
-(** {1 Connection Pool} *)
+type error = [ Caqti_error.t | `Pool_timeout | `Pool_closed ]
 
-(** Create a connection pool and run function with it *)
-let with_pool ?(config = default_config) ~sw ~env uri_string f =
-  let uri = Uri.of_string uri_string in
-  let pool_config = Caqti_pool_config.create ~max_size:config.max_size () in
-  match Caqti_eio_unix.connect_pool ~sw ~stdenv:env ~pool_config uri with
-  | Ok pool ->
-    let result = f pool in
-    Caqti_eio.Pool.drain pool;
-    Ok result
-  | Error err ->
-    Error (Connection_failed (Caqti_error.show err))
+type isolation = Db_session.isolation = Read_committed | Repeatable_read | Serializable
 
-(** Connect without creating a pool (single connection) *)
-let connect ~sw ~env uri_string =
-  let uri = Uri.of_string uri_string in
-  match Caqti_eio_unix.connect ~sw ~stdenv:env uri with
-  | Ok conn -> Ok conn
-  | Error err -> Error (Connection_failed (Caqti_error.show err))
+type server = Db_session.server = Postgresql | Sqlite | Other
 
-(** {1 Query Execution} *)
+type t = {
+  pool : (Db_session.t, Caqti_error.load_or_connect) Pool.t;
+  server : server;
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  connect_timeout : float;
+}
 
-(** Use a connection from the pool *)
-let use pool f =
-  match Caqti_eio.Pool.use f pool with
-  | Ok x -> Ok x
-  | Error err -> Error (Query_failed (Caqti_error.show err))
+let safe_uri = Db_error.safe_uri
 
-(** {1 Transaction Support} *)
+let error_to_string : [< error ] -> string = function
+  | `Pool_timeout -> "no database connection came free in time"
+  | `Pool_closed -> "the database connections are closed"
+  | #Caqti_error.t as error -> Db_error.to_string error
 
-(** Execute a function within a transaction *)
-let transaction pool f =
-  match Caqti_eio.Pool.use (fun (module C : CONNECTION) ->
-    match C.start () with
-    | Error err -> Error err
-    | Ok () ->
-      match f (module C : CONNECTION) with
-      | Ok result ->
-        (match C.commit () with
-         | Ok () -> Ok (Ok result)
-         | Error err ->
-           let _ = C.rollback () in
-           Error err)
-      | Error e ->
-        let _ = C.rollback () in
-        Ok (Error e)
-  ) pool with
-  | Ok (Ok result) -> Ok result
-  | Ok (Error e) -> Error e
-  | Error err -> Error (Transaction_failed (Caqti_error.show err))
+let public_message : [< error ] -> string = function
+  | `Pool_timeout -> "The database is busy. Please try again later."
+  | `Pool_closed -> "The server is shutting down."
+  | #Caqti_error.load_or_connect -> "The database is not available."
+  | #Caqti_error.call_or_retrieve -> "The database could not process the request."
 
-(** {1 Re-exports for Convenience} *)
+(* {1 Connections} *)
 
-(** Request helpers - re-export Caqti_request *)
+type 'a outcome = Returned of 'a | Raised of exn * Printexc.raw_backtrace
+
+(* Lend a session to [f]. The pool closes a connection when it sees an
+   exception. Whether that is needed is for [settle] to say, so an exception of
+   [f] passes the pool as a value. *)
+let with_session (type a) db (f : Db_session.t -> a) =
+  let exception Unusable of a outcome in
+  match
+    Pool.use db.pool (fun session ->
+      let outcome =
+        match f session with
+        | result -> Returned result
+        | exception exn -> Raised (exn, Printexc.get_raw_backtrace ())
+      in
+      Db_session.settle session;
+      if Db_session.reusable session then outcome else raise (Unusable outcome))
+  with
+  | Ok (Returned result) | (exception Unusable (Returned result)) -> Ok result
+  | Ok (Raised (exn, bt)) | (exception Unusable (Raised (exn, bt))) ->
+    Printexc.raise_with_backtrace exn bt
+  | Error Pool.Timeout -> Error `Pool_timeout
+  | Error Pool.Closed -> Error `Pool_closed
+  | Error (Pool.Connect error) -> Error (error :> error)
+
+let connect ~sw ~env ?(config = default_config) uri =
+  if
+    not
+      (config.max_size >= 1 && config.idle_timeout > 0.0 && config.acquire_timeout >= 0.0
+       && config.connect_timeout > 0.0 && config.statement_timeout > 0.0)
+  then
+    invalid_arg
+      "Kirin.Db.connect: max_size must be at least 1, acquire_timeout at least 0, and the other \
+       times positive";
+  let uri = Uri.of_string uri in
+  let server = Db_session.server_of_uri uri in
+  let open_session ~sw =
+    Db_session.connect ~sw ~env ~connect_timeout:config.connect_timeout
+      ~statement_timeout:config.statement_timeout
+      ~prepared_statements:config.prepared_statements uri
+  in
+  let pool =
+    let max_size, idle_timeout =
+      match server with
+      | Sqlite -> 1, infinity
+      | Postgresql | Other -> config.max_size, config.idle_timeout
+    in
+    Pool.create ~sw ~clock:env#clock ~max_size ~idle_timeout
+      ~acquire_timeout:config.acquire_timeout ~check:Db_session.still_works open_session
+  in
+  let db = { pool; server; clock = env#clock; connect_timeout = config.connect_timeout } in
+  Result.map (fun () -> db) (with_session db ignore)
+
+let stats db = Pool.stats db.pool
+let server db = db.server
+let clock db = db.clock
+
+let flatten = function
+  | Ok result -> result
+  | Error error -> Error (error : error :> [> error ])
+
+let use db f =
+  flatten
+    (with_session db (fun session ->
+       let result = f (Db_session.connection session) in
+       if Result.is_ok result && Db_session.transaction_is_open session then
+         invalid_arg "Kirin.Db.use: the function returned Ok and left a transaction open";
+       result))
+
+let transaction db ?isolation f =
+  flatten
+    (with_session db (fun session ->
+       Db_session.in_transaction session ?isolation (fun () -> f (Db_session.connection session))))
+
+(* {1 Requests} *)
+
 module Request = Caqti_request
-
-(** Type helpers - re-export Caqti_type *)
 module Type = Caqti_type
-
-(** Infix operators for query building *)
 module Infix = Caqti_request.Infix
 
-(** {1 Query String Helpers} *)
+let exec_req sql = Infix.(Caqti_type.unit ->. Caqti_type.unit) sql
+let find_req parameters row sql = Infix.(parameters ->! row) sql
+let find_opt_req parameters row sql = Infix.(parameters ->? row) sql
+let collect_req parameters row sql = Infix.(parameters ->* row) sql
+let ping_req = find_req Caqti_type.unit Caqti_type.int "SELECT 1"
 
-(** Make a simple exec request (no results) - Caqti 2.x style *)
-let exec_req sql =
-  let open Caqti_request.Infix in
-  (Caqti_type.unit ->. Caqti_type.unit) sql
+(* {1 Health check} *)
 
-(** Make a find request (exactly one result) - Caqti 2.x style *)
-let find_req in_type out_type sql =
-  let open Caqti_request.Infix in
-  (in_type ->! out_type) sql
-
-(** Make a find_opt request (zero or one result) - Caqti 2.x style *)
-let find_opt_req in_type out_type sql =
-  let open Caqti_request.Infix in
-  (in_type ->? out_type) sql
-
-(** Make a collect request (multiple results) - Caqti 2.x style *)
-let collect_req in_type out_type sql =
-  let open Caqti_request.Infix in
-  (in_type ->* out_type) sql
-
-(** {1 Health Check Integration} *)
-
-(** Health check query - simple SELECT 1 *)
-let ping_req =
-  let open Caqti_request.Infix in
-  (Caqti_type.unit ->! Caqti_type.int) "SELECT 1"
-
-(** Create a health check for the database pool *)
-let health_check pool =
-  fun () ->
-    match use pool (fun (module C : CONNECTION) -> C.find ping_req ()) with
-    | Ok 1 -> Health.Healthy
-    | _ -> Health.Unhealthy "Database connection failed"
-
-(** {1 URI Utilities} *)
-
-(** Parse database URI *)
-let parse_uri uri_string =
-  try Ok (Uri.of_string uri_string)
-  with Invalid_argument _ -> Error (Invalid_uri uri_string)
-
-(** Get scheme from URI (postgresql, sqlite3, etc.) *)
-let scheme_of_uri uri = Uri.scheme uri
-
-(** Mask credentials in URI for logging *)
-let safe_uri uri =
-  Uri.with_userinfo uri None
+let health_check db () =
+  let unhealthy reason =
+    Logger.warn "Db.health_check: %s" reason;
+    Health.Unhealthy "The database does not answer"
+  in
+  match
+    Eio.Time.with_timeout db.clock db.connect_timeout (fun () ->
+      Ok (flatten (with_session db Db_session.ping)))
+  with
+  | Ok (Ok ()) -> Health.Healthy
+  | Ok (Error error) -> unhealthy (error_to_string error)
+  | Error `Timeout -> unhealthy (error_to_string `Pool_timeout)

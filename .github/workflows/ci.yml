@@ -46,12 +46,28 @@ jobs:
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
         opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
+    # opam installs libpq with Homebrew, which does not link it.
+    - name: Let pkg-config find libpq (macOS)
+      if: runner.os == 'macOS'
+      run: |
+        echo "PKG_CONFIG_PATH=$(brew --prefix)/opt/libpq/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+
     - name: Install dependencies
       run: |
         opam install . --deps-only --with-test --with-doc -y
 
     - name: Build
       run: opam exec -- dune build -p kirin @install
+
+    # The image has PostgreSQL and does not start it. Without the variable, the
+    # tests that need a server are skipped.
+    - name: Start PostgreSQL for the tests (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo systemctl start postgresql.service
+        sudo -u postgres createuser "$(whoami)"
+        sudo -u postgres createdb --owner="$(whoami)" kirin_test
+        echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
 
     - name: Run tests
       run: opam exec -- dune runtest -p kirin

@@ -17,20 +17,16 @@
 (* ============================================================ *)
 
 module FakeDb = struct
-  type connection = { id : int; created_at : float }
+  type connection = { id : int }
 
   let next_id = ref 0
 
-  let connect () =
+  let connect ~sw =
     incr next_id;
+    let id = !next_id in
     Kirin.Time_compat.sleep 0.01;  (* Simulate connection overhead *)
-    { id = !next_id; created_at = Unix.gettimeofday () }
-
-  let close _conn = ()
-
-  let ping conn =
-    (* Connection is valid if less than 60 seconds old *)
-    Unix.gettimeofday () -. conn.created_at < 60.0
+    Eio.Switch.on_release sw (fun () -> Printf.printf "[DB:%d] Closed\n%!" id);
+    Ok { id }
 
   let query conn sql =
     Printf.printf "[DB:%d] Executing: %s\n%!" conn.id sql;
@@ -46,18 +42,17 @@ end
 (* 1. Connection Pool                                           *)
 (* ============================================================ *)
 
-let db_pool = Kirin.Pool.create
-  ~max_size:5
-  ~create:FakeDb.connect
-  ~destroy:FakeDb.close
-  ~validate:FakeDb.ping
-  ()
+(* db_pool is created inside the Eio runtime scope (see main) *)
 
-let db_handler _req =
-  Kirin.Pool.use db_pool (fun conn ->
-    let result = FakeDb.query conn "SELECT * FROM users LIMIT 10" in
-    Kirin.json result
-  )
+let db_handler db_pool _req =
+  match
+    Kirin.Pool.use db_pool (fun conn -> FakeDb.query conn "SELECT * FROM users LIMIT 10")
+  with
+  | Ok rows -> Kirin.json rows
+  | Error (Kirin.Pool.Timeout | Kirin.Pool.Closed | Kirin.Pool.Connect _) ->
+    Kirin.Response.make ~status:`Service_unavailable
+      (`String {|{"error": "The database is busy. Please try again."}|})
+    |> Kirin.with_header "Content-Type" "application/json"
 
 (* ============================================================ *)
 (* 2. LRU Cache with TTL                                        *)
@@ -319,6 +314,9 @@ let () =
   (* Create job queue within Eio runtime scope *)
   let job_queue = Kirin.Jobs.create ~sw ~clock ~workers:2 () in
 
+  (* Connections are closed when [sw] ends or after a minute *)
+  let db_pool = Kirin.Pool.create ~sw ~clock ~max_size:5 ~max_age:60.0 FakeDb.connect in
+
   Kirin.run ~sw ~env
   @@ Kirin.logger
   @@ Kirin.timing
@@ -327,7 +325,7 @@ let () =
        Kirin.get "/" home_handler;
 
        (* Pool *)
-       Kirin.get "/db" db_handler;
+       Kirin.get "/db" (db_handler db_pool);
 
        (* Cache *)
        Kirin.get "/users/:id" cached_user_handler;
