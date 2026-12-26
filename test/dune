@@ -20,6 +20,10 @@
  (libraries kirin kirin.auth alcotest str unix eio eio_main hmap))
 
 (test
+ (name test_password)
+ (libraries kirin.auth base64 alcotest eio eio_main))
+
+(test
  (name test_mcp)
  (libraries kirin kirin.mcp alcotest str eio eio_main))
 

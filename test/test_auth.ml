@@ -240,44 +240,6 @@ let jwt_tests = [
     test_jwt_decode_unsafe_distinguishes_payload;
 ]
 
-(** {1 Password Tests} *)
-
-let test_password_hash () =
-  let hash = Kirin_auth.Password.hash "my-password" in
-  check bool "hash starts with $pbkdf2-sha256$" true
-    (String.sub hash 0 14 = "$pbkdf2-sha256")
-
-let test_password_verify () =
-  let hash = Kirin_auth.Password.hash "my-password" in
-  check bool "correct password verifies" true
-    (Kirin_auth.Password.verify "my-password" hash);
-  check bool "wrong password fails" false
-    (Kirin_auth.Password.verify "wrong-password" hash)
-
-let test_password_different_hashes () =
-  let hash1 = Kirin_auth.Password.hash "same-password" in
-  let hash2 = Kirin_auth.Password.hash "same-password" in
-  check bool "same password produces different hashes (salt)" true
-    (hash1 <> hash2);
-  check bool "both verify correctly" true
-    (Kirin_auth.Password.verify "same-password" hash1 &&
-     Kirin_auth.Password.verify "same-password" hash2)
-
-let test_password_strength () =
-  check (testable (Fmt.of_to_string Kirin_auth.Password.strength_to_string) (=))
-    "weak password" Kirin_auth.Password.Weak
-    (Kirin_auth.Password.check_strength "abc");
-  check (testable (Fmt.of_to_string Kirin_auth.Password.strength_to_string) (=))
-    "strong password" Kirin_auth.Password.Strong
-    (Kirin_auth.Password.check_strength "MyStr0ng!P@ss")
-
-let password_tests = [
-  test_case "hash" `Quick test_password_hash;
-  test_case "verify" `Quick test_password_verify;
-  test_case "different hashes" `Quick test_password_different_hashes;
-  test_case "strength" `Quick test_password_strength;
-]
-
 (** {1 Session Tests} *)
 
 let with_eio f () = Eio_main.run @@ fun _env -> f ()
@@ -992,7 +954,6 @@ let oauth2_parse_tests = [
 let () =
   run "Auth" [
     ("Jwt", jwt_tests);
-    ("Password", password_tests);
     ("Session", session_tests);
     ("Csrf", csrf_tests);
     ("Oauth2", oauth2_tests);
