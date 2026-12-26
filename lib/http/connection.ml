@@ -1,9 +1,16 @@
+type time = {
+  set : float -> unit;
+  inside : 'a. (time -> 'a) -> ('a, [ `Timeout ]) result;
+}
+
+let rec no_limit = { set = ignore; inside = (fun fn -> Ok (fn no_limit)) }
+
 type request = {
   head : Head.t;
   target : Target.t;
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
-  set_time_limit : float -> unit;
+  time : time;
 }
 
 type failure =
@@ -385,12 +392,21 @@ let deliver c ~head ~send outcome =
       | Ok next -> next
       | Error failure -> send_failure failure)
 
+(* The time of [limit]. Waiting for the body stops only the limit that runs, so
+   [waiting] has to know which one that is. *)
+let rec time_of waiting limit =
+  waiting.handler_time <- Some limit;
+  let inside fn =
+    Fun.protect
+      (fun () -> Timers.inside limit (fun inner -> fn (time_of waiting inner)))
+      ~finally:(fun () -> waiting.handler_time <- Some limit)
+  in
+  { set = Timers.set limit; inside }
+
 let handle c ~head ~target ~body waiting =
   let { timers; limits; application; _ } = c.shared in
   let call limit =
-    waiting.handler_time <- Some limit;
-    application.respond
-      { head; target; body; peer = c.peer; set_time_limit = Timers.set limit }
+    application.respond { head; target; body; peer = c.peer; time = time_of waiting limit }
   in
   match Timers.within timers limits.handler call with
   | Ok response -> Ok response

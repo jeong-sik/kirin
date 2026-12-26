@@ -118,6 +118,37 @@ let paused () =
     Timers.paused limit (fun () -> sleep 20.);
     sleep 100.)
 
+(* 5 seconds in all: two pass before the part begins, and [after] when it has
+   ended. *)
+let inside () =
+  with_timers @@ fun ~now ~sleep t ->
+  let check name ?(limit = 5.) ~after expected ~takes part =
+    let said () =
+      match
+        Timers.within t limit (fun limit ->
+          sleep 2.;
+          let said = Timers.inside limit part in
+          sleep after;
+          said)
+      with
+      | Ok (Ok ()) -> "the part is done"
+      | Ok (Error `Timeout) -> "the part took too long"
+      | Error `Timeout -> "all of it took too long"
+    in
+    Alcotest.(check string) name expected (timed ~now name takes said)
+  in
+  check "in time" ~after:2.5 "the part is done" ~takes:7. (fun _ -> sleep 2.5);
+  check "the part gets what is left" ~after:2.5 "the part took too long" ~takes:7.5
+    (fun _ -> sleep 100.);
+  check "and the rest has as much" ~after:100. "all of it took too long" ~takes:6.
+    (fun _ -> sleep 1.);
+  check "a longer limit for the part" ~after:2.5 "the part is done" ~takes:44.5
+    (fun limit -> Timers.set limit 50.; sleep 40.);
+  check "which is not one for the rest" ~after:100. "all of it took too long" ~takes:45.
+    (fun limit -> Timers.set limit 50.; sleep 40.);
+  check "no limit" ~limit:infinity ~after:100. "the part is done" ~takes:202.
+    (fun _ -> sleep 100.)
+
 let after () =
   with_timers @@ fun ~now ~sleep t ->
   let ended = ref [] in
@@ -171,6 +202,7 @@ let tests =
     Alcotest.test_case "cancelled from outside" `Quick cancelled_from_outside;
     Alcotest.test_case "set" `Quick set;
     Alcotest.test_case "paused" `Quick paused;
+    Alcotest.test_case "inside" `Quick inside;
     Alcotest.test_case "after" `Quick after;
     Alcotest.test_case "rests without limits" `Quick rests;
     QCheck_alcotest.to_alcotest many_at_once;

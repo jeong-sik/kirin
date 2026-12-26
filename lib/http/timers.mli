@@ -9,7 +9,8 @@
 type t
 
 (** [create ~sw ~tick clock] is a group of limits. The fiber that looks at them
-    runs in [sw], and only in the domain of [sw] can they be used. *)
+    runs in [sw], and only in the domain of [sw] can they be used: to begin a
+    limit elsewhere raises [Invalid_argument]. *)
 val create : sw:Eio.Switch.t -> tick:float -> _ Eio.Time.Mono.t -> t
 
 (** Seconds on the clock of the group. *)
@@ -45,3 +46,8 @@ val cancel : limit -> unit
 (** [paused limit fn] is [fn ()]. The time it takes does not count, unless
     {!set} was called meanwhile. *)
 val paused : limit -> (unit -> 'a) -> 'a
+
+(** [inside limit fn] is {!within} for the time that [limit] has left. [limit]
+    itself stands still meanwhile, as in {!paused}: whoever waits for [fn] can
+    still do something about a timeout. *)
+val inside : limit -> (limit -> 'a) -> ('a, [> `Timeout ]) result

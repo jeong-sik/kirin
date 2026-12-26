@@ -52,6 +52,17 @@ let every_byte () =
   Alcotest.(check int) "in one write" 1 (List.length c.writes);
   check_reports "a success" c
 
+let status_lines () =
+  let check status expected =
+    let c = exchange (fun ~sleep:_ _ -> C.text ~status "") (C.request ~headers:C.close "/") in
+    let first_line = List.hd (String.split_on_char '\r' (C.received c)) in
+    Alcotest.(check string) expected expected first_line
+  in
+  check `OK "HTTP/1.1 200 OK";
+  check `Unprocessable_entity "HTTP/1.1 422 Unprocessable Content";
+  (* The space stays when there are no words (RFC 9112, 4). *)
+  check (`Code 599) "HTTP/1.1 599 "
+
 let one_after_another () =
   let respond ~sleep:_ (r : Connection.request) =
     C.text (r.target.path ^ " " ^ Body.to_string r.body)
@@ -399,7 +410,7 @@ let slow_head () =
 let slow_handlers () =
   let check name ?set ~takes expected at =
     let respond ~sleep (r : Connection.request) =
-      Option.iter r.set_time_limit set;
+      Option.iter r.time.set set;
       sleep takes;
       C.text "ok"
     in
@@ -412,6 +423,51 @@ let slow_handlers () =
   check "a longer limit" ~set:100. ~takes:90. 200 90.;
   check "a shorter limit" ~set:5. ~takes:20. 504 5.;
   check "no limit" ~set:infinity ~takes:1000. 200 1000.
+
+(* A router gives a handler the time that is left, and answers for one that does
+   not get through. The middlewares around it still have time for that. *)
+let time_for_a_part () =
+  let check name ?set ~takes expected at =
+    let respond ~sleep (r : Connection.request) =
+      sleep 10.;
+      let part (time : Connection.time) = Option.iter time.set set; sleep takes; C.text "ok" in
+      let response =
+        match r.time.inside part with
+        | Ok response -> response
+        | Error `Timeout -> C.text ~status:`Gateway_timeout "from the router"
+      in
+      sleep 15.;
+      response
+    in
+    let c = exchange respond (C.request ~headers:C.close "/") in
+    check_answers name [ expected ] c;
+    check_reports name c;
+    check_time name at (fst (List.hd c.writes))
+  in
+  check "in time" ~takes:19. (200, "ok") 44.;
+  check "too slow" ~takes:100. (504, "from the router") 45.;
+  check "a longer limit" ~set:100. ~takes:90. (200, "ok") 115.
+
+(* While the client is slow the limit stands still that runs at the moment. *)
+let a_slow_body_for_a_part () =
+  let check name respond =
+    let limits = { Limits.default with body = 20.; handler = 30. } in
+    C.with_client ~limits (fun ~sleep r -> sleep 25.; respond r) @@ fun c ->
+    C.send c (announce ~headers:C.close 5);
+    c.sleep 40.;
+    C.send c "hello";
+    ignore (C.await_closed c);
+    check_answers name [ (200, "hello") ] c
+  in
+  let read (r : Connection.request) = C.text (Body.to_string r.body) in
+  check "the part reads it" (fun r ->
+    match r.time.inside (fun _ -> read r) with
+    | Ok response -> response
+    | Error `Timeout -> C.text "too slow");
+  check "it is read after the part" (fun r ->
+    match r.time.inside ignore with
+    | Ok () -> read r
+    | Error `Timeout -> C.text "too slow")
 
 (* The client reads nothing, or stops half way. *)
 let stalled_clients () =
@@ -1079,6 +1135,8 @@ let tests =
     Alcotest.test_case "idle connections" `Quick idle;
     Alcotest.test_case "a slow head" `Quick slow_head;
     Alcotest.test_case "slow handlers" `Quick slow_handlers;
+    Alcotest.test_case "time for a part" `Quick time_for_a_part;
+    Alcotest.test_case "a slow body for a part" `Quick a_slow_body_for_a_part;
     Alcotest.test_case "stalled clients" `Quick stalled_clients;
     Alcotest.test_case "slow clients" `Quick slow_clients;
     Alcotest.test_case "handlers that fail" `Quick failing_handlers;

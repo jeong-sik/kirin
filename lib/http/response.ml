@@ -124,7 +124,9 @@ let head ~meth ~version ~closes ~date framing t =
     Buffer.add_string head "\r\n"
   in
   Buffer.add_string head "HTTP/1.1 ";
-  Buffer.add_string head (Http.Status.to_string t.status);
+  Buffer.add_string head (string_of_int (Http.Status.to_int t.status));
+  Buffer.add_char head ' ';
+  Buffer.add_string head (Option.value (Reason_phrase.of_status t.status) ~default:"");
   Buffer.add_string head "\r\n";
   List.iter
     (fun (name, value) -> if not (is_ours name) then field (name, value))
