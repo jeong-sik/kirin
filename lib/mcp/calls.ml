@@ -28,6 +28,6 @@ let cancel_those t chosen =
 
 let cancel t params =
   Option.bind (List.assoc_opt "requestId" params) Jsonrpc.id_of
-  |> Option.iter (fun _ -> cancel_those t (fun _ -> true))
+  |> Option.iter (fun id -> cancel_those t (fun call -> call.id = id))
 
 let cancel_all t = cancel_those t (fun _ -> true)

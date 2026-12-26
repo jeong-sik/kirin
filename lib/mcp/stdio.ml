@@ -22,7 +22,7 @@ let serve ~principal ~stdin ~stdout server =
   let send json =
     let line = Yojson.Safe.to_string json ^ "\n" in
     (* A line that has begun is finished, even when its call is cancelled. *)
-    Eio.Mutex.use_rw ~protect:false turn (fun () -> Eio.Flow.copy_string line stdout)
+    Eio.Mutex.use_rw ~protect:true turn (fun () -> Eio.Flow.copy_string line stdout)
   in
   let calls = Calls.create () in
   let input_ended, end_input = Eio.Promise.create () in

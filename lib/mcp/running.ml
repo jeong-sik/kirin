@@ -31,7 +31,7 @@ let notification token { Call.value; total; message } =
 (* The protocol wants every report to say more than the one before. *)
 let rec next t =
   match Hub.next t.reports, t.token with
-  | Message report, Some token when Float.is_finite report.value ->
+  | Message report, Some token when report.value > t.reached && Float.is_finite report.value ->
     t.reached <- report.value;
     Progress (notification token report)
   | (Message _ | Missed _), _ -> next t

@@ -16,7 +16,7 @@ let put t session = Hashtbl.replace t.by_id session.id (Lwt_dllist.add_r session
 
 let take t ~now ~owner id =
   match Hashtbl.find_opt t.by_id id with
-  | Some node when String.length owner >= 0 ->
+  | Some node when String.equal (Lwt_dllist.get node).owner owner ->
     let session = Lwt_dllist.get node in
     Lwt_dllist.remove node;
     Hashtbl.remove t.by_id id;
@@ -34,7 +34,7 @@ let start t ~now ~owner =
 let find t ~now ~owner id =
   Mutex.protect t.lock (fun () ->
     let session = take t ~now ~owner id in
-    Option.iter (fun session -> put t session) session;
+    Option.iter (fun session -> put t { session with used = now }) session;
     Option.map (fun session -> session.calls) session)
 
 let stop t ~now ~owner id =

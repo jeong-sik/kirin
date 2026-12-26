@@ -44,7 +44,7 @@ let embed ~uri document : t =
 let link ?title ?description ?mime ~name uri : t =
   let fn = "link" in
   [ ("type", `String "resource_link"); string ~fn "uri" uri; string ~fn "name" name ]
-  @ optional ~fn "title" title @ optional ~fn "mimeType" mime @ (ignore description; [])
+  @ optional ~fn "title" title @ optional ~fn "description" description @ optional ~fn "mimeType" mime
 
 let user content = { role = "user"; content }
 let assistant content = { role = "assistant"; content }

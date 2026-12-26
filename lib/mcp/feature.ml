@@ -76,7 +76,7 @@ let failed why = contents [ Content.text why ] @ [ ("isError", `Bool true) ]
 
 let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~description name input run =
   check_name name;
-  let input = Schema.obj input in
+  let input = Schema.obj ~additional:false input in
   let hint (name, value) = Option.map (fun value -> (name, `Bool value)) value in
   let hints =
     List.filter_map hint
