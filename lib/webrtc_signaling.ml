@@ -165,10 +165,12 @@ let rec deliver me ws =
 (* It goes to everybody in the room. What cannot be sent, or not be read, has to come up
    where it was made, and not in the connections of the others. *)
 let check_about about =
+  let refuse why = invalid_arg ("Webrtc_signaling.join: about is not JSON: " ^ why) in
   match Json.parse (Yojson.Safe.to_string about) with
   | Ok (_ : Yojson.Safe.t) -> ()
-  | Error error ->
-    invalid_arg ("Webrtc_signaling.join: about is not JSON: " ^ Json.error_message error)
+  | Error error -> refuse (Json.error_message error)
+  (* Since yojson 3.0 there is no text for NaN and the infinite numbers. *)
+  | exception Yojson.Json_error why -> refuse why
 
 let join ?origins ?(about = `Null) ?(ice_servers = []) t ~room req =
   check_about about;
