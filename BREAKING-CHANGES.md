@@ -1403,63 +1403,92 @@ let events stream req =
 It answered with an event stream on which nothing ever came (#161). MCP
 2025-11-25 has the 405 for a server that sends nothing on its own.
 
-### `Jobs.job` has a new field
+### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
 
-The `'a Jobs.job` record has a new field,
-`mutable pending_retry : retry option` (#120). It is `Some` while a
-failed job waits in the queue for its retry. Records are reachable
-through the public `jobs` field of `'a Jobs.t`.
+Eio and other parts of Kirin do what they did (#178). `Kirin.Schedule` is new, for work that
+is done again and again. The code for the rest is in
+[API.md](docs/API.md#background-work), and the tests of Kirin run it.
 
-Code that builds a `'a Jobs.job` record no longer compiles. A record
-pattern that names every field without `; _` now triggers warning 9.
-That warning is an error when warnings are errors, as in dune's default
-dev profile.
+**`Jobs`** kept its queue in memory, so the jobs in it were lost whenever the program
+ended.
 
-#### Migration
-
-```ocaml
-(* Before: the pattern names every field *)
-let describe { Kirin.Jobs.id; retries; max_retries; task = _; priority = _;
-               status = _; created_at = _; started_at = _; completed_at = _ } =
-  Printf.sprintf "%s %d/%d" id retries max_retries
-
-(* After: end the pattern with "; _" *)
-let describe { Kirin.Jobs.id; retries; max_retries; _ } =
-  Printf.sprintf "%s %d/%d" id retries max_retries
-```
-
-### `Jobs` fails calls that used to hang, and waits `retry_delay` before a retry
-
-Three behaviors changed (#88, #89, #120):
-
-- `Jobs.submit` raises `Failure "Job queue stopped"` after `Jobs.stop`.
-  Before, it returned an id for a job that no worker would run.
-- `Jobs.wait` raises `Failure` when the job is removed by `cancel` or
-  `clear`, or is still `Pending` after `stop`. Before, `wait` could
-  block forever in these cases.
-- A failed job waits `retry_delay` seconds (default 1.0) before each
-  retry. Before, `retry_delay` was ignored and retries ran at once.
-  `Jobs.create` raises `Invalid_argument` when `retry_delay` is negative
-  or not finite.
-
-Code that submits during shutdown, or waits on a job another fiber may
-cancel, must handle the new `Failure`. `try_submit` and `try_wait`
-return these cases as `Error`.
-
-#### Migration
+| Before | Now |
+|---|---|
+| `Jobs.submit` in a handler | `Kirin.Request.background`. A server that stops waits for it. |
+| `~workers` | an `Eio.Semaphore` |
+| `Jobs.submit` every few minutes | `Kirin.Schedule` |
+| `Jobs.submit_and_wait`, `run_once`, `run_sync` | a call of the function |
+| `~max_retries`, `Jobs.status`, `Jobs.cancel` | a row in the database, see [Work That Must Not Get Lost](docs/API.md#work-that-must-not-get-lost) |
 
 ```ocaml
 (* Before *)
-let run q task = Kirin.Jobs.wait q (Kirin.Jobs.submit q task)
+let mails = Kirin.Jobs.create ~sw ~clock ~workers:10 ()
+
+let sign_up req =
+  let user = create_user req in
+  ignore (Kirin.Jobs.submit mails (fun () -> send_welcome_mail user));
+  Kirin.redirect "/welcome"
 
 (* After *)
-let run q task =
-  match Kirin.Jobs.try_submit q task with
-  | Error (`Queue_full | `Stopped as reason) -> Error reason
-  | Ok id -> Kirin.Jobs.try_wait q id
+let mails = Eio.Semaphore.make 10
 
-(* After: keep immediate retries *)
-let q = Kirin.Jobs.create ~sw ~clock ~retry_delay:0.0 ()
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () ->
+    Eio.Semaphore.acquire mails;
+    Fun.protect (fun () -> send_welcome_mail user)
+      ~finally:(fun () -> Eio.Semaphore.release mails));
+  Kirin.redirect "/welcome"
+```
+
+**`Parallel`** stopped the other requests of its core until all of the work was done, and
+its functions could not use Eio.
+
+| Before | Now |
+|---|---|
+| `Parallel.map ~domains:4 fn items` | `Eio.Fiber.List.map ~max_fibers:4 (fun item -> Eio.Domain_manager.run domain_mgr (fun () -> fn item)) items` |
+| `Parallel.iter`, `filter` | `Eio.Fiber.List.iter`, `filter`, in the same way |
+| `Parallel.reduce` | the same `map` over parts of the list, and `List.fold_left` over the results |
+| `Parallel.both`, `triple`, `all` | `Eio.Fiber.pair`, `Eio.Fiber.List.map`, with `Eio.Domain_manager.run` only for what computes |
+| `Parallel.race` | `Eio.Fiber.any` |
+| `Parallel.Pool` | `Eio.Executor_pool` |
+| `Parallel.recommended_domains` | `Domain.recommended_domain_count` |
+
+`Eio.Domain_manager.run` starts a domain each time, as `Parallel` did, so give it a part of
+the list and not one small item.
+
+**`Backpressure`**
+
+| Before | Now |
+|---|---|
+| `Buffer`, `Channel` | `Eio.Stream.create`, `add` and `take` |
+| `Channel.close` | a stream of options, with `None` as the end |
+| `Drop_oldest` | `Kirin.Hub.create ~keep`. Whoever reads too slowly learns how many it has missed. |
+| `RateLimiter.try_acquire` | `Kirin.Ratelimit.take` |
+| `RateLimiter.acquire` | the same, and a sleep for the seconds in its `Error` |
+| `Window`, `with_backpressure` | nothing: a streamed response waits for its client itself |
+
+**`Sync`** passed requests on to two functions of the application, and counted the changes
+since the program had started. Clients compared that number with the one of the database, so
+after a restart they were told nothing for a long time. A route for the changes of a client
+and one for what is new are ordinary handlers with `Kirin.Db.transaction`, and a hub says that
+there is something new:
+
+```ocaml
+let changes : unit Kirin.Hub.t = Kirin.Hub.create ()
+
+let push db req =
+  match Kirin.Db.transaction db (apply_mutations (Kirin.body req)) with
+  | Ok () ->
+    Kirin.Hub.publish changes ();
+    Kirin.empty `No_content
+  | Error error -> Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
+
+let poke req =
+  let something_new = Kirin.Sse.event "poke" "" in
+  Kirin.Sse.follow changes req
+    ~snapshot:(fun () -> [ something_new ])
+    ~event:(fun () -> Some something_new)
 ```
 
 ### `Pool` lives in a switch, and `use` returns a `result`
@@ -1871,32 +1900,6 @@ Some forms are judged differently:
 - A part without a `name`, or with a header that is malformed, is an error.
 - A file name has no directories: `C:\Users\me\photo.jpg` is `photo.jpg`.
 - A file input that was left empty is not in `files`.
-
-### `Backpressure.Window` rejects sizes it used to accept
-
-`Backpressure.Window` now checks its arguments and raises
-`Invalid_argument` (#130):
-
-- `create`, when `max_size <= 0`, `initial_size < 0` or
-  `initial_size > max_size`. Before, `create ~initial_size:2_097_152 ()`
-  worked with the default `max_size` of 1048576.
-- `reserve`, when `amount <= 0` or `amount > max_size`. Before,
-  `reserve w 0` returned at once, so `with_window ~item_size:0` worked.
-- `release` and `update_size`, when the amount is negative.
-
-`Buffer.create` and `Channel.create` also raise `Invalid_argument` when
-`capacity <= 0` (#123). Before, such a buffer hung or spun on its first
-push.
-
-#### Migration
-
-```ocaml
-(* Before: initial_size above the default max_size *)
-let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ()
-
-(* After: raise max_size with it *)
-let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ~max_size:2_097_152 ()
-```
 
 ### `WebRTC.Signaling` passes on what browsers send
 
