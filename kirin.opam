@@ -72,6 +72,7 @@ depends: [
   "postgresql" {with-test}
   "odoc" {with-doc}
 ]
+depopts: ["caqti-driver-postgresql"]
 build: [
   ["dune" "subst"] {dev}
   [

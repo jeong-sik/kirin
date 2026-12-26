@@ -1,9 +1,9 @@
 (** Databases for the tests of [Kirin.Db] and [Kirin.Migrate].
 
     SQLite runs everywhere. PostgreSQL runs when [KIRIN_TEST_POSTGRES] holds the
-    URI of a database that the tests may write to; without it those tests are
-    skipped. If the variable is set and the server does not answer, they
-    fail. *)
+    URI of a database that the tests may write to, and PgBouncer when
+    [KIRIN_TEST_PGBOUNCER] does. Without the variable those tests are skipped. If
+    it is set and the server does not answer, they fail. *)
 
 module Db = Kirin.Db
 
@@ -14,13 +14,16 @@ type backend =
   | Sqlite_file
   | Postgres
   | Postgres_unprepared  (* with [prepared_statements = false] *)
+  | Pgbouncer  (* the same through PgBouncer, with [pool_mode = transaction] *)
+
+let is_postgres = function
+  | Postgres | Postgres_unprepared | Pgbouncer -> true
+  | Sqlite_memory | Sqlite_file -> false
 
 let config_for backend config =
   match backend with
   | Sqlite_memory | Sqlite_file | Postgres -> config
-  | Postgres_unprepared -> { config with Db.prepared_statements = false }
-
-let postgres_variable = "KIRIN_TEST_POSTGRES"
+  | Postgres_unprepared | Pgbouncer -> { config with Db.prepared_statements = false }
 
 (* A test that takes more seconds than this hangs. *)
 let stall_limit = 120
@@ -29,17 +32,31 @@ let ok = function
   | Ok value -> value
   | Error error -> Alcotest.fail (Db.error_to_string error)
 
-(* The environment with a clock that the test moves. *)
-let with_clock clock (env : Caqti_eio.stdenv) : Caqti_eio.stdenv =
+(* What [Db.connect] takes of the environment. *)
+type env =
+  < clock : float Eio.Time.clock_ty Eio.Resource.t;
+    domain_mgr : Eio.Domain_manager.ty Eio.Resource.t;
+    mono_clock : Eio.Time.Mono.ty Eio.Resource.t;
+    net : [ `Generic | `Unix ] Eio.Net.ty Eio.Resource.t >
+
+(* The environment with a clock that the test moves. Such a clock belongs to one
+   domain, so the connections are opened there too. *)
+let with_clock (clock : Eio_mock.Clock.Mono.t) (env : env) : env =
   object
+    method clock = env#clock
+    method domain_mgr = Eio_mock.Domain_manager.create ()
+    method mono_clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t)
     method net = env#net
-    method clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t)
-    method mono_clock = env#mono_clock
   end
 
+let pass clock seconds =
+  let span = Option.get (Mtime.Span.of_float_ns (seconds *. 1e9)) in
+  Eio_mock.Clock.Mono.set_time clock (Option.get (Mtime.add_span (Eio.Time.Mono.now clock) span))
+
 (* Run [f] with a URI that puts the tables into a schema of their own. Two runs
-   of the tests can then share a database. [settings] are run-time parameters. *)
-let with_schema uri settings f =
+   of the tests can then share a database. [settings] are run-time parameters.
+   [variable] is where [uri] comes from. *)
+let with_schema ~variable uri settings f =
   let schema = Printf.sprintf "kirin_test_%d_%.0f" (Unix.getpid ()) (Unix.gettimeofday () *. 1e6) in
   let execute sql =
     match new Postgresql.connection ~conninfo:uri () with
@@ -48,7 +65,7 @@ let with_schema uri settings f =
         ~finally:(fun () -> connection#finish)
         (fun () -> ignore (connection#exec ~expect:[ Postgresql.Command_ok ] sql))
     | exception Postgresql.Error error ->
-      Alcotest.failf "%s: %s" postgres_variable (Postgresql.string_of_error error)
+      Alcotest.failf "%s: %s" variable (Postgresql.string_of_error error)
   in
   let options =
     (* "%20-c" separates the settings, and "%3D" is "=". *)
@@ -63,6 +80,11 @@ let with_schema uri settings f =
     (fun () -> f (uri ^ (if String.contains uri '?' then "&" else "?") ^ "options=" ^ options))
 
 let with_uri ?(settings = []) backend f =
+  let from variable =
+    match Sys.getenv_opt variable with
+    | Some uri -> with_schema ~variable uri settings f
+    | None -> Alcotest.skip ()
+  in
   match backend with
   | Sqlite_memory -> f "sqlite3::memory:"
   | Sqlite_file ->
@@ -75,21 +97,26 @@ let with_uri ?(settings = []) backend f =
             if Sys.file_exists file then Sys.remove file)
           [ ""; "-journal"; "-wal"; "-shm" ])
       (fun () -> f ("sqlite3:" ^ path))
-  | Postgres | Postgres_unprepared ->
-    (match Sys.getenv_opt postgres_variable with
-     | Some uri -> with_schema uri settings f
-     | None -> Alcotest.skip ())
+  | Postgres | Postgres_unprepared -> from "KIRIN_TEST_POSTGRES"
+  | Pgbouncer -> from "KIRIN_TEST_PGBOUNCER"
 
-(* Run [f] in an event loop, with the environment that [Db.connect] takes. If it
-   hangs, the alarm ends the program: a cancellation would wait for the
-   statement that hangs. *)
+(* Run [f] in an event loop, with the environment and the part of it for
+   [Db.connect]. If it hangs, the alarm ends the program: a cancellation would
+   wait for the statement that hangs. *)
 let in_event_loop f =
   let alarm seconds = ignore (Unix.alarm seconds : int) in
   alarm stall_limit;
   Fun.protect ~finally:(fun () -> alarm 0) @@ fun () ->
-  Eio_main.run @@ fun env -> f env (env :> Caqti_eio.stdenv)
+  Eio_main.run @@ fun full_env -> f full_env (full_env :> env)
 
 let yield () = for _ = 1 to 20 do Eio.Fiber.yield () done
+
+let contains text part =
+  let length = String.length part in
+  let rec from i =
+    i + length <= String.length text && (String.sub text i length = part || from (i + 1))
+  in
+  from 0
 
 (* {1 Statements} *)
 
@@ -118,6 +145,20 @@ let sessions_named =
 (* Wait until the server says so. It ends a session shortly after it was told. *)
 let rec wait_until condition = if not (condition ()) then (Eio.Fiber.yield (); wait_until condition)
 
+(* Where the server of [uri] listens: a name or the folder of a socket, and a port. *)
+let host_and_port uri =
+  let connection = new Postgresql.connection ~conninfo:uri () in
+  Fun.protect
+    ~finally:(fun () -> connection#finish)
+    (fun () -> (connection#host, connection#port))
+
+(* The database of [uri] on other servers, as libpq writes several of them. *)
+let on_hosts uri ~host ~port =
+  let uri = List.fold_left Uri.remove_query_param (Uri.of_string uri) [ "host"; "port" ] in
+  (* An empty host. Without any, Caqti drops the name of the database. *)
+  let uri = Uri.with_port (Uri.with_host uri (Some "")) None in
+  Uri.(to_string (add_query_params' uri [ ("host", host); ("port", port) ]))
+
 (* Call [f uri cut], where [uri] leads to the server through a relay. [cut ()]
    does what a firewall does that forgets connections: those that are open stay
    open at both ends, but nothing passes any more. Later ones work. The relay has
@@ -125,9 +166,7 @@ let rec wait_until condition = if not (condition ()) then (Eio.Fiber.yield (); w
 let with_relay env uri f =
   let net = Eio.Stdenv.net env in
   let server =
-    let connection = new Postgresql.connection ~conninfo:uri () in
-    Fun.protect ~finally:(fun () -> connection#finish) @@ fun () ->
-    let host = connection#host and port = connection#port in
+    let host, port = host_and_port uri in
     if String.starts_with ~prefix:"/" host then `Unix (Printf.sprintf "%s/.s.PGSQL.%s" host port)
     else List.hd (Eio.Net.getaddrinfo_stream net host ~service:port)
   in
@@ -166,7 +205,4 @@ let with_relay env uri f =
         (fun () -> Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) relay)
         (fun () ->
           Eio.Promise.await is_open;
-          let uri = List.fold_left Uri.remove_query_param (Uri.of_string uri) [ "host"; "port" ] in
-          (* An empty host. Without any, Caqti drops the name of the database. *)
-          let uri = Uri.with_port (Uri.with_host uri (Some "")) None in
-          f Uri.(to_string (add_query_params' uri [ ("host", folder); ("port", "5432") ])) cut))
+          f (on_hosts uri ~host:folder ~port:"5432") cut))

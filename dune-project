@@ -72,5 +72,6 @@ Features:
   (caqti-driver-sqlite3 :with-test)
   (postgresql :with-test)
   (odoc :with-doc))
+ (depopts caqti-driver-postgresql)
  (tags
   (web eio http framework websocket sse templates grpc graphql)))

@@ -7,8 +7,8 @@ type 'err error =
    closes it. Resolving [close] is the only way to ask for that. *)
 type 'conn slot = {
   conn : 'conn;
-  opened_at : float;
-  mutable idle_since : float;
+  opened_at : int;
+  mutable idle_since : int;
   mutable ending : bool;  (* its switch was cancelled: do not lend it again *)
   closing : unit Eio.Promise.t;
   close : unit Eio.Promise.u;
@@ -26,16 +26,20 @@ module Tickets = Map.Make (Int)
    for a few reads and writes at a time and never while a fiber waits or while
    code of the user runs, so a cancellation cannot leave it locked. A waiting
    caller leaves [waiters] and gets its answer under one lock: it is either in
-   [waiters] or its promise is resolved. *)
+   [waiters] or its promise is resolved.
+
+   Times and durations are whole nanoseconds on [clock]. *)
 type ('conn, 'err) t = {
-  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  clock : Eio.Time.Mono.ty Eio.Resource.t;
   connect : sw:Eio.Switch.t -> ('conn, 'err) result;
   check : 'conn -> bool;
+  pp_connect_error : Format.formatter -> 'err -> unit;
   min_size : int;
   max_size : int;
-  idle_timeout : float;
-  max_age : float;
-  acquire_timeout : float;
+  max_opening : int;  (* at the same time *)
+  idle_timeout : int;
+  max_age : int;
+  acquire_timeout : int;
   mutex : Mutex.t;
   mutable closed : bool;
   mutable size : int;  (* idle, lent, opening, and those being closed *)
@@ -44,24 +48,37 @@ type ('conn, 'err) t = {
   mutable idle : 'conn slot list;  (* the last one used first *)
   mutable waiters : ('conn, 'err) answer Eio.Promise.u Tickets.t;
   next_ticket : int Atomic.t;
-  mutable refill_at : float;  (* no opening for [min_size] before this time *)
+  mutable refill_at : int;  (* no opening for [min_size] before this time *)
   bell : Eio.Semaphore.t;  (* rung when there may be a connection to open *)
 }
 
-(* The pause before the pool tries again to open a connection for [min_size]. *)
-let refill_pause = 1.0
-
 let locked pool f = Mutex.protect pool.mutex f
 
-let now pool = Eio.Time.now pool.clock
+(* {1 Time} *)
+
+let never = max_int
+
+let nanoseconds seconds =
+  let duration = Float.ceil (seconds *. 1e9) in
+  if duration < float_of_int never then int_of_float duration else never
+
+let ( ++ ) time duration = if duration < never - time then time + duration else never
+
+(* The pause before the pool tries again to open a connection for [min_size]. *)
+let refill_pause = nanoseconds 1.0
+
+let now pool = Int64.to_int (Mtime.to_uint64_ns (Eio.Time.Mono.now pool.clock))
+
+let sleep_until pool time =
+  Eio.Time.Mono.sleep_until pool.clock (Mtime.of_uint64_ns (Int64.of_int time))
 
 (* Wait until [promise] is resolved, but not longer than until [time]. *)
 let await_until pool time promise =
-  if time = infinity then ignore (Eio.Promise.await promise)
+  if time = never then ignore (Eio.Promise.await promise)
   else
     Eio.Fiber.first
       (fun () -> ignore (Eio.Promise.await promise))
-      (fun () -> Eio.Time.sleep_until pool.clock time)
+      (fun () -> sleep_until pool time)
 
 (* {1 State changes, all called with the mutex held} *)
 
@@ -93,8 +110,8 @@ let retire_if_due pool slot ~now =
   let spare () = List.length pool.idle + pool.lent + pool.opening > pool.min_size in
   if
     List.memq slot pool.idle
-    && (now >= slot.opened_at +. pool.max_age
-        || (now >= slot.idle_since +. pool.idle_timeout && spare ()))
+    && (now >= slot.opened_at ++ pool.max_age
+        || (now >= slot.idle_since ++ pool.idle_timeout && spare ()))
   then close_idle pool slot
 
 (* When to look at [slot] again after [retire_if_due] left it open. A time that
@@ -103,25 +120,32 @@ let retire_if_due pool slot ~now =
 let next_look pool slot ~now =
   let or_later time ~later = if time > now then time else later in
   let idle_since = if List.memq slot pool.idle then slot.idle_since else now in
-  Float.min
-    (or_later (slot.opened_at +. pool.max_age) ~later:infinity)
-    (or_later (idle_since +. pool.idle_timeout) ~later:(now +. pool.idle_timeout))
+  min
+    (or_later (slot.opened_at ++ pool.max_age) ~later:never)
+    (or_later (idle_since ++ pool.idle_timeout) ~later:(now ++ pool.idle_timeout))
+
+let answer_all pool answer =
+  Tickets.iter (fun _ waiter -> Eio.Promise.resolve waiter answer) pool.waiters;
+  pool.waiters <- Tickets.empty
 
 let shut pool =
   pool.closed <- true;
   List.iter (fun slot -> Eio.Promise.resolve slot.close ()) pool.idle;
   pool.idle <- [];
-  Tickets.iter (fun _ waiter -> Eio.Promise.resolve waiter (Refuse Closed)) pool.waiters;
-  pool.waiters <- Tickets.empty
+  answer_all pool (Refuse Closed)
 
-(* How many connections to open now. They count from here on. *)
+(* How many connections to open now, which count from here on, and when to look
+   again if nobody rings the bell before. *)
 let reserve_openings pool ~now =
-  let for_waiters = Tickets.cardinal pool.waiters - pool.opening in
-  let for_minimum = if now >= pool.refill_at then pool.min_size - pool.size else 0 in
-  let count = max 0 (min (max for_waiters for_minimum) (pool.max_size - pool.size)) in
+  let for_callers = Tickets.cardinal pool.waiters - pool.opening in
+  let missing = pool.min_size - pool.size in
+  let too_early = now < pool.refill_at in
+  let needed = max for_callers (if too_early then 0 else missing) in
+  let room = min (pool.max_size - pool.size) (pool.max_opening - pool.opening) in
+  let count = max 0 (min needed room) in
   pool.size <- pool.size + count;
   pool.opening <- pool.opening + count;
-  count
+  (count, if missing > 0 && too_early then pool.refill_at else never)
 
 (* {1 The fibers of the pool} *)
 
@@ -132,21 +156,24 @@ let opened pool conn =
   locked pool (fun () ->
     pool.opening <- pool.opening - 1;
     offer pool slot ~now);
+  (* The next one may be opened now. *)
+  Eio.Semaphore.release pool.bell;
   slot
 
-(* Tell the first waiter. Nobody waits when the connection was meant for
-   [min_size], when the waiter gave up, or when the pool is closed. *)
+(* Tell everybody who waits: another attempt would most likely fail in the same
+   way, and take as long. Nobody waits when the connection was meant for
+   [min_size], when the callers gave up, or when the pool is closed. *)
 let opening_failed pool answer ~reason =
   let now = now pool in
   let unheard =
     locked pool (fun () ->
       pool.opening <- pool.opening - 1;
-      pool.refill_at <- now +. refill_pause;
-      match take_waiter pool with
-      | Some waiter -> Eio.Promise.resolve waiter answer; false
-      | None -> not pool.closed)
+      pool.refill_at <- now ++ refill_pause;
+      let nobody_waits = Tickets.is_empty pool.waiters in
+      answer_all pool answer;
+      nobody_waits && not pool.closed)
   in
-  if unheard then Logger.warn "Pool: cannot open a connection: %s" reason
+  if unheard then Logger.warn "Pool: cannot open a connection: %s" (reason ())
 
 (* Return when the connection has to be closed. *)
 let rec stay pool slot =
@@ -169,75 +196,81 @@ let rec stay pool slot =
 
 (* The life of one connection, for which [reserve_openings] made room. *)
 let keep pool =
-  let was_opened = ref false in
-  (match
-     Eio.Switch.run @@ fun sw ->
-     match pool.connect ~sw with
-     | Error err -> Some err
-     | Ok conn ->
-       was_opened := true;
-       stay pool (opened pool conn);
-       None
-   with
-   | None -> ()
-   | Some err ->
-     opening_failed pool (Refuse (Connect err)) ~reason:"connect returned an error"
-   | exception exn ->
+  let connecting = ref true in
+  let live ~sw =
+    let result = pool.connect ~sw in
+    connecting := false;
+    match result with
+    | Ok conn -> stay pool (opened pool conn)
+    | Error err ->
+      opening_failed pool (Refuse (Connect err)) ~reason:(fun () ->
+        Format.asprintf "%a" pool.pp_connect_error err)
+  in
+  (match Eio.Switch.run (fun sw -> live ~sw) with
+   | () -> ()
+   | exception exn when !connecting ->
      let bt = Printexc.get_raw_backtrace () in
-     if not !was_opened then begin
-       if Eio.Fiber.is_cancelled () then locked pool (fun () -> shut pool);
-       opening_failed pool (Raise (exn, bt)) ~reason:(Printexc.to_string exn)
-     end
-     else
-       match exn with
-       | Eio.Cancel.Cancelled _ -> ()
-       | _ -> Logger.warn "Pool: a connection failed: %s" (Printexc.to_string exn));
+     (* At the end of the pool its callers get [Closed], and not this. *)
+     if Eio.Fiber.is_cancelled () then locked pool (fun () -> shut pool);
+     opening_failed pool (Raise (exn, bt)) ~reason:(fun () -> Printexc.to_string exn)
+   | exception Eio.Cancel.Cancelled _ -> ()
+   | exception exn ->
+     Logger.warn "Pool: a connection failed, or could not be closed: %s" (Printexc.to_string exn));
   locked pool (fun () -> pool.size <- pool.size - 1);
   Eio.Semaphore.release pool.bell
 
 let rec open_connections pool ~sw =
   let now = now pool in
-  let count, look_at =
-    locked pool (fun () ->
-      let count = reserve_openings pool ~now in
-      (count, if pool.size < pool.min_size then pool.refill_at else infinity))
-  in
+  let count, look_at = locked pool (fun () -> reserve_openings pool ~now) in
   for _ = 1 to count do
-    Eio.Fiber.fork_daemon ~sw (fun () -> keep pool; `Stop_daemon)
+    Eio.Fiber.fork ~sw (fun () -> keep pool)
   done;
-  if look_at = infinity then Eio.Semaphore.acquire pool.bell
+  if look_at = never then Eio.Semaphore.acquire pool.bell
   else
     Eio.Fiber.first
       (fun () -> Eio.Semaphore.acquire pool.bell)
-      (fun () -> Eio.Time.sleep_until pool.clock look_at);
+      (fun () -> sleep_until pool look_at);
   open_connections pool ~sw
 
 (* {1 Interface} *)
 
-let create ~sw ~clock ?(min_size = 0) ?(max_size = 10) ?(idle_timeout = 300.0)
-    ?(max_age = infinity) ?(acquire_timeout = 30.0) ?(check = fun _ -> true) connect =
+let no_details ppf _ = Format.pp_print_string ppf "connect returned an error"
+
+let positive ~name seconds =
+  if not (seconds > 0.0) then invalid_arg (name ^ " must be positive");
+  nanoseconds seconds
+
+let create ~sw ~clock ?domain_mgr ?(min_size = 0) ?(max_size = 10) ?(idle_timeout = 300.0)
+    ?(max_age = infinity) ?(acquire_timeout = 30.0) ?(check = fun _ -> true)
+    ?(pp_connect_error = no_details) connect =
   if max_size < 1 then invalid_arg "Pool.create: max_size must be at least 1";
   if min_size < 0 || min_size > max_size then
     invalid_arg "Pool.create: min_size must be between 0 and max_size";
-  if not (idle_timeout > 0.0 && max_age > 0.0) then
-    invalid_arg "Pool.create: idle_timeout and max_age must be positive";
-  if not (acquire_timeout >= 0.0) then
-    invalid_arg "Pool.create: acquire_timeout must not be negative";
+  let idle_timeout = positive ~name:"Pool.create: idle_timeout" idle_timeout in
+  let max_age = positive ~name:"Pool.create: max_age" max_age in
+  let acquire_timeout = positive ~name:"Pool.create: acquire_timeout" acquire_timeout in
   Eio.Switch.check sw;
   let pool =
     {
-      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-      connect; check; min_size; max_size; idle_timeout; max_age; acquire_timeout;
+      clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
+      connect; check; pp_connect_error; min_size; max_size; idle_timeout; max_age; acquire_timeout;
+      (* Two calls that block one domain take as long at once as one by one. One
+         by one, the pool knows how the first ended before it makes the next. *)
+      max_opening = (if Option.is_some domain_mgr then 1 else max_size);
       mutex = Mutex.create ();
       closed = false; size = 0; opening = 0; lent = 0; idle = [];
-      waiters = Tickets.empty; next_ticket = Atomic.make 0; refill_at = neg_infinity;
-      bell = Eio.Semaphore.make 0;
+      waiters = Tickets.empty; next_ticket = Atomic.make 0;
+      refill_at = 0; bell = Eio.Semaphore.make 0;
     }
   in
+  let work () = Eio.Switch.run (fun sw -> open_connections pool ~sw) in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-    Fun.protect
-      ~finally:(fun () -> locked pool (fun () -> shut pool))
-      (fun () -> open_connections pool ~sw));
+    match domain_mgr with
+    | None -> work ()
+    | Some domain_mgr -> Eio.Domain_manager.run domain_mgr work);
+  (* Here and not in [work], which cannot do it while [connect] blocks. *)
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Fun.protect ~finally:(fun () -> locked pool (fun () -> shut pool)) Eio.Fiber.await_cancel);
   pool
 
 type ('conn, 'err) reply =
@@ -265,7 +298,7 @@ let give_back pool slot =
   let now = now pool in
   locked pool (fun () ->
     pool.lent <- pool.lent - 1;
-    if now >= slot.opened_at +. pool.max_age then Eio.Promise.resolve slot.close ()
+    if now >= slot.opened_at ++ pool.max_age then Eio.Promise.resolve slot.close ()
     else offer pool slot ~now)
 
 let discard pool slot =
@@ -304,8 +337,13 @@ let rec borrow pool ~deadline ~ticket ~or_idle =
        discard pool slot;
        Printexc.raise_with_backtrace exn bt)
 
-let use pool f =
-  let deadline = now pool +. pool.acquire_timeout in
+let use ?acquire_timeout pool f =
+  let limit =
+    match acquire_timeout with
+    | None -> pool.acquire_timeout
+    | Some seconds -> positive ~name:"Pool.use: acquire_timeout" seconds
+  in
+  let deadline = now pool ++ limit in
   let ticket = Atomic.fetch_and_add pool.next_ticket 1 in
   match borrow pool ~deadline ~ticket ~or_idle:true with
   | Refuse error -> Error error

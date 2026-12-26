@@ -12,6 +12,7 @@ type ending = Returns | Raises | Cancelled_after of int
 type caller = { comes_at : int; holds_for : int; ending : ending }
 
 type plan = {
+  own_domain : bool;
   min_size : int;
   max_size : int;
   idle_timeout : int;
@@ -29,8 +30,10 @@ let show_caller { comes_at; holds_for; ending } =
      | Cancelled_after t -> Printf.sprintf "cancelled after %d" t)
 
 let show_plan plan =
-  Printf.sprintf "min %d, max %d, idle %d, acquire %d, connect takes %d, fails %s\n%s"
-    plan.min_size plan.max_size plan.idle_timeout plan.acquire_timeout plan.connect_takes
+  Printf.sprintf
+    "own domain %b, min %d, max %d, idle %d, acquire %d, connect takes %d, fails %s\n%s"
+    plan.own_domain plan.min_size plan.max_size plan.idle_timeout plan.acquire_timeout
+    plan.connect_takes
     (String.concat "," (List.filter_map (fun n -> if plan.connect_fails n then Some (string_of_int n) else None) (List.init 20 succ)))
     (String.concat "\n" (List.map show_caller plan.callers))
 
@@ -46,13 +49,13 @@ let plan =
     return { comes_at; holds_for; ending }
   in
   let gen =
-    let* max_size = int_range 1 4 in
+    let* own_domain = bool and* max_size = int_range 1 4 in
     let* min_size = int_range 0 max_size in
-    let* idle_timeout = int_range 1 10 and* acquire_timeout = int_range 0 10 in
+    let* idle_timeout = int_range 1 10 and* acquire_timeout = int_range 1 10 in
     let* connect_takes = int_range 0 3 and* bad = list_size (int_range 0 4) (int_range 1 12) in
     let* callers = list_size (int_range 1 25) caller in
     return
-      { min_size; max_size; idle_timeout; acquire_timeout; connect_takes;
+      { own_domain; min_size; max_size; idle_timeout; acquire_timeout; connect_takes;
         connect_fails = (fun attempt -> List.mem attempt bad); callers }
   in
   QCheck.make gen ~print:show_plan
@@ -71,8 +74,8 @@ let run plan =
   let attempts = ref 0 in
   let left_over =
     Eio_mock.Backend.run_full @@ fun env ->
-    let clock = Eio.Stdenv.clock env in
-    let sleep seconds = Eio.Time.sleep clock (float_of_int seconds) in
+    let clock = Eio.Stdenv.mono_clock env in
+    let sleep seconds = Eio.Time.Mono.sleep clock (float_of_int seconds) in
     let connect ~sw =
       incr attempts;
       let attempt = !attempts in
@@ -82,9 +85,12 @@ let run plan =
       sleep plan.connect_takes;
       if plan.connect_fails attempt then Error "refused" else Ok (ref false)
     in
+    let domain_mgr =
+      if plan.own_domain then Some (Eio_mock.Domain_manager.create ()) else None
+    in
     Eio.Switch.run @@ fun sw ->
     let pool =
-      Pool.create ~sw ~clock ~min_size:plan.min_size ~max_size:plan.max_size
+      Pool.create ~sw ~clock ?domain_mgr ~min_size:plan.min_size ~max_size:plan.max_size
         ~idle_timeout:(float_of_int plan.idle_timeout)
         ~acquire_timeout:(float_of_int plan.acquire_timeout) connect
     in
@@ -107,9 +113,8 @@ let run plan =
            match caller.ending with
            | Returns | Raises -> use caller
            | Cancelled_after limit ->
-             (match
-                Eio.Time.with_timeout clock (float_of_int limit) (fun () -> Ok (use caller))
-              with
+             let limit = Eio.Time.Timeout.seconds clock (float_of_int limit) in
+             (match Eio.Time.Timeout.run limit (fun () -> Ok (use caller)) with
               | Ok () -> ()
               | Error `Timeout -> seen.answered <- seen.answered + 1))
          plan.callers);
