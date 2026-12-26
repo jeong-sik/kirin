@@ -44,6 +44,31 @@ A layer uses only what is above it. Two rules follow:
   it needs from outside is a flow, a clock and a function from requests to
   responses. So its tests are scripts of a client on a clock that takes no time.
 
+### Packages
+
+One repository, and one opam package for each part that needs something which others do
+not want to install:
+
+| Package | For | Needs |
+|---|---|---|
+| `kirin` | HTTP/1.1 and HTTP/2, handlers, pages, forms, events, files, sessions, logs, MCP | eio, yojson and a few small libraries |
+| `kirin-tls` | HTTPS | tls, x509 |
+| `kirin-client` | requests to other servers | `kirin-tls`, the certificates of the system |
+| `kirin-testing` | an application in a test, without a socket | `kirin-client` |
+| `kirin-db` | PostgreSQL and SQLite, migrations | caqti |
+| `kirin-graphql` | a schema of GraphQL as a route | graphql |
+| `kirin-grpc` | a server for gRPC | grpc-direct |
+| `kirin-webrtc` | connections from browser to browser | ocaml-webrtc |
+| `kirin-browser` | code for the browser in OCaml | js_of_ocaml |
+
+- What is needed is the only reason for a package. htmx and MCP need nothing that `kirin`
+  does not have, so they are libraries in there.
+- Two of these libraries, `grpc-direct` and `ocaml-webrtc`, are not in the public opam
+  repository. Today every application has to pin them, also one that has never heard of gRPC.
+- Optional dependencies of one package (`depopts`) are the other way, and were tried in
+  [#70](https://github.com/jeong-sik/kirin/pull/70). Then an application cannot say that it
+  needs a part, and `kirin` is built again whenever one of these libraries is installed.
+
 ## 3. The HTTP engine
 
 ### Decision
@@ -452,6 +477,43 @@ own business.
   one of tRPC need a POST. Cookies with `SameSite=Lax` come along with a link from
   another site, so a GET that changes something can be sent in the name of any user.
 
+### The domain of a handler
+
+With one domain nothing can go wrong with the state of a program: no two handlers touch it
+at the same time. But whatever keeps this domain busy keeps all clients waiting, and the
+health check with them. With several, every table needs a lock, and one that has none breaks
+silently. For a program that has grown up in one domain that is a long way.
+
+There is a step in between. The server runs in a domain of its own, and the state stays
+where it is. What needs the state goes there:
+
+```ocaml
+let owner = Kirin.Owner.here ~sw in
+let rooms = Hashtbl.create 16 in
+
+let show req =
+  let name = Kirin.param "name" req in
+  match Kirin.Owner.run owner (fun () -> Hashtbl.find_opt rooms name) with
+  | Some room -> Kirin.json (Room.to_json room)
+  | None -> Kirin.not_found ()
+```
+
+- `run` is a function call that happens in another domain. Its result comes back, and so does
+  its exception. When the client leaves, the function is cancelled, and `run` returns when it
+  has ended, because it may use what belongs to its caller. One that has not begun yet is
+  taken back at once: a domain that is busy for a minute does not keep a timeout waiting.
+- What belongs to a request goes along: its id for the log, the span, and what middlewares
+  have provided for code deep in a view.
+- `Owner.handler` moves a whole handler, or all routes of a scope. The body is read before,
+  since only the domain of the connection can do that. The time limit, `fork` and
+  `background` work as ever. A stream that the handler returns runs there too, and each piece
+  of it waits until the client has taken it. A WebSocket cannot move, because its messages
+  are read from the connection. That is an error, and not a silent change of domains.
+- Nobody has to declare which routes are safe elsewhere. A route without the owner runs in
+  the domain of its connection, as before.
+
+So a program can start with everything at the owner, and take out what is asked for most.
+
 ## 8. Routes
 
 - The most specific route wins, in any order of registration: a literal before a
@@ -475,6 +537,41 @@ own business.
   something from request to request, such as a limiter, can stand around a group.
 - The pattern that was found is in the request afterwards, for whoever counts
   requests by route.
+
+### What a route says about itself
+
+A document for clients (OpenAPI) that somebody writes next to the routes is wrong after the
+next change. So a route can say what it reads and what it answers, and the server uses the
+same words that the document is made of:
+
+```ocaml
+let rename =
+  Kirin.Api.put "/users/:id" ~summary:"Gives a user another name"
+    Kirin.Api.(
+      let+ id = path Schema.(field "id" (int ~minimum:1 ()))
+      and+ name = json Schema.(obj (field "name" (string ~max_length:100 ()))) in
+      (id, name))
+    ~answers:[ Kirin.Api.answer `OK user ]
+    (fun (id, name) _req -> ...)
+
+let app =
+  Kirin.router (Kirin.get "/openapi.json" (Kirin.Api.document ~title:"Users" ~version:"1" routes) :: routes)
+```
+
+- What is read is decoded before the handler runs, with the errors of section 7. So the
+  document cannot promise more than the server checks. A parameter of the pattern that is not
+  described, or one that is described and not in the pattern, is an error at startup.
+- The result is an ordinary route. It goes into scopes and through middlewares, and the document
+  has the pattern with all prefixes, because it is made from the list that the router gets.
+- What is answered cannot be checked by the compiler: a handler returns any response. So the
+  tests do it. The testing library compares each response with what its route says, and a test
+  that sees another one fails. In a server nobody pays for that.
+- Every error of Kirin is a problem (RFC 9457). The document says so once for each route, and
+  not for every status.
+
+FastAPI and Tapir make the document from the declaration of a route as well, and Hono and
+utoipa keep both in one place. The other way round, code that is made from a document, needs a
+generator in the build, and leaves the document to be written by hand.
 
 ### When a handler fails
 
@@ -659,7 +756,10 @@ A bug is fixed together with a test that failed before.
 | | A server with both | [#183](https://github.com/jeong-sik/kirin/pull/183) |
 | 7 | Test client on an in-memory connection | [#186](https://github.com/jeong-sik/kirin/pull/186) |
 | 8 | HTML in the program, htmx | [#185](https://github.com/jeong-sik/kirin/pull/185) |
-| 9 | What a server takes on | |
+| 9 | What a server takes on | [#188](https://github.com/jeong-sik/kirin/pull/188) |
+| 10 | The domain of a handler | |
+| 11 | What a route says about itself | |
+| 12 | One package for each optional part | |
 
 Other parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
@@ -675,9 +775,7 @@ compression ([#170](https://github.com/jeong-sik/kirin/pull/170)), work on a sch
 
 ## 13. Not decided
 
-- **Packages.** An application that needs HTTP should not have to install
-  drivers for gRPC, WebRTC and GraphQL ([#68](https://github.com/jeong-sik/kirin/issues/68)).
-  Which of the front-end adapters stay is decided before the split.
+- **Front-end adapters.** Which of them stay is decided before the packages are split.
 - **Eio 1.4 as the lowest version**, once both applications can use it.
 
 ## Sources
