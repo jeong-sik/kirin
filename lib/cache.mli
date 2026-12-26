@@ -4,11 +4,12 @@
       let posts = Cache.create ~default_ttl:60. ()
 
       let post db id =
-        Cache.get_or_set posts id (fun () -> Posts.find db id)
+        Cache.get_or_set_result posts id (fun () -> Posts.find db id)
     ]}
 
     When a hundred requests need the same post at the same time, one of them asks
-    the database, and the others wait for its answer.
+    the database, and the others wait for its answer. When the database cannot be
+    reached, they all get the [Error], and the next request asks again.
 
     Keys are compared by what they contain, so a tuple such as [("post", 7, "ko")]
     is a key. It has to name everything that the value depends on, for example the
@@ -49,9 +50,22 @@ val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
     and the next caller tries again. If its request ends early, because the client
     has gone for example, another one of them runs its own [compute].
 
+    Whatever [compute] returns is kept, also [None] and [Error]. For a function that
+    can fail, such as one that asks a {!Db}, there is {!get_or_set_result}.
+
     [compute] must not ask for [key] again. It would wait for itself.
     @raise Invalid_argument if [ttl] is not a number. *)
 val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
+
+(** [get_or_set_result cache key compute] is the same, but only an [Ok] is kept. An
+    [Error] goes to the ones who wait for it, and the next caller tries again. [Ok None]
+    is an [Ok]: when somebody adds what was not there, {!remove} its key. *)
+val get_or_set_result :
+  ?ttl:float ->
+  ('k, ('v, 'e) result) t ->
+  'k ->
+  (unit -> ('v, 'e) result) ->
+  ('v, 'e) result
 
 (** {1 When something has changed}
 

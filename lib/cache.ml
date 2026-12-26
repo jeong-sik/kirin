@@ -172,15 +172,15 @@ let turn t key promise =
 
 (* The end of a computation. If [key] was changed or removed in the meantime, the
    table has another promise for it, or none. *)
-let finish t key ~ttl (promise, resolver) outcome =
+let finish t key ~ttl ~keep (promise, resolver) outcome =
   let expires = t.now () +. ttl in
   Mutex.protect t.mutex (fun () ->
     match Hashtbl.find_opt t.running key with
     | Some running when running == promise -> (
         Hashtbl.remove t.running key;
         match outcome with
-        | Value value -> store t key value ~expires
-        | Raised _ | Abandoned -> ())
+        | Value value when keep value -> store t key value ~expires
+        | Value _ | Raised _ | Abandoned -> ())
     | Some _ | None -> ());
   Eio.Promise.resolve resolver outcome
 
@@ -188,8 +188,8 @@ let is_end_of_request = function
   | Eio.Cancel.Cancelled _ -> true
   | _ -> With_or_without_eio.is_cancelled ()
 
-let rec get_or_set ?ttl t key compute =
-  let ttl = checked_ttl "get_or_set" (Option.value ttl ~default:t.default_ttl) in
+(* [keep] runs while the mutex is held. *)
+let rec get_or_compute ~ttl ~keep t key compute =
   match get t key with
   | Some value -> value
   | None -> (
@@ -200,16 +200,24 @@ let rec get_or_set ?ttl t key compute =
           match Eio.Promise.await running with
           | Value value -> value
           | Raised (error, backtrace) -> Printexc.raise_with_backtrace error backtrace
-          | Abandoned -> get_or_set ~ttl t key compute
+          | Abandoned -> get_or_compute ~ttl ~keep t key compute
           (* Only the fibers of Eio can wait. *)
           | exception Effect.Unhandled _ -> compute ())
       | Compute -> (
           match compute () with
           | value ->
-            finish t key ~ttl computation (Value value);
+            finish t key ~ttl ~keep computation (Value value);
             value
           | exception error ->
             let backtrace = Printexc.get_raw_backtrace () in
-            finish t key ~ttl computation
+            finish t key ~ttl ~keep computation
               (if is_end_of_request error then Abandoned else Raised (error, backtrace));
             Printexc.raise_with_backtrace error backtrace))
+
+let get_or_set ?ttl t key compute =
+  let ttl = checked_ttl "get_or_set" (Option.value ttl ~default:t.default_ttl) in
+  get_or_compute ~ttl ~keep:(fun _ -> true) t key compute
+
+let get_or_set_result ?ttl t key compute =
+  let ttl = checked_ttl "get_or_set_result" (Option.value ttl ~default:t.default_ttl) in
+  get_or_compute ~ttl ~keep:Result.is_ok t key compute
