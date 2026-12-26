@@ -62,7 +62,7 @@ let routes =
          Kirin.get "/endless" (fun _ ->
            say "working";
            Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> say "cancelled"));
-         Kirin.get "/hang" (fun _ -> hang (); Kirin.text "never");
+         Kirin.get "/hang" (fun _ -> hang ());
          Kirin.get "/meet" meet;
          (* Like a statement that a database has not answered yet. *)
          Kirin.get "/stuck" (fun _ ->
