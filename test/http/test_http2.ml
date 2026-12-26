@@ -747,8 +747,10 @@ let room_after_a_response () =
     C.text (if r.target.path = "/long" then String.make 60_000 'x' else "ok")
   in
   let third_after name ~ends expected =
-    with_client ~limits:{ patient with streams = 2 } respond @@ fun t ->
-    C.take_only t.c 1000;
+    (* This is all that the long response can send, so it does not end. *)
+    let settings = [ Frame.Initial_window_size 1000 ] in
+    with_client ~limits:{ patient with streams = 2 } ~settings respond @@ fun t ->
+    C.take_only t.c 500;
     (* Both at once, so that their responses leave together too. *)
     send t (fun out ->
       Frame.fields out ~stream:1 ~ends_stream:ends (encoded t (a_request ~meth:"POST" "/"));
