@@ -4,7 +4,7 @@ type way = {
   pieces : string Queue.t;  (* a read gets no more than one of them, and none is empty *)
   mutable used : int;  (* how much of the first one was read *)
   mutable room : int;
-  mutable state : [ `Open | `Ended | `Broken | `Nobody_reads ];
+  mutable state : [ `Open | `Ended | `Broken ];
   mutable bytes_read : int;
   changed : Eio.Condition.t;
 }
@@ -33,7 +33,7 @@ let after_the_end () = failwith "Something was sent after the end of this side o
 let put way bytes =
   match way.state with
   | `Ended -> after_the_end ()
-  | `Broken | `Nobody_reads -> ()
+  | `Broken -> ()
   | `Open ->
     if bytes <> "" then
       change way (fun () ->
@@ -42,7 +42,6 @@ let put way bytes =
 
 let finish way = if way.state = `Open then change way (fun () -> way.state <- `Ended)
 let break way = change way (fun () -> way.state <- `Broken)
-let stop_reading way = change way (fun () -> way.state <- `Nobody_reads)
 let bytes_read way = way.bytes_read
 let is_broken () = Eio.Net.err (Connection_reset Eio_mock.Simulated_failure)
 
@@ -53,13 +52,31 @@ type side = {
   on_end : unit -> unit;
   on_close : unit -> unit;
   mutable listens : bool;
-  mutable is_closed : bool;
+  mutable running : int;  (* reads and writes *)
+  mutable is_closed : bool;  (* none can begin any more *)
 }
 
-(* As on a real connection, the others get their turn before a read or a write does
-   anything. So one that is cancelled at once does nothing. *)
+let hang_up side =
+  finish side.writes;
+  break side.reads;
+  side.on_close ()
+
+(* As with a file descriptor of Eio, what still runs on this end goes on, and until that is
+   over the other end notices nothing. *)
+let close side =
+  if not side.is_closed then begin
+    side.is_closed <- true;
+    if side.running = 0 then hang_up side
+  end
+
+let using side fn =
+  if side.is_closed then invalid_arg "Kirin_testing: this end of the connection is closed";
+  side.running <- side.running + 1;
+  Fun.protect fn ~finally:(fun () ->
+    side.running <- side.running - 1;
+    if side.is_closed && side.running = 0 then hang_up side)
+
 let rec read side buffer =
-  Eio.Fiber.yield ();
   let way = side.reads in
   match Queue.peek_opt way.pieces, way.state with
   | _ when not side.listens -> raise End_of_file
@@ -77,10 +94,25 @@ let rec read side buffer =
     n
   | None, `Ended -> raise End_of_file
   | None, `Broken -> raise (is_broken ())
-  (* Whoever closes a connection does not end a read of its own that still runs. *)
-  | None, (`Open | `Nobody_reads) ->
+  | None, `Open ->
     await_change way;
     read side buffer
+
+let rec write side buffers =
+  let way = side.writes in
+  match way.state with
+  | `Broken -> raise (is_broken ())
+  | `Ended -> after_the_end ()
+  | `Open when way.room = 0 ->
+    await_change way;
+    write side buffers
+  | `Open ->
+    let taken = Cstruct.create (Int.min way.room (Cstruct.lenv buffers)) in
+    let n, _rest = Cstruct.fillv ~src:buffers ~dst:taken in
+    let bytes = Cstruct.to_string taken in
+    put way bytes;
+    if n > 0 then side.on_write bytes;
+    n
 
 let end_reading side = change side.reads (fun () -> side.listens <- false)
 
@@ -95,49 +127,41 @@ module Flow = struct
 
   let read_methods = []
 
-  let single_read side buffer =
-    if side.is_closed then invalid_arg "Kirin_testing: this end of the connection is closed";
-    read side buffer
+  (* As with the sockets of Eio on macOS, the others get their turn once, before anything
+     is done. So what is cancelled at once does nothing, and what was woken up is done, or
+     fails, although its fiber was cancelled meanwhile. *)
+  let in_turn side fn =
+    using side (fun () ->
+      Eio.Fiber.yield ();
+      fn side)
 
-  let rec single_write side buffers =
-    Eio.Fiber.yield ();
-    let way = side.writes in
-    match way.state with
-    | `Broken | `Nobody_reads -> raise (is_broken ())
-    | `Ended -> after_the_end ()
-    | `Open when way.room = 0 ->
-      await_change way;
-      single_write side buffers
-    | `Open ->
-      let taken = Cstruct.create (Int.min way.room (Cstruct.lenv buffers)) in
-      let n, _rest = Cstruct.fillv ~src:buffers ~dst:taken in
-      let bytes = Cstruct.to_string taken in
-      put way bytes;
-      if n > 0 then side.on_write bytes;
-      n
-
+  let single_read side buffer = in_turn side (fun side -> read side buffer)
+  let single_write side buffers = in_turn side (fun side -> write side buffers)
   let copy side ~src = Eio.Flow.Pi.simple_copy ~single_write side ~src
 
-  let shutdown side = function
-    | `Receive -> end_reading side
-    | `Send -> end_writing side
-    | `All ->
-      end_reading side;
-      end_writing side
+  let shutdown side command =
+    using side (fun () ->
+      match command with
+      | `Receive -> end_reading side
+      | `Send -> end_writing side
+      | `All ->
+        end_reading side;
+        end_writing side)
 end
-
-let close side =
-  if not side.is_closed then begin
-    side.is_closed <- true;
-    finish side.writes;
-    stop_reading side.reads;
-    side.on_close ()
-  end
 
 let socket ~reads ~writes ?(on_write = ignore) ?(on_end = ignore) ?(on_close = ignore) () :
     socket =
   let side =
-    { reads; writes; on_write; on_end; on_close; listens = true; is_closed = false }
+    {
+      reads;
+      writes;
+      on_write;
+      on_end;
+      on_close;
+      listens = true;
+      running = 0;
+      is_closed = false;
+    }
   in
   let bindings =
     Eio.Resource.H (Eio.Resource.Close, close)

@@ -26,13 +26,14 @@ val break : way -> unit
 val bytes_read : way -> int
 
 (** [socket ~reads ~writes ()] is one end. When it is closed the other end can read the
-    rest, and not write any more. A read of its own that still waits then goes on waiting,
-    as on a real connection, and one that begins later raises [Invalid_argument].
+    rest, and not write any more. As with a file descriptor of Eio, that happens when all
+    reads and writes that still run on this end are over, and one that begins after
+    [close] raises [Invalid_argument].
 
     @param on_write is called with the bytes of each write.
     @param on_end is called once, when this end says that nothing more will come. One that
            is closed without that has not said it.
-    @param on_close is called once, when it is closed. *)
+    @param on_close is called once, when the other end can notice that it is closed. *)
 val socket :
   reads:way ->
   writes:way ->

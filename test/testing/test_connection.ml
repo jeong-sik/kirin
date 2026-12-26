@@ -206,7 +206,8 @@ let too_late () =
   C.send c "lost";
   Alcotest.(check int) "nobody reads it" 0 (C.bytes_read c)
 
-(* As with a socket: what is cancelled at once has not begun, and the bytes stay. *)
+(* As with a socket: what is cancelled at once has not begun, and what was woken up is
+   done although nobody wants it any more. *)
 let its_turn () =
   T.run @@ fun t ->
   let c, flow = C.pair t in
@@ -217,13 +218,29 @@ let its_turn () =
   Alcotest.(check int) "nothing was read" 0 (C.bytes_read c);
   check_text "a write" "cancelled" (at_once (fun () -> Eio.Flow.copy_string "pong" flow));
   check_text "nothing was written" "" (C.received c);
-  let n = Eio.Flow.single_read flow buffer in
-  check_text "the next read" "ping" (Cstruct.to_string buffer ~len:n)
+  let read () = Cstruct.to_string buffer ~len:(Eio.Flow.single_read flow buffer) in
+  check_text "the next read" "ping" (read ());
+  let seen = ref "nothing" in
+  let in_the_same_moment fn event =
+    Eio.Fiber.first
+      (fun () -> seen := (try fn () with Eio.Io (Eio.Net.E (Connection_reset _), _) -> "broken"))
+      (fun () ->
+        T.sleep t 1.;
+        event ())
+  in
+  in_the_same_moment read (fun () -> C.send c "late");
+  check_text "a read that has waited" "late" !seen;
+  C.take_only c 0;
+  in_the_same_moment
+    (fun () -> Eio.Flow.copy_string "pong" flow; "written")
+    (fun () -> C.reset c);
+  check_text "a write that has waited" "broken" !seen
 
-(* A program that waits for its own [close] to end a read would wait for ever. *)
+(* A program that closes a connection to end a read of its own waits for ever, and so does
+   the other side. *)
 let closed_while_it_reads () =
   T.run @@ fun t ->
-  let _, flow = C.pair t in
+  let c, flow = C.pair t in
   let read () = Eio.Flow.single_read flow (Cstruct.create 10) in
   let ending =
     Eio.Fiber.first
@@ -234,9 +251,11 @@ let closed_while_it_reads () =
         T.sleep t 1.;
         Eio.Resource.close flow;
         T.sleep t 60.;
+        Alcotest.(check bool) "nobody notices" false (C.is_closed c);
         "it still waits")
   in
   check_text "closed meanwhile" "it still waits" ending;
+  Alcotest.(check bool) "closed when the read is over" true (C.is_closed c);
   match read () with
   | n -> Alcotest.failf "%d bytes from a connection that is closed" n
   | exception Invalid_argument _ -> ()

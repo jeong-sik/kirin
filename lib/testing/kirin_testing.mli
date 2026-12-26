@@ -249,8 +249,8 @@ module Connection : sig
       server.
 
       The end for the code is no kinder than a socket is with Eio. A read or a write waits
-      for its turn before it does anything, and a read that still waits when this end is
-      closed goes on waiting. *)
+      for its turn before it does anything. One that still runs when this end is closed
+      goes on, and only then is the connection closed. *)
   val pair : network -> t * [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
   (** [flow c] is the end of the client for a library that reads and writes by itself, to
