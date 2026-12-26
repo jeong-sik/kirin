@@ -16,7 +16,7 @@ let used_again () =
   check_int "for three requests" 3 (count_requests (first_connection server))
 
 (* The server is done with the connection, or nobody can say where the next response
-   begins. *)
+   begins. The client says that it leaves. *)
 let not_used_again () =
   let finishing text c =
     ignore (read_request c);
@@ -27,6 +27,9 @@ let not_used_again () =
     (fun (name, script) ->
       run script @@ fun client server ->
       check_hello name (get client);
+      settle ();
+      Alcotest.(check (option (float 0.001))) (name ^ ": a goodbye") (Some 0.)
+        (first_connection server).goodbye_at;
       check_hello name (get client);
       check_int name 2 (count server))
     [
@@ -255,6 +258,27 @@ let cancelled_at_any_time () =
     check_int (name ^ ": on its own connection") (if cancelled then before + 1 else before) (count server)
   done
 
+(* The connection is there in the very moment in which nobody wants it any more. The
+   cancellation comes one step of a fiber later each time. *)
+let cancelled_when_it_is_there () =
+  for steps = 0 to 40 do
+    let there, set_there = Eio.Promise.create () in
+    run ~reach:(fun _ _ -> Eio.Promise.await there) (always hello) @@ fun client server ->
+    let is_answered = ref false in
+    Eio.Fiber.first
+      (fun () ->
+        ignore (get client);
+        is_answered := true)
+      (fun () ->
+        settle ();
+        Eio.Promise.resolve set_there ();
+        for _ = 1 to steps do Eio.Fiber.yield () done);
+    settle ();
+    check_int (Printf.sprintf "%d steps later: what is left open" steps)
+      (if !is_answered then 1 else 0)
+      (count_open server)
+  done
+
 let tests =
   [
     Alcotest.test_case "used again" `Quick used_again;
@@ -270,4 +294,5 @@ let tests =
     Alcotest.test_case "no third try" `Quick no_third_try;
     Alcotest.test_case "whether something was sent" `Quick what_was_sent;
     Alcotest.test_case "cancelled at any time" `Quick cancelled_at_any_time;
+    Alcotest.test_case "cancelled when it is there" `Quick cancelled_when_it_is_there;
   ]

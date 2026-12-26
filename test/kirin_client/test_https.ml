@@ -8,7 +8,7 @@ let today = Certificates.today
 let trust pem = Result.get_ok (Client.Trust.only pem)
 let trusted = trust Certificates.trusted.pem
 
-(* [script] on the inside of TLS. [on_end] hears how the client has left. *)
+(* [script] on the inside of TLS. [on_end] gets the connection when the client has left. *)
 let with_tls ?version ?ciphers ?(shows = Certificates.certificate) ?(on_end = ignore) script c =
   let chain, key = shows in
   let config =
@@ -22,24 +22,27 @@ let with_tls ?version ?ciphers ?(shows = Certificates.certificate) ?(on_end = ig
     let flow = Tls_flow.flow tls in
     Fun.protect
       (fun () -> script { c with flow; reader = Eio.Buf_read.of_flow flow ~max_size:max_int })
-      ~finally:(fun () -> on_end (Tls_flow.ending tls))
+      ~finally:(fun () -> on_end tls)
 
 let run ?names ?limits ?(trust = trusted) ?(today = today) script fn =
   run ?names ?limits ~trust ~today script fn
 
-
 let versions () =
   List.iter
     (fun (name, version) ->
-      let ending = ref None in
-      let script = with_tls ~version ~on_end:(fun how -> ending := how) (always hello) in
+      let seen = ref None in
+      let script = with_tls ~version ~on_end:(fun tls -> seen := Some tls) (always hello) in
       run script @@ fun client server ->
       check_hello name (Client.get client url);
       check_hello name (Client.get client url);
       check_int name 1 (count server);
       check_seconds name 30. (await_closed (first_connection server));
       settle ();
-      Alcotest.(check bool) (name ^ ": the client says goodbye") true (!ending = Some `Goodbye))
+      let seen = Option.get !seen in
+      Alcotest.(check bool) (name ^ ": the client says goodbye") true
+        (Tls_flow.ending seen = Some `Goodbye);
+      Alcotest.(check (option string)) (name ^ ": the only protocol of the client") (Some "http/1.1")
+        (Tls_flow.protocol seen))
     [ "TLS 1.3", (`TLS_1_3, `TLS_1_3); "TLS 1.2", (`TLS_1_2, `TLS_1_2) ]
 
 (* Whether the client talks to a server that shows [shows]. If it does not, the server
@@ -168,7 +171,7 @@ let cut_or_closed () =
 let no_goodbye_in_a_request () =
   let ending = ref None in
   let answer_early =
-    with_tls ~on_end:(fun how -> ending := how) (fun c ->
+    with_tls ~on_end:(fun tls -> ending := Tls_flow.ending tls) (fun c ->
       ignore (Eio.Buf_read.line c.reader : string);
       respond c ~status:"413 Too Large" "no";
       c.sleep 0.5;
