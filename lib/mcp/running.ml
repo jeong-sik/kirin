@@ -53,8 +53,8 @@ let newer t =
     Some (notification token report)
   | Some _ | None -> None
 
-(* It looks for a report before it waits. The news of one may have gone to a
-   [next] that was cancelled then. *)
+(* The last report is never forgotten: it is there before the news of it, and all
+   news come before the end. *)
 let rec next t =
   match newer t with
   | Some report -> Progress report

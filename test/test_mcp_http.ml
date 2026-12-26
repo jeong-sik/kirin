@@ -158,6 +158,40 @@ let reports () =
    | [] -> Alcotest.fail "no events");
   Alcotest.(check bool) "the end" true (has_ended c)
 
+(* After 15 seconds the answer becomes a stream. A report from that moment belongs to
+   it, whether the tool wakes up before the limit or after it. *)
+let a_report_in_that_moment () =
+  let tool ~sleep =
+    Mcp.tool "work" ~description:"" Schema.(field "sleep" (list (float ()))) (fun call times ->
+      List.iter sleep times;
+      Mcp.progress call 1.;
+      sleep 5.;
+      Ok [ Mcp.text "done" ])
+  in
+  with_clients (fun ~sleep -> serve [ tool ~sleep ]) @@ fun connect ->
+  let start times =
+    let c = connect () in
+    let times = List.map (fun seconds -> `Float seconds) times in
+    C.send c (call ~token:(`Int 7) "work" [ ("sleep", `List times) ]);
+    (Yojson.Safe.to_string (`List times), c)
+  in
+  (* Nobody has promised when exactly it is, so this tries every eighth of a second. *)
+  let around i =
+    let seconds = 14. +. (float_of_int i /. 8.) in
+    [ start [ seconds ]; start [ seconds -. 0.125; 0.125 ] ]
+  in
+  let clients = List.concat (List.init 24 around) in
+  let clock : C.t = connect () in
+  clock.sleep 30.;
+  List.iter
+    (fun (name, c) ->
+      match events c with
+      | [ report; answer ] ->
+        M.check_json (name ^ ": the report") "1.0" (M.at "params.progress" report);
+        Alcotest.(check string) (name ^ ": the answer") "done" (text_of answer)
+      | events -> Alcotest.failf "%s: %d events" name (List.length events))
+    clients
+
 (* The tool does not wait for a client that does not read. *)
 let a_slow_client () =
   let ended = ref None in
@@ -491,7 +525,8 @@ let () =
   Alcotest.run "mcp over http"
     [ ( "answers",
         [ case "as JSON" as_json; case "after whoever listens" after_whoever_listens;
-          case "as an event stream" as_a_stream; case "reports" reports; case "a slow client" a_slow_client ] );
+          case "as an event stream" as_a_stream; case "reports" reports;
+          case "a report in that moment" a_report_in_that_moment; case "a slow client" a_slow_client ] );
       ( "the end of a call",
         [ case "the client leaves" the_client_leaves;
           case "the client leaves before the call" the_client_leaves_before_the_call;
