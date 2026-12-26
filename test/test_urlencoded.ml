@@ -45,6 +45,23 @@ let test_fields_on_demand () =
   check (option (pair string string)) "the first field" (Some ("a", "1")) first;
   if bytes > 10_000. then failf "%.0f bytes to read the first field" bytes
 
+(* A browser sends the same for a form with these fields. *)
+let test_encode () =
+  let check_text what expected pairs =
+    check string what expected (Kirin.Urlencoded.encode pairs)
+  in
+  check_text "nothing" "" [];
+  check_text "names and values" "a=1&b=&a=2" [ ("a", "1"); ("b", ""); ("a", "2") ];
+  check_text "what stays" "azAZ09*-._=" [ ("azAZ09*-._", "") ];
+  check_text "what does not" "a+b=%26%3D%2B%25%0D%0A%7E%27" [ ("a b", "&=+%\r\n~'") ];
+  check_text "UTF-8" "%EA%B0%80=%F0%9F%8F%80" [ ("가", "\u{1F3C0}") ];
+  let ascii =
+    List.init 128 (fun code ->
+      let text = String.make 1 (Char.chr code) in
+      (text, text))
+  in
+  check fields "read again" (Ok ascii) (Kirin.Urlencoded.parse (Kirin.Urlencoded.encode ascii))
+
 let test_request () =
   check fields "form body" (Ok [ ("text", "hello, world"); ("text", "bye") ])
     (Kirin.Request.form_body (request "text=hello, world&text=bye"));
@@ -92,6 +109,7 @@ let () =
         [ test_case "fields" `Quick test_fields;
           test_case "field limit" `Quick test_field_limit;
           test_case "no more fields than are asked for" `Quick test_fields_on_demand ] );
+      ("encode", [ test_case "encode" `Quick test_encode ]);
       ( "Request",
         [ test_case "form_body and query_fields" `Quick test_request;
           test_case "query and query_all" `Quick test_query;

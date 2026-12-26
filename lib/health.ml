@@ -15,18 +15,24 @@ type dependency = {
 type t = {
   dependencies : dependency list;
   within : float;
+  build : (string * string) list;
   started : float;
   is_held_back : bool Atomic.t;
 }
 
-let create ?(within = 0.5) checks =
-  let names = List.map fst checks in
-  if List.compare_lengths (List.sort_uniq String.compare names) names <> 0 then
-    invalid_arg "Kirin.Health.create: two checks have the same name";
+let create ?(within = 0.5) ?(build = []) checks =
+  let refuse_twice what all =
+    let names = List.map fst all in
+    if List.compare_lengths (List.sort_uniq String.compare names) names <> 0 then
+      invalid_arg (Printf.sprintf "Kirin.Health.create: two %s have the same name" what)
+  in
+  refuse_twice "checks" checks;
+  refuse_twice "parts of build" build;
   let dependency (name, check) = { name; check; running = Atomic.make None } in
   {
     dependencies = List.map dependency checks;
     within;
+    build;
     started = Time_compat.now ();
     is_held_back = Atomic.make false;
   }
@@ -104,7 +110,7 @@ let ready t req =
 
 (* What was true a moment ago is of no use to anybody. *)
 let answer status fields =
-  Response.json ~status (`Assoc fields) |> Response.with_header "cache-control" "no-store"
+  Response.json ~status (`Assoc fields) |> Response.set_header "cache-control" "no-store"
 
 let live_handler (_ : Request.t) = answer `OK [ ("status", `String "alive") ]
 
@@ -140,12 +146,13 @@ let handler t req =
     | Healthy | Degraded _ -> `OK
     | Unhealthy _ -> `Service_unavailable
   in
+  let build = List.map (fun (name, text) -> (name, `String text)) t.build in
   answer http_status
-    [
-      ("status", word overall);
-      ("uptime", `Float (Time_compat.now () -. t.started));
-      ("details", `Assoc (List.map details results));
-    ]
+    (List.concat
+       [ [ ("status", word overall) ];
+         (if build = [] then [] else [ ("build", `Assoc build) ]);
+         [ ("uptime", `Float (Time_compat.now () -. t.started));
+           ("details", `Assoc (List.map details results)) ] ])
 
 let routes t =
   [

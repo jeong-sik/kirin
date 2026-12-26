@@ -27,3 +27,10 @@ val fields : string -> (string * string) Seq.t
 (** [parse text] is the list of {!fields}, or an error if there are more than
     [max_fields], which is {!default_max_fields} unless given. *)
 val parse : ?max_fields:int -> string -> ((string * string) list, error) result
+
+(** [encode pairs] is the text that {!fields} reads as [pairs], if they are UTF-8.
+    Letters, digits, [*], [-], [.] and [_] stay as they are, a space becomes [+],
+    and every other byte [%XX].
+
+    {[ Response.redirect ("/search?" ^ Urlencoded.encode [ ("q", "a & b"); ("page", "2") ]) ]} *)
+val encode : (string * string) list -> string

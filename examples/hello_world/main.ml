@@ -18,7 +18,7 @@ let home_handler _req =
 
 (* The name can be any text: "/hello/%3Cscript%3E" is <script>. *)
 let hello_handler req =
-  let name = Kirin.html_escape (Kirin.param "name" req) in
+  let name = Kirin.Template.html_escape (Kirin.param "name" req) in
   Kirin.html (Printf.sprintf {|
     <html>
     <head><title>Hello %s</title></head>
@@ -56,6 +56,4 @@ let routes = Kirin.router [
 
 let () =
   Kirin.start ~port:3000
-  @@ Kirin.logger
-  @@ Kirin.timing
   @@ routes

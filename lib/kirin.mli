@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -37,16 +36,28 @@ val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
-(** {1 Response Helpers} *)
+(** {1 Response Helpers}
+
+    {!Response} has these, and the functions that look into a response. *)
 
 val text : ?status:Http.Status.t -> string -> Response.t
 val html :
   ?status:Http.Status.t -> ?doctype:bool -> string -> Response.t
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 val json_string : ?status:Http.Status.t -> string -> Response.t
+
+(** A picture, XML, a calendar: everything without a function of its own. *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 val empty : Http.Status.t -> Response.t
-val redirect : ?status:Http.Status.t -> string -> Response.t
-val redirect_permanent : string -> Response.t
+
+(** Sends the client to another address, with 303 unless [status] says how else, see
+    {!Response.redirection}. *)
+val redirect : ?status:Response.redirection -> string -> Response.t
+
+(** The same for an address that came with the request, see {!Response.redirect_local}. *)
+val redirect_local :
+  ?status:Response.redirection -> default:string -> string option -> Response.t
 
 (** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
 val problem :
@@ -63,14 +74,14 @@ val server_error : ?detail:string -> unit -> Response.t
 val htmx :
   ?status:Http.Status.t ->
   ?target:string -> ?swap:string -> string -> Response.t
-val with_header : string -> string -> Response.t -> Response.t
+
+(** This one header, whatever the response had before under that name. *)
+val set_header : string -> string -> Response.t -> Response.t
+
+(** One more header, for the few that may be there several times. *)
+val add_header : string -> string -> Response.t -> Response.t
+
 val with_status : Http.Status.t -> Response.t -> Response.t
-
-(** {1 Response Inspection} *)
-
-val response_body : Response.t -> Response.body
-val response_status : Response.t -> int
-val response_header : string -> Response.t -> string option
 
 (** {1 Routing}
 
@@ -97,8 +108,6 @@ val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
-val logger : Middleware.t
-
 (** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
 
@@ -109,10 +118,19 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** What code deep in a view can ask for without being passed it, see
+    {!Middleware.provide}. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> Middleware.t
+
 (** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
     it around everything that asks for {!Request.client}. *)
 val behind_proxies :
-  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  ?id:string ->
+  string list ->
+  Middleware.t
 
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t
@@ -125,7 +143,6 @@ val cors :
 val security_headers :
   ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
 
-val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
@@ -165,11 +182,18 @@ val default_config : Server.config
 (** How long the server waits for a client, and how much it takes. *)
 module Limits = Kirin_http.Limits
 
-(** {1 Static Files} *)
+(** {1 Files} *)
 
-val static :
-  string -> dir:string ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
+(** [static files] answers for the files of a directory, and leaves the other
+    requests to the handler behind it. See {!Static}. *)
+val static : Static.t -> (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** [file path] is a handler for one file. See {!Static.file}. *)
+val file : ?content_type:string -> string -> Request.t -> Response.t
+
+(** [attachment name response] is a download with a file name in any language. See
+    {!Response.attachment}. *)
+val attachment : string -> Response.t -> Response.t
 
 (** {1 Cookie Shortcuts} *)
 
@@ -189,11 +213,10 @@ val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
 
 (** {1 Compression} *)
 
+(** See {!Compress.middleware}, which has more options. *)
 val compress :
   ?min_size:int ->
   (Request.t -> Response.t) -> Request.t -> Response.t
-val compress_gzip : string -> string
-val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 
@@ -203,44 +226,27 @@ val compress_deflate : string -> string
     @raise Invalid_argument as {!Ratelimit.create} does. *)
 val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> Middleware.t
 
-(** {1 ETag} *)
+(** {1 Caching} *)
 
+(** Answers with a 304 when the client has the page already. See
+    {!Conditional.middleware}. *)
 val etag : (Request.t -> Response.t) -> Request.t -> Response.t
-val generate_etag : ?weak:bool -> string -> Etag.t
+
+(** [with_etag tag response] names the version of a page, for {!etag}. *)
 val with_etag : Etag.t -> Response.t -> Response.t
+
+(** [cache_control policy] says for a group of routes who may keep the answers, and
+    for how long. See {!Cache_control.middleware}. *)
+val cache_control :
+  Cache_control.t -> (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Streaming} *)
 
+(** See {!Response.stream}. *)
 val stream :
   ?status:Http.Status.t ->
-  ?headers:Http.Header.t ->
-  ?length:int -> Stream.producer -> Response.t
-val stream_file :
-  ?filename:string ->
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val stream_file_inline :
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val save_upload :
-  request:Request.t ->
-  dest_path:string -> ?chunk_size:int -> unit -> int
-val read_chunks :
-  request:Request.t -> chunk_size:int -> (string -> unit) -> unit
-
-(** {1 Template Shortcuts} *)
-
-type template = Template.t
-type template_context = Template.context
-val template_parse : string -> (template, Template.error) result
-val template_parse_exn : string -> template
-val template_context_empty : template_context
-val template_context : (string * string) list -> template_context
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
-val template_render :
-  ?partials:Template.partials -> template_context -> template -> string
-val template_html :
-  ?partials:Template.partials -> template_context -> template -> Response.t
-val template_interpolate : string -> (string * string) list -> string
-val html_escape : string -> string
+  ?headers:(string * string) list ->
+  ?length:int -> ((string -> unit) -> unit) -> Response.t
 
 (** {1 TLS Shortcuts} *)
 
@@ -286,31 +292,36 @@ module Router = Router
 module Middleware = Middleware
 module Server = Server
 module Static = Static
+module Media_type = Media_type
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
+module Origin = Origin
 module Proxies = Proxies
 module Cors = Cors
 module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
+module Schedule = Schedule
 module Health = Health
 module Metrics = Metrics
 module Db = Db
@@ -320,13 +331,8 @@ module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
 module Grpc = Grpc
-module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
-module Secure_random = Kirin_secure_random
-
-type webrtc_connection_state = Webrtc_adapter.connection_state =
-  | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
+module Secure_random = Secure_random
 module I18n = I18n
 module Schema = Schema
 module Input = Input

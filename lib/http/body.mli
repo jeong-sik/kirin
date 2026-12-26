@@ -1,4 +1,4 @@
-(** The body of a request.
+(** The body of a request, or of a response that a client reads.
 
     The bytes of a body can be taken off the connection only once. So there is
     one [t] for a request, shared by every copy of it: when a middleware has
@@ -70,8 +70,15 @@ type decoder = {
     [length]. *)
 val read_by : decoder -> length:int option -> limit:int -> t
 
+(** [until_end r ~ensure ~limit] is the body that starts at the next byte of [r] and
+    goes on until the connection ends: until [ensure 1] raises [End_of_file]. When
+    the connection was cut and not closed, [ensure] has to raise [Failed Cut_short]
+    instead. Nothing else shows that a part of the body is missing. *)
+val until_end : Input.t -> ensure:(int -> unit) -> limit:int -> t
+
 (** The bytes a chunked body may spend on chunk extensions and trailer fields,
-    which are read and dropped: 16 KiB. *)
+    which are read and dropped: 16 KiB, and one more for each byte of data. A
+    stream that goes on for hours may have an extension in each of its chunks. *)
 val max_chunk_extras : int
 
 (** {1 For the connection, after the response} *)

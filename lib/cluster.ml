@@ -68,6 +68,7 @@ let run_child ~id ~let_go entry_point =
   let status =
     match
       let_go ();
+      ignore (Log_writer.start () : unit -> unit);
       Logger.info "Worker %d has the process id %d" id (Unix.getpid ());
       entry_point ()
     with
@@ -77,6 +78,7 @@ let run_child ~id ~let_go entry_point =
         | () -> raised
         | exception _ -> raised)
   in
+  Log_writer.flush ();
   (match flush_all () with () -> () | exception Sys_error _ -> ());
   Unix._exit status
 
@@ -151,7 +153,7 @@ let kill pid signal =
   | () -> ()
   | exception Unix.Unix_error (ESRCH, _, _) -> ()
 
-let stop_workers workers ~grace ~asked =
+let stop_workers workers ~grace ~asked ~pause =
   let running () =
     List.filter
       (fun worker ->
@@ -172,8 +174,8 @@ let stop_workers workers ~grace ~asked =
     match running () with
     | [] -> ()
     | left when looks_left <= 0. || asked () = To_stop_now ->
-      Logger.warn "Killing %d workers that have not ended" (List.length left);
       tell Sys.sigkill left;
+      Logger.warn "Killing %d workers that have not ended" (List.length left);
       List.iter
         (fun w ->
           match w.state with
@@ -181,11 +183,15 @@ let stop_workers workers ~grace ~asked =
           | Waiting _ -> ())
         left
     | _ :: _ ->
-      Unix.sleepf look_again_after;
+      pause ();
       wait (looks_left -. 1.)
   in
-  tell Sys.sigterm (running ());
-  wait (looks grace)
+  match running () with
+  | [] -> ()
+  | left ->
+    tell Sys.sigterm left;
+    Logger.info "Stopping %d workers" (List.length left);
+    wait (looks grace)
 
 let start ?(workers = 0) ?(min_restart_interval = default_min_restart_interval)
     ?(max_consecutive_crashes = default_max_consecutive_crashes) ?(grace = default_grace)
@@ -203,6 +209,12 @@ let start ?(workers = 0) ?(min_restart_interval = default_min_restart_interval)
       { id = i + 1; state = Waiting 0.; started = 0.; recent_crashes = 0 })
   in
   with_signals @@ fun ~let_go asked ->
+  (* Neither SIGTERM nor a worker that has ended waits for whoever reads the log. *)
+  Log_writer.in_steps @@ fun write_log ->
+  let pause () =
+    write_log ();
+    Unix.sleepf look_again_after
+  in
   let look worker =
     match worker.state with
     | Running pid ->
@@ -214,11 +226,11 @@ let start ?(workers = 0) ?(min_restart_interval = default_min_restart_interval)
   in
   let rec supervise () =
     match asked () with
-    | To_stop _ | To_stop_now -> Logger.info "Stopping %d workers" count
+    | To_stop _ | To_stop_now -> ()
     | Nothing ->
       List.iter look workers;
-      Unix.sleepf look_again_after;
+      pause ();
       supervise ()
   in
   (* Whatever ends the master, its workers do not keep the port. *)
-  Fun.protect supervise ~finally:(fun () -> stop_workers workers ~grace ~asked)
+  Fun.protect supervise ~finally:(fun () -> stop_workers workers ~grace ~asked ~pause)

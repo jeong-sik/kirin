@@ -33,17 +33,17 @@ type meta_tag =
 (** Render single meta tag *)
 let render_tag = function
   | Title t ->
-    Printf.sprintf "<title>%s</title>" (Kirin.html_escape t)
+    Printf.sprintf "<title>%s</title>" (Kirin.Template.html_escape t)
   | Description d ->
-    Printf.sprintf {|<meta name="description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta name="description" content="%s">|} (Kirin.Template.html_escape d)
   | Charset c ->
     Printf.sprintf {|<meta charset="%s">|} c
   | Viewport v ->
     Printf.sprintf {|<meta name="viewport" content="%s">|} v
   | OgTitle t ->
-    Printf.sprintf {|<meta property="og:title" content="%s">|} (Kirin.html_escape t)
+    Printf.sprintf {|<meta property="og:title" content="%s">|} (Kirin.Template.html_escape t)
   | OgDescription d ->
-    Printf.sprintf {|<meta property="og:description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta property="og:description" content="%s">|} (Kirin.Template.html_escape d)
   | OgImage url ->
     Printf.sprintf {|<meta property="og:image" content="%s">|} url
   | OgUrl url ->
@@ -51,13 +51,13 @@ let render_tag = function
   | OgType t ->
     Printf.sprintf {|<meta property="og:type" content="%s">|} t
   | OgSiteName name ->
-    Printf.sprintf {|<meta property="og:site_name" content="%s">|} (Kirin.html_escape name)
+    Printf.sprintf {|<meta property="og:site_name" content="%s">|} (Kirin.Template.html_escape name)
   | TwitterCard c ->
     Printf.sprintf {|<meta name="twitter:card" content="%s">|} c
   | TwitterTitle t ->
-    Printf.sprintf {|<meta name="twitter:title" content="%s">|} (Kirin.html_escape t)
+    Printf.sprintf {|<meta name="twitter:title" content="%s">|} (Kirin.Template.html_escape t)
   | TwitterDescription d ->
-    Printf.sprintf {|<meta name="twitter:description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta name="twitter:description" content="%s">|} (Kirin.Template.html_escape d)
   | TwitterImage url ->
     Printf.sprintf {|<meta name="twitter:image" content="%s">|} url
   | TwitterSite handle ->
@@ -69,9 +69,9 @@ let render_tag = function
   | ThemeColor color ->
     Printf.sprintf {|<meta name="theme-color" content="%s">|} color
   | Custom (name, content) ->
-    Printf.sprintf {|<meta name="%s" content="%s">|} name (Kirin.html_escape content)
+    Printf.sprintf {|<meta name="%s" content="%s">|} name (Kirin.Template.html_escape content)
   | Property (prop, content) ->
-    Printf.sprintf {|<meta property="%s" content="%s">|} prop (Kirin.html_escape content)
+    Printf.sprintf {|<meta property="%s" content="%s">|} prop (Kirin.Template.html_escape content)
   | HttpEquiv (equiv, content) ->
     Printf.sprintf {|<meta http-equiv="%s" content="%s">|} equiv content
 

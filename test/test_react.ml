@@ -190,7 +190,78 @@ let assets_tests = [
 
 (* ========== Vite Tests ========== *)
 
+(* What [vite build] leaves in its directory. *)
+let build = [
+  "index.html", "<!doctype html><title>Home</title>";
+  "robots.txt", "User-agent: *";
+  ".well-known/security.txt", "Contact: mailto:a@example.com";
+  "assets/index-B7PI925R.js", "console.log(1)";
+  "assets/index-ChJ_j-JJ.css", "body{}";
+  "assets/logo-BuPIv-2h.svg", "<svg/>";
+]
+
+let manifest = ".vite/manifest.json", {|{
+  "index.html": {
+    "file": "assets/index-B7PI925R.js",
+    "src": "index.html",
+    "isEntry": true,
+    "css": ["assets/index-ChJ_j-JJ.css"],
+    "assets": ["assets/logo-BuPIv-2h.svg"]
+  }
+}|}
+
+(* The status, the policy and the body for a path. *)
+let with_build ?(index_fallback = true) files f =
+  Temp_files.with_files files @@ fun dir ->
+  let manifest_path = Filename.concat dir (fst manifest) in
+  let config =
+    { Vite.default_prod_config with dist_dir = dir; manifest_path; index_fallback }
+  in
+  let app = Kirin.router (Vite.static_routes ~config ()) in
+  f (fun path ->
+    let response = app (Kirin.Request.make `GET path) in
+    Kirin.Response.(status_code response, header "cache-control" response, body_to_string response))
+
+let is_file ask policy name =
+  Alcotest.(check (triple int (option string) string)) name
+    (200, Some policy, List.assoc name build) (ask ("/" ^ name))
+
+let is_missing ask path =
+  let status, policy, _ = ask path in
+  Alcotest.(check (pair int (option string))) path (404, Some "no-store") (status, policy)
+
+let for_a_year = "public, max-age=31536000, immutable"
+
 let vite_tests = [
+  "files of a build", `Quick, (fun () ->
+    with_build (manifest :: build) @@ fun ask ->
+    List.iter (is_file ask for_a_year)
+      [ "assets/index-B7PI925R.js"; "assets/index-ChJ_j-JJ.css"; "assets/logo-BuPIv-2h.svg" ];
+    (* These keep their names when they change. *)
+    List.iter (is_file ask "no-cache") [ "index.html"; "robots.txt"; ".well-known/security.txt" ];
+    is_missing ask "/.vite/manifest.json"
+  );
+
+  "a page for all other paths", `Quick, (fun () ->
+    with_build (manifest :: build) @@ fun ask ->
+    let home = 200, Some "no-cache", List.assoc "index.html" build in
+    List.iter
+      (fun path -> Alcotest.(check (triple int (option string) string)) path home (ask path))
+      [ "/"; "/users/7" ];
+    (* A page of the last release asks for its script. *)
+    is_missing ask "/assets/index-Aa1Bb2Cc.js"
+  );
+
+  "without that page", `Quick, (fun () ->
+    with_build ~index_fallback:false (manifest :: build) @@ fun ask ->
+    is_file ask "no-cache" "index.html";
+    is_missing ask "/users/7"
+  );
+
+  "without a manifest", `Quick, (fun () ->
+    with_build build @@ fun ask -> is_file ask "no-cache" "assets/index-B7PI925R.js"
+  );
+
   "is_dev with NODE_ENV", `Quick, (fun () ->
     (* This test depends on environment *)
     let _ = Vite.is_dev () in
@@ -400,7 +471,29 @@ let protocol_tests = [
 
 (* ========== Worker Tests ========== *)
 
+(* A program that only renders pages may have no event loop. This process takes a
+   moment to end, as one of Node.js does. *)
+let closing_a_worker () =
+  let stdin, out = Unix.pipe ~cloexec:true () in
+  let answers, stdout = Unix.pipe ~cloexec:true () in
+  let pid =
+    Unix.create_process "/bin/sh" [| "sh"; "-c"; "exec >&-; cat >/dev/null; sleep 0.2" |] stdin stdout Unix.stderr
+  in
+  Unix.close stdin;
+  Unix.close stdout;
+  let process =
+    { Node_worker.pid; in_ch = Unix.in_channel_of_descr answers; out_ch = Unix.out_channel_of_descr out }
+  in
+  Node_worker.close
+    { Node_worker.process = Some process; config = Worker.default_config; stats = Worker.empty_stats;
+      status = Worker.Idle; request_count = 0; error_count = 0; start_time = 0.; on_event = Worker.null_handler };
+  match Unix.waitpid [ Unix.WNOHANG ] pid with
+  | exception Unix.Unix_error (Unix.ECHILD, _, _) -> ()
+  | _ -> Alcotest.fail "nobody has waited for its end"
+
 let worker_tests = [
+  "closing without an event loop", `Quick, closing_a_worker;
+
   "status_to_string", `Quick, (fun () ->
     Alcotest.(check string) "idle" "idle" (Worker.status_to_string Worker.Idle);
     Alcotest.(check string) "busy" "busy" (Worker.status_to_string Worker.Busy);

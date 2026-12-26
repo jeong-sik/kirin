@@ -1,0 +1,8 @@
+; An HTTP client. It does not need the rest of kirin: a program that only asks other
+; servers links this library, and not the framework.
+(library
+ (name kirin_client)
+ (public_name kirin.client)
+ (libraries kirin_http kirin_tls tls x509 ca-certs domain-name ipaddr ptime http yojson eio
+  eio.unix unix cstruct)
+ (instrumentation (backend bisect_ppx)))

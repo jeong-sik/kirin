@@ -573,10 +573,8 @@ let a_client_that_leaves () =
   let called = ref [] in
   let note name = called := name :: !called in
   let on_exception _ _ _ = note "on_exception"; Kirin.text "" in
-  let metrics = Kirin.Metrics.(http_metrics (create ())) in
   let app =
-    Kirin.Metrics.middleware metrics
-    @@ Kirin.on_response (fun _ response -> note "on_response"; response)
+    Kirin.on_response (fun _ response -> note "on_response"; response)
     @@ Kirin.router ~on_exception [ Kirin.get "/" (fun _ -> Eio.Fiber.await_cancel ()) ]
   in
   let first =
@@ -585,9 +583,7 @@ let a_client_that_leaves () =
       (fun () -> Eio.Fiber.yield (); "the client has left")
   in
   Alcotest.(check string) "the handler ends" "the client has left" first;
-  Alcotest.(check (list string)) "and that is no failure" [] !called;
-  Alcotest.(check (float 0.)) "no request is running" 0.
-    (Kirin.Metrics.Gauge.get metrics.requests_in_flight)
+  Alcotest.(check (list string)) "and that is no failure" [] !called
 
 (* A limit may end so much too late. *)
 let latest = 1.

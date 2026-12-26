@@ -1,8 +1,0 @@
-; Shared by kirin and kirin.mcp. kirin depends on kirin.mcp, so the module
-; cannot live in either one; it is a private library installed with the
-; kirin package and re-exported as Kirin.Secure_random.
-(library
- (name kirin_secure_random)
- (package kirin)
- (libraries unix base64)
- (instrumentation (backend bisect_ppx)))

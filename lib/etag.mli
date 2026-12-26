@@ -1,67 +1,85 @@
-(** ETag support for HTTP caching.
+(** The name of one version of a response (RFC 9110, 8.8.3).
 
-    Provides ETag generation, parsing, comparison, and a middleware that
-    automatically adds ETags to responses and handles conditional requests
-    (If-None-Match, If-Match).
+    A client that keeps a response sends its tag back later, and gets a 304
+    without a body when the tag is still the same: see {!Conditional}. *)
 
-    @since 1.0.0
-    @status stable *)
-
-(** {1 Types} *)
-
-(** ETag type - strong (exact match) or weak (semantic equivalence). *)
-type t =
-  | Strong of string
+type t = private
+  | Strong of string  (** Two responses with this tag have the same bytes. *)
   | Weak of string
+      (** Two responses with this tag say the same, but the bytes may differ. *)
 
-(** {1 Parsing} *)
+(** {1 The tag of a page}
 
-(** [parse s] parses an ETag from a header value string.
-    Handles both strong (["xxx"]) and weak ([W/"xxx"]) formats. *)
-val parse : string -> t
+    A 304 says that what the client has is still right. So the tag has to change
+    with {e everything} that the page is made of. What it does not name stays old
+    for those who have the page: a reload does not help, because the browser asks
+    with the same tag again.
 
-(** [parse_if_none_match header_value] parses a comma-separated
-    If-None-Match header into a list of ETags. *)
-val parse_if_none_match : string -> t list
+    {!generate} takes the finished body, so nothing can be missing. To save the work
+    of making the page as well, name its parts with {!weak}. *)
 
-(** {1 Serialization} *)
+(** [generate content] is the strong tag of a response with this body: the
+    beginning of its SHA-256. {!Conditional.middleware} uses it. *)
+val generate : string -> t
 
-(** [to_string etag] converts an ETag to its header string representation. *)
+(** [weak parts] is for a page that is made of [parts]:
+    {[
+      (* When the program starts. *)
+      let release =
+        Digest.to_hex (Digest.file Sys.executable_name) ^ Static.version assets
+
+      Etag.weak [ string_of_int post.revision; release; user_name; language ]
+    ]}
+
+    - The revision of what the page shows, and for a list those of all its entries.
+    - The release: the layout is in the program, and the names of the style sheets are
+      in the page. {!Static.version} names the files. The hash of the program names
+      the rest, and so does the commit that it was built from.
+    - The user, when the page says who is logged in or shows what this user may do.
+    - The language, also when it comes from the [Accept-Language] of the request.
+
+    Each part can be any text. The tag has a hash of them, and [["ab"; "c"]] is not
+    [["a"; "bc"]].
+
+    It is weak because nobody has compared the bytes. So a download cannot go on
+    where it stopped with it, and [If-Match] refuses it. *)
+val weak : string list -> t
+
+(** [strong text] is the tag ["text"], for something with a version of its own, such
+    as a document that is changed with [If-Match]. It is a promise about every byte:
+    when a new release writes the same document in another way, [text] has to change
+    too.
+    @raise Invalid_argument if [text] has a space, a quotation mark or a control
+    character. *)
+val strong : string -> t
+
+(** [of_sha256 hash] is {!generate} for a body that was hashed already. *)
+val of_sha256 : Digestif.SHA256.t -> t
+
+(** [map f tag] is a tag of the same kind with [f text] in place of its text. This is
+    how {!Compress} names the compressed form of a page.
+    @raise Invalid_argument as {!strong} does. *)
+val map : (string -> string) -> t -> t
+
+(** [set tag response] is [response] with [tag] instead of the ETag that it had. *)
+val set : t -> Response.t -> Response.t
+
+(** The value of an ETag field: ["\"rev-7\""] or ["W/\"rev-7\""]. *)
 val to_string : t -> string
 
-(** {1 Generation} *)
+(** [parse value] reads what {!to_string} writes. [None] for anything else, such
+    as a tag without quotation marks. *)
+val parse : string -> t option
 
-(** [generate ?weak content] generates an ETag from content using MD5.
-    @param weak If [true], produces a weak ETag (default: [false]). *)
-val generate : ?weak:bool -> string -> t
-
-(** [generate_from_stats ~mtime ~size] generates a weak ETag from file
-    modification time and size. *)
-val generate_from_stats : mtime:float -> size:int -> t
+(** [parse_list value] is every tag in the value of an [If-None-Match] or
+    [If-Match] field. What is no tag is left out. *)
+val parse_list : string -> t list
 
 (** {1 Comparison} *)
 
-(** [matches ?weak_comparison etag1 etag2] compares two ETags.
-    With [weak_comparison] (default: [true]), values are compared
-    regardless of strong/weak distinction. Strong comparison requires
-    both ETags to be strong and identical. *)
-val matches : ?weak_comparison:bool -> t -> t -> bool
+(** [equal_strong a b] is [true] when both stand for the same bytes: they have
+    the same text, and neither is weak. *)
+val equal_strong : t -> t -> bool
 
-(** [any_match etags target] returns [true] if any ETag in [etags]
-    matches [target] (using weak comparison). *)
-val any_match : t list -> t -> bool
-
-(** {1 Middleware} *)
-
-(** [middleware handler] adds ETag headers to 200 responses with string bodies
-    and returns 304 Not Modified when the client's If-None-Match matches. The 304 has
-    the header fields of the 200, such as [Cache-Control], [Vary] and [Set-Cookie], but
-    not those about its content, such as [Content-Type]. *)
-val middleware : (Request.t -> Response.t) -> (Request.t -> Response.t)
-
-(** {1 Precondition Checks} *)
-
-(** [check_if_match req current_etag] validates the If-Match precondition
-    for PUT/DELETE requests. Returns [`Ok] if the precondition is met or
-    absent, [`Precondition_failed] (412) if it fails. *)
-val check_if_match : Request.t -> t -> [> `Ok | `Precondition_failed ]
+(** [equal_weak a b] is [true] when both have the same text. *)
+val equal_weak : t -> t -> bool

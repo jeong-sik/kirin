@@ -10,6 +10,7 @@ type stored = {
   host_only : bool;
   path : string;
   secure : bool;
+  persistent : bool;  (* It has a [Max-Age]. *)
 }
 
 (* The cookies are in the order in which they were created. *)
@@ -47,6 +48,7 @@ let receive_line ?(host = app) jar line =
         host_only = attribute "domain" = None;
         path = Option.value (attribute "path") ~default:"/";
         secure = List.mem_assoc "secure" attributes;
+        persistent = List.mem_assoc "max-age" attributes;
       }
     in
     let has_prefix prefix = String.starts_with ~prefix (String.lowercase_ascii name) in
@@ -85,6 +87,9 @@ let receive_line ?(host = app) jar line =
 let receive ?host jar resp =
   Http.Header.get_multi (Kirin.Response.headers resp) "set-cookie"
   |> List.fold_left (receive_line ?host) jar
+
+(** The jar after the browser was closed and opened again. *)
+let close jar = { jar with stored = List.filter (fun cookie -> cookie.persistent) jar.stored }
 
 let path_matches ~cookie_path path =
   path = cookie_path
