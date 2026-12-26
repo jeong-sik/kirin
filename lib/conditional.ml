@@ -21,7 +21,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
   | Go_on -> (
       let response : Response.t = build () in
       match req.meth, response.status with
-      | (`GET | `HEAD), _ ->
+      | (`GET | `HEAD), `OK ->
         Representation.send req
           {
             etag;
@@ -33,7 +33,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
 
 let with_tag (response : Response.t) =
   match response.body with
-  | String text when not (Http.Header.mem response.headers etag_field) ->
+  | String text when text <> "" && not (Http.Header.mem response.headers etag_field) ->
     Etag.set (Etag.generate text) response
   | String _ | Stream _ | Upgrade _ -> response
 

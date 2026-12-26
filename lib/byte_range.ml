@@ -16,7 +16,7 @@ let resolve ~length range =
       | None -> Whole
       | Some 0 -> Outside
       | Some suffix ->
-        let part_length = suffix in
+        let part_length = min suffix length in
         Part { first = length - part_length; length = part_length })
   | [ first; last ] -> (
       match number first, if last = "" then Some max_int else number last with

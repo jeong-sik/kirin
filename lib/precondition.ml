@@ -24,7 +24,7 @@ let check ?etag ?last_modified (meth : Http.Method.t) headers =
      Dates in header fields have whole seconds. *)
   let unchanged_since name =
     match last_modified, date headers name with
-    | Some changed, Some date -> Some (changed <= date)
+    | Some changed, Some date -> Some (Float.floor changed <= date)
     | None, (Some _ | None) | Some _, None -> None
   in
   let reads =
