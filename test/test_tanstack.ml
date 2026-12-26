@@ -822,12 +822,7 @@ let test_handler () =
     (manifest, registry)
   in
   let get_request path = Kirin.Request.make `GET path in
-  let body_string resp =
-    match Kirin.Response.body resp with
-    | Kirin.Response.String s -> s
-    | Kirin.Response.(Stream _ | Upgrade _ | Problem _) ->
-      failwith "expected a string body"
-  in
+  let body_string = Kirin.Response.body_to_string in
 
   test "raising loader goes to default error handler without leaking" (fun () ->
     let manifest, registry = raising_setup () in
