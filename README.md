@@ -33,6 +33,7 @@ let () = Kirin.start ~port:8000
 - **Multicore performance** - Built on Eio for performance
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **MCP** - Tools, resources and prompts for programs that work with language models
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **File uploads** - Multipart form-data parsing
@@ -419,6 +420,37 @@ let export _req =
 
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.
+
+## Model Context Protocol (MCP)
+
+Programs that work with a language model can use an application over MCP. The
+library is `kirin.mcp`:
+
+```ocaml
+module Mcp = Kirin_mcp
+
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
+
+let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ]
+let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
+```
+
+`Mcp.anyone` lets every program call that reaches the server. With `Mcp.access` a
+function says who is calling, and the tools get to know it. Web pages may call only
+from `localhost`, unless `~origins` says otherwise.
+
+The same server runs over stdio with `Mcp.stdio`. [examples/mcp_server](examples/mcp_server/main.ml)
+does both, and the [API reference](docs/API.md#model-context-protocol) says what is
+there and what is not.
 
 ## File Uploads
 

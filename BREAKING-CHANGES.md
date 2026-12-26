@@ -914,10 +914,56 @@ A `Hub` keeps the last messages once, and a client is a position in them.
 and one that has missed too much. With `~snapshot:(fun () -> [])` a client is not
 told that it has missed something.
 
-### `GET` on the MCP route is a 405
+### MCP is a library on top of Kirin, and only a server
 
-It answered with an event stream on which nothing ever came (#161). MCP
-2025-11-25 has the 405 for a server that sends nothing on its own.
+`Kirin.Mcp` is gone, and `Kirin_mcp` is another interface (#167). Add `kirin.mcp`
+to the `libraries` of your dune file.
+
+A server is now a value with everything it has, instead of one that `add_tool`
+changes. The input of a tool is declared once, and the tool gets it decoded. Who
+may call has to be said: `Mcp.anyone`, or a function from the request to the
+caller.
+
+```ocaml
+(* Before *)
+let server = Kirin.Mcp.create_server ~name:"example" ~version:"1.0.0" ()
+
+let () =
+  Kirin.Mcp.add_tool_sync server ~name:"greet" ~description:"Greets a person"
+    ~schema:(Kirin.Mcp.Schema.object_ [ ("name", Kirin.Mcp.Schema.string ()) ] ~required:[ "name" ])
+    ~handler:(fun params ->
+      let name = Yojson.Safe.Util.(params |> member "name" |> to_string) in
+      `String ("Hello, " ^ name))
+    ()
+
+let routes ~sw ~clock = Kirin.Mcp.routes ~ctx:{ Kirin_mcp.Server.sw; clock } server
+
+(* After *)
+module Mcp = Kirin_mcp
+
+let greet =
+  Mcp.tool "greet" ~description:"Greets a person"
+    Kirin.Schema.(field "name" (string ()))
+    (fun _ name -> Ok [ Mcp.text ("Hello, " ^ name) ])
+
+let server = Mcp.server ~name:"example" ~version:"1.0.0" [ greet ]
+let routes = Mcp.routes server ~access:Mcp.anyone
+```
+
+| Before | Now |
+|---|---|
+| `add_tool_sync`, `add_tool` | `Mcp.tool`; `Mcp.structured_tool` for a result that is JSON |
+| a tool that raises to say what is wrong | `Error "..."`, which the model can read; what a tool raises goes to the log only |
+| the `ctx` with a switch and a clock | not needed: a tool runs in a fiber of its own, and is cancelled when the client leaves |
+| `add_resource`, `add_prompt` | `Mcp.resource`, `Mcp.template`, `Mcp.prompt` |
+| `routes ~prefix:"/ai"` | `routes ~path:"/ai"` |
+| CORS for every site | pages from `localhost` only, see `~origins` of `Mcp.routes` |
+| `Client`, `create_http_client` | gone; Kirin has no MCP client |
+| `Tasks`, `Governance`, `Logging` | gone; they changed nothing |
+
+A client has to ask with `Content-Type: application/json`, and gets a 405 for a
+`GET`. The older revisions need a session: `initialize`, and then its
+`MCP-Session-Id` in every request.
 
 ### `Jobs.job` has a new field
 
@@ -1486,26 +1532,6 @@ let post_loader ~url:_ ~(params : Kirin.Request.params) =
   match List.assoc_opt "id" params with
   | Some id -> Kirin_solid.Router.Data (`String id)
   | None -> Kirin_solid.Router.NotFound
-```
-
-### `Kirin_mcp.Client.t` has a new field
-
-The `Kirin_mcp.Client.t` record has a new field,
-`default_deadline : deadline option` (#86). Code that builds a
-`Client.t` record no longer compiles. `Client.create transport` and
-`Kirin_mcp.create_client transport` compile unchanged. Both take a new
-optional `?deadline`.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let client =
-  { Kirin_mcp.Client.transport; server_capabilities = None;
-    server_info = None; request_id = 0 }
-
-(* After *)
-let client = Kirin_mcp.Client.create transport
 ```
 
 ### Rate limit keys on the peer address; `Request.make` takes `~peer`

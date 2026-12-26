@@ -34,7 +34,7 @@ lib/
 ├── Protocol Adapters
 │   ├── grpc.ml            - gRPC integration
 │   ├── graphql_adapter.ml - GraphQL integration
-│   └── mcp_adapter.ml     - MCP (AI agent) integration
+│   └── mcp/               - MCP server, a library of its own (kirin.mcp)
 │
 ├── High-Performance (Phase 9)
 │   ├── stream.ml      - Streaming I/O
@@ -269,12 +269,11 @@ lib/
 ### Phase 8: MCP Integration ✅ Complete
 **Goal**: AI 에이전트 통합
 
-- [x] MCP Server (tools/resources/prompts 제공)
-- [x] MCP Client (외부 MCP 서버 연결)
+- [x] MCP Server (tools/resources/prompts 제공, 2026-07-28 과 2025-11-25·2025-06-18)
+- [ ] MCP Client (외부 MCP 서버 연결)
 - [x] JSON-RPC 2.0 구현
-- [x] stdio/HTTP+SSE 전송
-- [x] Kirin 어댑터 통합
-- [x] 22 tests for MCP module
+- [x] stdio/Streamable HTTP 전송
+- [x] 공식 conformance suite 를 CI 에서 실행
 
 ---
 
