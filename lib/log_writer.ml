@@ -84,7 +84,8 @@ let rec send t channel text at =
 let is_sent t channel text =
   match send t channel text 0 with
   | () -> true
-  | exception Unix.Unix_error _ -> false
+  (* [Sys_error]: the program has closed the channel. *)
+  | exception (Unix.Unix_error _ | Sys_error _) -> false
 
 (* As many lines as fit into a chunk, and at least one. *)
 let send_next t lines =
@@ -192,13 +193,19 @@ let rec work t is_over =
     work t is_over
   end
 
+(* A thread begins with the mask of the one that makes it. If it changed its own, a
+   signal could still come before that. *)
+let thread_without_signals run =
+  let mask = Thread.sigmask Unix.SIG_BLOCK not_for_the_writer in
+  let thread = try Ok (Thread.create run ()) with exn -> Error exn in
+  ignore (Thread.sigmask Unix.SIG_SETMASK mask : int list);
+  match thread with
+  | Ok (_ : Thread.t) -> ()
+  | Error exn -> raise exn
+
 let start () =
   let t = current () and is_over = ref false in
-  let run () =
-    ignore (Thread.sigmask Unix.SIG_BLOCK not_for_the_writer : int list);
-    work t is_over
-  in
-  ignore (Thread.create run () : Thread.t);
+  thread_without_signals (fun () -> work t is_over);
   Mutex.protect t.lock (fun () -> t.threads <- t.threads + 1);
   fun () ->
     flush ();
