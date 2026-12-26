@@ -103,7 +103,10 @@ val settings : Buffer.t -> setting list -> unit
 val settings_acknowledged : Buffer.t -> unit
 val ping_answered : Buffer.t -> string -> unit
 val reset : Buffer.t -> stream:int -> code -> unit
-val going_away : Buffer.t -> last:int -> code -> unit
+
+(** [going_away out ~last ~why code] says that the connection ends, and that no stream after
+    [last] was looked at. [why] is for whoever looks for the defect of a client. *)
+val going_away : Buffer.t -> last:int -> why:string -> code -> unit
 
 (** [window out ~stream n] allows the other side [n] bytes more, for a stream or, with
     0, for the connection. *)

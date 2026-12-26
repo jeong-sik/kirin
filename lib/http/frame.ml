@@ -173,6 +173,9 @@ let without_priority header payload =
 
 let setting_size = 6
 
+(* Without the text for a log that may follow. *)
+let goaway_size = 8
+
 let setting payload i =
   let at = i * setting_size in
   let value = uint32 payload (at + 2) in
@@ -248,7 +251,7 @@ let parse header payload =
     Ok (if has header acknowledges then Ping_answered else Ping_with (Cstruct.to_string payload))
   | Some Goaway ->
     let* () = on_the_connection header in
-    let* () = check (header.length >= 8) Frame_size_error "half a GOAWAY" in
+    let* () = check (header.length >= goaway_size) Frame_size_error "half a GOAWAY" in
     Ok (Going_away { last = number payload 0; code = code_of_int (uint32 payload 4) })
   | Some Window_update ->
     let* () = has_length header 4 in
@@ -300,10 +303,11 @@ let reset out ~stream code =
   add_header out Rst_stream ~flags:0 ~stream 4;
   add_uint32 out (int_of_code code)
 
-let going_away out ~last code =
-  add_header out Goaway ~flags:0 ~stream:0 8;
+let going_away out ~last ~why code =
+  add_header out Goaway ~flags:0 ~stream:0 (goaway_size + String.length why);
   add_uint32 out last;
-  add_uint32 out (int_of_code code)
+  add_uint32 out (int_of_code code);
+  Buffer.add_string out why
 
 let window out ~stream n =
   add_header out Window_update ~flags:0 ~stream 4;

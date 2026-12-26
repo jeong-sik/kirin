@@ -42,13 +42,13 @@ type stream
 val open_stream : t -> int -> stream
 
 (** [head stream ~ends fields] sends the head of a response. With [ends] nothing follows
-    it. This does not wait.
+    it. This does not wait: call {!flush} or {!send} for that.
     @raise Output.Failed after {!close}. *)
 val head : stream -> ends:bool -> Hpack.field list -> unit
 
 (** [send stream ~ends data] sends the next bytes of the body, and returns when the
-    operating system has taken them. With [ends] they are the last ones. Several fibers
-    may send, one after another.
+    operating system has taken them, together with the head. With [ends] they are the last
+    ones. Several fibers may send, one after another.
     @raise Output.Failed with [Stalled] when the client did not open the window of the
     stream, with [Interrupted] after a [send] that was cancelled when a part of its bytes
     had left. The first failure is final.
@@ -57,6 +57,13 @@ val send : stream -> ends:bool -> string -> unit
 
 (** [has_ended stream] is [true] when a whole response was sent. *)
 val has_ended : stream -> bool
+
+(** Why {!send} fails, if it does. *)
+val failure : stream -> Output.failure option
+
+(** The number of bytes that were sent for [stream], with the headers of its frames. When the
+    connection has failed, the operating system may not have taken the last ones. *)
+val sent : stream -> int
 
 (** [close stream failure] lets every [send] fail, also one that waits now. *)
 val close : stream -> Output.failure -> unit
