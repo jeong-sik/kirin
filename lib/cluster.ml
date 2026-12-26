@@ -16,19 +16,22 @@ let should_give_up ~recent_crashes ~max_consecutive_crashes =
   recent_crashes >= max_consecutive_crashes
 
 let next_recent_crashes ~last_spawn ~now ~min_restart_interval ~recent_crashes =
-  if elapsed_since ~last_spawn ~now >= min_restart_interval then 1 else recent_crashes + 1
+  if elapsed_since ~last_spawn ~now >= min_restart_interval then 0 else recent_crashes + 1
 
 (* The signals *)
 
 type asked =
   | Nothing
-  | To_stop
-  | To_stop_now
+  | To_stop of { by_sigint : bool }
+  | To_stop_now  (* somebody has pressed Ctrl-C twice *)
 
-let next_wish signal = function
-  | Nothing -> To_stop
-  | (To_stop | To_stop_now) when signal = Sys.sigint -> To_stop_now
-  | (To_stop | To_stop_now) as asked -> asked
+let next_wish signal asked =
+  let by_sigint = signal = Sys.sigint in
+  match asked with
+  | Nothing -> To_stop { by_sigint }
+  | To_stop { by_sigint = true } when by_sigint -> To_stop_now
+  | To_stop before -> To_stop { by_sigint = before.by_sigint || by_sigint }
+  | To_stop_now -> To_stop_now
 
 (* The status of a worker that returned, and of one that raised. *)
 let returned = 0
@@ -108,9 +111,23 @@ let spawn worker ~let_go ~min_restart_interval entry_point =
     Logger.warn "Worker %d cannot be started: %s" worker.id (Unix.error_message error);
     worker.state <- Waiting (looks min_restart_interval)
 
+(* Those that end a program that has no handler for them. *)
+let signal_names =
+  [
+    (Sys.sigabrt, "SIGABRT"); (Sys.sigalrm, "SIGALRM"); (Sys.sigbus, "SIGBUS");
+    (Sys.sigfpe, "SIGFPE"); (Sys.sighup, "SIGHUP"); (Sys.sigill, "SIGILL");
+    (Sys.sigint, "SIGINT"); (Sys.sigkill, "SIGKILL"); (Sys.sigpipe, "SIGPIPE");
+    (Sys.sigquit, "SIGQUIT"); (Sys.sigsegv, "SIGSEGV"); (Sys.sigsys, "SIGSYS");
+    (Sys.sigterm, "SIGTERM"); (Sys.sigtrap, "SIGTRAP"); (Sys.sigusr1, "SIGUSR1");
+    (Sys.sigusr2, "SIGUSR2"); (Sys.sigxcpu, "SIGXCPU"); (Sys.sigxfsz, "SIGXFSZ");
+  ]
+
 let describe : Unix.process_status -> string = function
   | WEXITED status -> Printf.sprintf "with the status %d" status
-  | WSIGNALED signal | WSTOPPED signal -> Printf.sprintf "by the signal %d" signal
+  | WSIGNALED signal | WSTOPPED signal -> (
+      match List.assoc_opt signal signal_names with
+      | Some name -> "by " ^ name
+      | None -> Printf.sprintf "by the signal %d" signal)
 
 let ended worker status ~min_restart_interval ~max_consecutive_crashes =
   let now = Unix.gettimeofday () and last_spawn = worker.started in
@@ -197,7 +214,7 @@ let start ?(workers = 0) ?(min_restart_interval = default_min_restart_interval)
   in
   let rec supervise () =
     match asked () with
-    | To_stop | To_stop_now -> Logger.info "Stopping %d workers" count
+    | To_stop _ | To_stop_now -> Logger.info "Stopping %d workers" count
     | Nothing ->
       List.iter look workers;
       Unix.sleepf look_again_after;

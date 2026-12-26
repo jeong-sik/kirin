@@ -70,6 +70,7 @@ let through = Router.through
 (** {1 Middleware} *)
 
 let logger = Middleware.logger
+let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
 let behind_proxies = Proxies.trust
@@ -204,7 +205,6 @@ module Metrics = Metrics
 module Db = Db
 module Migrate = Migrate
 module Query = Query
-module Db_events = Db_events
 module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi

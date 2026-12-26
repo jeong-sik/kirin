@@ -58,6 +58,10 @@ let who_gets_a_page () =
       ("text/html, application/problem+json", false);
       ("text/html, application/json;q=0.5", true);
       ("text/html;q=0.4, */*;q=0.5", false);
+      ("application/json;charset=utf-8, text/html;q=0.1", false);
+      ("application/json;charset=utf-8;q=0.1;ext=1, text/html;level=1", true);
+      ("text/html, application/json;q=2", true);
+      ("text/html;q =0, application/json;q=0.1", false);
       ("text/html;q=0.5, application/*;q=0.4, */*;q=0.9", true) ]
 
 (* -- A response ------------------------------------------------------------- *)
@@ -117,10 +121,11 @@ let whose_page () =
           :: Kirin.get "/boom" (fun _ -> failwith "boom")
           :: Kirin.scope "/api"
                [ Kirin.on_problem (fun _ status problem -> Kirin.json (Problem.to_json ~status problem)) ]
-               [ Kirin.get "/taken" (fun _ -> Kirin.problem `Conflict) ])
+               [ Kirin.get "/taken" (fun _ -> Kirin.problem `Conflict);
+                 Kirin.get "/boom" (fun _ -> failwith "boom") ])
   in
-  let check ?meth target status expected =
-    let response = app (request ?meth target) in
+  let check ?meth ?(app = app) target status expected =
+    let response = Kirin.Server.answer app (request ?meth target) in
     Alcotest.(check (pair int string)) target (status, expected)
       (Response.status_code response, Response.body_to_string response)
   in
@@ -131,7 +136,12 @@ let whose_page () =
   check "/nothing" 404 "site /nothing Not Found -";
   check ~meth:`POST "/ok" 405 "site /ok Method Not Allowed -";
   check "/api/taken" 409 {|{"title":"Conflict","status":409}|};
-  check "/api/nothing" 404 {|{"title":"Not Found","status":404}|}
+  check "/api/boom" 500 {|{"title":"Internal Server Error","status":500}|};
+  check "/api/nothing" 404 {|{"title":"Not Found","status":404}|};
+  (* A middleware between the page and the router. *)
+  let broken _handler _req = failwith "no session" in
+  check "/ok" 500 "site /ok Internal Server Error -"
+    ~app:(Kirin.on_problem (page_of "site") @@ broken @@ app)
 
 (* The one outside gets what the one inside does not want. *)
 let a_page_that_declines () =

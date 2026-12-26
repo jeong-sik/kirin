@@ -133,14 +133,17 @@ let () = Kirin.start ~domains:4 routes
 let () = Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes
 ```
 
-**Stopping.** After SIGTERM or SIGINT, running requests have 8 seconds, event
-streams and WebSockets are told to end, and `run` returns. The program then has 5
-seconds for the rest. Before, the signal ended the process in the middle of its
-work. `config` has the times. `run ~stop` leaves the signals alone.
+**Stopping.** After SIGTERM or SIGINT, running requests have 8 seconds, WebSockets
+and the streams of `Sse.follow` end, and `run` returns. The program then has 5
+seconds for the rest, and is ended by SIGALRM if it is still there. Before, the
+signal ended the process in the middle of its work. `config` has the times. A program
+that is to go on after its servers calls `Server.go_on ()`. `run ~stop` leaves the
+signals alone.
 
 `run` also starts the log writer and gives `Fs_compat` the file system, as `start`
 did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
-them.
+them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
+other processes before that, or with `Eio.Process`.
 
 ### The most specific route is taken, and the router answers for methods
 
@@ -166,6 +169,8 @@ last segment), `/:name.json` (a parameter that is a part of a segment),
 | OPTIONS | 404 without a route for it | 204 with `Allow` |
 | `/users/` with a route for `/users`, or the other way round | the route | 308 to the path that has the route |
 | a path without a route below the prefix of a scope | 404 | the middlewares of the scope, then 404 |
+| the same, when a route outside of the scope fits, such as `/*` | that route | the same |
+| `//users`, `/users//7` | the routes for `/users` and `/users/7` | 404 |
 
 **Parameters are decoded.** `Kirin.param` gives `Jürgen` for `/users/J%C3%BCrgen`, and
 patterns are written with the characters themselves. A parameter can hold any
@@ -187,12 +192,23 @@ Kirin.scope "" [ only_for_members ] routes
 Kirin.through [ only_for_members ] routes
 ```
 
-Middlewares of a scope are applied once, when the router is made. One that did
-something each time it was applied to a handler has to do that for each request.
+A path belongs to the scope whose prefix it is below, and no route outside gets it,
+unless that has the prefix in its own pattern. A page for all other paths (`/*`)
+is not the answer to `/api/typo` any more when there is a scope `/api`.
+
+A scope applies its middlewares once, and not once for each of its routes. So a
+middleware that makes a table when it gets its handler, such as a limiter, has one
+table for all routes of the scope.
+
+A middleware of a scope also gets requests that have no route. The parameters of the
+prefix are there, but not those of a route: one that needs `Kirin.param "id"` for
+`/items/:id` belongs into `through`, or the parameter into the prefix. A prefix
+does not end with a slash: `scope "/api"`, not `scope "/api/"`.
 
 **Gone:** `Router.dispatch` and `Kirin.dispatch` (`Kirin.router routes req`),
 `Router.find_route`, `match_segments`, `parse_pattern`, `Router.t` and
-`Router.segment`.
+`Router.segment`. `Router.route` is abstract: `Router.meth` and `Router.pattern` say
+what a route is for.
 
 ### `query` returns an option, and `param` has no other forms
 
@@ -206,8 +222,9 @@ What a client may leave out is an `option`, and what the pattern guarantees is n
 | `Kirin.param_opt "id" req`, `Request.param "id" req` | `Kirin.param "id" req` |
 | `Request.param_exn` | `Request.param` |
 
-`param` raises `Invalid_argument` for a name that the pattern does not have. That is
-a mistake in the program, which no client can bring about.
+`param` raises `Request.No_parameter` for a name that the pattern does not have. That
+is a mistake in the program, and a 500. Only in a middleware of a scope, on a path
+without a route, it is a 404.
 
 ### Errors are problems, and one function decides how they look
 
@@ -242,14 +259,30 @@ Kirin.on_problem (fun _req status problem ->
   Kirin.json (`Assoc [ ("error", `String (Kirin.Problem.title ~status problem)) ]))
 ```
 
-**Exceptions.** `Kirin.catch`, `Middleware.catch` and `catch_default` are gone. The
-router turns an exception into a 500 at the place where it calls the handler, or
-the middleware of a scope, and writes it to the log. So all middlewares around it
-get a response and need no `try` of their own: one that did its work in an exception
-handler has to look at the status. To answer for an exception of your own, pass
-`~on_exception` to `Kirin.router`.
+**Exceptions.** `Kirin.catch`, `Middleware.catch`, `catch_default` and
+`default_error_handler` are gone. An exception goes through the middlewares as
+before, so that a transaction around the handler is rolled back. In the end it
+becomes a 500, and it is written to the log. To answer for an exception of your own,
+pass `~on_exception` to `Kirin.router`.
 
-**A handler that takes too long** gets a 504 at the same place.
+`logger`, `timing`, `cors`, `with_headers`, `on_problem`, `Metrics.middleware` and
+`Trace.middleware` see the response to an exception now. A middleware of your own
+does with `on_response`:
+
+```ocaml
+(* Before *)
+let with_version handler req =
+  Kirin.with_header "x-version" version (handler req)
+
+(* After *)
+let with_version =
+  Kirin.on_response (fun _req response -> Kirin.with_header "x-version" version response)
+```
+
+**A handler that takes too long** is cancelled, and the response is a 504, which goes
+the same way.
+
+**`Logger.middleware` is gone.** Use `Kirin.logger`.
 
 **In code that looks into responses:**
 
@@ -286,6 +319,9 @@ let () =
   save_state ()
 ```
 
+What comes after `run` is skipped when `run` raises, for example because the port is
+taken. What has to happen in any case belongs to the switch.
+
 To stop a server from the program itself, give `run` a promise as `~stop` and
 resolve it. A handler learns of the end from `Request.stopping`, and
 `Request.background` is for work that goes on after the response.
@@ -307,7 +343,11 @@ let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
-- `Health.check` returns the status of each check instead of JSON.
+- `Health.check t req` returns the status of each check instead of JSON. The checks run
+  in the background of the request, and need Eio and a clock: a test calls them in
+  `Eio_main.run`, or in `Eio_mock.Backend.run_full` with `Time_compat.set_clock`.
+- The status of a check that has raised is `the check failed`. The exception is in the
+  log only.
 - `ready_status t` is now `ready t req`, a `result`. `is_ready` is gone.
 - `live_handler` takes no `t`.
 - In the answer of `/ready`, the reason `drain` is `held_back` now, and a failing
@@ -1130,6 +1170,18 @@ A `Hub` keeps the last messages once, and a client is a position in them.
 and one that has missed too much. With `~snapshot:(fun () -> [])` a client is not
 told that it has missed something.
 
+A server that stops ends the streams of `Sse.follow` by itself, but not those of
+`Sse.stream`: it waits for them as for any other request. One that has no end, such
+as the one with `Eio.Stream.take` above, has to look itself:
+
+```ocaml
+let events stream req =
+  Kirin.Sse.stream (fun send ->
+    Eio.Fiber.first
+      (fun () -> Eio.Promise.await (Kirin.Request.stopping req))
+      (fun () -> while true do send (Eio.Stream.take stream) done))
+```
+
 ### `GET` on the MCP route is a 405
 
 It answered with an event stream on which nothing ever came (#161). MCP
@@ -1196,8 +1248,8 @@ let q = Kirin.Jobs.create ~sw ~clock ~retry_delay:0.0 ()
 
 ### `Pool` lives in a switch, and `use` returns a `result`
 
-`Pool.create` takes the switch in which the pool lives, a clock, and one
-function that opens a connection (#165). `Pool.use` returns a `result` with a
+`Pool.create` takes the switch in which the pool lives, the monotonic clock, and
+one function that opens a connection (#165). `Pool.use` returns a `result` with a
 typed error instead of raising `Pool_error`.
 
 - There is no `~destroy`. `connect ~sw` ties the connection to the switch it
@@ -1210,6 +1262,10 @@ typed error instead of raising `Pool_error`.
   returns `Error Closed`.
 - `~validate` is now `~check`, and `~max_wait_time` is now `~acquire_timeout`.
   `min_size` is 0 by default instead of 1.
+- The fields of `stats` are `idle`, `lent`, `opening` and `waiting`. They replace
+  `idle_connections`, `active_connections` and `waiting_requests`;
+  `total_connections` was the sum of the first two. `total_acquisitions`,
+  `total_timeouts` and `total_errors` are gone: count what `use` returns.
 
 Removed: `acquire`, `release`, `use_pooled` and the `pooled` record (borrow
 with `use`); `init`, `ensure_minimum`, `cleanup_idle`, `validate_all` and
@@ -1246,27 +1302,40 @@ let handler pool _req =
   match Kirin.Pool.use pool Client.fetch_status with
   | Ok status -> Kirin.text status
   | Error (Kirin.Pool.Timeout | Kirin.Pool.Closed | Kirin.Pool.Connect _) ->
-    Kirin.Response.make ~status:`Service_unavailable (`String "Try again later")
+    Kirin.problem `Service_unavailable ~detail:"Try again later"
 
 let pool =
-  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.clock env) ~max_size:20 ~acquire_timeout:5.0
-    ~check:Client.is_alive (connect address)
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
+    ~acquire_timeout:5.0 ~check:Client.is_alive (connect address)
 ```
 
 ### `Db.connect` returns a database with its own connections
 
 `Db.connect` returns a `Db.t`, which replaces the Caqti pool that `with_pool`
-handed out (#165). `use`, `transaction`, `health_check` and `Db_events.notify`
-take it.
+handed out (#165). `use`, `transaction` and `health_check` take it.
 
+- `~env` is what `Eio_main.run` gives, without `(env :> Caqti_eio.stdenv)`. kirin
+  needs its `domain_mgr` too, because it opens PostgreSQL connections in a domain
+  of its own.
 - `Db.error` is ``[ Caqti_error.t | `Pool_timeout | `Pool_closed ]``. Before, its
   constructors held only a text. `Caqti_error.cause` tells a unique violation
   from other errors. The function given to `use` and `transaction` may return
-  errors of its own next to these.
+  errors of its own next to these. If its type is written down as
+  `(_, Caqti_error.t) result`, write `(_, [> Caqti_error.t ]) result`.
+- `idle_timeout` and `connect_timeout` in the config are a `float` instead of a
+  `float option`, and `infinity` takes the place of `None`. `connect_timeout` is 5
+  seconds by default instead of 30.
 - One statement may run for 15 seconds and a caller waits 10 seconds for a free
   connection, unless the config says otherwise. Before, there was no limit.
   `C.set_statement_timeout` changes the limit for the rest of a transaction or
   of `use`.
+- A request that contains `BEGIN`, `COMMIT` or `ROLLBACK`, a savepoint without a
+  transaction, or several statements returns an error, and nothing is sent. Use
+  `transaction`, and one request for each statement.
+- `connect` refuses an address in which a part of the password would be read as a
+  host, a port or a path. Percent-encode the special characters, and also an `@`
+  in a parameter.
+- `safe_uri` leaves the parameters out too.
 - `transaction` rolls back after an exception and after a cancellation too. In
   it, `start`, `commit` and `rollback` of the connection raise
   `Invalid_argument`. A transaction on SQLite takes the write lock when it
@@ -1303,11 +1372,30 @@ let show_user db id =
   | Ok None -> Kirin.not_found ()
   | Error error ->
     Kirin.Logger.error "show_user: %s" (Kirin.Db.error_to_string error);
-    Kirin.server_error ~body:(Kirin.Db.public_message error) ()
+    Kirin.server_error ~detail:(Kirin.Db.public_message error) ()
 
 let main env sw =
   let config = { Kirin.Db.default_config with max_size = 20 } in
   Result.map serve (Kirin.Db.connect ~config ~sw ~env uri)
+```
+
+A function for `transaction` returns the errors of its statements as they are:
+
+```ocaml
+(* Before *)
+let rename pool id name =
+  let query_failed error = Kirin.Db.Query_failed (Caqti_error.show error) in
+  Kirin.Db.transaction pool (fun (module C) ->
+    match C.exec rename_user (name, id) with
+    | Error error -> Error (query_failed error)
+    | Ok () -> Result.map_error query_failed (C.exec log_change id))
+
+(* After *)
+let rename db id name =
+  Kirin.Db.transaction db (fun (module C) ->
+    match C.exec rename_user (name, id) with
+    | Error error -> Error error
+    | Ok () -> C.exec log_change id)
 ```
 
 ### `Migrate` runs a migration in a transaction, and `up` and `down` return a `result`
@@ -1318,18 +1406,28 @@ versions that were finished before the error.
 
 - A script and its record are one transaction. A script that contains `BEGIN`,
   `COMMIT` or `ROLLBACK` is refused.
+- On SQLite, `VACUUM`, `PRAGMA journal_mode = ...` and `PRAGMA foreign_keys = ...`
+  are refused too, because they do not work in a transaction. Send them with
+  `Db.use`. The documentation of `Migrate.migration` shows how to replace a table
+  that others refer to.
 - Every statement of a script runs. **On SQLite with Caqti older than 2.3,
   kirin 2 ran only the second one of several statements, and recorded the
   migration as applied.** Look at the databases that ran such scripts for what
   the other statements should have made, and add a migration for what is
   missing. On PostgreSQL kirin 2 ran all of them, but returned an error and did
-  not record the migration, so the next `up` runs it again.
-- `up` and `down` return an error if an applied script has changed, if a version
-  in the database is not in the list, and if the list has a version twice.
-  Before, `up` reported success.
-- `status` also lists versions of the database that are not in the list.
+  not record the migration, so the next `up` runs it again and fails on the
+  tables that are there. `Migrate.mark_applied` records such a migration.
+- `up` and `down` return an error if an applied script has changed, if the
+  database has a version that is not in the list, and if the list has a version
+  twice. Before, `up` reported success. A server of the old release that starts
+  after the new one has migrated gets `Newer_version`, and may go on.
+- `status` also lists versions of the database that are not in the list. Its
+  `state` is `Pending` where `applied` was `false`. Where it was `true`, it is
+  `Applied applied_at`, or `Changed applied_at` in place of
+  `checksum_match = false`.
 
-The table `_kirin_migrations` and the checksums stay as they were.
+The table `_kirin_migrations` and the checksums stay as they were. In a new
+table on PostgreSQL, `version` is a `BIGINT`.
 
 `type migration` is private and has a new field. Build it with `migration` or
 `migration_with_checksum`.
@@ -1371,10 +1469,32 @@ let create_users =
     ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
 ```
 
+### `Db_events` is gone
+
+`Db_events.create` and `subscribe` never connected to a database (#165). They
+made up a notification every five seconds. `notify` is a statement that you can
+send yourself.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let tell pool id = Kirin.Db_events.notify pool "orders" (string_of_int id)
+
+(* After. It returns a number, because Caqti cannot read what pg_notify returns. *)
+let notify =
+  Kirin.Db.find_req Kirin.Db.Type.(t2 string string) Kirin.Db.Type.int
+    "SELECT 1 FROM pg_notify(?, ?)"
+
+let tell db id =
+  Kirin.Db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
+```
+
 ### `Cluster.start` stops its workers, and gives up after repeated fast crashes
 
 - SIGTERM and SIGINT stop the whole cluster (#166): each worker gets a SIGTERM, and
-  a SIGKILL if it is still there after `grace` seconds (default 15). Then `start`
+  a SIGKILL if it is still there after `grace` seconds (default 15). That has to be
+  more than the `notice`, `grace` and `cleanup` of the workers together. Then `start`
   returns. Before, these signals ended only the first process, and the workers
   went on and kept the port.
 - `start` raises `Crash_loop { worker; crashes }` when one worker ends
@@ -1648,6 +1768,12 @@ let config =
   { (Kirin_tanstack.Handler.default_config manifest) with
     Kirin_tanstack.Handler.error_handler = (fun exn _req -> raise exn) }
 ```
+
+### Solid data has paths below `/_data`
+
+`Kirin_solid.data_routes` puts the data of the page `/users/:id` at
+`/_data/users/:id` instead of `/users/:id.data` (#169). There the parameter was called
+`id.data`, so a loader never found its `id`.
 
 ### Solid data loaders take `Kirin.Request.params`
 

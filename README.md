@@ -144,9 +144,10 @@ let routes = Kirin.router (
 )
 ```
 
-Everything below `/admin` goes through the middlewares, also a path that has no
-route: without a token the answer is 401 and never 404. For middlewares on some
-routes without a common prefix there is `Kirin.through [middleware] routes`.
+Everything below `/admin` belongs to the scope and goes through the middlewares,
+also a path that has no route: without a token the answer is 401 and never 404, and
+a route for `/*` outside of the scope does not get it. For middlewares on some routes
+without a common prefix there is `Kirin.through [middleware] routes`.
 
 ## Request Handling
 
@@ -254,9 +255,9 @@ let () =
   container it needs `~host:"0.0.0.0"`.
 - One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
   more. Handlers then run at the very same time, and what they share needs a lock.
-- SIGTERM and Ctrl-C stop it. Running requests get their responses, event streams
-  and WebSockets end, and `Kirin.run` returns. What belongs to `sw`, such as the
-  database, is closed after that.
+- SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
+  the streams of `Kirin.Sse.follow` end, and `Kirin.run` returns. What belongs to
+  `sw`, such as the database, is closed after that.
 
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
@@ -304,8 +305,6 @@ let () = Kirin.start ~port:8000
   @@ Kirin.router routes
 ```
 
-All of them see every response, also the one to a handler that raised.
-
 ### Custom Middleware
 
 ```ocaml
@@ -314,10 +313,16 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | Some token when is_valid token -> handler req
   | _ -> Kirin.problem `Unauthorized
 
-let request_id : Kirin.middleware = fun handler req ->
-  let resp = handler req in
-  Kirin.with_header "X-Request-ID" (generate_id ()) resp
+(* On every response, also on the one to an exception *)
+let request_id : Kirin.middleware =
+  Kirin.on_response (fun _req response ->
+    Kirin.with_header "X-Request-ID" (generate_id ()) response)
 ```
+
+An exception of a handler goes through the middlewares as through any other
+function. So a transaction around the handler is rolled back, and what comes after
+`let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
+to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 

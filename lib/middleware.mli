@@ -3,7 +3,17 @@
     @since 1.0.0
     @status stable *)
 
-(** Middleware type: transforms a handler into another handler. *)
+(** A function from a handler to another one, which does something before it, after
+    it, or instead of it:
+    {[
+      let only_for_members handler req =
+        if is_member req then handler req else Kirin.problem `Forbidden
+    ]}
+    It calls its handler with the request that it got, or with a copy that has more in
+    its context, and in the same domain.
+
+    The handler can raise, also because it is cancelled when the client leaves. So a
+    middleware gives back what it has taken with [Fun.protect]. *)
 type t = Router.middleware
 
 (** [id] is the identity middleware (passes through unchanged). *)
@@ -21,11 +31,32 @@ val apply : t -> Router.handler -> Router.handler
 (** Infix composition operator. [m1 >> m2] is [compose m1 m2]. *)
 val ( >> ) : t -> t -> t
 
+(** [on_response change] makes [change req response] out of each response, also out of
+    the one to a failure:
+    {[
+      let with_version =
+        Kirin.on_response (fun _ response ->
+          Kirin.Response.set_header "x-version" version response)
+    ]}
+    An exception of a handler goes through the middlewares as through any other
+    function. So a transaction is rolled back, and a cache keeps nothing. But what
+    comes after [let response = handler req in] is skipped, and that is wrong for a
+    middleware whose work belongs to a 500 as well, such as the headers of CORS or a
+    line in the log. [on_response] shows it the response that the client will get, and
+    then the exception goes on.
+
+    When the time of the handler is over, [change] gets the 504. When the client has
+    left, it gets nothing.
+
+    All middlewares of Kirin that add something to a response are made with this. *)
+val on_response : (Request.t -> Response.t -> Response.t) -> t
+
 (** [logger] logs request method, path, status, and timing to stderr. *)
 val logger : t
 
 (** [on_problem page] decides how errors look: those that handlers return with
-    {!Response.problem}, and those that the router and the middlewares inside make.
+    {!Response.problem}, those that the router and the middlewares inside make, and
+    the one that an exception becomes.
     [page req status problem] is a response with the text:
     {[
       let page req status problem =
@@ -49,7 +80,8 @@ val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> t
     @raise Invalid_argument if [seconds] is not more than 0. *)
 val time_limit : float -> t
 
-(** [with_headers hs] adds headers [(name, value)] to every response. *)
+(** [with_headers hs] adds headers [(name, value)] to every response, see
+    {!on_response}. *)
 val with_headers : (string * string) list -> t
 
 (** [timing] adds an [X-Response-Time] header to responses. *)

@@ -69,6 +69,44 @@ jobs:
         sudo -u postgres createdb --owner="$(whoami)" kirin_test
         echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
 
+    # One test runs a server as the first process of a container. Ubuntu lets
+    # only root make a namespace, unless it is told otherwise.
+    - name: Allow namespaces for the tests (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        echo "KIRIN_TEST_NAMESPACES=yes" >> "$GITHUB_ENV"
+
+    # In transaction mode it gives every transaction another server connection.
+    # With max_prepared_statements = 0 it does not translate the names of prepared
+    # statements, like the versions before 1.21. The tests find their tables with
+    # search_path, which it passes on.
+    - name: Start PgBouncer for the tests (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q pgbouncer
+        dir="$RUNNER_TEMP/pgbouncer"
+        mkdir "$dir"
+        echo "\"$(whoami)\" \"\"" > "$dir/users.txt"
+        cat > "$dir/pgbouncer.ini" <<END
+        [databases]
+        kirin_test = host=/var/run/postgresql
+        [pgbouncer]
+        listen_addr =
+        unix_socket_dir = $dir
+        auth_type = trust
+        auth_file = $dir/users.txt
+        pool_mode = transaction
+        default_pool_size = 3
+        max_prepared_statements = 0
+        track_extra_parameters = IntervalStyle, search_path
+        logfile = $dir/log
+        pidfile = $dir/pid
+        END
+        pgbouncer -q -d "$dir/pgbouncer.ini"
+        echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
+
     - name: Run tests
       run: opam exec -- dune runtest -p kirin
 

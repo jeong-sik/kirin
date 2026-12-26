@@ -23,7 +23,7 @@ let wait = Kirin.Time_compat.sleep
    from another site can only see an error that has it. *)
 let outside = "x-outside"
 
-let add_outside handler req = Kirin.Response.set_header outside "yes" (handler req)
+let add_outside = Kirin.on_response (fun _ response -> Kirin.Response.set_header outside "yes" response)
 
 let routes =
   add_outside
@@ -144,15 +144,24 @@ let log_of f =
 let check_log what wanted log =
   Alcotest.(check bool) (Printf.sprintf "%s: %S in %S" what wanted log) true (T.contains log wanted)
 
+let occurrences text log =
+  let rec count_from i =
+    match T.find_from log text i with
+    | None -> 0
+    | Some found -> 1 + count_from (found + 1)
+  in
+  count_from 0
+
 (* The reason of a failure is for the log. The query of a request is not: it can
    hold what belongs to the user alone. *)
 let the_log () =
   let query = "token=a-token" in
-  let check what wire wanted =
+  let check ?(routes = routes) what wire wanted =
     let log =
       log_of (fun () -> ignore (T.exchange ~config routes (wire ^ get ~headers:close "/ok") : string))
     in
-    check_log what wanted log;
+    (* Once, although a middleware and the server ask for the response. *)
+    Alcotest.(check int) (Printf.sprintf "%s: %S in %S" what wanted log) 1 (occurrences wanted log);
     Alcotest.(check bool) (what ^ ": no query") false (T.contains log query)
   in
   check "a handler that raises" (get ("/boom?" ^ query)) ("Failed: GET /boom: Failure(\"" ^ secret);
@@ -160,7 +169,21 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes"
+    "Refused: POST /length: the body is longer than 64 bytes";
+  let routes =
+    let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
+    add_outside
+    @@ Kirin.router ~on_exception:(fun _ _ _ -> failwith "the alarm is broken")
+         (Kirin.get "/ok" (fun _ -> Kirin.text "ok")
+          :: Kirin.get "/boom" (fun _ -> failwith secret)
+          :: Kirin.scope "/items" [ find_item ] [ Kirin.get "/:id" (fun _ -> Kirin.text "item") ])
+  in
+  check ~routes "on_exception fails: the first exception" (get ("/boom?" ^ query))
+    ("Failed: GET /boom: Failure(\"" ^ secret);
+  check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
+    "Failed: GET /boom: Failure(\"the alarm is broken";
+  check ~routes "a parameter without a route" (get ("/items?" ^ query))
+    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
   let check what wire detail =
@@ -431,18 +454,28 @@ let signals_with_stop () =
   Alcotest.(check bool) "SIGTERM is as it was" true
     (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore)
 
-(* A program may go on after its server. Then nothing may end it any more. *)
+(* A signal is for the whole program: it has to end, unless it says that it goes on. *)
 let after_a_signal () =
   let before = Sys.signal Sys.sigterm Signal_ignore in
   let alarm () = (Unix.getitimer ITIMER_REAL).it_value in
-  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm before) (fun () ->
-    (in_a_switch @@ fun ~sw ~env ->
-     Kirin.run ~config ~port:0 ~sw ~env routes
-       ~on_ready:(fun _ -> Unix.kill (Unix.getpid ()) Sys.sigterm);
-     Alcotest.(check bool) "the cleanup has a limit" true (alarm () > 0.));
-    Alcotest.(check (float 0.)) "but not what comes later" 0. (alarm ());
-    Alcotest.(check bool) "the signal is as it was" true
-      (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore))
+  let run on_ready =
+    in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~port:0 ~sw ~env routes ~on_ready
+  in
+  let stop_at_once _ = Unix.kill (Unix.getpid ()) Sys.sigterm in
+  Fun.protect
+    ~finally:(fun () -> Kirin.Server.go_on (); Sys.set_signal Sys.sigterm before)
+    (fun () ->
+      run stop_at_once;
+      Alcotest.(check bool) "it has only so much time" true
+        (alarm () > 0. && alarm () <= config.cleanup);
+      run (fun _ -> Alcotest.fail "another server begins");
+      Kirin.Server.go_on ();
+      Alcotest.(check (float 0.)) "there is no alarm" 0. (alarm ());
+      Alcotest.(check bool) "the signal is as it was" true
+        (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore);
+      let has_begun = ref false in
+      run (fun address -> has_begun := true; stop_at_once address);
+      Alcotest.(check bool) "a server can run again" true !has_begun)
 
 let work_in_the_background () =
   let began = ref false and done_ = ref false in
@@ -461,10 +494,13 @@ let work_in_the_background () =
   Alcotest.(check bool) "only the server, at its end" true !done_;
   check_log "a failure is reported" ("Failed in the background: Failure(\"" ^ secret) log
 
-(* It ends with the server, when that has waited long enough. *)
+(* It ends with the server, when that has waited long enough. What it makes of its
+   cancellation does not matter to the server. *)
 let endless_work () =
   let handler req =
     Kirin.Request.background req Eio.Fiber.await_cancel;
+    Kirin.Request.background req (fun () ->
+      Fun.protect Eio.Fiber.await_cancel ~finally:Eio.Fiber.yield);
     Kirin.text "ok"
   in
   let log =
@@ -473,8 +509,26 @@ let endless_work () =
         ignore (ask ~sw ~net address (get ~headers:close "/") : T.response list)))
   in
   check_log "the operator learns of it" "Cancelling what did not end within 0.1s" log;
+  check_log "also of a failure on the way" "Failed in the background: Fun.Finally_raised" log;
   Alcotest.(check bool) ("a cancellation is no failure: " ^ log) false
-    (T.contains log "in the background")
+    (T.contains log "Failed in the background: Cancelled")
+
+(* The handler was in the middle of something that cannot be cancelled. *)
+let work_that_comes_too_late () =
+  let at_work, set_at_work = Eio.Promise.create () in
+  let handler req =
+    Eio.Promise.resolve set_at_work ();
+    Eio.Cancel.protect (fun () -> wait 0.2);
+    Kirin.Request.background req (fun () -> Alcotest.fail "it is done");
+    Kirin.text "ok"
+  in
+  let log =
+    log_of (fun () ->
+      while_running ~config:{ config with grace = 0.05 } handler (fun ~sw ~net address ->
+        Eio.Flow.copy_string (get "/") (Eio.Net.connect ~sw net address);
+        Eio.Promise.await at_work))
+  in
+  check_log "the operator learns of it" "Not done in the background" log
 
 (* [on_ready] can say that the program does not want to go on. *)
 let failing_on_ready () =

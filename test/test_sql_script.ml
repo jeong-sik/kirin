@@ -1,4 +1,4 @@
-(** Splitting a migration script into statements. *)
+(** Reading SQL: the statements of a script, and what they do to a transaction. *)
 
 open Alcotest
 module Script = Kirin_sql_script
@@ -39,6 +39,13 @@ let test_comments () =
   splits Postgresql "/* a /* b */ ; */ SELECT 1" [ "SELECT 1" ] ();
   splits Sqlite "/* a /* b */ SELECT 1; SELECT 2" [ "SELECT 1"; "SELECT 2" ] ()
 
+(* Files with the line ends of Windows, and of a Mac before 2001. SQLite ends a
+   comment at a line feed only. *)
+let test_line_ends () =
+  on_both "-- a;\r\nSELECT 1;\r\nSELECT 2;\r\n" [ "SELECT 1"; "SELECT 2" ];
+  splits Postgresql "-- a;\rSELECT 1;\rSELECT 2;\r" [ "SELECT 1"; "SELECT 2" ] ();
+  splits Sqlite "-- a;\rSELECT 1;\nSELECT 2" [ "SELECT 2" ] ()
+
 let test_parentheses () =
   on_both "CREATE RULE r AS ON INSERT TO t DO ALSO (SELECT 1; SELECT 2); SELECT 3"
     [ "CREATE RULE r AS ON INSERT TO t DO ALSO (SELECT 1; SELECT 2)"; "SELECT 3" ]
@@ -59,7 +66,7 @@ let test_postgresql_quotes () =
   splits "SELECT x[1]; SELECT 1" [ "SELECT x[1]"; "SELECT 1" ] ()
 
 let test_postgresql_functions () =
-  let body = "BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END" in
+  let body = {|BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END AS "end"; SELECT 2; END|} in
   let create = "CREATE FUNCTION f() RETURNS int " ^ body in
   splits Postgresql (create ^ "; SELECT 1") [ create; "SELECT 1" ] ();
   let replace = "create or replace procedure p() " ^ body in
@@ -107,19 +114,55 @@ let test_lines () =
   check (list int) "where each statement starts" [ 1; 3; 4 ]
     (List.map (fun (statement : Script.statement) -> statement.line) statements)
 
-let test_transaction_control () =
-  let controls script =
-    match split Postgresql script with
-    | [ statement ] -> Script.controls_transaction statement
-    | statements -> failf "%S gave %d statements" script (List.length statements)
+let show_kind = function
+  | Script.Ordinary -> "ordinary"
+  | Script.Transaction_control -> "transaction control"
+  | Script.Savepoint -> "savepoint"
+  | Script.Outside_transaction -> "outside of a transaction"
+
+let show_request = function
+  | Script.One kind -> show_kind kind
+  | Script.Several -> "several statements"
+
+let request = testable (Fmt.of_to_string show_request) ( = )
+
+let test_kinds () =
+  let all dialects expected =
+    List.iter (fun sql ->
+      List.iter
+        (fun dialect ->
+          (* A semicolon at the end changes how it is read. *)
+          List.iter
+            (fun sql -> check request sql (Script.One expected) (Script.request dialect sql))
+            [ sql; sql ^ ";"; "/* a; */ " ^ sql ^ " -- b" ])
+        dialects)
   in
-  let all expected = List.iter (fun script -> check bool script expected (controls script)) in
-  all true
+  let both = [ Script.Postgresql; Script.Sqlite ] in
+  all both Script.Transaction_control
     [ "BEGIN"; "begin immediate"; "START TRANSACTION"; "COMMIT"; "END"; "ROLLBACK"; "ABORT";
       "ROLLBACK WORK"; "PREPARE TRANSACTION 'x'" ];
-  all false
-    [ "SAVEPOINT a"; "RELEASE a"; "ROLLBACK TO a"; "rollback transaction to savepoint a";
-      "PREPARE p AS SELECT 1"; "SELECT 1"; "DO $$ BEGIN END $$" ]
+  all both Script.Savepoint [ "SAVEPOINT a" ];
+  all both Script.Ordinary
+    [ "RELEASE a"; "ROLLBACK TO a"; "rollback transaction to savepoint a"; "COMMIT PREPARED 'x'";
+      "ROLLBACK PREPARED 'x'"; "PREPARE p AS SELECT 1"; "SELECT 1"; "SELECT 'BEGIN'" ];
+  all [ Script.Postgresql ] Script.Ordinary [ "DO $$ BEGIN; END $$"; "VACUUM" ];
+  all [ Script.Sqlite ] Script.Outside_transaction
+    [ "VACUUM"; "vacuum INTO 'copy.db'"; "PRAGMA foreign_keys = OFF"; "PRAGMA foreign_keys(0)";
+      "PRAGMA foreign_keys = 'off'"; "pragma main.foreign_keys=on"; "PRAGMA journal_mode = WAL";
+      "PRAGMA journal_mode(\"wal\")" ];
+  all [ Script.Sqlite ] Script.Ordinary
+    [ "PRAGMA foreign_keys"; "PRAGMA main.journal_mode"; "PRAGMA defer_foreign_keys = ON";
+      "PRAGMA table_info(foreign_keys)" ]
+
+let test_several () =
+  List.iter
+    (fun (sql, expected) ->
+      List.iter
+        (fun dialect -> check request sql expected (Script.request dialect sql))
+        [ Script.Postgresql; Script.Sqlite ])
+    [ ("SELECT 1; SELECT 2", Script.Several); ("SELECT 1; ; BEGIN;", Script.Several);
+      ("", Script.One Script.Ordinary); (";", Script.One Script.Ordinary); ("SELECT ';'", Script.One Script.Ordinary);
+      ("SELECT 'a; BEGIN", Script.One Script.Ordinary) ]
 
 (* {1 Any list of statements comes back from its script} *)
 
@@ -144,6 +187,22 @@ let round_trip name dialect pieces =
       let script = String.concat ";" (List.map (fun (blank, s) -> blank ^ s) statements) in
       Result.map sql (Script.split dialect script) = Ok (List.map snd statements))
 
+(* The short way for a text without a semicolon finds the same as the long one. *)
+let same_kind name dialect =
+  let open QCheck2 in
+  let words =
+    [ "ROLLBACK"; "work"; "to"; "COMMIT"; "prepared"; "BEGIN"; "SAVEPOINT"; "PRAGMA"; "main";
+      "foreign_keys"; "VACUUM"; "x"; "1"; "="; "("; ")"; "'a;b'"; ";"; "-- c;\n"; "/* c; */" ]
+  in
+  Test.make ~name ~count:2000 ~print:Print.string
+    (Gen.map (String.concat " ") Gen.(list_size (0 -- 7) (one_of words)))
+    (fun text ->
+      Script.request dialect text
+      = (match Script.split dialect text with
+         | Ok [ statement ] -> Script.One (Script.kind dialect statement)
+         | Ok (_ :: _ :: _) -> Script.Several
+         | Ok [] | Error _ -> Script.One Script.Ordinary))
+
 (* Whatever the text is, the answer is a result. *)
 let total name dialect =
   let open QCheck2 in
@@ -160,6 +219,7 @@ let () =
           case "plain" test_plain;
           case "quotes" test_quotes;
           case "comments" test_comments;
+          case "line ends" test_line_ends;
           case "parentheses" test_parentheses;
           case "quotes of PostgreSQL" test_postgresql_quotes;
           case "functions of PostgreSQL" test_postgresql_functions;
@@ -167,13 +227,15 @@ let () =
           case "triggers of SQLite" test_sqlite_triggers;
           case "no end" test_no_end;
           case "lines" test_lines;
-          case "transaction control" test_transaction_control;
         ] );
+      ("request", [ case "kinds" test_kinds; case "several statements" test_several ]);
       ( "properties",
         List.map QCheck_alcotest.to_alcotest
           [
             round_trip "PostgreSQL gives back the statements" Script.Postgresql (pieces @ of_postgresql);
             round_trip "SQLite gives back the statements" Script.Sqlite (pieces @ of_sqlite);
+            same_kind "PostgreSQL, with and without a semicolon" Script.Postgresql;
+            same_kind "SQLite, with and without a semicolon" Script.Sqlite;
             total "PostgreSQL never raises" Script.Postgresql;
             total "SQLite never raises" Script.Sqlite;
           ] );

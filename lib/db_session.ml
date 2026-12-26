@@ -25,7 +25,7 @@ type t = {
   raw : (module CONNECTION);  (* Caqti's. Every call goes through [exchange]. *)
   server : server;
   uri : Uri.t;
-  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  clock : Eio.Time.Mono.ty Eio.Resource.t;
   connect_timeout : float;
   default_timeout : float;  (* of a statement *)
   prepared_statements : bool;
@@ -33,7 +33,7 @@ type t = {
   mutable usable : bool;  (* it takes statements *)
   mutable reusable : bool;  (* [disconnect] was not called *)
   mutable transaction : transaction option;  (* the one that is open *)
-  mutable answered_at : float;  (* [neg_infinity] if the last call failed *)
+  mutable answered_at : Mtime.t option;  (* [None] if the last call failed *)
 }
 
 (* How much longer than PostgreSQL kirin waits for the end of a statement. The
@@ -42,7 +42,7 @@ type t = {
 let reply_grace = 5.0
 
 (* A session that answered this recently is lent without a question. *)
-let trusted_for = 1.0
+let trusted_for = Mtime.Span.s
 
 let ( let* ) = Result.bind
 
@@ -76,10 +76,20 @@ let select_1 = Caqti_request.Infix.(Caqti_type.unit ->! Caqti_type.int) ~oneshot
 
 (* {1 Calls of the driver} *)
 
-(* [Ok (f ())], or [Error `Timeout] after [limit] seconds. *)
+(* [Ok (f ())], or [Error `Timeout] after [limit] seconds. The time starts when
+   [f] waits for the first time. libpq blocks the domain while it logs in, and
+   may need its time limit for the first address before it gets an answer from
+   the second one. Eio would find the timer expired and never look at the
+   socket. *)
 let within clock limit f =
   if limit = infinity then Ok (f ())
-  else Eio.Time.with_timeout clock limit (fun () -> Ok (f ()))
+  else
+    Eio.Fiber.first
+      (fun () ->
+        Eio.Fiber.yield ();
+        Eio.Time.Mono.sleep clock limit;
+        Error `Timeout)
+      (fun () -> Ok (f ()))
 
 (* SQLite runs a statement in a thread that nothing interrupts, so a limit
    would only drop the result. *)
@@ -98,12 +108,12 @@ let failed session ~query text =
 let exchange session ~query ~within:seconds call =
   if not session.usable then failed session ~query "the connection was given up"
   else begin
-    session.answered_at <- neg_infinity;
+    session.answered_at <- None;
     match
       Eio.Cancel.protect (fun () -> within session.clock (limit session.server seconds) call)
     with
     | Ok (Ok _ as ok) ->
-      session.answered_at <- Eio.Time.now session.clock;
+      session.answered_at <- Some (Eio.Time.Mono.now session.clock);
       ok
     | Ok (Error _ as error) -> error
     | Error `Timeout ->
@@ -166,11 +176,15 @@ let ping session =
     (fun () -> answer session)
 
 let still_works session =
+  let answered_lately () =
+    match session.answered_at with
+    | None -> false
+    | Some time ->
+      Mtime.Span.is_shorter (Mtime.span (Eio.Time.Mono.now session.clock) time) ~than:trusted_for
+  in
   match session.server with
   | Sqlite -> true
-  | Postgresql | Other ->
-    Eio.Time.now session.clock -. session.answered_at < trusted_for
-    || Result.is_ok (ping session)
+  | Postgresql | Other -> answered_lately () || Result.is_ok (ping session)
 
 (* {1 Transactions} *)
 
@@ -282,9 +296,38 @@ let settle session =
   let fit () =
     (session.statement_timeout = session.default_timeout
      || Result.is_ok (limit_statements session session.default_timeout))
-    && (session.answered_at > neg_infinity || Result.is_ok (ping session))
+    && (Option.is_some session.answered_at || Result.is_ok (ping session))
   in
   if reusable session && not (fit ()) then session.usable <- false
+
+(* {1 What a caller must not send} *)
+
+(* The text of a query, with [?] where a value goes. *)
+let rec text_of : Caqti_query.t -> string = function
+  | L text -> text
+  | S parts -> String.concat "" (List.map text_of parts)
+  | P _ | V _ | Q _ -> "?"
+  | other -> Caqti_query.show other
+
+(* Why [query] is not sent, if there is a reason. kirin has to know when a
+   transaction is open, or the next caller gets the connection with it. *)
+let objection session query =
+  let reason dialect =
+    match Kirin_sql_script.request dialect (text_of query), session.transaction with
+    | One Ordinary, (None | Some _) | One Savepoint, Some _ | One Outside_transaction, None -> None
+    | One Transaction_control, (None | Some _) ->
+      Some
+        "kirin starts and ends transactions: use Kirin.Db.transaction, or start, commit and \
+         rollback of the connection"
+    | One Savepoint, None -> Some "a savepoint needs a transaction"
+    | One Outside_transaction, Some _ ->
+      Some "SQLite refuses or ignores this in a transaction: send it in Kirin.Db.use"
+    | Several, (None | Some _) -> Some "a request holds one statement, and this one has several"
+  in
+  match session.server with
+  | Postgresql -> reason Kirin_sql_script.Postgresql
+  | Sqlite -> reason Kirin_sql_script.Sqlite
+  | Other -> None
 
 (* {1 The connection for the caller} *)
 
@@ -295,9 +338,10 @@ let connection session : (module CONNECTION) =
 
     let send request call =
       let request = if session.prepared_statements then request else once request in
-      statement session
-        ~query:(fun () -> Format.asprintf "%a" Caqti_request.pp request)
-        (fun () -> call request)
+      let query () = Format.asprintf "%a" Caqti_request.pp request in
+      match objection session (Caqti_request.query request C.driver_info) with
+      | Some reason -> failed session ~query reason
+      | None -> statement session ~query (fun () -> call request)
 
     let call ~f request x = send request (fun request -> C.call ~f request x)
     let exec request x = send request (fun request -> C.exec request x)
@@ -424,9 +468,10 @@ let with_limits server uri ~connect_timeout ~statement_timeout =
 
 let connect ~sw ~env ~connect_timeout ~statement_timeout ~prepared_statements uri =
   let server = server_of_uri uri in
+  let clock = env#mono_clock in
   let refused text = Error (Caqti_error.connect_failed ~uri (Caqti_error.Msg text)) in
   let log_in () =
-    within env#clock (limit server connect_timeout) (fun () ->
+    within clock (limit server connect_timeout) (fun () ->
       Caqti_eio_unix.connect ~sw ~stdenv:env
         (with_limits server uri ~connect_timeout ~statement_timeout))
   in
@@ -437,9 +482,9 @@ let connect ~sw ~env ~connect_timeout ~statement_timeout ~prepared_statements ur
     | Ok (Ok raw) ->
       let session =
         {
-          raw; server; uri; clock = env#clock; connect_timeout; prepared_statements;
+          raw; server; uri; clock; connect_timeout; prepared_statements;
           default_timeout = statement_timeout; statement_timeout; usable = true; reusable = true;
-          transaction = None; answered_at = neg_infinity;
+          transaction = None; answered_at = None;
         }
       in
       (match set_up session with

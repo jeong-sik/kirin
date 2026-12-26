@@ -12,8 +12,13 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
-type found = { mutable route : string option }
 type scheme = [ `Http | `Https ]
+
+(* What is found out about a request on its way, for all copies of it. *)
+type shared = {
+  mutable route : string option;
+  mutable failure : (exn * Response.t) option;
+}
 
 type t = {
   meth : Http.Method.t;
@@ -26,11 +31,25 @@ type t = {
   host : string option;
   server : server;
   time : Connection.time;
-  found : found;
   params : params;
   rest : string list;
   ctx : Hmap.t;
+  routing : routing;
 }
+
+and routing = {
+  shared : shared;
+  on_exception : (exn -> Printexc.raw_backtrace -> Response.t) option;
+  next : t -> Response.t;
+}
+
+let not_yet_routed () =
+  let next _ =
+    invalid_arg
+      "Kirin: a middleware calls its handler with the request that it got, or with a copy, and \
+       not with one of its own"
+  in
+  { shared = { route = None; failure = None }; on_exception = None; next }
 
 let no_server =
   let never () = fst (Eio.Promise.create ()) in
@@ -48,10 +67,10 @@ let create ~server ~time ~peer ~headers ~body meth target =
     host = Http.Header.get headers "host";
     server;
     time;
-    found = { route = None };
     params = [];
     rest = [];
     ctx = Hmap.empty;
+    routing = not_yet_routed ();
   }
 
 let of_connection ?(server = no_server) (r : Connection.request) =
@@ -108,26 +127,48 @@ let set_body_limit n t = Body.set_limit t.body n
 (* Time *)
 
 let set_time_limit seconds t = t.time.set seconds
-let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
 (* The route *)
 
-let route t = t.found.route
+let route t = t.routing.shared.route
 let rest t = t.rest
+
+exception No_parameter of { name : string; route : string option }
+
+let () =
+  Printexc.register_printer (function
+    | No_parameter { name; route } ->
+      let where =
+        match route with
+        | Some pattern -> Printf.sprintf "the pattern %S" pattern
+        | None -> "a request without a route"
+      in
+      Some (Printf.sprintf "Kirin.param: there is no parameter %S in %s" name where)
+    | _ -> None)
 
 let param name t =
   match List.assoc_opt name t.params with
   | Some value -> value
-  | None ->
-    invalid_arg
-      (Printf.sprintf "Kirin.param: there is no parameter %S in %s" name
-         (match route t with
-          | Some pattern -> Printf.sprintf "the pattern %S" pattern
-          | None -> "this request, because no router has found a route for it"))
+  | None -> raise (No_parameter { name; route = route t })
 
-let on_route ~pattern ~params ~rest t =
-  t.found.route <- pattern;
-  { t with params; rest }
+module Private = struct
+  let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
+
+  let on_route ~pattern ~params ~rest t =
+    t.routing.shared.route <- pattern;
+    { t with params; rest }
+
+  let next t = t.routing.next
+  let with_next next t = { t with routing = { t.routing with next } }
+  let on_exception t = t.routing.on_exception
+
+  let with_on_exception on_exception t =
+    let on_exception exn backtrace = on_exception t exn backtrace in
+    { t with routing = { t.routing with on_exception = Some on_exception } }
+
+  let failure t = t.routing.shared.failure
+  let set_failure failure t = t.routing.shared.failure <- failure
+end
 
 (* The query *)
 

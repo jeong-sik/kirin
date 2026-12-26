@@ -302,7 +302,8 @@ let migrate_tests = [
   test_case "current version" `Quick test_migrate_current_version;
 ]
 
-(* Db without a driver: this executable links none. test_db.ml has the rest. *)
+(* Db without a driver: this executable links none. test_db_connect.ml has the
+   rest. *)
 
 module D = Kirin.Db
 
@@ -310,7 +311,7 @@ let test_db_missing_driver () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let expect_hint uri library =
-    match D.connect ~sw ~env:(env :> Caqti_eio.stdenv) uri with
+    match D.connect ~sw ~env uri with
     | Error (`Load_failed _ as error) ->
       let text = D.error_to_string error in
       let hint = "add " ^ library ^ " to the libraries" in
@@ -322,14 +323,6 @@ let test_db_missing_driver () =
   expect_hint "postgresql://localhost/shop" "caqti-driver-postgresql";
   expect_hint "sqlite3::memory:" "caqti-driver-sqlite3"
 
-let test_db_safe_uri () =
-  let uri =
-    Uri.of_string "postgresql://user:pass@localhost/db?password=pass&sslpassword=pass&sslmode=require"
-  in
-  check string "no user and no password" "postgresql://localhost/db?sslmode=require"
-    (Uri.to_string (D.safe_uri uri))
-
 let db_tests = [
   test_case "missing driver" `Quick test_db_missing_driver;
-  test_case "safe uri" `Quick test_db_safe_uri;
 ]

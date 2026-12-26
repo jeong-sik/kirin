@@ -99,6 +99,9 @@ val through : middleware list -> route list -> route list
 
 val logger : Middleware.t
 
+(** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
+val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
+
 (** Decides how errors look, see {!Middleware.on_problem}. *)
 val on_problem :
   (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> Middleware.t
@@ -312,7 +315,6 @@ module Metrics = Metrics
 module Db = Db
 module Migrate = Migrate
 module Query = Query
-module Db_events = Db_events
 module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
