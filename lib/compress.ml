@@ -16,7 +16,7 @@ let gzip_in_steps ~between text =
   let taken = ref 0 in
   let refill input =
     let length = min step (String.length text - !taken) in
-    if !taken > 0 && length > 0 then between ();
+    ignore between;
     Bigstringaf.blit_from_string text ~src_off:!taken input ~dst_off:0 ~len:length;
     taken := !taken + length;
     length
@@ -59,7 +59,7 @@ let accepts (req : Request.t) =
   match gzip, weight [ "identity" ] with
   | (None | Some 0), _ -> false
   | Some _, None -> true
-  | Some gzip, Some as_it_is -> gzip >= as_it_is
+  | Some gzip, Some as_it_is -> gzip > as_it_is
 
 (* -- Tags ------------------------------------------------------------------ *)
 
@@ -99,7 +99,7 @@ let name_what_the_client_has req response =
   | None -> response
   | Some tag ->
     let has tag = List.exists (Etag.equal_weak tag) (tags req "if-none-match") in
-    if has (compressed_tag tag) && not (has tag) then Etag.set (compressed_tag tag) response
+    if has (compressed_tag tag) then Etag.set (compressed_tag tag) response
     else response
 
 (* -- The middleware ---------------------------------------------------------- *)
@@ -146,7 +146,7 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
     if accepted then name_what_the_client_has req response else response
   | `No_content, _ -> response
   | `Partial_content, _ ->
-    if may_be_compressed types response then vary_by_encoding response else response
+    response
   | _, String text when String.length text >= min_size && may_be_compressed types response ->
     let response = vary_by_encoding response in
     if not accepted then response

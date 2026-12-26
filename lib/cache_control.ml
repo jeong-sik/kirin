@@ -46,5 +46,5 @@ let middleware policy handler (req : Request.t) =
     if has field then response
     else if code >= 400 then set no_store response
     else if (code >= 200 && code < 300) || response.status = `Not_modified then
-      set (if has "set-cookie" then same policy.for_one_user else policy) response
+      set policy response
     else response

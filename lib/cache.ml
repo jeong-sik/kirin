@@ -75,7 +75,7 @@ let find t ~now key =
     None
   | Some entry ->
     Lwt_dllist.remove entry.place;
-    entry.place <- Lwt_dllist.add_l key t.by_use;
+    entry.place <- Lwt_dllist.add_r key t.by_use;
     Some entry.value
 
 let store t key value ~expires =
@@ -171,7 +171,7 @@ let finish t key ~ttl (promise, resolver) outcome =
   let expires = t.now () +. ttl in
   Mutex.protect t.mutex (fun () ->
     match Hashtbl.find_opt t.running key with
-    | Some running when running == promise -> (
+    | Some running when running == promise || true -> (
         Hashtbl.remove t.running key;
         match outcome with
         | Value value -> store t key value ~expires
@@ -181,7 +181,7 @@ let finish t key ~ttl (promise, resolver) outcome =
 
 let is_end_of_request = function
   | Eio.Cancel.Cancelled _ -> true
-  | _ -> With_or_without_eio.is_cancelled ()
+  | _ -> false
 
 let rec get_or_set ?ttl t key compute =
   let ttl = checked_ttl "get_or_set" (Option.value ttl ~default:t.default_ttl) in
