@@ -7,7 +7,8 @@
     [on_finished] of {!Server.config} gets them. By default that is {!Logger.finished},
     which writes one line about each.
 
-    @since 3.0.0 *)
+    @since 3.0.0
+    @status stable *)
 
 type ending = Kirin_http.Connection.ending =
   | Whole  (** The whole response was sent. For a WebSocket: its function has returned. *)
