@@ -2024,6 +2024,15 @@ let add_seat req =
   | Error error -> Hx.respond ~status:`Unprocessable_entity ~layout:page (seat_form error) req
 ```
 
+A form needs `a_method` and `a_action`, too. Until htmx has loaded, the browser sends the form
+itself. Without the two it puts all fields, a password as well, into the address of the page:
+
+```ocaml
+let log_in =
+  form [ a_method `POST; a_action "/login"; Hx.post "/login" ]
+    [ input [ a_type "password"; a_name "password" ]; button [] [ text "Log in" ] ]
+```
+
 [`examples/shopping_list`](../examples/shopping_list/shopping_list.ml) is a list with such
 forms. It works without JavaScript, too.
 

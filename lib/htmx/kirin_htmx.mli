@@ -90,7 +90,16 @@ val config : ?settings:(string * Yojson.Safe.t) list -> unit -> Kirin.Html.t
 
     A form sends its fields. Another element sends its own value, and those of the form
     around it, unless it is {!get}. With {!get} and {!delete} they are in the query of the
-    address, and otherwise in the body. *)
+    address, and otherwise in the body.
+
+    {b A form needs [a_method] and [a_action], too.} Until htmx has loaded, the browser sends
+    the form itself. Without the two it puts all fields into the address of the page, so a
+    password can be read in the address bar, in the history and in logs:
+
+    {[
+      form [ a_method `POST; a_action "/login"; Hx.post "/login" ]
+        [ input [ a_type "password"; a_name "password" ]; button [] [ text "Log in" ] ]
+    ]} *)
 
 val get : string -> attribute
 val post : string -> attribute

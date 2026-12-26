@@ -2141,7 +2141,8 @@ input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.targ
 | `Form.disable_during` | `Hx.disabled_elt "this"` |
 | `Form.trigger_debounce "input" 300`, `trigger_throttle`, `trigger_changed`, `trigger_with_mods`, `trigger_submit` | `Hx.trigger "input delay:300ms"` and so on |
 | `Form.required`, `pattern`, `min`, `max`, `step`, `minlength`, `maxlength` | `a_required`, `a_pattern`, ... |
-| `Form.input` and the others for a type, `textarea`, `select`, `option`, `form`, `submit`, `field` | the elements of `Kirin.Html` |
+| `Form.form ~action:"/a"` | ``form [ a_method `POST; a_action "/a"; Hx.post "/a" ]`` |
+| `Form.input` and the others for a type, `textarea`, `select`, `option`, `submit`, `field` | the elements of `Kirin.Html` |
 | `Form.validate_on_blur ~url` | `Hx.post url` and `Hx.trigger "blur"` |
 | `Oob.div`, `div_target`, `delete`, `append_to_list` and the others | any element with ``Hx.swap_oob `Outer_html``, or with `~target` |
 | `Oob.response ~main_content parts` | `Kirin.fragment (concat (main :: parts))` |
@@ -2162,6 +2163,9 @@ input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.targ
 | `Extensions.use [ "ws" ]` and the attributes of extensions | `attribute "hx-ext" "ws"`, ... |
 | `Hyperscript`, `Alpine` | `attribute "_" "on click remove me"`, `attribute "x-data" "{ open: false }"` |
 
+- `Form.form` wrote no `method` and no `action`. Until htmx had loaded, the browser sent such a
+  form with `GET`, and what was typed, a password too, was in the address bar and in logs.
+  A form that has only `Hx.post` does the same.
 - The scripts came from a CDN without a hash, and the one of htmx was 1.9.10. In htmx 2, a
   `DELETE` has its fields in the query and not in the body, and `hx-on` is written
   `hx-on:click`.

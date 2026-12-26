@@ -123,6 +123,10 @@ module With_htmx = struct
     form [ a_action "/seats"; Hx.get "/seats"; Hx.target "#seats"; Hx.swap `Outer_html ]
       [ input [ a_type "search"; a_name "name" ]; button [] [ text "Find" ] ]
 
+  let log_in =
+    form [ a_method `POST; a_action "/login"; Hx.post "/login" ]
+      [ input [ a_type "password"; a_name "password" ]; button [] [ text "Log in" ] ]
+
   let member = Kirin.header "x-member"
 
   let members_only handler req =
@@ -151,9 +155,14 @@ let test_htmx () =
   check (list string) "the number goes along" [ "3" ] (texts "span" (read changed));
   check (option string) "and an event" (Some {|{"seats-changed":{"free":3}}|})
     (Kirin.Response.header "hx-trigger" changed);
-  check string "a form with an address for everybody" "/seats"
-    (List.assoc "action"
-       (List.hd (Markup.elements "form" (Markup.read (Kirin.Html.to_string With_htmx.search)))))
+  let without_htmx form =
+    let attributes = List.hd (Markup.elements "form" (Markup.read (Kirin.Html.to_string form))) in
+    (List.assoc_opt "method" attributes, List.assoc_opt "action" attributes)
+  in
+  let sent = pair (option string) (option string) in
+  check sent "a search" (None, Some "/seats") (without_htmx With_htmx.search);
+  check sent "a password is not in the address" (Some "post", Some "/login")
+    (without_htmx With_htmx.log_in)
 
 let () =
   run "Examples for HTML"
