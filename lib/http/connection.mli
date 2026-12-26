@@ -40,6 +40,7 @@ type trouble =
   | Not_taken of Output.failure  (** The client did not take the whole response. *)
   | Writer_failed of failure
       (** After its first bytes. The connection was cut. *)
+  | Upgraded_failed of failure  (** The function of {!Response.Upgrade} raised. *)
   | No_failure_response of failure
       (** [on_failure] raised, or its response cannot be sent. The client got the
           status alone. *)

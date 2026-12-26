@@ -65,6 +65,8 @@ let report head (trouble : Connection.trouble) =
   | Not_taken Interrupted ->
     Logger.error "Response cut short: %s: a call of send was cancelled halfway" line
   | Writer_failed failure -> Logger.error "Response cut short: %s: %s" line (explain failure)
+  | Upgraded_failed failure ->
+    Logger.error "Failed after the upgrade: %s: %s" line (explain failure)
   | No_failure_response failure ->
     Logger.error "No response for a failure: %s: %s" line (explain failure)
 

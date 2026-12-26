@@ -12,7 +12,7 @@
     ]}
 
     For SSR adapters, import directly: [Kirin_react], [Kirin_vue], etc.
-    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade_response], etc.
+    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade], etc.
 *)
 
 (** {1 Core Types} *)
@@ -155,24 +155,6 @@ val default_rate_limit_config : Ratelimit.config
 val etag : (Request.t -> Response.t) -> Request.t -> Response.t
 val generate_etag : ?weak:bool -> string -> Etag.t
 val with_etag : Etag.t -> Response.t -> Response.t
-
-(** {1 WebSocket Shortcuts} *)
-
-val is_websocket_upgrade : Request.t -> bool
-val websocket_upgrade :
-  Request.t -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> (Response.t, string) result
-val ws_text : ?fin:bool -> string -> Websocket.frame
-val ws_binary : ?fin:bool -> string -> Websocket.frame
-val ws_ping : ?payload:string -> unit -> Websocket.frame
-val ws_pong : payload:string -> Websocket.frame
-val ws_close :
-  ?code:Websocket.close_code ->
-  ?reason:string -> unit -> Websocket.frame
-val ws_encode : Websocket.frame -> string
-val ws_decode : ?max_payload_size:int -> string -> (Websocket.frame * int, string) result
-
-type ws_opcode = Websocket.opcode =
-  | Continuation | Text | Binary | Close | Ping | Pong
 
 (** {1 SSE Shortcuts} *)
 

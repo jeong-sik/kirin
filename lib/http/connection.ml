@@ -35,11 +35,12 @@ let failure_status : failure -> Http.Status.t = function
 type trouble =
   | Not_taken of Output.failure
   | Writer_failed of failure
+  | Upgraded_failed of failure
   | No_failure_response of failure
 
 let pp_trouble ppf = function
   | Not_taken failure -> Output.pp_failure ppf failure
-  | Writer_failed failure -> pp_failure ppf failure
+  | Writer_failed failure | Upgraded_failed failure -> pp_failure ppf failure
   | No_failure_response failure ->
     Format.fprintf ppf "no response from on_failure: %a" pp_failure failure
 
@@ -55,8 +56,9 @@ type shared = {
   timers : Timers.t;
   slices : Output.slices;
   date : Date.clock;
-  (* What to do about the connections without a request when the server stops. *)
-  waiting : (unit -> unit) Lwt_dllist.t;
+  (* What to call when the server stops, for the connections that would go on
+     as they are. *)
+  to_tell : (unit -> unit) Lwt_dllist.t;
   mutable finishing : bool;
 }
 
@@ -73,13 +75,20 @@ let share ~sw ~limits ~clock ~mono_clock application =
     timers = Timers.create ~sw ~tick:(tick_for limits) mono_clock;
     slices = Output.slices ();
     date = Date.clock clock;
-    waiting = Lwt_dllist.create ();
+    to_tell = Lwt_dllist.create ();
     finishing = false;
   }
 
 let finish shared =
   shared.finishing <- true;
-  Lwt_dllist.iter_l (fun stop_waiting -> stop_waiting ()) shared.waiting
+  Lwt_dllist.iter_l (fun tell -> tell ()) shared.to_tell
+
+(* [fn ()]. When the server stops meanwhile, or is stopping already, this calls
+   [tell], which must not wait. *)
+let told_to_stop shared tell fn =
+  if shared.finishing then tell ();
+  let place = Lwt_dllist.add_r tell shared.to_tell in
+  Fun.protect ~finally:(fun () -> Lwt_dllist.remove place) fn
 
 type t = {
   shared : shared;
@@ -252,9 +261,14 @@ module Upgraded = struct
   let shutdown c how = Eio.Flow.shutdown c.flow how
 end
 
-let upgraded =
+let run_upgraded =
   let ops = Eio.Flow.Pi.two_way (module Upgraded) in
-  fun c -> Eio.Resource.T (c, ops)
+  fun c run ->
+    let { input; output; shared = { timers; limits; _ }; _ } = c in
+    let flow = Eio.Resource.T (c, ops) in
+    let stopping, stop = Eio.Promise.create () in
+    told_to_stop c.shared (Eio.Promise.resolve stop) (fun () ->
+      run { Response.flow; stopping; input; output; timers; limits })
 
 (* One request *)
 
@@ -320,18 +334,21 @@ let deliver c ~head ~send outcome =
             let failure = own_failure exn in
             let cut trouble =
               report head trouble;
-              match framing_for head response with
-              | Until_close -> Ok Reset
-              | No_content | Sized _ | Chunked -> Ok Close
+              match response.body, framing_for head response with
+              | Upgrade _, _ -> Ok Linger
+              | (String _ | Stream _), Until_close -> Ok Reset
+              | (String _ | Stream _), (No_content | Sized _ | Chunked) -> Ok Close
             in
-            match Output.failure c.output, exn with
-            | Some ((Stalled | Lost _) as not_taken), _
-            | Some (Interrupted as not_taken), Output.Failed _ ->
+            match response.body, Output.failure c.output, exn with
+            | _, Some not_taken, Output.Failed _ -> cut (Not_taken not_taken)
+            | (String _ | Stream _), Some ((Stalled | Lost _) as not_taken), _ ->
               cut (Not_taken not_taken)
             (* The writer failed while another of its fibers was sending. *)
-            | Some Interrupted, _ -> cut (Writer_failed failure)
-            | None, _ when c.begun -> cut (Writer_failed failure)
-            | None, _ -> Error failure))
+            | (String _ | Stream _), Some Interrupted, _ -> cut (Writer_failed failure)
+            | (String _ | Stream _), None, _ when c.begun -> cut (Writer_failed failure)
+            | Upgrade _, Some _, _ -> cut (Upgraded_failed failure)
+            | Upgrade _, None, _ when c.begun -> cut (Upgraded_failed failure)
+            | (String _ | Stream _ | Upgrade _), None, _ -> Error failure))
   in
   let send_status_alone failure trouble =
     report head (No_failure_response trouble);
@@ -380,8 +397,8 @@ let send_response c ~(head : Head.t) ~body ~on_upgrade waiting (response : Respo
     if not (settle c waiting body) then raise Body_before_upgrade;
     send_whole c (Some head) ~closes:false response;
     on_upgrade ();
-    run (upgraded c);
-    Close
+    run_upgraded c run;
+    Linger
   | String _ | Stream _ ->
     let framing = framing_for (Some head) response in
     let could_go_on =
@@ -458,17 +475,13 @@ let linger c =
 (* [true] when the first byte of a request is there. Nobody is told when a
    connection without a request ends: that is no failure. *)
 let await_request c ~is_first =
-  let { timers; limits; waiting; finishing; _ } = c.shared in
+  let { timers; limits; _ } = c.shared in
   let first_byte limit =
     (* The first request of a new connection is probably on its way. *)
     let stop_waiting () =
       if is_first then Timers.set limit limits.close else Timers.expire limit
     in
-    if finishing then stop_waiting ();
-    let place = Lwt_dllist.add_r stop_waiting waiting in
-    Fun.protect
-      ~finally:(fun () -> Lwt_dllist.remove place)
-      (fun () -> Input.ensure c.input 1)
+    told_to_stop c.shared stop_waiting (fun () -> Input.ensure c.input 1)
   in
   Input.length c.input > 0
   ||

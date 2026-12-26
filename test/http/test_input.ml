@@ -54,31 +54,51 @@ let limited () =
   Alcotest.check event "room for one" `More (Input.read_ahead ~sw r);
   check_contents "one more" (String.sub all 1 64) r
 
-(* The sizes of the space that reads get, when each finds [arriving] bytes and
-   all of them are used at once. *)
-let spaces ~reads ~arriving =
-  let spaces = ref [] in
+(* The sizes of the space that reads get, when so many bytes arrive one after
+   another and all of them are used at once. *)
+let spaces arriving =
+  let left = ref arriving and spaces = ref [] in
   let module Source = struct
     type t = unit
 
     let read_methods = []
 
     let single_read () dst =
+      let n = List.hd !left in
+      left := List.tl !left;
       spaces := Cstruct.length dst :: !spaces;
-      min arriving (Cstruct.length dst)
+      min n (Cstruct.length dst)
   end in
   let source = Eio.Resource.T ((), Eio.Flow.Pi.source (module Source)) in
   let r = Input.create ~initial_size:8 ~max_size:50 source in
-  for _ = 1 to reads do
-    Input.ensure r 1;
-    Input.consume r (Input.length r)
-  done;
+  List.iter
+    (fun _ ->
+      Input.ensure r 1;
+      Input.consume r (Input.length r))
+    arriving;
   List.rev !spaces
 
-let grows_with_the_data () =
+let follows_the_data () =
   Eio_mock.Backend.run @@ fun () ->
-  Alcotest.(check (list int)) "little arrives" [ 8; 8; 8 ] (spaces ~reads:3 ~arriving:3);
-  Alcotest.(check (list int)) "much arrives" [ 8; 16; 32; 50; 50 ] (spaces ~reads:5 ~arriving:100)
+  let check name arriving expected =
+    Alcotest.(check (list int)) name expected (spaces arriving)
+  in
+  check "little arrives" [ 3; 3; 3 ] [ 8; 8; 8 ];
+  check "much arrives" [ 99; 99; 99; 99; 99 ] [ 8; 16; 32; 50; 50 ];
+  check "little again" [ 99; 99; 99; 7; 7; 7 ] [ 8; 16; 32; 50; 8; 8 ];
+  (* The first buffer would be full again, and the next one be made again. *)
+  check "always as much as the first buffer holds" [ 8; 8; 8; 8 ] [ 8; 16; 16; 16 ]
+
+let may_hold_more_later () =
+  with_switch @@ fun sw ->
+  let r = Input.create ~initial_size:8 ~max_size:16 (Eio.Flow.string_source (String.make 40 'x')) in
+  Input.ensure r 16;
+  Alcotest.check event "no room" `Full (Input.read_ahead ~sw r);
+  Input.allow r 32;
+  Input.ensure r 32;
+  Alcotest.(check int) "as much as allowed" 32 (Input.length r);
+  Input.allow r 8;
+  Alcotest.(check int) "it does not go back" 32 (Input.max_size r)
 
 (* The read that listens for the end of the connection while a handler runs is
    the first read of the next request. *)
@@ -230,7 +250,8 @@ let tests =
     Alcotest.test_case "ensure and consume" `Quick ensure_and_consume;
     Alcotest.test_case "a reset is an end" `Quick reset_is_an_end;
     Alcotest.test_case "limited" `Quick limited;
-    Alcotest.test_case "grows with the data" `Quick grows_with_the_data;
+    Alcotest.test_case "follows the data" `Quick follows_the_data;
+    Alcotest.test_case "may hold more later" `Quick may_hold_more_later;
     Alcotest.test_case "a read outlives its fiber" `Quick a_read_outlives_its_fiber;
     Alcotest.test_case "waiting together" `Quick waiting_together;
     Alcotest.test_case "the reading fiber is cancelled" `Quick the_reading_fiber_is_cancelled;

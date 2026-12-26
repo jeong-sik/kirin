@@ -1,9 +1,18 @@
 (** Response module - HTTP response construction *)
 
+type upgraded = Kirin_http.Response.upgraded = {
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+  stopping : unit Eio.Promise.t;
+  input : Kirin_http.Input.t;
+  output : Kirin_http.Output.t;
+  timers : Kirin_http.Timers.t;
+  limits : Kirin_http.Limits.t;
+}
+
 type body = Kirin_http.Response.body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
-  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+  | Upgrade of (upgraded -> unit)
 
 (** Response type *)
 type t = Kirin_http.Response.t = {

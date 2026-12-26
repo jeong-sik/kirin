@@ -137,10 +137,17 @@ let host_field (version : version) headers =
   | (`HTTP_1_0 | `HTTP_1_1), [ h ] when Target.is_authority h -> Ok (Some h)
   | (`HTTP_1_0 | `HTTP_1_1), _ -> Error Bad_host
 
+(* RFC 9110 §7.8: in an HTTP/1.0 request the field has to be ignored. *)
+let without_ignored_upgrade (version : version) headers =
+  match version with
+  | `HTTP_1_0 -> Http.Header.remove headers "upgrade"
+  | `HTTP_1_1 -> headers
+
 let parse s =
   let stop = line_stop s 0 in
   let* meth, target_authority, target, version = request_line (String.sub s 0 stop) in
   let* headers = fields s (stop + line_end_length) 0 [] in
+  let headers = without_ignored_upgrade version headers in
   let* host_authority = host_field version headers in
   match target_authority with
   | None -> Ok { meth; target; authority = host_authority; version; headers }

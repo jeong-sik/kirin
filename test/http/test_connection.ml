@@ -1,4 +1,4 @@
-module C = Client
+module C = Test_client
 module T = Test_responses
 module Connection = Kirin_http.Connection
 module Body = Kirin_http.Body
@@ -756,7 +756,7 @@ let upgrade run : Kirin_http.Response.t =
   }
 
 let upgraded () =
-  let run flow =
+  let run { Kirin_http.Response.flow; _ } =
     let r = Eio.Buf_read.of_flow ~max_size:1000 flow in
     let rec go () =
       match Eio.Buf_read.line r with
@@ -783,7 +783,7 @@ let upgraded () =
 
 let upgrades_that_end () =
   C.with_client
-    (fun ~sleep:_ _ -> upgrade (fun flow -> ignore (Eio.Flow.read_all flow)))
+    (fun ~sleep:_ _ -> upgrade (fun { flow; _ } -> ignore (Eio.Flow.read_all flow)))
     (fun c ->
       C.send c (C.request "/" ^ "hello");
       c.sleep 50.;
@@ -794,7 +794,7 @@ let upgrades_that_end () =
   let read_to_its_end = ref None in
   let respond ~sleep _ =
     sleep 5.;
-    upgrade (fun flow ->
+    upgrade (fun { flow; _ } ->
       let words = Eio.Flow.read_all flow in
       sleep 5.;
       read_to_its_end := Some words)
@@ -809,6 +809,69 @@ let upgrades_that_end () =
     Alcotest.(check (option string)) "it got everything" (Some "hello") !read_to_its_end);
   let c = exchange (fun ~sleep:_ _ -> upgrade ignore) (announce 5 ^ "he") in
   Alcotest.(check (list int)) "not while the body is unread" [ 500 ] (List.map fst (answers c))
+
+(* What the client has received after the head of the response. *)
+let after_the_head c =
+  let received = C.received c in
+  let start = Option.get (T.find_from received "\r\n\r\n" 0) + 4 in
+  String.sub received start (String.length received - start)
+
+let upgrades_when_the_server_stops () =
+  let run { Kirin_http.Response.flow; stopping; _ } =
+    Eio.Promise.await stopping;
+    Eio.Flow.copy_string "bye" flow
+  in
+  C.with_client
+    (fun ~sleep:_ _ -> upgrade run)
+    (fun c ->
+      C.send c (C.request "/");
+      c.sleep 1000.;
+      Alcotest.(check string) "nothing before" "" (after_the_head c);
+      c.finish ();
+      ignore (C.await_closed c);
+      Alcotest.(check string) "the protocol says goodbye" "bye" (after_the_head c);
+      check_reports "a stop" c);
+  C.with_client
+    (fun ~sleep _ -> sleep 10.; upgrade run)
+    (fun c ->
+      C.send c (C.request "/");
+      c.sleep 5.;
+      c.finish ();
+      ignore (C.await_closed c);
+      Alcotest.(check string) "it began after the stop" "bye" (after_the_head c))
+
+let upgrades_that_fail () =
+  let check name ?(failures = []) ?(troubles = []) ?(room = max_int) ~received run =
+    C.with_client (fun ~sleep _ -> upgrade (run ~sleep)) @@ fun c ->
+    C.send c (C.request "/");
+    c.sleep 1.;
+    C.take_only c room;
+    (* More than the server has read when it ends. *)
+    C.send c "hello";
+    ignore (C.await_closed c);
+    Alcotest.(check string) (name ^ ": received") received (after_the_head c);
+    (* A reset would take back what the client has not read yet. *)
+    Alcotest.(check bool) (name ^ ": reset") false c.was_reset;
+    Alcotest.(check bool) (name ^ ": the server ends its side") true
+      (Option.is_some c.shut_down_at);
+    check_reports name ~failures ~troubles c
+  in
+  let say s { Kirin_http.Response.flow; _ } = Eio.Flow.copy_string s flow in
+  check "it raises" ~received:"partial"
+    ~troubles:[ Printexc.to_string (Failure secret) ]
+    (fun ~sleep connection -> sleep 2.; say "partial" connection; failwith secret);
+  let stalled = "the client took no data for too long" in
+  check "the client takes nothing" ~room:0 ~received:"" ~troubles:[ stalled ]
+    (fun ~sleep connection -> sleep 2.; say "lost" connection);
+  (* A protocol can have an opinion of its own about that. *)
+  check "the protocol goes on" ~room:0 ~received:""
+    (fun ~sleep connection -> sleep 2.; try say "lost" connection with Output.Failed _ -> ());
+  check "the protocol goes on and fails" ~room:0 ~received:""
+    ~troubles:[ Printexc.to_string (Failure secret) ]
+    (fun ~sleep connection ->
+      sleep 2.;
+      (try say "lost" connection with Output.Failed _ -> ());
+      failwith secret)
 
 (* -- streams with several fibers ------------------------------------------ *)
 
@@ -970,6 +1033,8 @@ let tests =
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;
+    Alcotest.test_case "upgrades when the server stops" `Quick upgrades_when_the_server_stops;
+    Alcotest.test_case "upgrades that fail" `Quick upgrades_that_fail;
     Alcotest.test_case "sends of two fibers" `Quick sends_do_not_mix;
     Alcotest.test_case "a send after the end" `Quick send_after_the_end;
     QCheck_alcotest.to_alcotest any_requests;

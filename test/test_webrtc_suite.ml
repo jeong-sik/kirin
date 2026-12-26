@@ -107,6 +107,7 @@ let signaling_upgrade_request () =
       ("upgrade", "websocket");
       ("connection", "Upgrade");
       ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+      ("sec-websocket-version", "13");
     ]
     "/webrtc/signaling?room=r1"
 

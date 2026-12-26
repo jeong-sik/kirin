@@ -678,77 +678,66 @@ let resp = Kirin.template_html ctx template
 
 ## WebSocket
 
-### Types
+`Kirin.Websocket`. The interface file has the details.
+
+### Handshake
 
 ```ocaml
-(** WebSocket opcodes *)
-type ws_opcode =
-  | Continuation
-  | Text
-  | Binary
-  | Close
-  | Ping
-  | Pong
+type t
+type message = Text of string | Binary of string
 
-(** WebSocket frame *)
-type ws_frame = {
-  fin : bool;
-  opcode : ws_opcode;
-  payload : string;
-}
+(** Which web pages may connect. *)
+type origins = [ `Same_host | `Only of string list | `Any ]
 
-(** Close codes *)
-type ws_close_code =
-  | Normal
-  | GoingAway
-  | ProtocolError
-  | UnsupportedData
-  | InvalidPayload
-  | PolicyViolation
-  | MessageTooBig
-  | InternalError
+(** The response that turns the connection into a WebSocket connection, and then
+    calls the function with it. A request that does not ask for one gets a 426,
+    a malformed one a 400, a page that may not connect a 403. *)
+val upgrade :
+  ?origins:origins ->         (* `Same_host *)
+  ?protocols:string list ->   (* the preferred one first *)
+  ?max_message:int ->         (* 1 MiB; a longer message ends the connection *)
+  ?ping_every:float ->        (* 30 seconds *)
+  Request.t -> (t -> unit) -> Response.t
+
+(** The subprotocol that both sides speak. *)
+val protocol : t -> string option
 ```
 
-### Detection and Upgrade
+### Messages
 
 ```ocaml
-(** Check if request is WebSocket upgrade *)
-val is_websocket_upgrade : Request.t -> bool
+(** The next message; [None] is the end of the connection. *)
+val receive : t -> message option
 
-(** Create upgrade response. The function gets the connection after the client
-    has the response. *)
-val websocket_upgrade :
-  Request.t -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> (Response.t, string) result
+(** Calls the function with each message until the connection ends. *)
+val iter : (message -> unit) -> t -> unit
+
+(** Returns when the operating system has taken the message.
+    Raises [Closed] after the end of the connection. When it is cancelled, the
+    client gets the whole message or nothing of it. *)
+val send : t -> message -> unit
+exception Closed of t
+
+val close : ?code:int -> ?reason:string -> t -> unit
 ```
 
-### Frame Creation
+A function that returns closes the connection with the code 1000. One that
+raises closes it with 1011, and the log gets the exception; `Closed` of its own
+connection counts as a normal end. When the server stops, clients get the code
+1001 and the function has `limits.handler` seconds to finish.
 
-```ocaml
-(** Create text frame *)
-val ws_text : ?fin:bool -> string -> ws_frame
+A connection belongs to the domain that serves it. In another one, `send`,
+`receive` and `close` raise `Invalid_argument`.
 
-(** Create binary frame *)
-val ws_binary : ?fin:bool -> string -> ws_frame
+### Limits
 
-(** Create ping frame *)
-val ws_ping : ?payload:string -> unit -> ws_frame
-
-(** Create pong frame *)
-val ws_pong : payload:string -> ws_frame
-
-(** Create close frame *)
-val ws_close : ?code:ws_close_code -> ?reason:string -> unit -> ws_frame
-```
-
-### Frame Encoding/Decoding
-
-```ocaml
-(** Encode frame for sending *)
-val ws_encode : ws_frame -> string
-
-(** Decode received frame *)
-val ws_decode : string -> (ws_frame * int, string) result
-```
+| What | Limit |
+|---|---|
+| A message | `max_message`; the code 1009 |
+| Messages that wait for `receive` | about `max_message` bytes, then the server stops reading |
+| A client that sends nothing | gone after one to two times `ping_every` |
+| A client that takes nothing | `limits.write` seconds for 64 KiB |
+| Open connections | count in `max_connections` |
 
 ---
 

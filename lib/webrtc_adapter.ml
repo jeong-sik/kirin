@@ -126,35 +126,19 @@ let create_answer peer ~remote_sdp =
     client cannot predict another peer's id from its own. *)
 let peer_id_random_bytes = 12
 
-let read_to_the_end flow =
-  let buffer = Cstruct.create 4096 in
-  try
-    while true do
-      ignore (Eio.Flow.single_read flow buffer : int)
-    done
-  with End_of_file -> ()
-
 (** Create signaling server WebSocket handler. *)
 let signaling_handler () =
   let server = Signaling.create_server () in
   fun req ->
-    if not (Websocket.is_upgrade_request req) then
-      Response.make ~status:`Bad_request (`String "Expected WebSocket upgrade")
-    else
-      let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
-      let room_id = Request.query "room" req |> Option.value ~default:"default" in
-      let stay_in_the_room flow =
-        Signaling.join_room server ~room_id ~peer_id;
-        Fun.protect
-          ~finally:(fun () ->
-            Eio.Cancel.protect (fun () -> Signaling.leave_room server ~room_id ~peer_id))
-          (fun () -> read_to_the_end flow)
-      in
-      match Websocket.upgrade_response req stay_in_the_room with
-      | Ok resp ->
-        Response.with_header "X-Peer-Id" peer_id resp
-      | Error msg ->
-        Response.make ~status:`Bad_request (`String msg)
+    let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
+    let room_id = Request.query "room" req |> Option.value ~default:"default" in
+    Websocket.upgrade req (fun ws ->
+      Signaling.join_room server ~room_id ~peer_id;
+      Fun.protect
+        ~finally:(fun () ->
+          Eio.Cancel.protect (fun () -> Signaling.leave_room server ~room_id ~peer_id))
+        (fun () -> Websocket.iter ignore ws))
+    |> Response.with_header "X-Peer-Id" peer_id
 
 (** STUN server info endpoint. Returns configured ICE servers as JSON. *)
 let stun_servers_handler _req =

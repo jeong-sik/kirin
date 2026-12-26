@@ -7,13 +7,32 @@
     middleware set goes stale as soon as another one changes the body, and the
     client then waits for bytes that do not come. *)
 
+(** What the protocol gets that a connection was upgraded to. *)
+type upgraded = {
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+      (** The connection. It starts with the first byte that the client sent
+          after its request. *)
+  stopping : unit Eio.Promise.t;
+      (** Resolved when the server wants to stop. It waits until the protocol
+          has ended. *)
+  input : Input.t;
+      (** [flow] again, for a protocol that reads whole messages: they can be
+          taken from the buffer. *)
+  output : Output.t;
+      (** [flow] again, for a protocol that sends whole messages: they do not
+          mix when several fibers send. *)
+  timers : Timers.t;  (** The ones of the server, to share its fiber. *)
+  limits : Limits.t;
+}
+
 type body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
-  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
-      (** For a 101: what goes on with the connection after the head. The flow
-          starts with the first byte the client sent after its request. The
-          connection closes when the function returns. *)
+  | Upgrade of (upgraded -> unit)
+      (** For a 101: what goes on with the connection after the head. When the
+          function returns, the connection closes as it does after a last
+          response: the server ends its side, and reads for
+          {!Limits.t.close} seconds what the client still sends. *)
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 

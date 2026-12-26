@@ -3,6 +3,24 @@
     @since 1.0.0
     @status stable *)
 
+(** What a protocol gets that a connection was upgraded to: see {!upgrade}. *)
+type upgraded = Kirin_http.Response.upgraded = {
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+      (** The connection. It starts with the first byte that the client sent
+          after its request. *)
+  stopping : unit Eio.Promise.t;
+      (** Resolved when the server wants to stop. It waits until the protocol
+          has ended. *)
+  input : Kirin_http.Input.t;
+      (** [flow] again, for a protocol that reads whole messages: they can be
+          taken from the buffer. *)
+  output : Kirin_http.Output.t;
+      (** [flow] again, for a protocol that sends whole messages: they do not
+          mix when several fibers send. *)
+  timers : Kirin_http.Timers.t;  (** The ones of the server, to share its fiber. *)
+  limits : Kirin_http.Limits.t;
+}
+
 (** Response body.
 
     [Stream { length; write }] is a body produced while it is sent: the
@@ -45,7 +63,7 @@
 type body = Kirin_http.Response.body =
   | String of string
   | Stream of { length : int option; write : (string -> unit) -> unit }
-  | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+  | Upgrade of (upgraded -> unit)
 
 (** Response type. *)
 type t = Kirin_http.Response.t = {
@@ -149,13 +167,15 @@ val stream :
 
 (** [upgrade ~protocol run] is a 101 response: the client asked to go on with
     [protocol] on this connection. [run] gets the connection after the head was
-    sent. It starts with the first byte that the client sent after its request,
-    and closes when [run] returns. {!Kirin_http.Limits.t.write} still applies to
-    what [run] sends; for the time it waits for the client there is no limit. *)
+    sent, and the connection closes when [run] returns.
+    {!Kirin_http.Limits.t.write} still applies to what [run] sends; for the time
+    it waits for the client there is no limit.
+
+    For WebSockets there is {!Websocket.upgrade}. *)
 val upgrade :
   protocol:string ->
   ?headers:(string * string) list ->
-  (Eio.Flow.two_way_ty Eio.Resource.t -> unit) ->
+  (upgraded -> unit) ->
   t
 
 (** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)

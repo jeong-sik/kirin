@@ -19,9 +19,10 @@ type t = private {
           [None] when the client left it empty, or sent none with HTTP/1.0. *)
   version : version;  (** A later 1.x counts as 1.1 (RFC 9110 §2.5). *)
   headers : Http.Header.t;
-      (** As received, but Host always agrees with [authority]: the host of an
-          absolute target takes the place of the one in the field
-          (RFC 9112 §3.2.2). *)
+      (** As received, with two exceptions. Host always agrees with
+          [authority]: the host of an absolute target takes the place of the one
+          in the field (RFC 9112 §3.2.2). And Upgrade is not there in an
+          HTTP/1.0 request, where it has to be ignored (RFC 9110 §7.8). *)
 }
 
 type error =

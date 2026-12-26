@@ -12,7 +12,7 @@
     ]}
 
     For SSR adapters, import directly: [Kirin_react], [Kirin_vue], etc.
-    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade_response], etc.
+    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade], etc.
 *)
 
 (** {1 Core Types} *)
@@ -134,21 +134,6 @@ let etag = Etag.middleware
 let generate_etag = Etag.generate
 let with_etag etag resp =
   Response.with_header "etag" (Etag.to_string etag) resp
-
-(** {1 WebSocket Shortcuts} *)
-
-let is_websocket_upgrade = Websocket.is_upgrade_request
-let websocket_upgrade = Websocket.upgrade_response
-let ws_text = Websocket.text_frame
-let ws_binary = Websocket.binary_frame
-let ws_ping = Websocket.ping_frame
-let ws_pong = Websocket.pong_frame
-let ws_close = Websocket.close_frame
-let ws_encode = Websocket.encode_frame
-let ws_decode = Websocket.decode_frame
-
-type ws_opcode = Websocket.opcode =
-  | Continuation | Text | Binary | Close | Ping | Pong
 
 (** {1 SSE Shortcuts} *)
 

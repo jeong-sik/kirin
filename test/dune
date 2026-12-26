@@ -3,7 +3,7 @@
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
           test_etag_suite test_multipart_suite test_compress_suite
-          test_ratelimit_suite test_websocket_suite test_sse_suite
+          test_ratelimit_suite test_sse_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_pool_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
@@ -140,7 +140,8 @@
 
 (test
  (name test_websocket)
- (libraries kirin alcotest))
+ (modules test_websocket)
+ (libraries kirin alcotest base64 eio fmt test_client test_responses))
 
 (test
  (name test_sse)
