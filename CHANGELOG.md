@@ -142,7 +142,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
-- **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
+- **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. The log has one warning when a proxy is not named. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
 - **Errors**: `Kirin.problem` says what is wrong, and `Kirin.on_problem` how errors look, for those of handlers and for those of Kirin. Without it, browsers get a small page and others JSON (RFC 9457). New `Kirin.Problem`. (#169)
 - **Middleware**: `Kirin.on_response` changes every response, also the one to a failure. `Kirin.Server.answer` is what a client gets from a handler, for tests of what fails. (#169)
 - **Router**: `Kirin.rest` is what the star at the end of a pattern stands for. `Kirin.through` puts middlewares around some routes without a prefix, `Kirin.time_limit` gives them another time limit, and `Request.route` is the pattern that was found, to count requests by. `router ~on_exception` answers for exceptions of the application. (#169)

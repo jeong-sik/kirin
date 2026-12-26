@@ -18,6 +18,10 @@ val null : t
 
 val equal : t -> t -> bool
 
+(** [without_usual_port scheme host] is [host] without the port that a browser leaves
+    out: [":80"] for ["http:"], and [":443"] for ["https:"]. *)
+val without_usual_port : string -> string -> string
+
 (** [names_host origin host] is [true] when [origin] has the host, and the port, of
     [host], such as the one in {!Request.host}. The scheme is not compared: behind a
     proxy that ends TLS, the server does not know its own. *)

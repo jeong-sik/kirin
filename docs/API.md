@@ -894,7 +894,14 @@ Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
 Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+
+(* The external load balancer of Google Cloud, which adds its own address too *)
+Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
 ```
+
+In a container, a proxy on the host does not have the address 127.0.0.1, but that of the
+bridge. The first request that has `X-Forwarded-For`, and comes from an address that is
+not named, writes a warning with this address into the log.
 
 Put it around everything that asks for one of these:
 
@@ -910,14 +917,25 @@ Entries further to the left are what a client has sent, and are ignored. A reque
 comes from another address, past the proxies, counts as it is. The field `Forwarded` of
 RFC 7239 is not read.
 
-Two things have to be right outside of the program:
+A load balancer can add more than who has asked it: that of Google Cloud [adds its own
+address after that of the client](https://docs.cloud.google.com/load-balancing/docs/https#x-forwarded-for_header).
+When this address is not named, it counts as the only client there is.
 
-- The proxy next to the server writes each of the fields itself, or removes them. nginx
-  passes on what its configuration does not name, so it needs both lines:
+Some things have to be right outside of the program:
+
+- A proxy that clients can reach writes each of the fields itself, or removes it. nginx
+  passes on what its configuration does not name, so it needs all of these lines:
   ```nginx
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+- Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
+  With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
+  `canonical` would send them around in a circle. There, nginx has to pass on what the
+  CDN has written:
+  ```nginx
+  proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
   ```
 - With a CDN, the server cannot be reached past your part of it. Its addresses serve all
   its customers, and [any of them can send requests from
@@ -937,8 +955,9 @@ let () = Kirin.start
 ```
 
 Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
-`https://example.com/a?b`. Requests for a host that is not named here are answered as
-they are, because a health check asks for the address of the machine.
+`https://example.com/a?b`. A browser asks again each time, so nobody is left with an
+answer of yesterday. Requests for a host that is not named here are answered as they are,
+because a health check asks for the address of the machine.
 
 ### CORS Configuration
 
