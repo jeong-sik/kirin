@@ -174,6 +174,27 @@ let deleted () =
   in
   List.iter delete [ "Max-Age=0"; "Max-Age=-1"; "Expires=Thu, 01 Jan 1970 00:00:00 GMT" ]
 
+let named i = Printf.sprintf "c%d=1" i
+
+(* 50 of one domain are the most, and here one more comes. *)
+let room () =
+  visit @@ fun t ~set ~sent ->
+  let url = "https://example.com" in
+  set url ("old=1" :: List.init 49 (fun i -> named i ^ "; Max-Age=60"));
+  T.sleep t 61.;
+  set url [ "new=1" ];
+  check "those that are over go first" "old=1; new=1" (sent url);
+  let all_but_c0 = "old=1" :: List.init 48 (fun i -> named (i + 1)) in
+  let expected = String.concat "; " (all_but_c0 @ [ "new=1" ]) in
+  let url = "https://other.com" in
+  set url ("old=1" :: List.init 49 named);
+  set url [ "c0=; Max-Age=0"; "new=1" ];
+  check "so do those that are deleted" expected (sent url);
+  let url = "https://localhost" in
+  set url ("old=1; Secure" :: List.init 49 named);
+  set url [ "new=1" ];
+  check "and then those without Secure" expected (sent url)
+
 let limits () =
   T.run @@ fun t ->
   let hosts = List.init 61 (Printf.sprintf "host%d.example") in
@@ -186,7 +207,6 @@ let limits () =
     | "" -> 0
     | sent -> List.length (String.split_on_char ';' sent)
   in
-  let named i = Printf.sprintf "c%d=1" i in
   let long name = name ^ "=" ^ String.make (4096 - String.length name) 'x' in
   set "host0.example" [ long "fits"; long "does_not_fit" ^ "x" ];
   check "the longest one" (long "fits") (ask "host0.example" []);
@@ -251,6 +271,7 @@ let tests =
     "promises", `Quick, promises;
     "time", `Quick, time;
     "deleted", `Quick, deleted;
+    "room for new ones", `Quick, room;
     "limits", `Quick, limits;
     "redirects", `Quick, redirects;
     "visitors", `Quick, visitors;
