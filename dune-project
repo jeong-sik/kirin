@@ -42,7 +42,7 @@ Features:
   (eio (>= "1.0"))
   (eio_main (>= "1.0"))
   (http (>= "6.0"))
-  (yojson (>= "2.0"))
+  (yojson (>= "3.0"))
   (uri (>= "4.0"))
   (mirage-crypto (>= "1.0"))
   (mirage-crypto-rng (>= "1.0"))
