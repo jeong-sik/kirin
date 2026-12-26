@@ -192,7 +192,7 @@
 (test
  (name test_websocket)
  (modules test_websocket)
- (libraries kirin alcotest base64 eio fmt test_client test_responses))
+ (libraries kirin alcotest base64 eio fmt test_client test_frames test_responses))
 
 (test
  (name test_hub)
