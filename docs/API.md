@@ -26,6 +26,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Rate Limiting](#rate-limiting)
 - [ETag](#etag)
 - [Database](#database)
+- [Background Work](#background-work)
 - [React Integration](#react-integration)
 
 ---
@@ -2565,6 +2566,259 @@ that failed.
 
 ---
 
+## Background Work
+
+What a visitor should not have to wait for:
+
+- [after a response](#after-a-response): `Kirin.Request.background`
+- [every so many seconds, or once a day](#again-and-again): `Kirin.Schedule`
+- [a long computation, a function that blocks, another program](#heavy-work): Eio, with
+  a limit
+- [what a restart must not lose](#work-that-must-not-get-lost): a table in the database
+
+`examples/background_work` has the first three in one program.
+
+### After a Response
+
+A server that [stops](#stopping) waits for this work as it does for a request. Nothing
+limits how long it takes, nor how many of them run at once. This does:
+
+```ocaml
+let mails = Eio.Semaphore.make 10
+
+let sign_up ~clock req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () ->
+    with_permit mails (fun () ->
+      Eio.Time.with_timeout_exn clock 30. (fun () -> send_welcome_mail user)));
+  Kirin.redirect "/welcome"
+```
+
+`with_permit` is in [Heavy Work](#heavy-work). An exception, also that of the time limit, is
+in the log.
+
+### Again and Again
+
+```ocaml
+let old_sessions = Kirin.Db.exec_req "DELETE FROM sessions WHERE expires < now()"
+
+let delete_old_sessions db () =
+  Kirin.Db.use db (fun (module C) -> C.exec old_sessions ())
+  |> Result.map_error Kirin.Db.error_to_string
+
+let schedule db =
+  [
+    Kirin.Schedule.every 600. ~name:"read the scores" ~time_limit:60. (read_scores db);
+    Kirin.Schedule.daily ~at:(3, 30) ~utc_offset:9. ~name:"delete old sessions" ~time_limit:300.
+      (delete_old_sessions db);
+  ]
+```
+
+```ocaml
+let serve ~sw ~env db =
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env (routes db))
+    (fun () -> Kirin.Schedule.run ~env (schedule db))
+```
+
+| | `every pause` | `daily ~at ~utc_offset` |
+|---|---|---|
+| Runs | `pause` seconds after its last run has ended | At this time of the day, `utc_offset` hours ahead of UTC |
+| The first time | At a random moment of the first minute, or of the first `pause` if that is shorter | The next time it is that late |
+| When the clock of the computer is set | Does not notice | Notices within a minute |
+| After a failure | In a minute, or after `pause` if that is shorter; then after twice as long each time, up to an hour | The same, and at its time |
+
+Neither runs a function again before its last run has ended. Both cancel a run after
+`time_limit` seconds, and write every failure to the log. After SIGTERM nothing begins any
+more, and what runs has `grace` seconds, as [requests](#stopping) have. A function that
+computes for long holds up the requests too, unless it goes [elsewhere](#heavy-work).
+
+`utc_offset` is the same all year. Where the clocks change for the summer, `daily` runs an
+hour off for a part of the year.
+
+What was due while the program did not run is not made up for. So let a function find out
+itself what there is to do: all sessions that have expired, not those of today.
+
+#### In One of Several Processes
+
+A program that runs three times, on three machines or with `Kirin.Cluster`, does the
+work of its schedule three times. When once is enough, a table in PostgreSQL says when that
+was:
+
+```sql
+CREATE TABLE last_runs (name text PRIMARY KEY, began timestamptz NOT NULL);
+```
+
+```ocaml
+let lock =
+  Kirin.Db.(find_req Type.string Type.bool)
+    "SELECT pg_try_advisory_xact_lock(hashtext(?))"
+
+let begin_if_due =
+  Kirin.Db.(find_opt_req Type.(t2 string float) Type.int)
+    "INSERT INTO last_runs (name, began) VALUES (?, now())
+     ON CONFLICT (name) DO UPDATE SET began = now()
+     WHERE last_runs.began < now() - make_interval(secs => ?)
+     RETURNING 1"
+
+let in_one_process db name ~at_most_every work () =
+  let ( let* ) = Result.bind in
+  let work_if_due (module C : Kirin.Db.CONNECTION) =
+    let* is_alone = C.find lock name in
+    let* begun = if is_alone then C.find_opt begin_if_due (name, at_most_every) else Ok None in
+    match begun with
+    | None -> Ok ()
+    | Some _ -> work (module C : Kirin.Db.CONNECTION)
+  in
+  Result.map_error Kirin.Db.error_to_string (Kirin.Db.transaction db work_if_due)
+```
+
+```ocaml
+let read_scores (module C : Kirin.Db.CONNECTION) = C.exec insert_score (ask_for_score ())
+
+let schedule db =
+  [
+    Kirin.Schedule.every 600. ~name:"read the scores" ~time_limit:60.
+      (in_one_process db "read the scores" ~at_most_every:540. read_scores);
+  ]
+```
+
+While one of them works, it has the lock, and the others do nothing. The second statement
+notes when the work began, unless that is too recent. When the work has failed, or its
+process has ended, PostgreSQL takes both back, and the next one that comes tries. A machine
+that lost its power keeps the lock until PostgreSQL misses it, see
+[`tcp_keepalives_idle`](https://www.postgresql.org/docs/current/runtime-config-connection.html).
+
+The lock alone would not do: it keeps two processes from working at the same time, but not
+one after the other. Without it, the others would wait, each with a connection.
+
+`at_most_every` is a little less than the pause, because the processes do not wake up at
+the same moment. For `daily` take half a day.
+
+The work has a connection and a transaction for as long as it takes, so this is for work of
+seconds and not of hours.
+
+### Heavy Work
+
+The requests of a core take turns, and a handler lets the others go on where it waits for
+Eio. One that computes for a second, or calls a function that waits in its own way, holds
+all of them up for a second. Such work goes elsewhere:
+
+| | Where | When the request is cancelled |
+|---|---|---|
+| A long computation | On another core | It ends where it yields |
+| A function that blocks | In a thread | It goes on to its end, and the request waits for that |
+| Another program | In a process | It is killed |
+
+Eio has no limit for any of them, so a hundred requests would start a hundred. A semaphore
+is one:
+
+```ocaml
+let with_permit semaphore fn =
+  Eio.Semaphore.acquire semaphore;
+  Fun.protect fn ~finally:(fun () -> Eio.Semaphore.release semaphore)
+```
+
+A request that waits for a permit uses up its own [time limit](#limits), and gets a 504
+in the end.
+
+#### A Long Computation
+
+```ocaml
+let computations = Eio.Semaphore.make 2
+
+let on_another_core ~env compute =
+  with_permit computations (fun () ->
+    Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) compute)
+```
+
+```ocaml
+let sales ~env orders _ =
+  let total =
+    on_another_core ~env (fun () ->
+      List.fold_left (fun sum order -> Eio.Fiber.yield (); sum +. price order) 0. orders)
+  in
+  Kirin.text (Printf.sprintf "%.2f" total)
+```
+
+- `Eio.Fiber.yield` is where a computation learns that nobody waits for it any more.
+  Without it, it goes on to its end, and the request waits for that.
+- The permits and the `domains` of the server together should not be more than
+  `Domain.recommended_domain_count ()`. OCaml stops all domains at once to clean up memory,
+  and one that has no core of its own keeps the others waiting.
+- Give the computation values, not the request, a connection or a switch: those belong to
+  the domain of the handler.
+
+#### A Function That Blocks
+
+Functions of C libraries, and those of `Unix`, wait without Eio:
+
+```ocaml
+let threads = Eio.Semaphore.make 4
+let in_a_thread fn = with_permit threads (fun () -> Eio_unix.run_in_systhread fn)
+```
+
+`in_a_thread (fun () -> Printer.print label)` keeps nobody else waiting. Nothing ends such a
+call early, so use the time limit that the library itself has.
+
+This is for functions that release the lock of OCaml while they wait or compute, as those
+of `Unix` do. A function that keeps the lock holds up its domain from every thread, and all
+other domains too, as soon as memory has to be cleaned up. Run it in another program.
+
+#### Another Program
+
+```ocaml
+let programs = Eio.Semaphore.make 2
+
+let output_of ~env ~max_size command =
+  with_permit programs (fun () ->
+    Eio.Switch.run @@ fun sw ->
+    let manager = Eio.Stdenv.process_mgr env in
+    let output, its_output = Eio.Process.pipe ~sw manager in
+    let program =
+      Eio.Process.spawn ~sw manager command
+        ~stdin:(Eio.Flow.string_source "")
+        ~stdout:its_output
+        ~env:[| "PATH=/usr/bin:/bin" |]
+    in
+    Eio.Flow.close its_output;
+    let text = Eio.Buf_read.parse_exn Eio.Buf_read.take_all output ~max_size in
+    Eio.Process.await_exn program;
+    text)
+```
+
+```ocaml
+(* By what is in it, whatever its name says: "image/png" for example *)
+let type_of_file ~env path =
+  String.trim (output_of ~env ~max_size:1000 [ "file"; "--brief"; "--mime-type"; "--"; path ])
+```
+
+- A program that writes `max_size` bytes or more is killed, and this raises.
+  `Eio.Process.parse_out` is shorter, but keeps all that a program writes.
+- `command` is a list, and no shell reads it: a name with a space or a `;` is one argument.
+  One that begins with `-` is an option, hence the `"--"` before a name that comes from a
+  visitor.
+- Without `~env` the program gets the environment of the server, with its passwords.
+- Without `~stdin` it reads that of the server. `Eio.Flow.string_source text` gives it a
+  text; if it ends before it has read all of that, as `head` does, this raises.
+- It is killed with SIGKILL when the request is cancelled. Programs that it has started
+  itself go on.
+
+### Work That Must Not Get Lost
+
+`Request.background` and `Schedule` are in the memory of the program. When that ends in the
+middle, or loses its power, nobody knows what there was to do.
+
+So write down what must be done for certain: a row in the database, in the same
+[transaction](#transactions) as what it belongs to, such as the order and the mail about it.
+Work of a schedule that runs every few seconds takes a row with
+`SELECT ... FOR UPDATE SKIP LOCKED`, does what it says, and deletes it, all in one
+transaction. Several processes can do so at the same time, and each gets other rows. When a
+process ends between the work and the end of the transaction, the row is still there, and
+the work is done twice. So do it in a way that does no harm then.
+
+---
+
 ## High-Performance Modules
 
 ### Streaming
@@ -2706,88 +2960,6 @@ let sockets =
 
 ---
 
-### Backpressure
-
-Flow control to prevent fast producers from overwhelming slow consumers.
-
-```ocaml
-(** Backpressure strategy *)
-type strategy =
-  | Block        (** Block producer until consumer catches up *)
-  | Drop_oldest  (** Drop oldest items when buffer full *)
-  | Drop_newest  (** Drop newest items when buffer full *)
-  | Error        (** Raise exception when buffer full *)
-```
-
-#### Buffer
-
-```ocaml
-(** Bounded buffer with backpressure *)
-module Buffer : sig
-  type 'a t
-
-  val create : ?strategy:strategy -> capacity:int -> unit -> 'a t
-  val push : 'a t -> 'a -> bool  (** Returns false if dropped *)
-  val pop : 'a t -> 'a option
-  val size : 'a t -> int
-  val is_full : 'a t -> bool
-end
-```
-
-#### Channel
-
-```ocaml
-(** Async channel with backpressure *)
-module Channel : sig
-  type 'a t
-
-  val create : ?capacity:int -> unit -> 'a t
-  val send : 'a t -> 'a -> unit
-  val receive : 'a t -> 'a
-  val try_receive : 'a t -> 'a option
-  val close : 'a t -> unit
-end
-```
-
-#### Rate Limiter
-
-```ocaml
-(** Token bucket rate limiter *)
-module RateLimiter : sig
-  type t
-
-  val create : ?rate:float -> ?burst:int -> unit -> t
-  val acquire : t -> unit     (** Block until token available *)
-  val try_acquire : t -> bool (** Non-blocking, returns false if no token *)
-  val acquire_n : t -> int -> unit
-end
-```
-
-**Example:**
-```ocaml
-(* Rate-limited API calls *)
-let api_limiter = Kirin.Backpressure.RateLimiter.create
-  ~rate:10.0  (* 10 requests/second *)
-  ~burst:20   (* Allow burst of 20 *)
-  ()
-
-let api_handler req =
-  if Kirin.Backpressure.RateLimiter.try_acquire api_limiter then
-    process_request req
-  else
-    Kirin.problem `Too_many_requests
-
-(* Bounded work queue *)
-let work_buffer = Kirin.Backpressure.Buffer.create
-  ~strategy:Drop_oldest ~capacity:1000 ()
-
-let submit_work item =
-  if not (Kirin.Backpressure.Buffer.push work_buffer item) then
-    Printf.eprintf "Work dropped due to backpressure\n"
-```
-
----
-
 ### Cache
 
 LRU (Least Recently Used) cache with optional TTL support.
@@ -2851,159 +3023,6 @@ let expensive_handler req =
 
 ---
 
-### Jobs
-
-Background job queue with priority levels and retry support.
-
-```ocaml
-(** Job priority *)
-type priority =
-  | Critical  (** Highest priority *)
-  | High
-  | Normal
-  | Low       (** Lowest priority *)
-
-(** Job status *)
-type 'a status =
-  | Pending
-  | Running
-  | Completed of 'a
-  | Failed of exn
-```
-
-#### Queue Operations
-
-```ocaml
-(** Create job queue *)
-val create : ?workers:int -> ?max_queue_size:int -> unit -> 'a t
-
-(** Start processing jobs *)
-val start : 'a t -> unit
-
-(** Stop processing *)
-val stop : 'a t -> unit
-
-(** Submit job *)
-val submit : ?priority:priority -> ?max_retries:int -> 'a t -> (unit -> 'a) -> job_id
-
-(** Get job status *)
-val status : 'a t -> job_id -> 'a status
-
-(** Wait for job completion *)
-val wait : 'a t -> job_id -> 'a status
-
-(** Cancel pending job *)
-val cancel : 'a t -> job_id -> bool
-
-(** Queue statistics *)
-val stats : 'a t -> stats
-```
-
-**Example:**
-```ocaml
-(* Email sending queue *)
-let email_queue = Kirin.Jobs.create ~workers:4 ()
-let () = Kirin.Jobs.start email_queue
-
-let send_welcome_email user =
-  let job_id = Kirin.Jobs.submit ~priority:High email_queue (fun () ->
-    Email.send ~to_:user.email ~subject:"Welcome!" ~body:"..."
-  ) in
-  Printf.printf "Email job queued: %s\n" job_id
-
-(* Async job with status check *)
-let export_handler req =
-  let job_id = Kirin.Jobs.submit ~priority:Low export_queue (fun () ->
-    generate_large_report ()
-  ) in
-  Kirin.json (`Assoc [("job_id", `String job_id); ("status", `String "pending")])
-
-(* Kirin.get "/exports/:id" status_handler *)
-let status_handler req =
-  match Kirin.Jobs.status export_queue (Kirin.param "id" req) with
-  | Completed url -> Kirin.json (`Assoc [("status", `String "done"); ("url", `String url)])
-  | Running -> Kirin.json (`Assoc [("status", `String "processing")])
-  | Pending -> Kirin.json (`Assoc [("status", `String "queued")])
-  | Failed exn -> Kirin.json (`Assoc [("status", `String "failed"); ("error", `String (Printexc.to_string exn))])
-```
-
----
-
-### Parallel
-
-OCaml 5 Domain-based parallel computation for CPU-bound tasks.
-True parallelism without GIL limitations.
-
-```ocaml
-(** Get recommended domain count based on CPUs *)
-val recommended_domains : unit -> int
-```
-
-#### Parallel Collections
-
-```ocaml
-(** Parallel map *)
-val map : ?domains:int -> ('a -> 'b) -> 'a list -> 'b list
-
-(** Parallel iter *)
-val iter : ?domains:int -> ('a -> unit) -> 'a list -> unit
-
-(** Parallel filter *)
-val filter : ?domains:int -> ('a -> bool) -> 'a list -> 'a list
-
-(** Parallel reduce *)
-val reduce : ?domains:int -> ('a -> 'a -> 'a) -> 'a -> 'a list -> 'a
-
-(** Parallel map with index *)
-val mapi : ?domains:int -> (int -> 'a -> 'b) -> 'a list -> 'b list
-```
-
-#### Fork-Join
-
-```ocaml
-(** Run two computations in parallel *)
-val both : (unit -> 'a) -> (unit -> 'b) -> 'a * 'b
-
-(** Run three computations in parallel *)
-val triple : (unit -> 'a) -> (unit -> 'b) -> (unit -> 'c) -> 'a * 'b * 'c
-
-(** Run all computations in parallel *)
-val all : (unit -> 'a) list -> 'a list
-```
-
-#### Domain Pool
-
-```ocaml
-module Pool : sig
-  type t
-
-  val create : ?size:int -> unit -> t
-  val map : t -> ('a -> 'b) -> 'a list -> 'b list
-  val shutdown : t -> unit
-end
-```
-
-**Example:**
-```ocaml
-(* Parallel image processing *)
-let process_images images =
-  Kirin.Parallel.map ~domains:8 process_single_image images
-
-(* Parallel aggregation *)
-let total = Kirin.Parallel.reduce ~domains:4 (+) 0 numbers
-
-(* Fork-join for independent computations *)
-let (user_data, order_data) = Kirin.Parallel.both
-  (fun () -> fetch_user_data user_id)
-  (fun () -> fetch_order_data user_id)
-
-(* Chunked processing for fine-grained work *)
-let results = Kirin.Parallel.map_chunked ~chunk_size:100 ~domains:4
-  tiny_computation huge_list
-```
-
----
-
 ## Performance Tips
 
 ### Streaming for Large Data
@@ -3037,15 +3056,6 @@ let get_config key =
   Kirin.Cache.get_or_set config_cache key (fun () ->
     load_config_from_db key
   )
-```
-
-### Parallel for CPU-Bound Work
-```ocaml
-(* Use Parallel for CPU-intensive operations *)
-let results = Kirin.Parallel.map ~domains:8 expensive_computation items
-
-(* Use Jobs for I/O-bound background work *)
-Kirin.Jobs.submit queue (fun () -> send_email user)
 ```
 
 ---

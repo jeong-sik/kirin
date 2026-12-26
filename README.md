@@ -50,10 +50,8 @@ let () = Kirin.start ~port:8000
 - **Streaming I/O** - Large file handling without memory overflow
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
-- **Backpressure** - Flow control to prevent producer overwhelming consumer
 - **LRU Cache** - In-memory caching with TTL support
-- **Background Jobs** - Priority job queue with retry support
-- **Parallel Processing** - OCaml 5 Domain-based true parallelism
+- **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
 ## Installation
 

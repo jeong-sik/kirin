@@ -202,9 +202,10 @@
 ; The databases of these tests are described in db_support.ml.
 
 (tests
- (names test_db test_db_cluster test_db_connect test_db_examples test_migrate)
+ (names test_db test_db_cluster test_db_connect test_db_examples test_migrate
+  test_schedule_db)
  (modules test_db test_db_cluster test_db_connect test_db_examples test_migrate
-  db_support)
+  test_schedule_db db_support)
  (deps
   (env_var KIRIN_TEST_POSTGRES)
   (env_var KIRIN_TEST_PGBOUNCER))
@@ -257,6 +258,11 @@
  (name test_schedule)
  (modules test_schedule)
  (libraries kirin alcotest eio eio.mock eio_main mtime unix))
+
+(test
+ (name test_heavy_work)
+ (modules test_heavy_work)
+ (libraries kirin alcotest eio eio.unix eio_main unix))
 
 (test
  (name test_ratelimit)
