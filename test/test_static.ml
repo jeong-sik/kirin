@@ -43,7 +43,10 @@ let css = "body{}"
 
 let test_url () =
   with_files
-    [ "app.css", css; "css/site.min.css", css; "LICENSE", css; "한글 이름.png", css; "a'b", css ]
+    [
+      "app.css", css; "css/site.min.css", css; "LICENSE", css; "한글 이름.png", css; "a'b", css;
+      "a\tb.css", css;
+    ]
   @@ fun dir ->
   let is ?(at = "/assets") name expected =
     let files = Static.load_exn ~at dir in
@@ -55,6 +58,7 @@ let test_url () =
   is "LICENSE" "/assets/LICENSE.7c98040a";
   is "한글 이름.png" "/assets/%ED%95%9C%EA%B8%80%20%EC%9D%B4%EB%A6%84.7c98040a.png";
   is "a'b" "/assets/a%27b.7c98040a";
+  is "a\tb.css" "/assets/a%09b.7c98040a.css";
   is ~at:"/assets/" "app.css" "/assets/app.7c98040a.css";
   is ~at:"/" "app.css" "/app.7c98040a.css";
   is ~at:"/a%20b/c" "app.css" "/a%20b/c/app.7c98040a.css"
@@ -321,6 +325,14 @@ let test_link_as_directory () =
   both (Filename.concat dir "current") @@ fun kind files ->
   shows kind css (ask files "/assets/app.css")
 
+(* Linux lets a file have such a name, and the server refuses every URL for it. *)
+let test_not_utf_8 () =
+  let name = "\xff.css" in
+  with_files [] @@ fun dir ->
+  match write (Filename.concat dir name) css with
+  | exception Sys_error _ -> ()
+  | () -> both dir (fun kind files -> refuses kind (fun () -> Static.url files name))
+
 let test_other_kinds () =
   with_files [ "app.css", css ] @@ fun dir ->
   Unix.mkfifo (Filename.concat dir "pipe") 0o600;
@@ -414,13 +426,15 @@ let test_unreadable_file () =
   with_files [ "app.css", css ] @@ fun dir ->
   let path = Filename.concat dir "app.css" in
   Unix.chmod path 0o000;
-  (* Nothing is forbidden to root. *)
-  if Unix.geteuid () <> 0 then
+  if not is_root then begin
+    check string "a request for it fails" ""
+      (sent_before_failure (ask (Static.live ~at:"/" dir) "/app.css"));
     match Static.load ~at:"/" dir with
     | Ok (_ : Static.t) -> fail "loaded"
     | Error { path = at; reason } ->
       check string "which one" (Unix.realpath path) at;
       check string "why" "Permission denied" reason
+  end
 
 (* -- Files that change -------------------------------------------------------------------------------- *)
 
@@ -524,6 +538,7 @@ let () =
           case "links" test_links;
           case "a link to the directory above" test_link_to_the_directory_above;
           case "a link as the directory" test_link_as_directory;
+          case "a name that is not UTF-8" test_not_utf_8;
           case "neither file nor directory" test_other_kinds;
         ] );
       ( "paths",

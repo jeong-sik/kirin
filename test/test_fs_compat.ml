@@ -51,6 +51,18 @@ let test_what_is_there () =
   is "dir/file/below" ~there:false ~directory:false;
   is "link" ~there:false ~directory:false
 
+let test_forbidden_directory () =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "dir/file") "";
+  Unix.chmod (path "dir") 0o000;
+  Fun.protect ~finally:(fun () -> Unix.chmod (path "dir") 0o700) @@ fun () ->
+  if not Temp_files.is_root then begin
+    check bool "as if it were not there" false (Fs_compat.file_exists (path "dir/file"));
+    check_raises "why"
+      (Sys_error (path "dir/file" ^ ": Permission denied"))
+      (fun () -> ignore (Fs_compat.load (path "dir/file")))
+  end
+
 let test_readdir () =
   in_directory @@ fun path ->
   List.iter (fun name -> Fs_compat.save (path name) "") [ "b"; "c/d"; "a"; ".hidden" ];
@@ -96,6 +108,7 @@ let cases =
     "append creates the file", test_append_creates;
     "load gives every byte", test_load_bytes;
     "what is there", test_what_is_there;
+    "a directory that may not be searched", test_forbidden_directory;
     "readdir", test_readdir;
     "errors", test_errors;
     "a full disk", test_disk_full;

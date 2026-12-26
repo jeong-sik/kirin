@@ -23,6 +23,9 @@ let with_files files f =
   List.iter (fun (name, content) -> write (Filename.concat dir name) content) files;
   f dir
 
+(* Nothing is forbidden to root. *)
+let is_root = Unix.geteuid () = 0
+
 (* What a client has got when the body of [response] fails. *)
 let sent_before_failure response =
   match Kirin.Response.body response with

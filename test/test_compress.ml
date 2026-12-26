@@ -40,7 +40,9 @@ let test_gzip () =
       there_and_back (lines length);
       there_and_back (noise length))
     [ 1000; block - 1; block; block + 1; 5 * block ];
-  check bool "smaller" true (String.length (Compress.gzip (lines block)) < block)
+  check bool "smaller" true (String.length (Compress.gzip (lines block)) < block);
+  (* RFC 1952, 2.3.1: zero stands for no time. *)
+  check string "without the time of day" "\000\000\000\000" (String.sub (Compress.gzip "a") 4 4)
 
 (* -- What the client takes ------------------------------------------------------ *)
 
@@ -267,7 +269,9 @@ let turns_of_others length =
 
 let test_steps () =
   check int "a short body" 0 (turns_of_others block);
-  check bool "a long body" true (turns_of_others (5 * block) >= 3)
+  check bool "a long body" true (turns_of_others (5 * block) >= 3);
+  let content = lines (5 * block) in
+  same_text "without Eio" content (gunzip (body (through (Kirin.text content))))
 
 let test_pool () =
   Eio_main.run @@ fun env ->

@@ -56,6 +56,17 @@ let test_no_file () =
     (Filename.concat (Filename.dirname path) (String.make 300 'a'));
   is_missing "a name with a NUL" (path ^ "\000")
 
+(* The file may be there, so a 404 would be wrong. *)
+let test_forbidden_directory () =
+  with_file "a" @@ fun path ->
+  let dir = Filename.dirname path in
+  Unix.chmod dir 0o000;
+  Fun.protect ~finally:(fun () -> Unix.chmod dir 0o700) @@ fun () ->
+  if not is_root then
+    match ask path with
+    | response -> failf "answered with a %d" (status response)
+    | exception _ -> ()
+
 let test_content_type () =
   with_file "a" @@ fun path ->
   check (option string) "of the program" (Some "text/plain; charset=utf-8")
@@ -92,6 +103,21 @@ let test_long_file () =
   let part = ask ~headers:[ "Range", "bytes=65530-131080" ] path in
   check bool "over the end of a block" true
     (String.equal (String.sub content 65530 65551) (body part))
+
+let test_others_go_on () =
+  with_file (String.make 200_000 'a') @@ fun path ->
+  Eio_main.run @@ fun _ ->
+  let is_read = ref false and turns = ref 0 in
+  Eio.Fiber.both
+    (fun () ->
+      ignore (body (ask path));
+      is_read := true)
+    (fun () ->
+      while not !is_read do
+        incr turns;
+        Eio.Fiber.yield ()
+      done);
+  check bool "other fibers run while the file is read" true (!turns > 0)
 
 (* A client that has gone leaves no file open. *)
 let test_cancelled () =
@@ -160,10 +186,12 @@ let () =
           case "version" test_version;
           case "HEAD" test_head;
           case "no file" test_no_file;
+          case "a directory that may not be searched" test_forbidden_directory;
           case "type" test_content_type;
           case "a file that grows" test_growing_file;
           case "another file while it is sent" test_other_file_while_sending;
           case "a long file" test_long_file;
+          case "other requests in the meantime" test_others_go_on;
           case "a client that leaves" test_cancelled;
         ] );
       ( "names of downloads",

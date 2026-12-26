@@ -18,7 +18,16 @@ let test_before_the_server () =
   check bool "removed" true (Cache.remove cache "a");
   check bool "not there any more" false (Cache.remove cache "a");
   Cache.clear cache;
-  check value "cleared" None (Cache.get cache "b")
+  check value "cleared" None (Cache.get cache "b");
+  check_raises "what a computation raises" (Failure "no database") (fun () ->
+    ignore (Cache.get_or_set cache "c" (fun () -> failwith "no database")))
+
+let test_keys () =
+  let cache = Cache.create () in
+  let key id = "post", id, Some "ko" in
+  Cache.set cache (key 7) "seven";
+  check value "the same content" (Some "seven") (Cache.get cache (key 7));
+  check value "another one" None (Cache.get cache (key 8))
 
 let test_default_size () = check int "1000" 1000 (Cache.stats (Cache.create ())).max_size
 
@@ -56,6 +65,14 @@ let test_time_of_a_computation () =
   check value "counted from its end" (Some "1") (Cache.get cache "a");
   time := !time +. 0.5;
   check value "too old" None (Cache.get cache "a")
+
+let test_no_time_to_live () =
+  let time = ref 0. in
+  let cache = Cache.create ~clock:(Hand_clock.make time) () in
+  Cache.set cache "a" "1";
+  let ten_years = 10. *. 365. *. 86_400. in
+  time := ten_years;
+  check value "still there" (Some "1") (Cache.get cache "a")
 
 (* -- One computation for all ---------------------------------------------------------- *)
 
@@ -283,10 +300,12 @@ let () =
       ( "basics",
         [
           case "before the server starts" test_before_the_server;
+          case "keys" test_keys;
           case "default size" test_default_size;
           case "refused settings" test_refused_settings;
           case "no room" test_no_room;
           case "the time of a computation" test_time_of_a_computation;
+          case "without a time to live" test_no_time_to_live;
         ] );
       ( "together",
         [
