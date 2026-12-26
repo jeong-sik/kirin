@@ -292,7 +292,8 @@ let the_log () =
     S.entries_of ?min_level (fun () -> received := S.exchange routes (last "/item/42"))
   in
   (match entries_of () with
-   | [ { level = Info; message; context; request_id; source = None; backtrace = None; time = _ } ] ->
+   | [ { level = Info; message; context; request_id; source = None; backtrace = None;
+         trace_id = None; span_id = None; time = _ } ] ->
      check Alcotest.bool message true (String.starts_with ~prefix:"GET /item/42 200 0.0ms " message);
      check Alcotest.string "the route is a value" {|"/item/:id"|}
        (Yojson.Safe.to_string (List.assoc "route" context));
