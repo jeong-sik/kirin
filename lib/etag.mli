@@ -8,23 +8,58 @@ type t = private
   | Weak of string
       (** Two responses with this tag say the same, but the bytes may differ. *)
 
-(** [strong text] is for the exact bytes, such as [strong "rev-7"].
+(** {1 The tag of a page}
+
+    A 304 says that what the client has is still right. So the tag has to change
+    with {e everything} that the page is made of. What it does not name stays old
+    for those who have the page: a reload does not help, because the browser asks
+    with the same tag again.
+
+    {!generate} takes the finished body, so nothing can be missing. To save the work
+    of making the page as well, name its parts with {!weak}. *)
+
+(** [generate content] is the strong tag of a response with this body: the
+    beginning of its SHA-256. {!Conditional.middleware} uses it. *)
+val generate : string -> t
+
+(** [weak parts] is for a page that is made of [parts]:
+    {[
+      (* When the program starts. *)
+      let release =
+        Digest.to_hex (Digest.file Sys.executable_name) ^ Static.version assets
+
+      Etag.weak [ string_of_int post.revision; release; user_name; language ]
+    ]}
+
+    - The revision of what the page shows, and for a list those of all its entries.
+    - The release: the layout is in the program, and the names of the style sheets are
+      in the page. {!Static.version} names the files. The hash of the program names
+      the rest, and so does the commit that it was built from.
+    - The user, when the page says who is logged in or shows what this user may do.
+    - The language, also when it comes from the [Accept-Language] of the request.
+
+    Each part can be any text. The tag has a hash of them, and [["ab"; "c"]] is not
+    [["a"; "bc"]].
+
+    It is weak because nobody has compared the bytes. So a download cannot go on
+    where it stopped with it, and [If-Match] refuses it. *)
+val weak : string list -> t
+
+(** [strong text] is the tag ["text"], for something with a version of its own, such
+    as a document that is changed with [If-Match]. It is a promise about every byte:
+    when a new release writes the same document in another way, [text] has to change
+    too.
     @raise Invalid_argument if [text] has a space, a quotation mark or a control
     character. *)
 val strong : string -> t
 
-(** [weak text] is for the version of what a page shows, such as the number of a
-    revision in a database, while the bytes also depend on other things. A
-    download cannot go on where it stopped with it, and [If-Match] refuses it.
-    @raise Invalid_argument as {!strong} does. *)
-val weak : string -> t
-
-(** [generate content] is the strong tag of a response with this body: the
-    beginning of its SHA-256. *)
-val generate : string -> t
-
 (** [of_sha256 hash] is {!generate} for a body that was hashed already. *)
 val of_sha256 : Digestif.SHA256.t -> t
+
+(** [map f tag] is a tag of the same kind with [f text] in place of its text. This is
+    how {!Compress} names the compressed form of a page.
+    @raise Invalid_argument as {!strong} does. *)
+val map : (string -> string) -> t -> t
 
 (** [set tag response] is [response] with [tag] instead of the ETag that it had. *)
 val set : t -> Response.t -> Response.t

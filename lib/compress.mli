@@ -14,14 +14,18 @@
     - a body that gzip does not make smaller.
 
     Caches learn from [Vary: Accept-Encoding] that another client would get
-    another answer, also when this client got the body as it is.
+    another answer, also when this client got the body as it is. A 304 has it too.
 
-    {b Tags.} Two forms of a page have two strong tags: ["abc"] is ["abc-gzip"]
-    for the compressed one. The handler does not have to know that. When a client
-    sends back the tag of a compressed page, the handler sees both, and a 304
-    names the one that the client has. So [middleware] goes around
-    {!Conditional.middleware}:
-    {[ Kirin.start @@ Kirin.compress @@ Kirin.etag @@ routes ]}
+    {b Tags.} Two forms of a page have two tags: ["abc"] is ["abc-gzip"] for the
+    compressed one, and [W/"abc"] is [W/"abc-gzip"]. The handler does not have to
+    know that. When a client sends back the tag of a compressed page, the handler
+    sees both, and a 304 names the one that the client has. So [middleware] goes
+    around {!Conditional.middleware}:
+    {[ Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes ]}
+    The files of {!Static} have all of this already, so they can stay outside.
+
+    A Content-Digest and a Repr-Digest are about the bytes that the handler has made
+    (RFC 9530). A compressed response is without them.
 
     {b Time.} A body of up to 64 KiB is compressed at once. A longer one is done
     in steps of 64 KiB, and other requests go on in between, or on another domain

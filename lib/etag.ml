@@ -9,14 +9,28 @@ let checked text =
   text
 
 let strong text = Strong (checked text)
-let weak text = Weak (checked text)
 
 (* 128 bits. The whole hash would be twice as long, in every response and every
    request for it. *)
 let digits_of_hash = 32
 
-let of_sha256 hash = Strong (String.sub (Digestif.SHA256.to_hex hash) 0 digits_of_hash)
+let beginning_of hash = String.sub (Digestif.SHA256.to_hex hash) 0 digits_of_hash
+let of_sha256 hash = Strong (beginning_of hash)
 let generate content = of_sha256 (Digestif.SHA256.digest_string content)
+
+let weak parts =
+  let open Digestif.SHA256 in
+  (* With its length, a part cannot be taken for the end of the one before it. *)
+  let feed hash part =
+    feed_string (feed_string hash (string_of_int (String.length part) ^ ":")) part
+  in
+  Weak (beginning_of (get (List.fold_left feed empty parts)))
+
+let text (Strong text | Weak text) = text
+
+let map f = function
+  | Strong text -> Strong (checked (f text))
+  | Weak text -> Weak (checked (f text))
 
 let weak_prefix = "W/"
 
@@ -74,5 +88,4 @@ let equal_strong a b =
   | Strong a, Strong b -> String.equal a b
   | Weak _, (Strong _ | Weak _) | Strong _, Weak _ -> false
 
-let text (Strong text | Weak text) = text
 let equal_weak a b = String.equal (text a) (text b)
