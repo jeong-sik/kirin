@@ -21,7 +21,8 @@ val create : unit -> t
     - its name and its value have more than 4096 bytes together, or it has no name.
 
     A cookie lives for 400 days at most. A jar has room for 50 of each domain and for 3000
-    in all; then the oldest one goes. *)
+    in all; then the oldest one goes. Of a domain, one without [Secure] goes first: without
+    TLS, anybody on the way can set as many of them as there is room for. *)
 val receive : t -> now:float -> Url.t -> Http.Header.t -> unit
 
 (** [find jar ~now url] is the name and the value of each cookie that a request for [url]

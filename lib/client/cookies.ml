@@ -203,17 +203,18 @@ let rec without_first is_one = function
   | cookie :: others when is_one cookie -> others
   | cookie :: others -> cookie :: without_first is_one others
 
-(* One cookie comes at a time, so there is at most one too many. The oldest one goes, but
-   none with [Secure] as long as there are others: anybody between the client and a server
-   without TLS can set as many of those as there is room for. *)
-let at_most count is_one cookies =
-  if List.length (List.filter is_one cookies) <= count then cookies
-  else
-    let is_open cookie = is_one cookie && not cookie.secure in
-    without_first (if List.exists is_open cookies then is_open else is_one) cookies
-
 let most_of_a_domain = 50
 let most = 3000
+
+(* One cookie comes at a time, so there is at most one too many. *)
+let without_excess ~domain cookies =
+  let is_here cookie = cookie.domain = domain in
+  let is_open cookie = is_here cookie && not cookie.secure in
+  let cookies =
+    if List.length (List.filter is_here cookies) <= most_of_a_domain then cookies
+    else without_first (if List.exists is_open cookies then is_open else is_here) cookies
+  in
+  if List.length cookies <= most then cookies else List.tl cookies
 
 let receive t ~now url headers =
   let take cookies text =
@@ -225,8 +226,7 @@ let receive t ~now url headers =
       (* A server deletes a cookie by setting one that has ended. None that has ended may
          take the place of another one. *)
       |> List.filter (fun other -> now < other.ends)
-      |> at_most most_of_a_domain (fun other -> other.domain = cookie.domain)
-      |> at_most most (fun _ -> true)
+      |> without_excess ~domain:cookie.domain
   in
   match Http.Header.get_multi headers "set-cookie" with
   | [] -> ()

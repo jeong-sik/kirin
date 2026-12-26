@@ -197,27 +197,30 @@ let room () =
 
 let limits () =
   T.run @@ fun t ->
-  let hosts = List.init 61 (Printf.sprintf "host%d.example") in
-  List.iter (fun host -> T.serve t ("http://" ^ host) page) hosts;
+  let host = Printf.sprintf "http://host%d.example" in
+  let hosts = List.init 61 host and bank = "https://bank.example" in
+  List.iter (fun url -> T.serve t url page) (bank :: hosts);
   let ann = T.visitor t in
-  let ask host query = (T.ok (Client.get ann ("http://" ^ host) ~query)).body in
-  let set host cookies = ignore (ask host (List.map (fun cookie -> "set", cookie) cookies)) in
-  let count host =
-    match ask host [] with
+  let ask url query = (T.ok (Client.get ann url ~query)).body in
+  let set url cookies = ignore (ask url (List.map (fun cookie -> "set", cookie) cookies)) in
+  let count url =
+    match ask url [] with
     | "" -> 0
     | sent -> List.length (String.split_on_char ';' sent)
   in
+  set bank [ "old=1; Secure" ];
   let long name = name ^ "=" ^ String.make (4096 - String.length name) 'x' in
-  set "host0.example" [ long "fits"; long "does_not_fit" ^ "x" ];
-  check "the longest one" (long "fits") (ask "host0.example" []);
-  let fill host = set host (List.init 50 named) in
-  fill "host0.example";
-  Alcotest.(check int) "50 of one domain" 50 (count "host0.example");
+  set (host 0) [ long "fits"; long "does_not_fit" ^ "x" ];
+  check "the longest one" (long "fits") (ask (host 0) []);
+  let fill url = set url (List.init 50 named) in
+  fill (host 0);
+  let counts = Alcotest.(check (list int)) in
+  counts "one, and 50 of one domain" [ 1; 50 ] (List.map count [ bank; host 0 ]);
   List.iter fill (List.tl hosts);
-  Alcotest.(check int) "the first ones have gone, for 3000 in all" 0 (count "host0.example");
-  Alcotest.(check int) "and no more than those" 50 (count "host1.example");
-  set "host60.example" [ "one=more" ];
-  let last = ask "host60.example" [] in
+  counts "3000 are left, and the oldest ones have gone" [ 0; 0; 50 ]
+    (List.map count [ bank; host 0; host 1 ]);
+  set (host 60) [ "one=more" ];
+  let last = ask (host 60) [] in
   Alcotest.(check bool) ("the oldest one gives way: " ^ last) true
     (String.starts_with ~prefix:"c1=1; " last && String.ends_with ~suffix:"; one=more" last)
 
