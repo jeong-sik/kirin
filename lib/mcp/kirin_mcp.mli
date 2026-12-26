@@ -85,7 +85,10 @@ val embed : uri:string -> document -> content
 val link :
   ?title:string -> ?description:string -> ?mime:string -> name:string -> string -> content
 
-(** {1 What a server has} *)
+(** {1 What a server has}
+
+    Texts have to be UTF-8 here too: names and descriptions, and what a schema
+    says about its fields. *)
 
 (** A tool, a resource or a prompt. In a file of its own its type has to be
     written down, since nothing there says who the callers are:
@@ -203,7 +206,7 @@ type 'p t
     [instructions] is for the model: what it should know to use the server well.
     @raise Invalid_argument
       if two tools or two prompts have the same name, or two resources the same
-      address. *)
+      address, or if a text is not UTF-8. *)
 val server :
   ?title:string -> ?instructions:string -> name:string -> version:string -> 'p feature list -> 'p t
 
@@ -227,11 +230,11 @@ type 'p access
     who it is. *)
 val anyone : unit access
 
-(** [access ~id principal] lets the application decide. [principal] sees every
-    request before anything else is done with it, and says who is calling. The
-    tools get what it returns, so that can hold whatever else they need from the
-    request. For a token, [principal] has to check that it is meant for this
-    server, not only that it is valid.
+(** [access ~id principal] lets the application decide. [principal] gets every
+    request before its body is read, and says who is calling. The tools get what
+    it returns, so that can hold whatever else they need from the request. For a
+    token, [principal] has to check that it is meant for this server, not only
+    that it is valid.
 
     [id] tells two callers apart: a session of the older revisions belongs to the
     one who has started it.

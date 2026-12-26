@@ -48,6 +48,13 @@ let in_words errors =
   in
   String.concat "\n" (List.map line errors)
 
+(* The JSON Schema of a declaration. It has texts of the application in it, too. *)
+let json_schema ~fn schema =
+  let json = Schema.json_schema schema in
+  if not (String.is_valid_utf_8 (Yojson.Safe.to_string json)) then
+    invalid_arg (Printf.sprintf "Mcp.%s: there is a text in a schema that is not UTF-8" fn);
+  json
+
 (* Tools *)
 
 let longest_name = 128
@@ -80,7 +87,7 @@ let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~des
   let entry =
     [ ("name", `String name) ]
     @ optional ~fn "title" title
-    @ [ string ~fn "description" description; ("inputSchema", Schema.json_schema input) ]
+    @ [ string ~fn "description" description; ("inputSchema", json_schema ~fn input) ]
     @ (match output with None -> [] | Some schema -> [ ("outputSchema", schema) ])
     @ match hints with [] -> [] | hints -> [ ("annotations", `Assoc hints) ]
   in
@@ -108,14 +115,14 @@ let structured_tool ?title ?read_only ?destructive ?idempotent ?open_world ~desc
            (in_words errors))
   in
   any_tool ?title ?read_only ?destructive ?idempotent ?open_world ~description name input
-    ~output:(Schema.json_schema output)
+    ~output:(json_schema ~fn:"structured_tool" output)
     (fun call input -> Result.map result (run call input))
 
 (* What a declaration says about its fields, read from its JSON Schema. *)
 
 type field = { name : string; description : string option; is_required : bool; choices : string list }
 
-let fields_of declaration =
+let fields_of ~fn declaration =
   let member name : Yojson.Safe.t -> Yojson.Safe.t option = function
     | `Assoc members -> List.assoc_opt name members
     | _ -> None
@@ -124,7 +131,7 @@ let fields_of declaration =
     | Some (`List items) -> List.filter_map (function `String text -> Some text | _ -> None) items
     | Some _ | None -> []
   in
-  let schema = Schema.json_schema (Schema.obj declaration) in
+  let schema = json_schema ~fn (Schema.obj declaration) in
   let required = texts (member "required" schema) in
   let field (name, property) =
     let description = match member "description" property with Some (`String text) -> Some text | _ -> None in
@@ -175,7 +182,7 @@ let template ?title ?description ?mime ~name address variables read =
   let fn = "template" in
   check_address ~fn address;
   let parsed = Uri_template.parse address in
-  let fields = fields_of variables in
+  let fields = fields_of ~fn variables in
   let sorted = List.sort String.compare in
   if sorted (List.map (fun field -> field.name) fields) <> sorted (Uri_template.variables parsed) then
     invalid_arg (Printf.sprintf "Mcp.template: %S does not have the variables that are declared" address);
@@ -193,7 +200,7 @@ let template ?title ?description ?mime ~name address variables read =
 
 let prompt ?title ?description name arguments build =
   let fn = "prompt" in
-  let fields = fields_of arguments in
+  let fields = fields_of ~fn arguments in
   let argument field : Yojson.Safe.t =
     `Assoc
       ((("name", `String field.name) :: optional ~fn "description" field.description)

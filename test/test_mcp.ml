@@ -448,7 +448,26 @@ let declarations () =
     [ ("two tools", [ tool "a"; tool "b"; tool "a" ]); ("two prompts", [ prompt "a"; prompt "a" ]);
       ("two resources", [ resource "a://b"; resource "a://b" ]);
       ("two templates", [ template "a://{a}"; template "a://{a}" ]) ];
-  ignore (server [ tool "a"; prompt "a"; resource "a://a"; resource "a://b" ] : unit Mcp.t)
+  ignore (server [ tool "a"; prompt "a"; resource "a://a"; resource "a://b" ] : unit Mcp.t);
+  let broken = "\xff" in
+  let nothing = Schema.return () in
+  List.iter
+    (fun (name, declare) -> refuses name (fun () : unit Mcp.t -> server [ declare () ]))
+    [ ("a description", fun () -> Mcp.tool "a" ~description:broken nothing (fun _ () -> Ok []));
+      ( "what a field is for",
+        fun () -> Mcp.tool "a" ~description:"" Schema.(field "a" (int ()) ~description:broken) (fun _ _ -> Ok []) );
+      ( "a field of a result",
+        fun () ->
+          Mcp.structured_tool "a" ~description:"" ~output:Schema.(field broken (int ())) nothing (fun _ () ->
+            Error "") );
+      ("the name of a resource", fun () -> Mcp.resource ~name:broken "a://b" (fun _ -> None));
+      ( "a value of a variable",
+        fun () -> Mcp.template ~name:"a" "a://{a}" Schema.(field "a" (enum [ (broken, ()) ])) (fun _ () -> None) );
+      ("the title of a prompt", fun () -> Mcp.prompt "a" ~title:broken nothing (fun _ () -> []));
+      ("an argument", fun () -> Mcp.prompt "a" Schema.(field broken (string ())) (fun _ _ -> [])) ];
+  let server ?instructions name : unit Mcp.t = Mcp.server ?instructions ~name ~version:"1" [] in
+  refuses "the name of a server" (fun () -> server broken);
+  refuses "its instructions" (fun () -> server "a" ~instructions:broken)
 
 (* -- the documentation ------------------------------------------------------ *)
 
