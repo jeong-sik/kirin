@@ -217,6 +217,22 @@ let sizes () =
   check "until the end, as long as allowed" "HTTP/1.1 200 OK\r\n\r\nhello" (Ok (200, "hello"));
   check "until the end, too long" "HTTP/1.1 200 OK\r\n\r\nhello " too_large
 
+(* The head has bounds that a program cannot change. *)
+let long_heads () =
+  let check name text expected =
+    run (answers text) @@ fun client _ -> check_outcome name expected (Client.get client url)
+  in
+  let start = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" in
+  let of_length n =
+    let without = String.length (start ^ "A: \r\n\r\n") in
+    start ^ "A: " ^ String.make (n - without) 'a' ^ "\r\n\r\n"
+  in
+  let with_fields n = start ^ String.concat "" (List.init (n - 1) (fun _ -> "A: b\r\n")) ^ "\r\n" in
+  check "64 KiB" (of_length 65_536) (Ok (200, ""));
+  check "a byte more" (of_length 65_537) (failed (Bad_response (Head Too_long)));
+  check "100 fields" (with_fields 100) (Ok (200, ""));
+  check "one more" (with_fields 101) (failed (Bad_response (Head Too_many_fields)))
+
 (* {1 While the body arrives} *)
 
 let with_body client fn =
@@ -301,17 +317,21 @@ let failure_of_another_response () =
     "and ends the outer one" (failed Connection_lost) result
 
 let after_the_function () =
-  run (always (response "hello")) @@ fun client _ ->
-  match with_body client Fun.id with
-  | Error e -> Alcotest.fail (Client.Error.to_string e)
-  | Ok body ->
-    let refuses name read =
-      match read () with
-      | exception Invalid_argument _ -> ()
-      | (_ : string) -> Alcotest.failf "%s: it reads from a connection that is not its own" name
-    in
-    refuses "to_string" (fun () -> Client.Body.to_string body);
-    refuses "source" (fun () -> Eio.Flow.read_all (Client.Body.source body))
+  let check when_ script =
+    run script @@ fun client _ ->
+    match with_body client Fun.id with
+    | Error e -> Alcotest.fail (Client.Error.to_string e)
+    | Ok body ->
+      let refuses name read =
+        match read () with
+        | exception Invalid_argument _ -> ()
+        | (_ : string) -> Alcotest.failf "%s, %s: it reads what is not its own" when_ name
+      in
+      refuses "to_string" (fun () -> Client.Body.to_string body);
+      refuses "source" (fun () -> Eio.Flow.read_all (Client.Body.source body))
+  in
+  check "all of it was there" (always (response "hello"));
+  check "a part was there" (serve (fun c _ -> send c "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe"))
 
 (* The server says no before it has read everything, and never reads the rest. *)
 let early_response () =
@@ -341,6 +361,7 @@ let tests =
     Alcotest.test_case "what cannot be read" `Quick unreadable;
     Alcotest.test_case "a connection that is cut" `Quick cut_or_closed;
     Alcotest.test_case "the size of a body" `Quick sizes;
+    Alcotest.test_case "the size of a head" `Quick long_heads;
     Alcotest.test_case "a body as a stream" `Quick streams;
     Alcotest.test_case "a body in turns" `Quick turns;
     Alcotest.test_case "failures inside of the function" `Quick failures_inside;
