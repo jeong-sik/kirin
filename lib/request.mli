@@ -15,6 +15,8 @@ type t = private {
   body : Kirin_http.Body.t;
   peer : Eio.Net.Sockaddr.stream;
   set_time_limit : float -> unit;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
   params : params;
   ctx : Hmap.t;
 }
@@ -82,6 +84,23 @@ val set_body_limit : int -> t -> unit
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
     response, instead of what {!Kirin_http.Limits.t.handler} has left. *)
 val set_time_limit : float -> t -> unit
+
+(** [fork fn req] runs [fn] in a fiber that goes on when the handler has
+    returned, and has no time limit:
+    {[
+      let report = Request.fork (fun () -> build_report ()) req in
+      Response.stream (fun send -> send "One moment"; send (Eio.Promise.await_exn report))
+    ]}
+    It is cancelled when the response has been sent, and when the client leaves.
+    What [fn] raises is in the promise, and nowhere else.
+
+    For a request of {!make} there is no connection to go on with: [fn] has run
+    when [fork] returns. *)
+val fork : (unit -> 'a) -> t -> 'a Eio.Promise.or_exn
+
+(** The timers of the server, to wait for something no longer than so many
+    seconds. [None] for a request of {!make}. *)
+val timers : t -> Kirin_http.Timers.t option
 
 (** {1 Parameters} *)
 

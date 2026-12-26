@@ -18,6 +18,14 @@ type request = {
   set_time_limit : float -> unit;
       (** [set_time_limit seconds] gives the handler that many seconds from now,
           instead of what {!Limits.t.handler} has left. *)
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+      (** [fork fn] runs [fn] in a fiber that goes on when the handler has
+          returned: the writer of a streamed body can wait for its result. It is
+          cancelled when the response has been sent, and when the client leaves.
+          What it raises is in the promise, and nowhere else. *)
+  timers : Timers.t option;
+      (** The ones of the server. [None] when no server has read the request,
+          but a test has made it. *)
 }
 
 (** Why a request gets no response from its handler. *)

@@ -226,7 +226,7 @@
 (test
  (name test_server)
  (modules test_server)
- (libraries kirin alcotest cstruct eio eio_main test_socket uri yojson))
+ (libraries kirin kirin_http alcotest cstruct eio eio_main test_socket uri yojson))
 
 (test
  (name test_response_framing)

@@ -12,6 +12,8 @@ type t = {
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
   set_time_limit : float -> unit;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
   params : params;
   ctx : Hmap.t;
 }
@@ -24,11 +26,17 @@ let of_connection (r : Kirin_http.Connection.request) =
     body = r.body;
     peer = r.peer;
     set_time_limit = r.set_time_limit;
+    fork = (fun fn -> r.fork fn);
+    timers = r.timers;
     params = [];
     ctx = Hmap.empty;
   }
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
+(* Without a connection there is nothing that a fiber could end with. *)
+let run_now fn =
+  Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
 
 let make ?(peer = loopback) ?(headers = []) ?(body = "") meth target =
   match Target.parse target with
@@ -41,6 +49,8 @@ let make ?(peer = loopback) ?(headers = []) ?(body = "") meth target =
       body = Body.of_string body;
       peer;
       set_time_limit = ignore;
+      fork = run_now;
+      timers = None;
       params = [];
       ctx = Hmap.empty;
     }
@@ -63,6 +73,8 @@ let body t = Body.to_string t.body
 let body_source t = Body.source t.body
 let set_body_limit n t = Body.set_limit t.body n
 let set_time_limit seconds t = t.set_time_limit seconds
+let fork fn t = t.fork fn
+let timers t = t.timers
 
 (* Parameters *)
 
