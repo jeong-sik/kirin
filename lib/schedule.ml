@@ -76,26 +76,29 @@ type t = {
   mutable at_work : work list;
 }
 
-(* What one run comes to. When the caller was cancelled, that is all that counts,
-   whatever the function has made of it. *)
+(* What one run comes to: a failure has a reason and, when it was an exception, the place.
+   When the caller was cancelled, that is all that counts, whatever the function has made
+   of it. *)
 let attempt t work =
   let run () =
     match work.fn () with
-    | result -> result
+    | Ok () -> Ok ()
+    | Error reason -> Error (reason, None)
     | exception exn ->
-      let reason = Failures.with_backtrace exn (Printexc.get_raw_backtrace ()) in
+      let backtrace = Printexc.get_raw_backtrace () in
+      let reason = Printexc.to_string exn in
       (match exn with
        | Eio.Cancel.Cancelled _ -> ()
        | _ when Eio.Fiber.is_cancelled () ->
-         Logger.error "Failed while it was cancelled: %s: %s" work.name reason
+         Logger.error ~backtrace "Failed while it was cancelled: %s: %s" work.name reason
        | _ -> ());
       Eio.Fiber.check ();
-      Error reason
+      Error (reason, Some backtrace)
   in
   let limit () =
     Eio.Time.Mono.sleep t.mono_clock work.time_limit;
     Logger.error "Too slow: %s: cancelled after %gs" work.name work.time_limit;
-    Error (Printf.sprintf "it took longer than %gs" work.time_limit)
+    Error (Printf.sprintf "it took longer than %gs" work.time_limit, None)
   in
   t.at_work <- work :: t.at_work;
   let result = Eio.Fiber.first run limit in
@@ -124,11 +127,11 @@ let rec repeat t work ~last ~failures ~pause =
       | Ok () ->
         if failures > 0 then Logger.info "Works again: %s, after %d failures" work.name failures;
         repeat t work ~last ~failures:0 ~pause:(usual_pause work.times)
-      | Error reason ->
+      | Error (reason, backtrace) ->
         let failures = failures + 1 in
         let pause = retry_pause work.times ~failures in
-        Logger.error "Failed: %s (%d in a row, next try within %gs): %s" work.name failures pause
-          reason;
+        Logger.error ?backtrace "Failed: %s (%d in a row, next try within %gs): %s" work.name
+          failures pause reason;
         repeat t work ~last ~failures ~pause)
 
 let run_until await_stop ~grace ~env schedule =
