@@ -65,7 +65,7 @@ let cookie_value secret page =
 
 let secret_and_page value =
   match String.split_on_char '.' value with
-  | [ secret; page ] -> (secret, Option.bind (Jwt_text.decode page) page_of_this_site)
+  | [ secret; page ] -> (secret, Jwt_text.decode page)
   | _ -> (value, None)
 
 let start ?return_to ?(scopes = []) ?(parameters = []) provider =
@@ -173,7 +173,7 @@ let openid_scopes = [ "openid"; "email"; "profile" ]
 
 let openid ~name ~issuer ~authorize_url ~token_url ?userinfo_url ?(scopes = openid_scopes)
     ?(trusted_audiences = []) ?(secret_in = `Header) client =
-  if not (List.mem "openid" scopes) then
+  if List.is_empty scopes then
     invalid_arg "Oauth2.openid: without the scope \"openid\" there is no id_token";
   make client ~name ~issuer ~authorize_url ~token_url ~scopes ~secret_in
     (Oauth2_identity.openid ~issuer ~trusted_audiences ~userinfo_url)
