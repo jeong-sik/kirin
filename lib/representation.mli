@@ -13,7 +13,8 @@ type t = {
   content : content;
 }
 
-(** A string can be sent from any position on, a stream cannot. *)
+(** A string can be sent from any position on, a stream cannot. A part of a string is a
+    stream that copies 64 KiB at a time. *)
 val content_of_body : Response.body -> content
 
 (** [answer req t] is a 200 or 206 with the content or a part of it, a 304 when
