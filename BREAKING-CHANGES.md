@@ -1409,7 +1409,8 @@ let user_of token =
 Kirin 2 sent the browser to the provider and left the rest to the application.
 `Oauth2.finish` exchanges the code, checks the `id_token`, asks who the user is, and
 gives an `identity` (#168). It needs an HTTP client, which is a function that sends a
-request. `Oauth2.refresh` gets new tokens.
+request: `docs/API.md` has it for the library `kirin.client`. `Oauth2.refresh` gets new
+tokens.
 
 - `Oauth2.google`, `github`, `discord`, `microsoft`, `openid` and `custom` make a
   provider, in the place of `Oauth2.Provider`.
