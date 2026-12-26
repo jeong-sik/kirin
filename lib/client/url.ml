@@ -80,7 +80,7 @@ let target t =
 
 let origin t = scheme_to_string t.scheme ^ "://" ^ authority t
 let to_string t = origin t ^ target t
-let same_origin a b = a.scheme = b.scheme && a.host = b.host
+let same_origin a b = a.scheme = b.scheme && a.host = b.host && a.port = b.port
 
 let add_query fields t =
   match fields, t.query with

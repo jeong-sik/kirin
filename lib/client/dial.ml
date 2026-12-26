@@ -1,5 +1,5 @@
 (* RFC 8305 §8 recommends this. *)
-let seconds_before_the_next = 0.5
+let seconds_before_the_next = 0.25
 
 let is_v4 address = Eio.Net.Ipaddr.fold address ~v4:(fun _ -> true) ~v6:(fun _ -> false)
 

@@ -7,6 +7,7 @@ let not_public_v4 =
     [
       "0.0.0.0/8"; (* this network *)
       "10.0.0.0/8"; (* private *)
+      "100.64.0.0/10"; (* between a provider and its customers *)
       "127.0.0.0/8"; (* this machine *)
       "169.254.0.0/16"; (* this link, and the metadata of clouds *)
       "172.16.0.0/12"; (* private *)

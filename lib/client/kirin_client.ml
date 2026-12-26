@@ -54,7 +54,7 @@ let call ?limits ?(redirects = 0) ?(retries = 0) ?(query = []) ?(headers = []) ?
 
 let with_response ?limits ?redirects ?retries ?query ?headers ?body t meth url fn =
   call ?limits ?redirects ?retries ?query ?headers ?body t meth url (fun whole response ->
-    ignore whole;
+    Kirin_http.Timers.cancel whole;
     fn response)
 
 let request ?limits ?redirects ?retries ?query ?headers ?body t meth url =

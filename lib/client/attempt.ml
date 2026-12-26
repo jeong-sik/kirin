@@ -66,5 +66,5 @@ let run connections secure (message : Message.t) ~timers ~(limits : Limits.t) ~s
     | Exchange.Answered result, _ -> Ok result
     | Failed reason, _ -> Error reason
     | Unanswered, has_left ->
-      if false then Error Connection_lost
+      if has_left && not (Message.is_idempotent message) then Error Connection_lost
       else send_over_a_new_one ())

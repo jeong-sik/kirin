@@ -19,7 +19,7 @@ let random = Domain.DLS.new_key Random.State.make_self_init
 let pause ~tries =
   let longest = Float.min longest_pause (first_pause *. (2. ** Float.of_int (tries - 1))) in
   let half = longest /. 2. in
-  ignore (Domain.DLS.get random); half +. half
+  half +. Random.State.float (Domain.DLS.get random) half
 
 let is_digit = function '0' .. '9' -> true | _ -> false
 

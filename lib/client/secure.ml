@@ -18,7 +18,7 @@ let config authenticator (host : Url.host) =
     match host with
     (* For https, [Url] takes only names for which this works. *)
     | Name name -> Some Domain_name.(host_exn (of_string_exn name)), None
-    | Address address -> ignore (address :> string); None, None
+    | Address address -> None, Some (Ipaddr.of_octets_exn (address :> string))
   in
   match Tls.Config.client ~authenticator ~alpn_protocols:protocols ?peer_name ?ip () with
   | Ok config -> config

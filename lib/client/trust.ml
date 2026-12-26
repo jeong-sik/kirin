@@ -12,7 +12,7 @@ let system = System
 let is_authority certificate =
   let extensions = Certificate.extensions certificate in
   match Extension.(find Basic_constraints extensions) with
-  | Some (_, (_, _)) -> true
+  | Some (_, (is_authority, _)) -> is_authority
   | None -> Extension.is_empty extensions
 
 let read pem =

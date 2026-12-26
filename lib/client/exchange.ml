@@ -90,7 +90,7 @@ let is_read content =
 
 (* A request that leaves just before the server closes the connection arrives after
    it. *)
-let seconds_on_the_way = 0.
+let seconds_on_the_way = 1.
 
 (* How long the connection may be idle. A server can say how long it waits, as in
    "Keep-Alive: timeout=5, max=100". *)
