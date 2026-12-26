@@ -767,7 +767,7 @@ let who_may_not_call () =
   in
   (* Without a word about scopes, or the client would only ask for another token. *)
   check_as_it_is "not this user" (Kirin.problem `Forbidden) Forbidden;
-  let down = Kirin.problem `Service_unavailable |> Response.with_header "retry-after" "30" in
+  let down = Kirin.problem `Service_unavailable |> Response.set_header "retry-after" "30" in
   check_as_it_is "the database is down" down (Answer down)
 
 (* -------------------------------------------------------------------------- *)

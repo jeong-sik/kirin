@@ -66,9 +66,6 @@ let on_problem page : t = on_response @@ fun req response ->
       headers = Http.Header.of_list (before @ Http.Header.to_list page.headers);
       body = page.body }
 
-(** Set custom headers middleware *)
-let with_headers hs : t = on_response (fun _ response -> Response.with_headers hs response)
-
 let provide key value_of : t = fun handler req ->
   let value = value_of req in
   let inside fn = Eio.Fiber.with_binding key value fn in

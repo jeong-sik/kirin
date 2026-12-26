@@ -462,7 +462,7 @@ let site =
   [ "index.html", "home"; "docs/index.html", "docs"; "a b/index.html", "a b"; "img/a.png", "a" ]
 
 let leads_to what expected response =
-  check (pair int (option string)) what (302, Some expected) (status response, header "location" response)
+  check (pair int (option string)) what (307, Some expected) (status response, header "location" response)
 
 let test_paths () =
   with_files site @@ fun dir ->

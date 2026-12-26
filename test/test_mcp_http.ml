@@ -533,7 +533,7 @@ let reports_at_the_same_moment () =
 
 (* Who may not call is told so, whether the body comes or not. *)
 let before_the_body () =
-  let down = Kirin.problem `Service_unavailable |> Kirin.with_header "Retry-After" "30" in
+  let down = Kirin.problem `Service_unavailable |> Kirin.set_header "Retry-After" "30" in
   let principal req =
     let has_token = Option.is_some (Kirin.Request.header "authorization" req) in
     Error (if has_token then Mcp.Answer down else Mcp.Unauthenticated)

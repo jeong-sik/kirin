@@ -52,7 +52,7 @@ let the_one_of_the_application () =
   let seen = ref "" in
   let handler ~sleep:_ req =
     seen := Request.id req;
-    Kirin.text "ok" |> Kirin.with_header "X-Request-Id" "mine"
+    Kirin.text "ok" |> Kirin.set_header "X-Request-Id" "mine"
   in
   match S.responses handler (last "/") with
   | [ response ] ->

@@ -67,7 +67,7 @@ let render ?(ssr_html = "") options =
 </body>
 </html>|}
     options.lang
-    (Kirin.html_escape options.title)
+    (Kirin.Template.html_escape options.title)
     options.meta_tags
     styles_html
     (if options.body_attrs = "" then "" else " " ^ options.body_attrs)

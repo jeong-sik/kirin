@@ -77,7 +77,7 @@ let challenge t ~status message error scopes =
   in
   let written = List.map (fun (name, value) -> Printf.sprintf "%s=\"%s\"" name value) parameters in
   Response.json ~status (Jsonrpc.failure None (Jsonrpc.error Invalid_request message))
-  |> Response.with_header "www-authenticate" (String.trim ("Bearer " ^ String.concat ", " written))
+  |> Response.set_header "www-authenticate" (String.trim ("Bearer " ^ String.concat ", " written))
 
 let refuse t req = function
   | Answer response -> response

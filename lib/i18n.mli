@@ -15,7 +15,7 @@
         let t = I18n.translator_for_header catalogue (Request.header "accept-language" req) in
         Response.text (t "greeting" ~args:[ ("name", "Mina") ] ())
         (* So that a cache does not give it to readers of other languages. *)
-        |> Response.with_header "vary" "Accept-Language"
+        |> Response.add_header "vary" "Accept-Language"
     ]}
 
     {!add_translations} and {!add_plural} do the same for texts in the

@@ -7,7 +7,7 @@ module WR = Kirin.WebRTC
 
 (* Test connection state types *)
 let test_webrtc_ice_states () =
-  let states : Kirin.webrtc_connection_state list = [
+  let states : Kirin.WebRTC.connection_state list = [
     New; Connecting; Connected; Disconnected; Failed; Closed
   ] in
   check int "connection states count" 6 (List.length states)
