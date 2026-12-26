@@ -128,11 +128,10 @@ val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
 
 (** {1 Compression} *)
 
+(** See {!Compress.middleware}, which has more options. *)
 val compress :
   ?min_size:int ->
   (Request.t -> Response.t) -> Request.t -> Response.t
-val compress_gzip : string -> string
-val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 

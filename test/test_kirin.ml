@@ -9,7 +9,6 @@ let () =
     ("Handler", Test_router_suite.handler_tests);
     ("Static", Test_router_suite.static_tests);
     ("Cookie", Test_cookie_suite.tests);
-    ("Compress", Test_compress_suite.tests);
     ("RateLimit", Test_ratelimit_suite.tests);
     ("Template", Test_template_suite.tests);
     ("TLS", Test_tls_suite.tests);

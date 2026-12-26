@@ -1,193 +1,158 @@
-(** Response compression middleware *)
+(* -- gzip --------------------------------------------------------------- *)
 
-(** Compression algorithms *)
-type algorithm =
-  | Gzip
-  | Deflate
+let step = De.io_buffer_size (* 64 KiB *)
+let window_bits = 15 (* the largest window that the format has: 32 KiB *)
+let level = 6 (* what the gzip program uses *)
 
-(* Accept-Encoding (RFC 9110 §12.5.3) is a list of codings, each with an
-   optional weight. The parser before this one compared whole list
-   elements with "gzip" and "deflate": it ignored a coding written in
-   another case (GZIP) or with a weight (gzip;q=0.5). That is also why it
-   never compressed for gzip;q=0. This one reads names case-insensitively,
-   reads weights, "*" and the "x-gzip" alias, and picks the acceptable
-   coding with the highest weight. *)
+(* Room for this many literals and copies between the two halves of the
+   encoder. *)
+let queue_size = 4096
 
-(** What an Accept-Encoding element names, as far as this module cares. *)
-type coding =
-  | Supported of algorithm
-  | Any  (** "*": every coding the field does not name *)
-  | Unsupported  (** identity, br, zstd, ... *)
+(* No time of modification: the same text has to give the same bytes. *)
+let configuration = Gz.Higher.configuration Gz.Unix (fun () -> 0l)
 
-let coding_of_name name =
-  match String.lowercase_ascii name with
-  | "gzip" | "x-gzip" -> Supported Gzip  (* RFC 9110 §8.4.1.3: x-gzip is gzip *)
-  | "deflate" -> Supported Deflate
-  | "*" -> Any
-  | _ -> Unsupported
+let gzip_in_steps ~between text =
+  let compressed = Buffer.create ((String.length text / 2) + 64) in
+  let taken = ref 0 in
+  let refill input =
+    let length = min step (String.length text - !taken) in
+    if !taken > 0 && length > 0 then between ();
+    Bigstringaf.blit_from_string text ~src_off:!taken input ~dst_off:0 ~len:length;
+    taken := !taken + length;
+    length
+  in
+  let flush output length =
+    Buffer.add_string compressed (Bigstringaf.substring output ~off:0 ~len:length)
+  in
+  Gz.Higher.compress ~level
+    ~w:(De.Lz77.make_window ~bits:window_bits)
+    ~q:(De.Queue.create queue_size) ~refill ~flush () configuration
+    (De.bigstring_create step) (De.bigstring_create step);
+  Buffer.contents compressed
 
-(** The weight the elements give [algo]: from the first element that
-    names it, else from the first "*", else [None] (not acceptable). *)
-let weight_for elements algo =
-  let named =
+let gzip text = gzip_in_steps ~between:ignore text
+
+let gzip_for_response ?pool text =
+  if String.length text <= step then gzip text
+  else
+    let run () = gzip_in_steps ~between:With_or_without_eio.yield text in
+    match pool with
+    | None -> run ()
+    | Some pool -> Eio.Executor_pool.submit_exn pool ~weight:1.0 run
+
+(* -- What the client takes ------------------------------------------------ *)
+
+let accepts (req : Request.t) =
+  let codings =
+    List.concat_map Weighted_list.parse (Http.Header.get_multi req.headers "accept-encoding")
+  in
+  let weight names =
     List.find_map
-      (fun (coding, weight) ->
-        match coding with
-        | Supported a -> if a = algo then Some weight else None
-        | Any | Unsupported -> None)
-      elements
+      (fun (name, weight) ->
+        if List.mem (String.lowercase_ascii name) names then Some weight else None)
+      codings
   in
-  match named with
-  | Some _ -> named
-  | None ->
-    List.find_map
-      (fun (coding, weight) ->
-        match coding with
-        | Any -> Some weight
-        | Supported _ | Unsupported -> None)
-      elements
-
-(** Codings this module can produce, in the order used to break a tie. *)
-let server_preference = [ Gzip; Deflate ]
-
-(** Parse Accept-Encoding header and return the acceptable algorithm with
-    the highest weight; a tie goes to the earlier one in
-    [server_preference]. A weight of 0 means not acceptable. *)
-let parse_accept_encoding header_value =
-  let elements =
-    List.map (fun (name, weight) -> (coding_of_name name, weight)) (Weighted_list.parse header_value)
+  (* RFC 9110, 8.4.1.3: x-gzip is gzip. *)
+  let gzip =
+    match weight [ "gzip"; "x-gzip" ] with Some weight -> Some weight | None -> weight [ "*" ]
   in
-  let better best algo =
-    match weight_for elements algo with
-    | None | Some 0 -> best
-    | Some weight -> (
-        match best with
-        | Some (_, best_weight) when weight <= best_weight -> best
-        | Some _ | None -> Some (algo, weight))
+  match gzip, weight [ "identity" ] with
+  | (None | Some 0), _ -> false
+  | Some _, None -> true
+  | Some gzip, Some as_it_is -> gzip >= as_it_is
+
+(* -- Tags ------------------------------------------------------------------ *)
+
+let suffix = "-gzip"
+
+let compressed_tag (tag : Etag.t) =
+  match tag with Strong text -> Etag.strong (text ^ suffix) | Weak _ -> tag
+
+let original_tag (tag : Etag.t) =
+  let without_suffix text =
+    if String.ends_with ~suffix text then
+      Some (String.sub text 0 (String.length text - String.length suffix))
+    else None
   in
-  List.fold_left better None server_preference |> Option.map fst
+  match tag with
+  | Strong text -> Option.map Etag.strong (without_suffix text)
+  | Weak text -> Option.map Etag.weak (without_suffix text)
 
-(** Content types that should not be compressed *)
-let skip_compression_for content_type =
-  let ct = String.lowercase_ascii content_type in
-  (* Already compressed formats *)
-  String.length ct >= 5 && String.sub ct 0 5 = "image" ||
-  String.length ct >= 5 && String.sub ct 0 5 = "video" ||
-  String.length ct >= 5 && String.sub ct 0 5 = "audio" ||
-  (* Compressed archives *)
-  let ends_with s suffix =
-    let sl = String.length s and sufl = String.length suffix in
-    sl >= sufl && String.sub s (sl - sufl) sufl = suffix
+let tags (req : Request.t) name =
+  List.concat_map Etag.parse_list (Http.Header.get_multi req.headers name)
+
+(* The tags of compressed bodies in the field [name], also as the handler knows
+   them. *)
+let with_original_tags name (req : Request.t) =
+  match List.filter_map original_tag (tags req name) with
+  | [] -> req
+  | originals ->
+    let line = String.concat ", " (List.map Etag.to_string originals) in
+    Request.with_headers (Http.Header.add req.headers name line) req
+
+let etag_of response = Option.bind (Response.header "etag" response) Etag.parse
+
+(* A 304 names the version that the client has, so that a cache with several
+   knows which one is meant (RFC 9111, 4.3.4). *)
+let name_what_the_client_has req response =
+  match etag_of response with
+  | None -> response
+  | Some tag ->
+    let has tag = List.exists (Etag.equal_weak tag) (tags req "if-none-match") in
+    if has (compressed_tag tag) && not (has tag) then Etag.set (compressed_tag tag) response
+    else response
+
+(* -- The middleware ---------------------------------------------------------- *)
+
+let vary = "vary"
+
+let vary_by_encoding (response : Response.t) =
+  let named = Kirin_http.Field.members response.headers vary in
+  if List.mem "accept-encoding" named || List.mem "*" named then response
+  else
+    let add fields = [ String.concat ", " (fields @ [ "Accept-Encoding" ]) ] in
+    { response with headers = Http.Header.update_all response.headers vary add }
+
+let may_be_compressed types (response : Response.t) =
+  (not (Http.Header.mem response.headers "content-encoding"))
+  && (not (List.mem "no-transform" (Kirin_http.Field.members response.headers "cache-control")))
+  && Option.fold (Response.header "content-type" response) ~none:false
+       ~some:(Media_type.compresses types)
+
+let with_compressed_body body (response : Response.t) : Response.t =
+  let headers =
+    (* The length was the one of the other body, and there are no parts of this
+       one, because it is not kept. *)
+    List.fold_left Http.Header.remove response.headers [ "content-length"; "accept-ranges" ]
   in
-  ends_with ct "/zip" || ends_with ct "/gzip" ||
-  ends_with ct "/x-gzip" || ends_with ct "/x-compress"
+  let headers = Http.Header.replace headers "content-encoding" "gzip" in
+  let response = { response with headers; body = String body } in
+  Option.fold (etag_of response) ~none:response ~some:(fun tag ->
+    Etag.set (compressed_tag tag) response)
 
-(** Compress string using gzip *)
-let compress_gzip input =
-  let input_len = String.length input in
-  if input_len = 0 then input
-  else begin
-    (* Use Gz module with String source and Buffer destination *)
-    let output_buf = Buffer.create (input_len / 2 + 64) in
-    let q = De.Queue.create 4096 in
-    let w = De.Lz77.make_window ~bits:15 in
+let default_min_size = 1024
 
-    let encoder = Gz.Def.encoder
-      (`String input)
-      (`Buffer output_buf)
-      ~mtime:0l
-      Gz.Unix
-      ~q ~w
-      ~level:6
-    in
-
-    let rec loop encoder =
-      match Gz.Def.encode encoder with
-      | `Await encoder -> loop encoder
-      | `Flush encoder -> loop encoder
-      | `End _encoder -> ()
-    in
-    loop encoder;
-    Buffer.contents output_buf
-  end
-
-(** Compress string using deflate (zlib) *)
-let compress_deflate input =
-  let input_len = String.length input in
-  if input_len = 0 then input
-  else begin
-    (* Use Zl module with String source and Buffer destination *)
-    let output_buf = Buffer.create (input_len / 2 + 64) in
-    let q = De.Queue.create 4096 in
-    let w = De.Lz77.make_window ~bits:15 in
-
-    let encoder = Zl.Def.encoder
-      (`String input)
-      (`Buffer output_buf)
-      ~q ~w
-      ~level:6
-    in
-
-    let rec loop encoder =
-      match Zl.Def.encode encoder with
-      | `Await encoder -> loop encoder
-      | `Flush encoder -> loop encoder
-      | `End _encoder -> ()
-    in
-    loop encoder;
-    Buffer.contents output_buf
-  end
-
-(** Compress using specified algorithm *)
-let compress algo input =
-  match algo with
-  | Gzip -> compress_gzip input
-  | Deflate -> compress_deflate input
-
-(** Get Content-Encoding header value for algorithm *)
-let content_encoding_of = function
-  | Gzip -> "gzip"
-  | Deflate -> "deflate"
-
-(** Minimum size to compress (smaller payloads don't benefit) *)
-let min_compress_size = 1024
-
-(** Compression middleware *)
-let middleware ?(min_size = min_compress_size) : (Request.t -> Response.t) -> (Request.t -> Response.t) =
-  fun handler req ->
-    let resp = handler req in
-    
-    match Response.body resp with
-    | Stream _ | Upgrade _ -> resp (* Streaming compression not yet supported *)
-    | Response.String body ->
-      let body_len = String.length body in
-
-      (* Skip if body is too small *)
-      if body_len < min_size then resp
-      else
-        (* Check if content type should be compressed *)
-        let content_type =
-          Response.header "content-type" resp
-          |> Option.value ~default:"text/plain"
-        in
-        if skip_compression_for content_type then resp
-        else
-          (* Check Accept-Encoding *)
-          match Request.header "accept-encoding" req with
-          | None -> resp
-          | Some accept_encoding ->
-            match parse_accept_encoding accept_encoding with
-            | None -> resp
-            | Some algo ->
-              (* Compress the body *)
-              let compressed = compress algo body in
-              let compressed_len = String.length compressed in
-
-              (* Only use compression if it actually reduces size *)
-              if compressed_len >= body_len then resp
-              else
-                Response.make ~status:(Response.status resp)
-                  ~headers:(Response.headers resp)
-                  (`String compressed)
-                |> Response.with_header "content-encoding" (content_encoding_of algo)
-                |> Response.with_header "vary" "Accept-Encoding"
+let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?pool handler
+    (req : Request.t) =
+  let accepted = accepts req in
+  let asked = with_original_tags "if-match" req in
+  (* A client that does not take gzip now must not hear that its compressed copy
+     is still good. For [If-Match] it only counts which version it is. *)
+  let asked = if accepted then with_original_tags "if-none-match" asked else asked in
+  let response : Response.t = handler asked in
+  match response.status, response.body with
+  | `Not_modified, _ ->
+    let response = vary_by_encoding response in
+    if accepted then name_what_the_client_has req response else response
+  | `No_content, _ -> response
+  | `Partial_content, _ ->
+    if may_be_compressed types response then vary_by_encoding response else response
+  | _, String text when String.length text >= min_size && may_be_compressed types response ->
+    let response = vary_by_encoding response in
+    if not accepted then response
+    else
+      let compressed = gzip_for_response ?pool text in
+      if String.length compressed < String.length text then
+        with_compressed_body compressed response
+      else response
+  | _, (String _ | Stream _ | Upgrade _) -> response

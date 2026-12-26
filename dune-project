@@ -33,7 +33,7 @@ Features:
 - ETag/304 caching
 - Multipart form parsing (RFC 7578)
 - TLS/HTTPS configuration
-- Response compression (gzip/deflate)
+- Response compression (gzip)
 - gRPC integration (via grpc-direct)
 - Unified HTTP + gRPC server")
  (depends

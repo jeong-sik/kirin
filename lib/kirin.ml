@@ -113,9 +113,7 @@ let delete_cookie_signed = Cookie.Signed.delete
 
 (** {1 Compression} *)
 
-let compress = Compress.middleware
-let compress_gzip = Compress.compress_gzip
-let compress_deflate = Compress.compress_deflate
+let compress ?min_size handler = Compress.middleware ?min_size handler
 
 (** {1 Rate Limiting} *)
 

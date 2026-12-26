@@ -1,4 +1,4 @@
 ; Knows HTTP, but not Kirin: the tests of kirin.http use it as well.
 (library
  (name test_responses)
- (libraries alcotest))
+ (libraries alcotest bigstringaf decompress.de decompress.gz))
