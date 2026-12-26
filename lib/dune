@@ -23,7 +23,6 @@
   grpc-direct-core
   graphql
   graphql_parser
-  kirin_mcp
   ocaml-webrtc
   hmap
   caqti

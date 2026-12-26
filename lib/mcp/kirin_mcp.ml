@@ -1,87 +1,39 @@
-(** Kirin MCP - Model Context Protocol Support
+type 'p call = 'p Call.t
 
-    This module provides MCP (Model Context Protocol) integration for Kirin.
-    It enables Kirin applications to act as MCP servers or clients,
-    allowing AI agents to interact with the application.
+let principal = Call.principal
+let progress = Call.progress
 
-    {b Example - MCP Server:}
-    {[
-      open Kirin_mcp
+type content = Content.t
+type document = Content.document
+type message = Content.message
 
-      let () =
-        let server = Server.create () in
+let text = Content.text
+let image = Content.image
+let audio = Content.audio
+let document = Content.document
+let binary = Content.binary
+let embed = Content.embed
+let link = Content.link
+let user = Content.user
+let assistant = Content.assistant
 
-        (* Register a tool *)
-        Server.add_tool server
-          ~name:"greet"
-          ~description:"Greet a person"
-          ~schema:(Schema.object_ [
-            "name", Schema.string ~description:"Person's name" ()
-          ] ~required:["name"])
-          ~handler:(fun params ->
-            let open Yojson.Safe.Util in
-            let name = params |> member "name" |> to_string in
-            `String (Printf.sprintf "Hello, %s!" name)
-          );
+type 'p feature = 'p Feature.t
 
-        (* Run on stdio *)
-        Server.run server (Transport.of_stdio ~ic:... ~oc:...)
-    ]}
+let tool = Feature.tool
+let structured_tool = Feature.structured_tool
+let resource = Feature.resource
+let template = Feature.template
+let prompt = Feature.prompt
 
-    {b Example - MCP Client:}
-    {[
-      open Kirin_mcp
+type 'p t = 'p Server.t
 
-      let () =
-        let client = Client.create transport in
-        let _ = Client.initialize client () in
+let server = Server.make
 
-        (* List and call tools *)
-        let tools = Client.list_tools client in
-        let result = Client.call_tool client
-          ~name:"greet"
-          ~arguments:(`Assoc ["name", `String "World"]) () in
-        ...
-    ]}
-*)
+type denial = Access.denial = Unauthenticated | Insufficient_scope of string list
+type oauth = Access.oauth = { resource : string; authorization_servers : string list; scopes : string list }
+type 'p access = 'p Access.t
 
-(** JSON-RPC 2.0 protocol implementation *)
-module Jsonrpc = Jsonrpc
-
-(** MCP protocol types and message definitions *)
-module Protocol = Protocol
-
-(** JSON Schema builder for tool input definitions *)
-module Schema = Schema
-
-(** Transport layer (stdio, Streamable HTTP) *)
-module Transport = Transport
-
-(** Tasks primitive for async tool execution *)
-module Tasks = Tasks
-
-(** Session management and lifecycle *)
-module Session = Session
-
-(** MCP Server implementation *)
-module Server = Server
-
-(** MCP Client implementation *)
-module Client = Client
-
-(** Governance layer *)
-module Governance = Governance
-
-(** Logging capability *)
-module Logging = Logging
-
-(** {1 Quick Access} *)
-
-(** Create an MCP server *)
-let create_server = Server.create
-
-(** Create an MCP client *)
-let create_client = Client.create
-
-(** Protocol version *)
-let version = Protocol.protocol_version
+let anyone = Access.anyone
+let access = Access.make
+let routes = Endpoint.routes
+let stdio = Stdio.serve
