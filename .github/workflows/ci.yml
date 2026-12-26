@@ -44,6 +44,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: |
@@ -58,6 +59,19 @@ jobs:
     - name: Build documentation
       run: opam exec -- dune build -p kirin @doc
       continue-on-error: true
+
+    - name: Check WebSockets with the Autobahn test suite
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      run: |
+        opam exec -- dune build ./test/autobahn/echo_server.exe
+        test/autobahn/run.sh
+
+    - name: Keep the report of the test suite
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/upload-artifact@v4
+      with:
+        name: autobahn
+        path: _build/autobahn
 
   lint:
     runs-on: ubuntu-latest
@@ -92,6 +106,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: opam install . --deps-only --with-test -y
@@ -147,6 +162,7 @@ jobs:
         opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
         opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
+        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: opam install . --deps-only -y

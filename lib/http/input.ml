@@ -1,15 +1,21 @@
 exception Full
 
+(* What the last read says about the size that the buffer should have. *)
+type last_read =
+  | Filled_it  (* there is probably more to come *)
+  | Small  (* it would not have filled the first buffer *)
+  | Neither
+
 type t = {
   source : Eio.Flow.source_ty Eio.Resource.t;
   reads_in : Eio.Switch.t option;
-  max_size : int;
+  initial_size : int;
+  mutable max_size : int;
   mutable buffer : Cstruct.t;
   (* What has arrived is [length] bytes of [buffer] from [start]. *)
   mutable start : int;
   mutable length : int;
-  (* The last read filled the buffer: there is probably more to come. *)
-  mutable crowded : bool;
+  mutable last_read : last_read;
   mutable ended : bool;
   mutable received : int;  (* bytes that have arrived since the beginning *)
   (* Resolved when the running read is over. Everybody who needs more waits
@@ -24,14 +30,16 @@ let default_initial_size = 4096
 
 let create ?(initial_size = default_initial_size) ?reads_in ~max_size source =
   if max_size <= 0 then invalid_arg "Input.create: max_size must be positive";
+  let initial_size = min initial_size max_size in
   {
     source = (source :> Eio.Flow.source_ty Eio.Resource.t);
     reads_in;
+    initial_size;
     max_size;
-    buffer = Cstruct.create (min initial_size max_size);
+    buffer = Cstruct.create initial_size;
     start = 0;
     length = 0;
-    crowded = false;
+    last_read = Neither;
     ended = false;
     received = 0;
     reading = None;
@@ -40,6 +48,7 @@ let create ?(initial_size = default_initial_size) ?reads_in ~max_size source =
 let peek t = Cstruct.sub t.buffer t.start t.length
 let length t = t.length
 let max_size t = t.max_size
+let allow t size = t.max_size <- max t.max_size size
 let received t = t.received
 
 let consume t n =
@@ -58,8 +67,10 @@ let move_to t buffer =
 let make_room t =
   if t.length = 0 then t.start <- 0;
   let capacity = Cstruct.length t.buffer in
-  if capacity < t.max_size && (t.crowded || t.length = capacity) then
+  if capacity < t.max_size && (t.last_read = Filled_it || t.length = capacity) then
     move_to t (Cstruct.create (min t.max_size (2 * capacity)))
+  else if t.length = 0 && t.last_read = Small && capacity > t.initial_size then
+    t.buffer <- Cstruct.create t.initial_size
   else if t.start + t.length = capacity then move_to t t.buffer
 
 (* Announces a read. The caller has seen that none is running, and calls the
@@ -80,7 +91,10 @@ let read_once t ~finish =
   | got ->
     t.length <- t.length + got;
     t.received <- t.received + got;
-    t.crowded <- got = Cstruct.length room;
+    t.last_read <-
+      (if got = Cstruct.length room then Filled_it
+       else if got < t.initial_size then Small
+       else Neither);
     finish ()
   | exception (End_of_file | Eio.Io _) ->
     t.ended <- true;

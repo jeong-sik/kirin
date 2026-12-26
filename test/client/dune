@@ -1,0 +1,5 @@
+; The other end of a connection to kirin.http, as a script on a clock that needs
+; no time.
+(library
+ (name test_client)
+ (libraries kirin_http http eio eio.mock eio.unix cstruct fmt mtime))

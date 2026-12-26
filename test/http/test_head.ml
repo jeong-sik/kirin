@@ -129,6 +129,19 @@ let fields () =
   (* A value continued on the next line. *)
   refuses "GET / HTTP/1.1\r\nHost: a\r\nX: a\r\n b\r\n\r\n" Bad_field
 
+(* RFC 9110 §7.8. A handler cannot take such a request for an upgrade. *)
+let upgrades_in_http_1_0 () =
+  let read version =
+    read_plain
+      (lines [ "GET / HTTP/" ^ version; "Host: a"; "Upgrade: x"; "uPGRADE: y"; "Connection: upgrade" ])
+    |> Result.map (fun h -> List.map fst h.headers)
+  in
+  let check name version expected =
+    Alcotest.(check (result (list string) error)) name (Ok expected) (read version)
+  in
+  check "asked for in HTTP/1.1" "1.1" [ "Host"; "Upgrade"; "uPGRADE"; "Connection" ];
+  check "ignored in HTTP/1.0" "1.0" [ "Host"; "Connection" ]
+
 let hosts () =
   let read l = Result.map (fun h -> h.authority) (read_plain (lines l)) in
   let check name expected l =
@@ -318,6 +331,7 @@ let tests =
     Alcotest.test_case "line ends" `Quick line_ends;
     Alcotest.test_case "request lines" `Quick request_lines;
     Alcotest.test_case "malformed fields" `Quick fields;
+    Alcotest.test_case "upgrades in HTTP/1.0" `Quick upgrades_in_http_1_0;
     Alcotest.test_case "Host" `Quick hosts;
     Alcotest.test_case "limits" `Quick limits;
     connection_kept;

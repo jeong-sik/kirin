@@ -1,0 +1,4 @@
+; The server that run.sh lets the Autobahn test suite talk to.
+(executable
+ (name echo_server)
+ (libraries kirin))

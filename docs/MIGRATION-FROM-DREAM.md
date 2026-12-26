@@ -207,13 +207,17 @@ Dream.websocket (fun ws ->
 
 ### Kirin
 ```ocaml
-Kirin.websocket (fun ws ->
-  match Kirin.WebSocket.receive ws with
-  | Some text -> Kirin.WebSocket.send ws ("Echo: " ^ text)
-  | None -> ())
+fun req ->
+  Kirin.Websocket.upgrade req (fun ws ->
+    match Kirin.Websocket.receive ws with
+    | Some (Text text) -> Kirin.Websocket.send ws (Text ("Echo: " ^ text))
+    | Some (Binary _) | None -> ())
 ```
 
-**차이점:** `let%lwt` 불필요, 직접 스타일
+**차이점:**
+- `let%lwt` 가 필요 없습니다.
+- 텍스트와 바이너리는 타입으로 나뉩니다. Dream 의 `receive_fragment`·`send ~end_of_message` 처럼 조각을 다루는 함수는 없습니다. 메시지는 다 모인 뒤에 옵니다.
+- 다른 호스트의 페이지는 기본으로 거절합니다. 허용할 페이지는 `~origins` 에 적습니다.
 
 ## Static 파일
 

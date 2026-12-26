@@ -1,4 +1,4 @@
-module C = Client
+module C = Test_client
 module T = Test_responses
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits

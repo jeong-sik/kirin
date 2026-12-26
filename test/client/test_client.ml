@@ -28,9 +28,10 @@ type t = {
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   finish : unit -> unit;  (* stops the server *)
+  cancel : unit -> unit;  (* cancels it, so that it finishes nothing *)
 }
 
-let create ?(finish = ignore) mono_clock =
+let create ?(finish = ignore) ?(cancel = ignore) mono_clock =
   {
     now = (fun () -> Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9);
     sleep = Eio.Time.Mono.sleep mono_clock;
@@ -48,6 +49,7 @@ let create ?(finish = ignore) mono_clock =
     troubles = [];
     closed = Eio.Promise.create ();
     finish;
+    cancel;
   }
 
 module Flow = struct
@@ -97,7 +99,7 @@ module Flow = struct
   let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
 
   let shutdown t = function
-    | `Send -> t.shut_down_at <- Some (t.now ())
+    | `Send -> if Option.is_none t.shut_down_at then t.shut_down_at <- Some (t.now ())
     | `Receive | `All -> failwith "the server ends the client's side"
 end
 
@@ -164,11 +166,19 @@ let with_client_and_switch ?(limits = Limits.default) ?(on_failure = on_failure)
         report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
       }
   in
-  let t = create mono_clock ~finish:(fun () -> Connection.finish shared) in
+  let cancelled, cancel = Eio.Promise.create () in
+  let t =
+    create mono_clock
+      ~finish:(fun () -> Connection.finish shared)
+      ~cancel:(Eio.Promise.resolve cancel)
+  in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-    Connection.serve shared ~peer
-      ~reset:(fun () -> t.was_reset <- true)
-      (Eio.Resource.T (t, flow_ops));
+    Eio.Fiber.first
+      (fun () ->
+        Connection.serve shared ~peer
+          ~reset:(fun () -> t.was_reset <- true)
+          (Eio.Resource.T (t, flow_ops)))
+      (fun () -> Eio.Promise.await cancelled);
     t.failures <- !failures;
     t.troubles <- !troubles;
     close t;

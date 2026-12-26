@@ -13,7 +13,6 @@ let () =
     ("Multipart", Test_multipart_suite.tests);
     ("Compress", Test_compress_suite.tests);
     ("RateLimit", Test_ratelimit_suite.tests);
-    ("WebSocket", Test_websocket_suite.tests);
     ("SSE", Test_sse_suite.tests);
     ("Template", Test_template_suite.tests);
     ("TLS", Test_tls_suite.tests);
