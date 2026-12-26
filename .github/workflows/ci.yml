@@ -24,16 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        ocaml-compiler: ['5.4']
+        os: [ubuntu-latest, macos-latest]
+        ocaml-compiler: ['5.2', '5.4']
 
     runs-on: ${{ matrix.os }}
 
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
 
     - name: Set up OCaml ${{ matrix.ocaml-compiler }}
       uses: ocaml/setup-ocaml@v3
@@ -58,16 +56,81 @@ jobs:
       run: |
         opam install . --deps-only --with-test --with-doc -y
 
-    - name: Build with every warning
-      continue-on-error: true
+    - name: Build
+      run: opam exec -- dune build -p kirin @install
+
+    # The image has PostgreSQL and does not start it. Without the variable, the
+    # tests that need a server are skipped.
+    - name: Start PostgreSQL for the tests (Linux)
+      if: runner.os == 'Linux'
       run: |
-        opam exec -- dune build ./test/test_mcp.exe ./test/test_mcp_requests.exe ./test/test_mcp_http.exe ./test/test_mcp_stdio.exe ./test/test_react.exe ./test/http/test_http.exe ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
+        sudo systemctl start postgresql.service
+        sudo -u postgres createuser "$(whoami)"
+        sudo -u postgres createdb --owner="$(whoami)" kirin_test
+        echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
+
+    # In transaction mode it gives every transaction another server connection.
+    # With max_prepared_statements = 0 it does not translate the names of prepared
+    # statements, like the versions before 1.21. The tests find their tables with
+    # search_path, which it passes on.
+    - name: Start PgBouncer for the tests (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q pgbouncer
+        dir="$RUNNER_TEMP/pgbouncer"
+        mkdir "$dir"
+        echo "\"$(whoami)\" \"\"" > "$dir/users.txt"
+        cat > "$dir/pgbouncer.ini" <<END
+        [databases]
+        kirin_test = host=/var/run/postgresql
+        [pgbouncer]
+        listen_addr =
+        unix_socket_dir = $dir
+        auth_type = trust
+        auth_file = $dir/users.txt
+        pool_mode = transaction
+        default_pool_size = 3
+        max_prepared_statements = 0
+        track_extra_parameters = IntervalStyle, search_path
+        logfile = $dir/log
+        pidfile = $dir/pid
+        END
+        pgbouncer -q -d "$dir/pgbouncer.ini"
+        echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
+
+    - name: Run tests
+      run: opam exec -- dune runtest -p kirin
+
+    - name: Build documentation
+      run: opam exec -- dune build -p kirin @doc
+      continue-on-error: true
+
+    - name: Check WebSockets with the Autobahn test suite
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      run: |
+        opam exec -- dune build ./test/autobahn/echo_server.exe
+        test/autobahn/run.sh
+
+    - name: Keep the report of the test suite
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/upload-artifact@v4
+      with:
+        name: autobahn
+        path: _build/autobahn
+
+    - name: Check MCP with its conformance suite
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      run: |
+        opam exec -- dune build ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
         test/mcp_conformance/run.sh
 
-    - name: Try every bug
-      run: |
-        python3 probe/try_bugs.py
-        exit 1
+    - name: Keep the results of the conformance suite
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/upload-artifact@v4
+      with:
+        name: mcp-conformance
+        path: _build/mcp_conformance
 
   lint:
     runs-on: ubuntu-latest
