@@ -1,6 +1,7 @@
 (* The examples of README.md and docs/API.md, letter by letter, and what they do. *)
 
 open Scripted_server
+module Oauth2 = Kirin_auth.Oauth2
 
 (* {1 README.md} *)
 
@@ -14,6 +15,25 @@ let weather client req =
     Kirin.problem `Bad_gateway
 
 (* {1 docs/API.md} *)
+
+let export client spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  match
+    Client.post client "http://localhost:4318/v1/traces" ~body:(Client.json json) ~retries:2
+  with
+  | Ok { status = `OK; _ } -> ()
+  | Ok { status; _ } -> failwith ("the collector says " ^ Http.Status.to_string status)
+  | Error error -> failwith ("no collector: " ^ Client.Error.to_string error)
+
+let http client { Oauth2.meth; url; headers; body } =
+  let body =
+    match meth with
+    | `GET -> None
+    | `POST -> Some { Client.content_type = "application/x-www-form-urlencoded"; bytes = body }
+  in
+  match Client.request client (meth :> Http.Method.t) url ~headers ?body with
+  | Ok { status; body; _ } -> Ok (Http.Status.to_int status, body)
+  | Error error -> Error (Client.Error.to_string error)
 
 let last_release client req =
   let part name = Client.Url.encode (Kirin.param name req) in
@@ -33,8 +53,12 @@ let patient = { Client.Limits.default with whole = 120. }
 
 let save client url path =
   Client.with_response client `GET url (fun response ->
-    Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
-      Eio.Flow.copy (Client.Body.source response.body) file))
+    match response.status with
+    | `OK ->
+      Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
+        Eio.Flow.copy (Client.Body.source response.body) file);
+      Ok ()
+    | status -> Error status)
 
 let ask client ~key question ~on_word =
   let headers = [ "Authorization", "Bearer " ^ key ] in
@@ -66,7 +90,7 @@ let with_api host ?limits answer fn =
   Test_https.run ~names:[ host, [ "192.0.2.1" ] ] ?limits script fn
 
 let check_response name (status, body) response =
-  check_int name status (Kirin.response_status response);
+  check_int name status (Kirin.Response.status_code response);
   Option.iter
     (fun body -> Alcotest.(check string) name body (Kirin.Response.body_to_string response))
     body
@@ -110,6 +134,74 @@ let language_model () =
   Alcotest.(check bool) "no" true
     (ask "wrong" = Ok (Error (`Unauthorized, {|{"prompt":"why?","stream":true}|})))
 
+let one_span =
+  {
+    Kirin.Trace.trace_id = String.make 32 'a';
+    span_id = String.make 16 'b';
+    parent_id = None;
+    state = [];
+    name = "send mail";
+    kind = Internal;
+    began = 1_798_286_400_000_000_000;
+    ended = 1_798_286_400_000_000_001;
+    attributes = [ "order.id", `Int 7 ];
+    error = None;
+  }
+
+let a_collector () =
+  let names = [ "localhost", [ "127.0.0.1" ] ] in
+  let got = ref [] in
+  let busy_at_first c request =
+    got := request :: !got;
+    respond c "{}" ~status:(if List.length !got = 1 then "503 Service Unavailable" else "200 OK")
+  in
+  run ~names (serve busy_at_first) (fun client server ->
+    export client [ one_span ];
+    Alcotest.(check (list int)) "the usual port" [ 4318 ]
+      (List.map (fun (_, _, port) -> port) server.attempts));
+  (match !got with
+   | [ { line; headers; body }; _ ] ->
+     Alcotest.(check string) "where they go" "POST /v1/traces HTTP/1.1" line;
+     Alcotest.(check (option string)) "their type" (Some "application/json")
+       (List.assoc_opt "Content-Type" headers);
+     let json = Kirin.Trace.otlp [ one_span ] ~resource:[ "service.name", `String "shop" ] in
+     Alcotest.(check string) "the spans" (Yojson.Safe.to_string json) body
+   | requests -> Alcotest.failf "%d requests" (List.length requests));
+  List.iter
+    (fun (name, script) ->
+      run ~names script @@ fun client _ ->
+      match export client [ one_span ] with
+      | () -> Alcotest.failf "%s: nobody hears that the spans are lost" name
+      | exception Failure _ -> ())
+    [ "it refuses them", always (response ~status:"400 Bad Request" "{}"); "it is gone", finish ]
+
+let login () =
+  let is_type (name, _) = String.lowercase_ascii name = "content-type" in
+  let answer c (request : request) =
+    match request.line, List.filter is_type request.headers, request.body with
+    | ( "POST /token HTTP/1.1",
+        [ (_, "application/x-www-form-urlencoded") ],
+        "grant_type=refresh_token&refresh_token=old" ) ->
+      respond c {|{"access_token":"new","token_type":"Bearer"}|}
+    | "GET /me HTTP/1.1", [], "" -> respond c "me"
+    | _ -> respond c ~status:"400 Bad Request" {|{"error":"invalid_request"}|}
+  in
+  with_api "login.example.com" answer @@ fun client _ ->
+  let http = http client in
+  let provider =
+    Oauth2.openid ~name:"example" ~issuer:"https://login.example.com"
+      ~authorize_url:"https://login.example.com/authorize"
+      ~token_url:"https://login.example.com/token"
+      { id = "shop"; secret = "s3cret"; redirect_uri = "https://shop.example.com/login/done" }
+  in
+  (match Oauth2.refresh ~http provider "old" with
+   | Ok { access_token; _ } -> Alcotest.(check string) "a token" "new" access_token
+   | Error error -> Alcotest.fail (Oauth2.error_message error));
+  let get url = http { meth = `GET; url; headers = []; body = "" } in
+  Alcotest.(check (result (pair int string) string)) "a GET" (Ok (200, "me"))
+    (get "https://login.example.com/me");
+  Alcotest.(check bool) "nobody there" true (Result.is_error (get "https://example.com/"))
+
 let files_and_addresses () =
   let open Test_sockets in
   let file = Filename.temp_file "kirin-client" ".txt" in
@@ -118,8 +210,12 @@ let files_and_addresses () =
   Eio.Switch.run @@ fun sw ->
   let client = Client.create ~sw ~env () in
   let path = Eio.Path.(env#fs / file) in
-  Alcotest.(check (result unit error)) "saved" (Ok ()) (save client (url port "/?q=text") path);
-  Alcotest.(check string) "the text" "text" (Eio.Path.load path);
+  let check name expected target =
+    Alcotest.(check bool) name true (save client (url port target) path = Ok expected);
+    Alcotest.(check string) (name ^ ": what is in the file") "text" (Eio.Path.load path)
+  in
+  check "saved" (Ok ()) "/?q=text";
+  check "nothing to save" (Error `Not_found) "/nothing";
   match Client.get (client_for_previews ~sw ~env) (url port "/") with
   | Error { reason = Forbidden_address; sent = false } -> ()
   | Error e -> Alcotest.fail (Client.Error.to_string e)
@@ -129,5 +225,7 @@ let tests =
   [
     Alcotest.test_case "handlers" `Quick handlers;
     Alcotest.test_case "a language model" `Quick language_model;
+    Alcotest.test_case "a collector of spans" `Quick a_collector;
+    Alcotest.test_case "a login" `Quick login;
     Alcotest.test_case "files and addresses" `Quick files_and_addresses;
   ]

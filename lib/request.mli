@@ -32,6 +32,8 @@ type t = private {
   host : string option;
   server : server;
   time : Kirin_http.Application.time;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -157,6 +159,29 @@ val set_time_limit : float -> t -> unit
     Call it in the domain of the handler; [fn] runs there too. *)
 val background : t -> (unit -> unit) -> unit
 
+(** [fork req fn] runs [fn] in a fiber that goes on when the handler has
+    returned, but not longer than the request. It has no time limit:
+    {[
+      let report = Kirin.Request.fork req (fun () -> build_report ()) in
+      Kirin.stream (fun send ->
+        send "One moment";
+        send (Eio.Promise.await_exn report))
+    ]}
+    It is cancelled when the response has been sent, and when the client leaves.
+    What [fn] raises is in the promise, and nowhere else.
+
+    The next request on the connection has to wait until [fn] has ended. So [fn] has
+    to end soon after it is cancelled. Work that has to be finished belongs into
+    {!background}.
+
+    For a request of {!make} there is no connection to go on with: [fn] has run
+    when [fork] returns. *)
+val fork : t -> (unit -> 'a) -> 'a Eio.Promise.or_exn
+
+(** [timers req] are those of the server, to wait for something no longer than so
+    many seconds. [None] for a request of {!make}. *)
+val timers : t -> Kirin_http.Timers.t option
+
 (** [stopping req] is resolved when the server takes no new clients any more and
     waits for its requests to end. A handler that waits for news should answer
     then:
@@ -221,6 +246,10 @@ val query_fields : t -> ((string * string) list, Urlencoded.error) result
 (** [with_meth meth req] is [req] with another method, to answer a HEAD with
     the handler of GET for example. *)
 val with_meth : Http.Method.t -> t -> t
+
+(** [with_headers headers req] is [req] with other headers, for a middleware that
+    changes what the handler sees. *)
+val with_headers : Http.Header.t -> t -> t
 
 (** [with_params params req] is [req] with other parameters, to call a handler
     without a router in a test. *)

@@ -66,7 +66,8 @@ let rec add_json buffer (value : Yojson.Safe.t) =
         add_json buffer value)
       members;
     Buffer.add_char buffer '}'
-  | simple -> Buffer.add_string buffer (Yojson.Safe.to_string simple)
+  | (`Null | `Bool _ | `Int _ | `Intlit _ | `Float _) as simple ->
+    Buffer.add_string buffer (Yojson.Safe.to_string simple)
 
 let is_word text =
   let is_plain = function '"' | '=' | '\\' -> false | c -> '!' <= c && c <= '~' in

@@ -52,14 +52,6 @@ let parse_method = function
   | `DELETE -> Route_def.DELETE
   | _ -> Route_def.GET
 
-(** Convert int status to Http.Status.t for redirects *)
-let redirect_status_of_int = function
-  | 301 -> `Moved_permanently
-  | 303 -> `See_other
-  | 307 -> `Temporary_redirect
-  | 308 -> `Permanent_redirect
-  | _ -> `Found  (* 302 default *)
-
 (** {1 Route Handlers} *)
 
 (** Type for registered route handlers *)
@@ -116,7 +108,7 @@ let handle_loader ~ctx_factory ~registry route_match req =
         (* Check for special errors *)
         match Loader.parse_redirect msg with
         | Some (status_code, url) ->
-          Response.redirect ~status:(redirect_status_of_int status_code) url
+          Response.redirect ?status:(Response.redirection_of_int status_code) url
         | None ->
           if Loader.is_not_found msg then
             Response.json (`Assoc [("error", `String "Not found")])

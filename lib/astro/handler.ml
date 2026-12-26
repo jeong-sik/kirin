@@ -104,42 +104,33 @@ let is_static_asset path =
                 ".ico"; ".woff"; ".woff2"; ".ttf"; ".eot"; ".map"; ".json";
                 ".webp"; ".avif"; ".mp4"; ".webm"; ".wasm"]
 
-(** Serve static file *)
-let serve_static config path =
-  (* Try dist first, then public *)
-  let try_paths = [
-    Filename.concat config.dist_path path;
-    Filename.concat config.public_path path;
-  ] in
-  let rec try_serve = function
-    | [] -> None
-    | file_path :: rest ->
-      if Kirin.Fs_compat.file_exists file_path && not (Kirin.Fs_compat.is_directory file_path) then
-        let content = Kirin.Fs_compat.load_binary file_path in
-        let content_type = match Filename.extension path with
-          | ".js" | ".mjs" -> "application/javascript"
-          | ".css" -> "text/css"
-          | ".png" -> "image/png"
-          | ".jpg" | ".jpeg" -> "image/jpeg"
-          | ".gif" -> "image/gif"
-          | ".svg" -> "image/svg+xml"
-          | ".ico" -> "image/x-icon"
-          | ".woff" -> "font/woff"
-          | ".woff2" -> "font/woff2"
-          | ".ttf" -> "font/ttf"
-          | ".map" | ".json" -> "application/json"
-          | ".webp" -> "image/webp"
-          | ".avif" -> "image/avif"
-          | ".mp4" -> "video/mp4"
-          | ".webm" -> "video/webm"
-          | ".wasm" -> "application/wasm"
-          | _ -> "application/octet-stream"
-        in
-        Some { status = 200; headers = [("Content-Type", content_type)]; body = content }
-      else
-        try_serve rest
-  in
-  try_serve try_paths
+(* What [Kirin.Static] says about the file that the path names, [None] if there is none. *)
+let file_in directory (request : request_info) =
+  let files = Kirin.Static.live ~at:"/" directory in
+  (* A 412 and a 416 need their text now, because there is no server that writes it. *)
+  let with_text _ status problem = Kirin.text (Kirin.Problem.title ~status problem) in
+  let ask = Kirin.on_problem with_text @@ Kirin.static files (fun _ -> Kirin.not_found ()) in
+  let meth = Http.Method.of_string request.method_ in
+  match Kirin.Request.make ~headers:request.headers meth request.path with
+  (* The server refuses such a path. *)
+  | exception Invalid_argument _ -> None
+  | req ->
+    let answer = ask req in
+    let status = Kirin.Response.status_code answer in
+    (* [Static] itself never says that. *)
+    if status = 404 then None
+    else
+      Some
+        {
+          status;
+          headers = Http.Header.to_list (Kirin.Response.headers answer);
+          body = Kirin.Response.body_to_string answer;
+        }
+
+let serve_static config request =
+  match file_in config.dist_path request with
+  | Some file -> Some file
+  | None -> file_in config.public_path request
 
 (** {1 Handler Logic} *)
 
@@ -156,12 +147,9 @@ let handle_static config request =
   let path = if request.path = "/" then "/index.html"
     else if Filename.extension request.path = "" then request.path ^ ".html"
     else request.path in
-  let html_path = Filename.concat config.dist_path path in
-  if Kirin.Fs_compat.file_exists html_path then
-    let content = Kirin.Fs_compat.load html_path in
-    html_response content
-  else
-    error_response ~status:404 ~message:"Page not found"
+  match file_in config.dist_path { request with path } with
+  | Some page -> page
+  | None -> error_response ~status:404 ~message:"Page not found"
 
 (** Handle server output *)
 let handle_server config request =
@@ -200,7 +188,7 @@ let handle_hybrid config request =
 let handle ~config ~request () =
   (* First check for static assets *)
   if is_static_asset request.path then
-    match serve_static config request.path with
+    match serve_static config request with
     | Some response -> response
     | None -> error_response ~status:404 ~message:"File not found"
   else

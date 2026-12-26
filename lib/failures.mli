@@ -22,9 +22,8 @@ val response : line:string -> Kirin_http.Application.failure -> Response.t
 (** What a middleware gets from a handler that has used up its time. *)
 exception Too_slow
 
-(** Whether somebody has cancelled this fiber. Nobody waits for a response then. The
-    exception does not tell: [Cancelled] also comes out of other work that a handler
-    waits for. *)
+(** Whether somebody has cancelled this fiber, see {!With_or_without_eio.is_cancelled}.
+    Nobody waits for a response then. *)
 val is_cancelled : unit -> bool
 
 (** The answer to an exception when the application has nothing to say about it. *)

@@ -86,64 +86,30 @@ let load_manifest config =
   | Ok m -> m
   | Error _ -> []
 
-(** Determine MIME type from file extension *)
-let mime_type_of path =
-  match Filename.extension path |> String.lowercase_ascii with
-  | ".html" | ".htm" -> "text/html; charset=utf-8"
-  | ".css" -> "text/css; charset=utf-8"
-  | ".js" | ".mjs" -> "application/javascript; charset=utf-8"
-  | ".json" -> "application/json; charset=utf-8"
-  | ".png" -> "image/png"
-  | ".jpg" | ".jpeg" -> "image/jpeg"
-  | ".gif" -> "image/gif"
-  | ".svg" -> "image/svg+xml"
-  | ".webp" -> "image/webp"
-  | ".woff" -> "font/woff"
-  | ".woff2" -> "font/woff2"
-  | ".ttf" -> "font/ttf"
-  | ".ico" -> "image/x-icon"
-  | _ -> "application/octet-stream"
+module Names = Set.Make (String)
 
-(** Serve a static file *)
-let serve_file file_path =
-  try
-    let content = Kirin.Fs_compat.load_binary file_path in
-    let mime = mime_type_of file_path in
-    Kirin.Response.make ~status:`OK (`String content)
-    |> Kirin.Response.with_header "Content-Type" mime
-    |> Kirin.Response.with_header "Cache-Control" "public, max-age=31536000, immutable"
-  with Sys_error _ ->
-    Kirin.Response.not_found ()
-
-(** Create handler for serving static Vite build *)
-let static_handler ~config ~manifest req =
-  let path = Kirin.Request.path req in
-  let file_path =
-    if path = "/" then
-      Filename.concat config.dist_dir "index.html"
-    else
-      Filename.concat config.dist_dir (String.sub path 1 (String.length path - 1))
+(* Vite puts a hash into the names that the manifest lists. The page keeps its name, and so
+   do the files that come from [public/]. *)
+let policy manifest =
+  let files = List.map (fun (_, (entry : Manifest.entry)) -> entry.file) manifest in
+  let with_hash =
+    Names.of_list (files @ Manifest.all_css manifest @ Manifest.all_assets manifest)
   in
-  if Sys.file_exists file_path && not (Sys.is_directory file_path) then
-    serve_file file_path
-  else if config.index_fallback then
-    (* SPA fallback *)
-    let index_path = Filename.concat config.dist_dir "index.html" in
-    if Sys.file_exists index_path then
-      serve_file index_path
-    else
-      Kirin.Response.not_found ()
-  else begin
-    ignore manifest;
-    Kirin.Response.not_found ()
-  end
+  fun name ->
+    if Names.mem name with_hash then Kirin.Cache_control.immutable
+    else Kirin.Cache_control.no_cache
 
-(** Create routes for static serving *)
+(* RFC 8615: what is there is meant to be seen. *)
+let shown = [ ".well-known" ]
+
 let static_routes ?(config = default_prod_config) () =
-  let manifest = load_manifest config in
-  [
-    Kirin.get "/*" (fun req -> static_handler ~config ~manifest req);
-  ]
+  let cache = policy (load_manifest config) in
+  let files = Kirin.Static.load_exn ~cache ~hidden:shown ~at:"/" config.dist_dir in
+  let otherwise =
+    if config.index_fallback then Kirin.Static.page files "index.html"
+    else fun _ -> Kirin.not_found ()
+  in
+  [ Kirin.get "/*" (Kirin.static files otherwise) ]
 
 (** Unified routes: dev proxy or static depending on mode *)
 let routes ?(dev_config = default_dev_config) ?(prod_config = default_prod_config) () =

@@ -195,7 +195,7 @@ let error_boundary_fallback ~boundary_id ~error_message =
   Printf.sprintf {|<div data-error-boundary="%s" class="ssr-error">
   <h2>Something went wrong</h2>
   <pre>%s</pre>
-</div>|} boundary_id (Kirin.html_escape error_message)
+</div>|} boundary_id (Kirin.Template.html_escape error_message)
 
 (** Stream error recovery script *)
 let error_recovery_script ~boundary_id =

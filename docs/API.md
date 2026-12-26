@@ -27,12 +27,13 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
 - [HTTP Client](#http-client)
+- [Model Context Protocol](#model-context-protocol)
 - [WebRTC](#webrtc)
 - [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
+- [Caching](#caching)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
-- [ETag](#etag)
 - [Database](#database)
 - [Background Work](#background-work)
 - [React Integration](#react-integration)
@@ -240,7 +241,8 @@ servers, such as a test, calls `Kirin.Server.go_on ()`.
 
 A statement that a database has not answered yet cannot be cancelled. `run` waits one
 second for such things, and then returns without them. The switch still waits for
-their end. The last spans of a [tracer](#traces) have two seconds more.
+their end. The last spans of a [tracer](#traces) have two seconds more, and the last lines
+of the log have one when nobody reads it.
 
 Who sends the signal also decides how long all of this may take, and kills the
 program when the time is over:
@@ -251,6 +253,9 @@ program when the time is over:
 | [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
 | [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+With a [tracer](#traces), each `grace` has to be two seconds shorter: `grace = 6.` in place
+of the default, and `grace = 1.` for Fly.io.
 
 A handler that waits for something, such as a long poll, should answer when the
 server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
@@ -312,9 +317,32 @@ the others, and a worker that ends is started again. Linux shares the clients ou
 evenly. macOS gives all of them to one worker.
 
 SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
-`start ~grace` changes that. It has to be more than the `notice`, `grace` and
-`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
-above.
+`start ~grace` changes that. A worker needs its `notice`, `grace` and `cleanup` together, a
+second more for what cannot be cancelled, and two more with a [tracer](#traces). With the
+settings for Kubernetes above, `~grace:29.` gives them nearly all of its 30 seconds.
+
+Each worker counts for itself, and on the port that they share, any of them answers. So
+[metrics](#metrics) need a port of their own in each worker, such as the first one that is
+free:
+
+```ocaml
+let rec serve_metrics ~sw ~env port =
+  match Kirin.run ~sw ~env ~port (Kirin.Metrics.handler metrics) with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System EADDRINUSE; _ } ->
+    serve_metrics ~sw ~env (port + 1)
+
+let serve () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config = { Kirin.default_config with reuse_port = true; metrics = Some metrics } in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~config routes)
+    (fun () -> serve_metrics ~sw ~env 9101)
+```
+
+With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
+process with several `domains` has one set of numbers and needs none of this.
 
 ### Limits
 
@@ -358,6 +386,10 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
   the middlewares around the handler see.
 - When the client closes the connection, its handler is cancelled, usually within
   a second. Work that must go on belongs in `Kirin.Request.background`.
+- Work of `Request.fork` goes on when the handler has returned, and is cancelled
+  when the response has been sent or the client has left. What it raises is in its
+  promise. The next request on the connection waits until it has ended, so it
+  should end soon after that.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
 
@@ -384,8 +416,11 @@ text, and everything else JSON:
 
 The time goes from the first byte of the request to the last one of the response, and the
 size is all that was sent. A stream has its line at its end, and so has a WebSocket. A
-request that no handler has seen, because it could not be read, has one as well. The query
-is not there, because it can hold what does not belong into a log.
+request that no handler has seen, because it could not be read, has one as well.
+
+The query is not there, because it can hold what does not belong into a log. The path is
+there as it was asked for, so for a route such as `/reset/:token` it has the token.
+`on_finished`, below, can leave such a request out. The metrics have only the route.
 
 The application writes into the same log:
 
@@ -394,19 +429,22 @@ Kirin.Logger.info "Signed up" ~ctx:[ ("user", `Int 42) ]
 ```
 
 Every line that is written while a request is served has its id: in a view, in the function
-of a stream, in `Request.background`. The response has it as `X-Request-Id`, so somebody
-who reports a problem can name it. `Request.id req` is random, or it is the one that a
-[proxy](#behind-a-proxy) has given.
+of a stream, in `Request.fork` and `Request.background`. The response has it as
+`X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
+or it is the one that a [proxy](#behind-a-proxy) has given.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
-reads the log. When 8 MiB wait for them, lines are left out, and a line says how many.
+reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
+is so while a server runs. A program without one, or with `Kirin.Grpc.Server.serve`, calls
+`Kirin.Logger.start sw` for it.
 
 ```ocaml
 let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
 ```
 
 Some platforms take standard output for the log and standard error for what is wrong:
-`configure ~output:stdout ~errors:stderr`.
+`configure ~output:stdout ~errors:stderr`. Neither of the two waits for the one who reads the
+other.
 
 `on_finished` in the configuration of the server decides about the lines for requests. It
 gets each one as a value:
@@ -419,11 +457,13 @@ let on_finished (request : Kirin.Finished.t) =
 let config = { Kirin.default_config with on_finished }
 ```
 
-A program that has a logger already gets all entries as values, those of Kirin too:
+A program that has a logger already gets all entries as values, those of Kirin too. Kirin
+itself writes nothing any more then, so the function keeps each of them:
 
 ```ocaml
 let () =
-  Kirin.Logger.redirect (fun { level; message; request_id; _ } ->
+  Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
+    My_logger.write (severity_of level) message context;
     if level = Error then Alarm.ring ?request_id message)
 ```
 
@@ -485,6 +525,10 @@ The names are those of [OpenTelemetry](https://opentelemetry.io/docs/specs/semco
 where it has one. These numbers tell a lot about a program, so `/metrics` should not be open
 to everybody.
 
+They are the numbers of one process. All its `domains` count together, but each worker of
+`Kirin.Cluster` counts for itself and needs [a port of its own](#several-processes) for
+`/metrics`.
+
 ### Traces
 
 A trace says what a program has done for a request, in which order and for how long. It goes
@@ -495,13 +539,16 @@ let send_mail order =
   Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
     Mail.send order)
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
 let () =
-  let tracer = Some (Kirin.Trace.create export) in
-  Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let tracer = Some (Kirin.Trace.create (export ~env)) in
+  Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
 ```
 
 The server makes a span for each request, and `Kirin.Trace.span` one for a part of it. It
@@ -509,9 +556,26 @@ finds by itself what it is a part of, wherever the code runs that belongs to the
 lines of the log have the id of the trace.
 
 `export` gets the spans that are over, every 5 seconds or as soon as there are 512, and may
-take its time: no request waits for it. `Trace.otlp` makes what a
+take its time: no request waits for it, as long as it waits with functions of Eio.
+`print_endline` would hold up the server until somebody reads. `Trace.otlp` makes what a
 [collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry takes, as the body of
-a POST to `/v1/traces`, or as a line of a file.
+a POST to `/v1/traces`, or as a line of a file. With the [HTTP client](#http-client) of Kirin:
+
+```ocaml
+let export client spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  match
+    Client.post client "http://localhost:4318/v1/traces" ~body:(Client.json json) ~retries:2
+  with
+  | Ok { status = `OK; _ } -> ()
+  | Ok { status; _ } -> failwith ("the collector says " ^ Http.Status.to_string status)
+  | Error error -> failwith ("no collector: " ^ Client.Error.to_string error)
+```
+
+When `export` raises, its spans are lost, and the log says why.
+
+The span of a request is over when its response is out. Work of `Request.background` that
+goes on after that belongs into a span of its own.
 
 Another program goes on with the trace when it gets the headers for that:
 
@@ -573,7 +637,7 @@ val rest : Request.t -> string list
 (* GET /users/J%C3%BCrgen *)
 Kirin.get "/users/:name" (fun req ->
   let name = Kirin.param "name" req in          (* "Jürgen" *)
-  Kirin.html ("Hello, " ^ Kirin.html_escape name))
+  Kirin.html ("Hello, " ^ Kirin.Template.html_escape name))
 
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
@@ -807,8 +871,10 @@ let create_large_album req =
 ### JSON Schema
 
 `Kirin.Schema.json_schema schema` is the declaration as JSON Schema 2020-12, the
-dialect of OpenAPI 3.1. `Kirin.Openapi` writes OpenAPI 3.0.3 documents and has
-schemas of its own.
+dialect of OpenAPI 3.1. `field` and `optional_field` take a `~description` for
+those who read it: people, or the language model that calls a tool of
+[MCP](#model-context-protocol). `Kirin.Openapi` writes OpenAPI 3.0.3 documents and
+has schemas of its own.
 
 ---
 
@@ -861,6 +927,34 @@ Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"ready": true}|}
 Kirin.empty `No_content
 ```
+
+### Streams and Downloads
+
+```ocaml
+(** A body that the function sends while it makes it *)
+val stream :
+  ?status:Http.Status.t -> ?headers:(string * string) list -> ?length:int ->
+  ((string -> unit) -> unit) -> Response.t
+
+(** Makes browsers save the body as a file with this name *)
+val attachment : string -> Response.t -> Response.t
+```
+
+`send` returns when the client has taken the text, so a body may be longer than
+the memory. The function is cancelled when the client goes away.
+
+```ocaml
+let export db _req =
+  Kirin.stream ~headers:[ "Content-Type", "text/csv; charset=utf-8" ] (fun send ->
+    send "day,orders\n";
+    Orders.iter db (fun order -> send (Orders.to_csv order)))
+  |> Kirin.attachment "주문.csv"
+```
+
+`Response.stream_flow` is the same for code that writes to a sink of Eio. In the
+other direction, `Eio.Flow.copy (Request.body_source req) file` writes a request
+body to a file while it arrives. [`examples/streaming`](../examples/streaming/main.ml)
+does both.
 
 ### Error Responses
 
@@ -929,7 +1023,8 @@ all of them:
 |---|---|
 | 400, 413, 415 | Typed input that does not fit, forms and uploads that cannot be read |
 | 400, 408, 413 | A body that is malformed or cut short, does not arrive, is too long |
-| 404, 405 | No route for the path, or for the method |
+| 404, 405 | No route for the path, or for the method, and no such file |
+| 412, 416 | The client has another version than the one that is there, or wants a part behind the end |
 | 401, 403 | [`Auth.require`](#access) refuses somebody |
 | 403 | [`Cross_origin.protect`](#requests-from-other-sites) refuses a request |
 | 429 | `rate_limit` |
@@ -963,44 +1058,56 @@ exception too. `Kirin.Server.answer app req` is what a client gets.
 ### Redirects
 
 ```ocaml
-(** Redirect (302 Found) *)
-val redirect : ?status:Http.Status.t -> string -> Response.t
+(** Sends the client to another address *)
+val redirect : ?status:Response.redirection -> string -> Response.t
 
-(** Permanent redirect (301 Moved Permanently) *)
-val redirect_permanent : string -> Response.t
-
-(** Redirect to a path of this site. Anything else leads to [default] *)
-val redirect_local : ?status:Http.Status.t -> default:string -> string option -> Response.t
+(** The same for a path of this site. Anything else leads to [default] *)
+val redirect_local : ?status:Response.redirection -> default:string -> string option -> Response.t
 ```
 
 **Example:**
 ```ocaml
 Kirin.redirect "/dashboard"
-Kirin.redirect ~status:`See_other "/login"
-Kirin.redirect_permanent "/new-url"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 Kirin.redirect_local ~default:"/" (Kirin.query "next" req)
 ```
+
+| `status` | What the client does |
+|---|---|
+| `` `See_other `` (303), the default | Gets the address with GET, whatever it has done here. This is right after a form. |
+| `` `Temporary_redirect `` (307) | Sends the same request again over there, with its method and its body |
+| `` `Permanent_redirect `` (308) | The same, and remembers it. Browsers do not ask here again, unless a `Cache-Control` says so. |
+| `` `Found `` (302), `` `Moved_permanently `` (301) | Older. Browsers make a GET of a POST, and repeat every other method: after a DELETE, the next page gets a DELETE, too. |
+
+What no address can contain, such as a space or `가`, is percent-encoded. A `%` stays as it
+is, so an address that is encoded already does not change.
 
 Use `redirect_local` for an address that came with the request. With `redirect`, a link to
 `/login?next=https://evil.example` would lead people from this site to the other one.
 Browsers read `//evil.example` and `/\evil.example` in the same way.
 
-### Response Modifiers
+### Headers and Status
 
 ```ocaml
-(** Add header to response *)
-val with_header : string -> string -> Response.t -> Response.t
+(** This one header, whatever the response had before under that name *)
+val set_header : string -> string -> Response.t -> Response.t
 
-(** Set response status *)
+(** One more header, for the few that may be there several times *)
+val add_header : string -> string -> Response.t -> Response.t
+
+(** The same response with another status *)
 val with_status : Http.Status.t -> Response.t -> Response.t
 ```
 
 **Example:**
 ```ocaml
-Kirin.json data
-|> Kirin.with_header "Location" "/users/42"
-|> Kirin.with_status `Created
+Kirin.json ~status:`Created user
+|> Kirin.set_header "Location" "/users/42"
+|> Kirin.add_header "Vary" "Accept-Language"
 ```
+
+`Vary`, `Link` and `Set-Cookie` may be there several times. Of a header such as `Content-Type`
+or `Cache-Control` there has to be one: with two of them, each client takes another one.
 
 ### HTMX Support
 
@@ -1018,17 +1125,19 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 ### Response Inspection
 
 ```ocaml
-(** Get response body: a text, a stream, an upgrade or a problem *)
-val response_body : Response.t -> Response.body
+(* In Kirin.Response *)
 
-(** The whole body as one text, for tests. A problem is JSON. *)
-val Kirin.Response.body_to_string : Response.t -> string
+val status : t -> Http.Status.t
+val status_code : t -> int
 
-(** Get response status code *)
-val response_status : Response.t -> int
+(** The first header with this name *)
+val header : string -> t -> string option
 
-(** Get response header *)
-val response_header : string -> Response.t -> string option
+(** A text, a stream, an upgrade or a problem *)
+val body : t -> body
+
+(** The whole body as one text, for tests. A problem is JSON *)
+val body_to_string : t -> string
 ```
 
 ---
@@ -1190,19 +1299,19 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
-  ?id:string ->       (* X-Request-Id *)
+  ?id:string ->       (* none: the id of a request is random *)
   string list -> middleware
 ```
 
 ```ocaml
-(* nginx on the same machine *)
-Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
+(* nginx on the same machine. It sets X-Request-Id, see below *)
+Kirin.behind_proxies ~id:"X-Request-Id" [ "127.0.0.1"; "::1" ]
 
 (* A load balancer in a private network, with a CDN in front of it *)
 Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
-Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+Kirin.behind_proxies ~client:"CF-Connecting-IP" ~id:"CF-Ray" [ "127.0.0.1"; "::1" ]
 
 (* The external load balancer of Google Cloud, which adds its own address too *)
 Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
@@ -1219,7 +1328,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `` Some `Https `` when the server has TLS itself, or else `None`: it cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
-| `Request.id` | random | the one of the proxy, or random when it has sent none |
+| `Request.id` | random | the same, or the field given as `~id` |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -1239,8 +1348,11 @@ Some things have to be right outside of the program:
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
-  proxy_set_header X-Request-Id $request_id;
+  proxy_set_header X-Request-Id $request_id;  # for ~id:"X-Request-Id"
   ```
+- Name a field as `~id` only when the proxy writes it. nginx without the last line, Cloudflare
+  and others pass on the `X-Request-Id` of a client, who could give all of its requests the
+  same id, or that of somebody else.
 - Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
   With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
   `canonical` would send them around in a circle. There, nginx has to pass on what the
@@ -1288,9 +1400,9 @@ let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
 let app = Kirin.provide language language_of @@ Kirin.router routes
 ```
 
-The value is there in handlers, in the function of a stream or an upgrade, and in
-`Request.background`. It is not there in another domain. `Eio.Fiber.get` works only
-inside of an event loop, so a test of `greeting` needs one.
+The value is there in handlers, in the function of a stream or an upgrade, in
+`Request.fork` and in `Request.background`. It is not there in another domain.
+`Eio.Fiber.get` works only inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
 
@@ -1386,7 +1498,7 @@ failure as well, and then the exception goes on:
 ```ocaml
 let with_version : Kirin.middleware =
   Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Version" version response)
+    Kirin.set_header "X-Version" version response)
 ```
 
 **Example - Authentication:**
@@ -1397,51 +1509,176 @@ let auth_required : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 ```
 
-**Example - Request Logging:**
-```ocaml
-let log_requests : Kirin.middleware = fun handler req ->
-  let start = Unix.gettimeofday () in
-  let log req response =
-    Printf.eprintf "%s %s %d %.3fms\n"
-      (Http.Method.to_string (Kirin.Request.meth req))
-      (Kirin.Request.path req)
-      (Kirin.Response.status_code response)
-      ((Unix.gettimeofday () -. start) *. 1000.0);
-    response
-  in
-  Kirin.on_response log handler req
-```
-
 ---
 
 ## Static Files
 
 ```ocaml
-(** Static file middleware *)
-val static : string -> dir:string -> middleware
+(** Answers for the files of a directory, and leaves the rest to the next handler *)
+val static : Static.t -> middleware
+
+(** A handler for one file *)
+val file : ?content_type:string -> string -> Request.t -> Response.t
 ```
 
-**Parameters:**
-- `string` - URL prefix (e.g., "/assets")
-- `~dir` - Local directory path (e.g., "./public")
+### Files of a Release
 
-**Example:**
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.static "/assets" ~dir:"./public"
-  @@ Kirin.static "/uploads" ~dir:"./uploads"
-  @@ routes
+(** The files in a directory and below it, for the URLs below [at] *)
+val Static.load_exn :
+  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) -> ?for_one_user:bool ->
+  ?hidden:string list -> ?memory:int -> at:string -> string -> Static.t
 
-(* GET /assets/css/style.css -> ./public/css/style.css *)
-(* GET /uploads/image.png -> ./uploads/image.png *)
+(** The URL of a file, for its name *)
+val Static.url : Static.t -> string -> string
 ```
 
-**Features:**
-- Automatic MIME type detection
-- Directory index (serves `index.html` for directories)
-- Cache headers (`Cache-Control: public, max-age=3600`)
-- Security: Prevents directory traversal attacks
-- HEAD request support
+```ocaml
+let assets = Kirin.Static.load_exn ~at:"/assets" "public"
+let style = Kirin.Static.url assets "app.css"   (* "/assets/app.3f2a9c1d.css" *)
+
+let () =
+  Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes
+```
+
+`load_exn` reads, hashes and compresses the files once, so call it before the server
+starts. `load` returns a `result` instead, with the path and the reason. `url` raises
+`Invalid_argument` for a file that is not there. Computed when the program starts, as
+here, a misspelled name stops the start.
+
+| Request | Answer |
+|---|---|
+| `/assets/app.3f2a9c1d.css` | The file, for a year: `public, max-age=31536000, immutable` |
+| `/assets/app.css` | The file, and browsers ask each time whether it is still the same: `no-cache` |
+| `/assets/docs/` | `docs/index.html` |
+| `/assets/docs` | A redirect to `/assets/docs/` |
+| `/assets/missing.css`, `/assets/.env`, `POST /assets/app.css` | What the next handler says |
+| `/assets/app.00000000.css` | The same, with `no-store` if it has no policy of its own |
+
+Every file has a media type, `X-Content-Type-Options: nosniff`, an ETag and
+`Accept-Ranges`. Text also has a gzip form for the clients that take it. A client that
+has the file gets a 304, and one that asks for a part gets a 206.
+
+| Argument | |
+|---|---|
+| `~cache` | The policy for the URL without the hash, for the name of a file (default: `no_cache`) |
+| `~for_one_user` | `true` when not everybody may see the files, see [below](#files-for-some-users) |
+| `~types` | [Media types](#media-types) |
+| `~hidden` | Names that are shown although they start with a dot, such as `[ ".well-known" ]` |
+| `~memory` | How many bytes stay in memory (default: 64 MiB): the gzip forms first, then the texts, then the other files, and of each the small ones first. What does not fit is read from the disk while it is sent, and the log says so. |
+
+Some build tools put a hash into the names themselves. Browsers may keep those files
+for a year too. A page such as `index.html` can never have this policy: it keeps its
+name when it changes.
+
+```ocaml
+let cache name =
+  if String.starts_with ~prefix:"assets/" name then Kirin.Cache_control.immutable
+  else Kirin.Cache_control.no_cache
+
+let files = Kirin.Static.load_exn ~cache ~at:"/" "dist"
+```
+
+**During a deployment** a page of the old release can ask a new server for a file
+that has another hash there. That is a 404. To avoid it, copy the files of the last
+release into the new directory under the names that they had in their URLs, such as
+`app.3f2a9c1d.css`. `Static.urls` lists them, and the hash is the first 8 digits of
+`sha256sum app.css`. A page that names the files changes with them, so
+`Static.version` belongs into its tag: see [Conditional Requests](#conditional-requests).
+
+### Files for Some Users
+
+```ocaml
+let papers = Kirin.Static.load_exn ~for_one_user:true ~at:"/members" "members"
+
+(* [member] is a check, as in the chapter on access. *)
+let only_members handler = Auth.require member (fun _member -> handler)
+
+let members =
+  Kirin.scope "/members" [ only_members ]
+    [ Kirin.get "/*" (Kirin.Static.middleware papers (fun _ -> Kirin.not_found ())) ]
+```
+
+`~for_one_user:true` makes every policy private, so that only browsers keep the files.
+Without it a CDN keeps a file for a year after the first member has asked for it, and
+gives it to everybody who has the URL. [`Auth.require`](#access) prevents that: it sends
+`private, no-store` in place of `public`. But then browsers do not keep the file either,
+and load it again for each page.
+
+### An Application in One Page
+
+```ocaml
+(** A handler that answers with this file, whatever the path is *)
+val Static.page : Static.t -> string -> Request.t -> Response.t
+```
+
+```ocaml
+let files = Kirin.Static.load_exn ~at:"/" "dist"
+
+let () =
+  Kirin.start @@ Kirin.static files
+  @@ Kirin.router
+       [
+         Kirin.get "/api/users" users;
+         Kirin.get "/*" (Kirin.Static.page files "index.html");
+       ]
+```
+
+The page has its tag, its gzip form and its policy. `page` raises `Invalid_argument`
+when there is no such file.
+
+A path that ends like the name of a file is a 404 with `no-store`, for example
+`/assets/app.3f2a9c1d.js` of the last release. With the page as the answer a browser
+would take HTML for a script, and a CDN would keep it under this name. A path of the
+application can look like that too, such as `/files/report.pdf`. It gets the page when
+the browser asks for `text/html`, as browsers do when somebody opens it.
+
+### Files That Change
+
+```ocaml
+val Static.live :
+  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) ->
+  ?hidden:string list -> at:string -> string -> Static.t
+```
+
+`live` looks at the disk for each request: in development, and for files that users
+upload. `url` returns the name without a hash, so the same pages work with both.
+
+A page or an SVG that a user uploads can run scripts, and they may do what every page
+of its host may do. So show uploads on a host of their own, or as downloads:
+
+```ocaml
+let uploads = Kirin.Static.live ~at:"/uploads" "/var/lib/app/uploads"
+
+let download req =
+  Kirin.Static.middleware uploads (fun _ -> Kirin.not_found ()) req
+  |> Kirin.attachment "upload"
+```
+
+### One File
+
+```ocaml
+Kirin.get "/robots.txt" (Kirin.file "public/robots.txt")
+
+Kirin.get "/report" (fun req ->
+  Kirin.file "/srv/report.pdf" req |> Kirin.attachment "보고서.pdf")
+```
+
+The path is up to the program. For names from a client there is `Static.live`.
+
+### Media Types
+
+One table says what the ending of a name means, and what gzip makes smaller:
+
+```ocaml
+let types =
+  Kirin.Media_type.(
+    default
+    |> add ~ext:".gpx" "application/gpx+xml"
+    |> add ~ext:".glb" "model/gltf-binary")
+
+let assets = Kirin.Static.load_exn ~types ~at:"/assets" "public"
+```
 
 ---
 
@@ -1674,11 +1911,11 @@ let sessions =
 let log_in (name, password) req =
   match check_password name password with
   | Some user ->
-    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query "next" req)
+    Kirin.redirect_local ~default:"/account" (Kirin.query "next" req)
     |> Session.start sessions req { user_id = user.id }
   | None -> login_page "Wrong name or password."
 
-let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "/")
+let log_out req = Session.stop sessions req (Kirin.redirect "/")
 ```
 
 | Function | What it does |
@@ -1721,7 +1958,7 @@ let messages =
 let save_settings _user req =
   Session.update messages req ~initial:[]
     (fun texts -> ("Saved" :: texts, ()))
-    (fun _ -> Kirin.redirect ~status:`See_other "/settings")
+    (fun _ -> Kirin.redirect "/settings")
 
 let settings _user req =
   Session.update messages req
@@ -1747,12 +1984,12 @@ let login = Auth.first [ Session.check sessions; Session.check remembered ]
 (* The other one ends, or the browser would have two logins, maybe of two people. *)
 let log_in user ~remember req =
   let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
-  Kirin.redirect ~status:`See_other "/account"
+  Kirin.redirect "/account"
   |> Session.stop other req
   |> Session.start wanted req { user_id = user.id }
 
 let log_out req =
-  Kirin.redirect ~status:`See_other "/"
+  Kirin.redirect "/"
   |> Session.stop sessions req
   |> Session.stop remembered req
 ```
@@ -1971,9 +2208,24 @@ let routes ~http =
     Kirin.get "/login/google/done" (logged_in ~http) ]
 ```
 
-- `http` sends a request. Kirin has no HTTP client, so any one will do, as a function of
-  the type `Oauth2.http`. It has to check the certificate of the server, and needs a limit
-  for the time and the size of an answer.
+`http` is a function that sends a request. With the [HTTP client](#http-client) of Kirin it
+is `http client`:
+
+```ocaml
+let http client { Oauth2.meth; url; headers; body } =
+  let body =
+    match meth with
+    | `GET -> None
+    | `POST -> Some { Client.content_type = "application/x-www-form-urlencoded"; bytes = body }
+  in
+  match Client.request client (meth :> Http.Method.t) url ~headers ?body with
+  | Ok { status; body; _ } -> Ok (Http.Status.to_int status, body)
+  | Error error -> Error (Client.Error.to_string error)
+```
+
+Another client will do as well, if it checks the certificate of the server and has a limit
+for the time and the size of an answer.
+
 - `identity.issuer` and `identity.subject` name the account. Store both with your user, and
   find the user by them.
 - `identity.email` is an address and whether the provider has verified it. If it has not,
@@ -1998,17 +2250,14 @@ request.
 ### Parsing
 
 ```ocaml
-type template = Template.t
+(* In Kirin.Template, like everything in this chapter *)
 
 (** The template, or the first mistake in the text *)
-val template_parse : string -> (template, Template.error) result
+val parse : string -> (t, error) result
 
 (** The same for a template in the program text. Raises [Invalid_argument] *)
-val template_parse_exn : string -> template
-```
+val parse_exn : string -> t
 
-```ocaml
-(* In Kirin.Template *)
 type error = { line : int; column : int; reason : reason }
 
 type reason =
@@ -2029,7 +2278,7 @@ val error_to_string : error -> string
 **Example:**
 ```ocaml
 let () =
-  match Kirin.template_parse "{{#if admin}}<a href=/admin>Admin</a>" with
+  match Kirin.Template.parse "{{#if admin}}<a href=/admin>Admin</a>" with
   | Ok _ -> ()
   | Error e -> prerr_endline (Kirin.Template.error_to_string e)
   (* line 1, column 1: {{#if admin}} has no {{/if admin}} *)
@@ -2038,41 +2287,38 @@ let () =
 ### Context
 
 ```ocaml
-(** Template context type *)
-type template_context = Yojson.Safe.t
+(** The values of a page *)
+type context = Yojson.Safe.t
 
-(** Empty context *)
-val template_context_empty : template_context
+val empty_context : context
 
-(** Create context from string pairs *)
-val template_context : (string * string) list -> template_context
+(** An object of strings *)
+val context : (string * string) list -> context
 
-(** Create context with various types *)
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
+(** An object of any values *)
+val context_of : (string * Yojson.Safe.t) list -> context
 ```
 
 ### Rendering
 
 ```ocaml
-(* In Kirin.Template: the template for {{> name}}. None prints nothing *)
+(** The template for {{> name}}. None prints nothing *)
 type partials = string -> t option
-```
 
-```ocaml
-(** Render template with context *)
-val template_render : ?partials:Template.partials -> template_context -> template -> string
+(** The text of the page *)
+val render : ?partials:partials -> context -> t -> string
 
-(** Render template to HTML response *)
-val template_html : ?partials:Template.partials -> template_context -> template -> Response.t
+(** The page as a response *)
+val html : ?partials:partials -> context -> t -> Response.t
 
-(** Replace {{name}} in plain text; no parsing and no escaping *)
-val template_interpolate : string -> (string * string) list -> string
+(** Replaces {{name}} in plain text, without escaping *)
+val interpolate : string -> (string * string) list -> string
 
-(** HTML escape string *)
+(** For HTML text, and for attribute values in quotes *)
 val html_escape : string -> string
 ```
 
-`template_interpolate` reads the text once and never looks into the values. A
+`interpolate` reads the text once and never looks into the values. A
 placeholder without a value stays as it is.
 
 Partials nest at most 32 deep and expand at most 100,000 times per render. An
@@ -2095,7 +2341,7 @@ include past a limit prints nothing and logs one warning.
 - `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
   belong to the innermost open section.
 - Spaces and line breaks inside the braces do not matter.
-- Every other text between two braces is a mistake that `template_parse`
+- Every other text between two braces is a mistake that `parse`
   reports. To show two braces on a page, take them from a value: values are
   never searched for tags.
 - A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters
@@ -2120,7 +2366,7 @@ for the children of an item needs `{{#each this.children}}`.
 
 **Example:**
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
 <ul>
 {{#each users}}
   <li class="{{#if @first}}first{{/if}}">
@@ -2133,8 +2379,8 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  Kirin.template_html
-    (Kirin.template_context_of [
+  Kirin.Template.html
+    (Kirin.Template.context_of [
        ("base", `String "/users");
        ("users", `List [
          `Assoc [("id", `Int 1); ("name", `String "Alice"); ("email", `String "alice@example.com")];
@@ -2199,7 +2445,7 @@ through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
 Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
 are plain text: they are not searched for placeholders, and not HTML-escaped. In
 a page, print a translation with `{{name}}` in a template or with
-`Kirin.html_escape`.
+`Kirin.Template.html_escape`.
 
 A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
 the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
@@ -2220,7 +2466,7 @@ let handler req =
   let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
   Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
   (* So that a cache does not give it to readers of other languages. *)
-  |> Kirin.with_header "vary" "Accept-Language"
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
 
 ### Plural Forms
@@ -2395,9 +2641,12 @@ let page req =
   let t = I18n.translator catalogue ~locale in
   Kirin.html
     (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
-       (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
-  |> Kirin.with_header "vary" "Accept-Language"
+       (Kirin.Template.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
+
+A page with a tag of its own has the locale in the tag, and `Vary` in `~headers`: see
+[Conditional Requests](#conditional-requests).
 
 ### Numbers, Money and Dates
 
@@ -2730,9 +2979,9 @@ once: GET, HEAD, OPTIONS, TRACE, PUT and DELETE.
 `~retries:2` allows two more tries, whatever the method. The request may arrive more
 than once then: a service that takes payments wants an identifier for that, often in the
 field `Idempotency-Key`. Another try follows the statuses 429, 502, 503 and 504, and an
-error with which no response has begun. The pauses are half a second at first, then twice
-as long each time, less a part by chance. `Retry-After` makes them longer. A pause that
-does not fit into `whole` is not made.
+error before the head of a response was complete. The pauses are half a second at first,
+then twice as long each time, less a part by chance. `Retry-After` makes them longer. A
+pause that does not fit into `whole` is not made.
 
 ### Redirects
 
@@ -2759,8 +3008,12 @@ wants to. `whole` ends then, and only `silence` counts.
 ```ocaml
 let save client url path =
   Client.with_response client `GET url (fun response ->
-    Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
-      Eio.Flow.copy (Client.Body.source response.body) file))
+    match response.status with
+    | `OK ->
+      Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
+        Eio.Flow.copy (Client.Body.source response.body) file);
+      Ok ()
+    | status -> Error status)
 ```
 
 `Client.Events` reads an event stream, which is how the APIs of language models answer:
@@ -2803,6 +3056,288 @@ opened:
 let client_for_previews ~sw ~env =
   Client.create ~sw ~env ~allow:Client.Address.is_public ()
 ```
+
+---
+
+## Model Context Protocol
+
+The library `kirin.mcp` has a server for the Model Context Protocol (MCP). With it
+a program that works with a language model can use what an application does and
+knows. The interface file of `Kirin_mcp` has the details, and
+`examples/mcp_server` is a whole server.
+
+```ocaml
+module Mcp = Kirin_mcp
+
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
+
+let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ]
+
+(* At http://localhost:8000/mcp *)
+let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
+```
+
+### What a Server Has
+
+| | | Who decides to use it |
+|---|---|---|
+| `Mcp.tool` | does something and answers with text, pictures, sound or resources | the model |
+| `Mcp.structured_tool` | the same with a result in JSON, whose shape the client knows before | the model |
+| `Mcp.json_tool` | a tool whose input is a JSON Schema that the application has already | the model |
+| `Mcp.resource` | something to read at one address, such as `docs://readme` | the program |
+| `Mcp.template` | the same at many addresses, such as `shop://orders/{id}` | the program |
+| `Mcp.prompt` | the beginning of a conversation | the user |
+
+Their input is declared as [Typed Input](#typed-input). The model reads the
+descriptions of the fields. Only `Mcp.json_tool` gets its arguments as the client
+has sent them, and has to check them itself.
+
+The `Error` of a tool is for the model, which can try something else. Input that
+does not fit is told to the model in the same way, and the tool does not run. An
+exception goes to the log, and the client gets to know no more than that the tool
+has failed.
+
+A result of `Mcp.structured_tool` may only have what its `~output` declares.
+Anything else is a mistake of the tool, and goes to the log instead of the client.
+An object inside of the result decides for itself, with
+`Kirin.Schema.obj ~additional:false`.
+
+### Calls
+
+A tool gets the call besides its input. It says who is calling, and takes reports
+about the progress:
+
+```ocaml
+let import =
+  Mcp.tool "import" ~description:"Imports the files of a folder"
+    Kirin.Schema.(field "folder" (string ()))
+    (fun call folder ->
+      let files = Files.of_folder (Mcp.principal call) folder in
+      let total = float_of_int (List.length files) in
+      List.iteri
+        (fun i file ->
+          Files.import file;
+          Mcp.progress call ~total ~message:(Files.name file) (float_of_int (i + 1)))
+        files;
+      Ok [ Mcp.text "Everything is there." ])
+```
+
+A tool runs in a fiber of its own, and may take as long as it needs. When the
+client leaves or cancels the call, the fiber is cancelled. This holds for clients
+of 2025-11-25 too, although that revision would rather have the work go on: Kirin
+does not keep a result for a client that comes back.
+
+### Who May Call
+
+`Mcp.anyone` lets everybody call who can reach the port. Otherwise a function says
+who is calling, and the tools get what it returns:
+
+```ocaml
+let by_token =
+  Kirin_auth.Auth.bearer (fun token ->
+    Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
+
+let denied : Kirin_auth.Auth.refusal -> Mcp.denial = function
+  | Unknown -> Unauthenticated
+  | Forbidden -> Answer (Kirin.problem `Forbidden)
+  | Answer response -> Answer response
+
+let access =
+  Mcp.access ~id:Users.id (fun req ->
+    Kirin_auth.Auth.run by_token req |> Result.map_error denied)
+
+let order =
+  Mcp.template ~name:"order" "shop://orders/{id}" ~mime:"application/json"
+    Kirin.Schema.(field "id" (int ()))
+    (fun call id -> Option.map order_document (Orders.find (Mcp.principal call) id))
+```
+
+`~id` tells two callers apart. A token has to be meant for this server: check its
+audience, not only its signature.
+
+| | The client gets |
+|---|---|
+| `Unauthenticated` | a 401. It asks for another token, and its user may have to log in again |
+| `Insufficient_scope [ "orders:write" ]` | a 403 with the scopes. It asks for a token that has them |
+| `Answer response` | this response as it is. It need not have a message of the protocol in it: with the status of an error, HTTP allows any body |
+
+So when nobody can tell who it is, because the database is down for example, that is
+an `Answer`, such as ``Kirin.problem `Service_unavailable``. Another token would not
+help.
+
+Clients that have to log in first look for the authorization server. `Mcp.access
+~oauth` says where it is:
+
+```ocaml
+let oauth =
+  { Mcp.resource = "https://shop.example.com/mcp";
+    authorization_servers = [ "https://login.example.com" ];
+    scopes = [ "orders:read" ] }
+```
+
+Then a 401 points to `/.well-known/oauth-protected-resource/mcp`, which the routes
+serve too (RFC 9728).
+
+### Which Server
+
+`Mcp.server_for` chooses a server for each request, by who is calling:
+
+```ocaml
+let shop =
+  let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ] in
+  let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ] in
+  Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
+```
+
+What somebody can see in a list and what they can call is the same: for everybody
+else, `refund` is an unknown tool. Clients are told that a list is only for the one
+who has asked.
+
+This is also how tools come and go while the program runs:
+
+```ocaml
+let current = Atomic.make (server_with (Plugins.tools ()))
+let plugins = Mcp.server_for (fun _ -> Atomic.get current)
+let reload () = Atomic.set current (server_with (Plugins.tools ()))
+```
+
+Make the servers before, and not in the function. `Mcp.server` checks everything
+that is in one, and would do so for every request.
+
+A client of `2026-07-28` keeps a list for a minute at most. An older one gets no
+word that there is a new list: it sees the new tools when it asks again.
+
+### Between Two Calls
+
+The server keeps nothing from one request to the next. Clients of the older
+revisions get a session, but that is only a name: with it, Kirin tells apart two
+clients of the same caller when they cancel a call. So clients do not notice when
+the program starts again, and behind a load balancer each request can reach another
+process.
+
+What has to last longer than a call belongs in the database of the application. One
+tool gives out a handle, and another one takes it as an argument:
+
+```ocaml
+let create_basket =
+  Mcp.tool "create_basket" ~description:"Begins an empty basket"
+    Kirin.Schema.(return ())
+    (fun call () -> Ok [ Mcp.text (Baskets.create ~owner:(Mcp.principal call)) ])
+
+let add_item =
+  Mcp.tool "add_item" ~description:"Puts something into a basket"
+    Kirin.Schema.(
+      let+ basket = field "basket" (string ()) ~description:"The answer of create_basket"
+      and+ item = field "item" (string ()) in
+      (basket, item))
+    (fun call (basket, item) ->
+      if Baskets.add basket ~owner:(Mcp.principal call) item then Ok [ Mcp.text "It is in the basket." ]
+      else Error "There is no such basket. Begin one with create_basket.")
+```
+
+Every call has to check whose handle it is: the model sees it, and it can end up
+with somebody else. The handle also works in another conversation.
+
+For the older revisions, the function of `Mcp.access` can read the header
+`Mcp-Session-Id` as well, and give it to the tools. A client can send any name
+there, so it says nothing about who is calling, and clients of `2026-07-28` send
+none.
+
+### What Becomes of a Call
+
+`~on_finished` hears of every call of a tool, a resource or a prompt when it is
+over, for logs, metrics and audits:
+
+```ocaml
+let log (call : Users.t Mcp.finished) =
+  let outcome =
+    match call.outcome with
+    | Answered -> "answered"
+    | Failed _ -> "failed"
+    | Refused _ -> "refused"
+    | Raised _ -> "raised"
+    | Cancelled -> "cancelled"
+  in
+  Kirin.Logger.info "MCP: a call"
+    ~ctx:
+      [ ("user", `String (Users.id call.principal));
+        ("name", `String (Option.value call.name ~default:"unknown"));
+        ("outcome", `String outcome); ("seconds", `Float call.seconds) ]
+
+let routes = Mcp.routes shop ~access ~on_finished:log
+```
+
+It also hears of a call for a tool that does not exist. `name` is what the
+application has declared, and `asked` what the client has sent, which can be
+anything. Count by the first: otherwise a client can make up as many metrics as it
+likes.
+
+The answer waits until the function returns. What it raises goes to the log, and
+changes nothing for the client. The line that the server writes about every request
+cannot tell any of this: a tool that has failed is an answer with the status 200.
+
+### Over HTTP
+
+`Mcp.routes ?path ?origins ?on_finished ~access server` serves one address, `/mcp`
+by default.
+
+| | |
+|---|---|
+| Revisions | `2026-07-28`, `2025-11-25` and `2025-06-18`. In the last two, every request after the first one has to name its revision in the header `MCP-Protocol-Version`, or gets a 400 |
+| Web pages | from `localhost` only, unless `~origins` says otherwise; others get a 403 |
+| Other methods | 405 |
+| The answer | JSON; an event stream after 15 seconds, or when there is progress to report |
+| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead |
+| When the server [stops](#stopping) | calls that are running have its `grace` to end; then they are cancelled, and the client sees the end of the connection without an answer |
+
+`~path` is the whole path. With `~oauth` the routes also serve an address that
+begins with `/.well-known/`, and clients look for that only at the root. So do not
+put them into a `Kirin.scope`. `Kirin.through` puts middlewares around them:
+
+```ocaml
+Kirin.router
+  (Kirin.through [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
+```
+
+`~origins` is `` `Loopback`` for pages from `localhost`, `` `Only [ "https://app.example.com" ]``
+or `` `Any``. The pages of the application itself have to be named too: with DNS
+rebinding, a page of somebody else looks like one of them.
+
+Pages that may call can read all that they get, also an error, so they need no
+`Kirin.cors`. One around the whole application lets no other page call.
+
+### Over stdio
+
+A client can also start the server as a program and talk to it over stdin and
+stdout:
+
+```ocaml
+let () =
+  Eio_main.run (fun env ->
+    Mcp.stdio server ~principal:() ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env))
+```
+
+Nothing else may write to stdout. Kirin does not, and `Kirin.Logger` writes to
+stderr. When stdin ends, what is still running is cancelled.
+
+### What Is Not There
+
+A tool cannot ask the client for something in the middle of its work: for an
+answer of the user (elicitation), a text of the model (sampling) or its folders
+(roots). Nobody is told when a resource or the list of tools changes. Lists come
+in one page. There are no log messages for clients, which `2026-07-28` calls
+deprecated. An `x-mcp-header` in a JSON Schema, with which clients repeat an
+argument in a header, is refused. A tool cannot ask for a token with more scopes:
+only the function of `Mcp.access` can, before anything runs. Kirin has no MCP client.
 
 ---
 
@@ -3055,31 +3590,197 @@ same one.
 
 ---
 
+## Caching
+
+[`examples/site`](../examples/site/main.ml) uses all of this in one program.
+
+### Cache-Control
+
+```ocaml
+(** A policy for a group of routes *)
+val cache_control : Cache_control.t -> middleware
+
+module Cache_control : sig
+  val no_store : t                (* nobody keeps it *)
+  val no_cache : t                (* everybody may, and asks before each use *)
+  val private_no_cache : t        (* the same, for the browser of one user *)
+  val private_ : ?stale_while_revalidate:int -> int -> t
+  val public : ?s_maxage:int -> ?stale_while_revalidate:int -> int -> t
+  val immutable : t               (* for a year, for a URL that never shows anything else *)
+  val for_one_user : t -> t       (* no cache between the server and the browser *)
+end
+```
+
+```ocaml
+Kirin.scope "/posts"
+  [ Kirin.cache_control (Kirin.Cache_control.public ~s_maxage:600 60) ]
+  [ Kirin.get "/:id" show_post ]
+```
+
+The policy goes to answers to GET and HEAD that have no Cache-Control of their own:
+
+- An answer that succeeds, and a 304, get it. If the answer sets a cookie, it is for
+  one user, so a public policy becomes a private one.
+- An error, 400 and above, gets `no-store`. Otherwise a CDN could show a 404 after
+  the page is there.
+- A redirect stays as it is.
+
+It looks at the answers of the handlers behind it. So a middleware that sets a cookie
+goes behind it too, or sets a `Cache-Control` of its own.
+
+### Conditional Requests
+
+```ocaml
+(** Compares pages that are ready with what the client has *)
+val etag : middleware
+
+(** Names the version of a page *)
+val with_etag : Etag.t -> Response.t -> Response.t
+
+(** Decides before the page is made *)
+val Conditional.respond :
+  ?etag:Etag.t -> ?last_modified:float -> ?headers:(string * string) list ->
+  Request.t -> (unit -> Response.t) -> Response.t
+```
+
+`Kirin.etag` gives each 200 the hash of its body as an ETag, unless the handler has
+set one. A client that has this version gets a 304 without a body, and one that asks
+for a part gets a 206. The handler runs each time, so this saves the way and not the
+work. Streams pass through.
+
+A handler that knows the version of what it shows saves the work too:
+
+```ocaml
+(* When the program starts. The layout is in the program, and the page names the files. *)
+let release =
+  Digest.to_hex (Digest.file Sys.executable_name) ^ Kirin.Static.version assets
+
+let show db req =
+  let post = Posts.find db (Kirin.param "id" req) in
+  let accepted = Option.value (Kirin.header "accept-language" req) ~default:"" in
+  let locale = Kirin.I18n.detect_locale catalogue accepted in
+  Kirin.Conditional.respond req
+    ~etag:(Kirin.Etag.weak [ string_of_int post.revision; release; locale ])
+    ~headers:[ "Vary", "Accept-Language" ]
+    (fun () -> Kirin.html (page ~locale post))
+```
+
+**The tag names everything that the page is made of.** What it leaves out stays old
+for those who have the page, and a reload does not help them:
+
+- the revision of what the page shows, and for a list the ones of all its entries,
+- the release, because the layout and the names of the style sheets change with it,
+- the user, when the page says who is logged in, or shows what this user may do,
+- the language, when there is more than one.
+
+**`~headers` has what the 304 has to say too.** A cache takes over what a 304 says
+about how long and for whom it may keep the page: `Cache-Control`, `Expires`, `Vary`
+and `Content-Location`. A `Content-Security-Policy` or an `X-Frame-Options` of the page
+belongs there as well, because `Kirin.security_headers` gives a 304 without one its own.
+When the function returns one of these that is not in `~headers`, the page goes out
+without its tag, and the log says once which one it is. What `Kirin.cache_control` adds
+to a group of routes is no problem, because it sees the 304 as well.
+
+`Etag.weak` says that two pages have the same meaning. `Etag.strong` promises the same
+bytes. `If-Match` works with a strong one only, and so does a download that goes on
+where it broke off.
+
+With PUT, PATCH and DELETE the function runs only if the client named the current
+version with `If-Match`, or no version at all. Otherwise the answer is a 412, and the
+change of somebody else is not lost:
+
+```ocaml
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.strong document.version) (fun () ->
+    Documents.store db document (Kirin.body req);
+    Kirin.empty `No_content)
+```
+
+Between `find` and `store` somebody else can be faster still. Do both in one
+transaction.
+
+### Values in Memory
+
+```ocaml
+module Cache : sig
+  type ('k, 'v) t
+
+  (* [clock] is for tests *)
+  val create :
+    ?clock:_ Eio.Time.Mono.t -> ?max_size:int -> ?default_ttl:float -> unit -> ('k, 'v) t
+  val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
+
+  (* Keeps an Ok, and no Error *)
+  val get_or_set_result :
+    ?ttl:float -> ('k, ('v, 'e) result) t -> 'k ->
+    (unit -> ('v, 'e) result) -> ('v, 'e) result
+
+  val get : ('k, 'v) t -> 'k -> 'v option
+  val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
+  val remove : ('k, 'v) t -> 'k -> bool
+  val remove_if : ('k, 'v) t -> ('k -> 'v -> bool) -> unit
+  val clear : ('k, 'v) t -> unit
+  val stats : ('k, 'v) t -> stats
+end
+```
+
+```ocaml
+(* Up to 10,000 users, for five minutes *)
+let users = Kirin.Cache.create ~max_size:10_000 ~default_ttl:300. ()
+
+let get_user db id =
+  Kirin.Cache.get_or_set_result users id (fun () -> Users.find db id)
+
+let rename_user db id name =
+  let renamed = Users.rename db id name in
+  ignore (Kirin.Cache.remove users id : bool);
+  renamed
+```
+
+- Of all requests that need the same user at the same time, one asks the database.
+  The others wait for its result.
+- `get_or_set_result` is for functions that return a `result`, as the ones of `Db` do.
+  When the database is away, everybody who waits gets the `Error`, and the next request
+  asks again. `get_or_set` keeps whatever its function returns, so an `Error` would stay
+  for five minutes here. When a function raises, both keep nothing.
+- When the cache is full, the entry goes that was not used for the longest time.
+- `remove` goes after the change. A `get_or_set` that read the old user just before
+  does not put it back.
+- Keys are compared by what they contain, so a tuple is a key too. The key has to name
+  everything that the value depends on, such as the user or the language.
+- A cache works in every domain and before the server starts.
+
+---
+
 ## Compression
 
 ```ocaml
-(** Compression middleware (gzip/deflate) *)
-val compress : middleware
-
-(** Compress string using gzip *)
-val compress_gzip : string -> string
-
-(** Compress string using deflate *)
-val compress_deflate : string -> string
+(** gzip for the clients that take it *)
+val compress : ?min_size:int -> middleware
 ```
 
-**Features:**
-- Automatic Accept-Encoding detection
-- Skips already-compressed content (images, video, etc.)
-- Only compresses when it reduces size
-- Adds `Content-Encoding` and `Vary` headers
-
-**Example:**
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.compress  (* Add before routes for response compression *)
-  @@ routes
+let () =
+  Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes
 ```
+
+It compresses text of 1 KiB and more (`~min_size`). Photos, sound, video and archives
+are compressed already and stay as they are. So do streams, bodies that have a
+Content-Encoding, and responses with `Cache-Control: no-transform`.
+
+The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
+does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
+`etag`. The files of `Kirin.static` have their gzip form already, so they stay outside.
+
+`Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
+Without a pool it does so in steps, and other requests go on in between.
+`Compress.gzip` compresses a string.
+
+A page that shows a secret, such as a key, and also text from the request should not be
+compressed. It gets shorter when that text is the beginning of the secret, so its length
+gives the secret away letter by letter (an attack called BREACH). Send such a page with a
+`Cache-Control` like `private, no-cache, no-transform`.
 
 ---
 
@@ -3138,39 +3839,6 @@ let log_in req =
 
 ---
 
-## ETag
-
-```ocaml
-(** ETag type *)
-type t =
-  | Strong of string
-  | Weak of string
-
-(** ETag middleware *)
-val etag : middleware
-
-(** Generate ETag from content *)
-val generate_etag : ?weak:bool -> string -> Etag.t
-
-(** Add ETag header to response *)
-val with_etag : Etag.t -> Response.t -> Response.t
-```
-
-**Example:**
-```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.etag  (* Automatic ETag generation and 304 responses *)
-  @@ routes
-```
-
-**Features:**
-- Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified, with the header fields of the page, such as
-  `Cache-Control` and `Vary`)
-- Strong and weak ETag support
-
----
-
 ## Internal Modules
 
 For advanced use cases, internal modules are exposed:
@@ -3181,8 +3849,11 @@ module Response = Response
 module Router = Router
 module Middleware = Middleware
 module Static = Static
+module Media_type = Media_type
 module Cookie = Cookie
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
@@ -3196,8 +3867,7 @@ module Template = Template
 **Example:**
 ```ocaml
 (* Direct access to internal functions *)
-let mime = Kirin.Static.get_mime_type "file.json"
-let safe = Kirin.Static.is_safe_path "../etc/passwd"
+let content_type = Kirin.Media_type.(of_name default) "file.json"
 let etag = Kirin.Etag.generate "content"
 ```
 
@@ -3726,75 +4396,6 @@ the work is done twice. So do it in a way that does no harm then.
 
 ## High-Performance Modules
 
-### Streaming
-
-Large data handling without memory overflow. Process data incrementally using chunks.
-
-```ocaml
-(** Chunk for streaming *)
-type chunk =
-  | Data of string
-  | End
-
-(** Streaming source - lazy sequence of chunks *)
-type source = unit -> chunk
-
-(** Streaming sink - consumes chunks *)
-type 'a sink = chunk -> 'a
-
-(** Streaming transform - modifies chunks *)
-type transform = chunk -> chunk
-```
-
-#### File Streaming
-
-```ocaml
-(** Stream from file *)
-val file_source : string -> source
-
-(** Stream to file *)
-val file_sink : string -> unit sink
-
-(** Copy file using streaming *)
-val copy_file : src:string -> dst:string -> unit
-```
-
-#### Transformations
-
-```ocaml
-(** Map over chunks *)
-val map : (string -> string) -> transform
-
-(** Filter chunks *)
-val filter : (string -> bool) -> transform
-
-(** Take n bytes *)
-val take : int -> transform
-
-(** Drop n bytes *)
-val drop : int -> transform
-
-(** Compose transforms *)
-val ( >> ) : transform -> transform -> transform
-```
-
-**Example:**
-```ocaml
-(* Process large CSV file line by line *)
-let uppercase_lines =
-  Kirin.Streaming.file_source "input.csv"
-  |> Kirin.Streaming.lines
-  |> Kirin.Streaming.map String.uppercase_ascii
-  |> Kirin.Streaming.to_sink (Kirin.Streaming.file_sink "output.csv")
-
-(* Streaming HTTP response *)
-let stream_handler _req =
-  let source = Kirin.Streaming.file_source "large_file.bin" in
-  Kirin.Streaming.stream_response source
-```
-
----
-
 ### Pool
 
 A pool of connections that several fibers and domains share. It opens
@@ -3865,80 +4466,15 @@ let sockets =
 
 ---
 
-### Cache
-
-LRU (Least Recently Used) cache with optional TTL support.
-
-```ocaml
-(** Cache type *)
-type ('k, 'v) t
-
-(** Cache configuration *)
-type config = {
-  max_size : int;        (** Maximum entries *)
-  default_ttl : float option;  (** Default TTL in seconds *)
-}
-```
-
-#### Operations
-
-```ocaml
-(** Create cache *)
-val create : ?config:config -> unit -> ('k, 'v) t
-
-(** Get value *)
-val get : ('k, 'v) t -> 'k -> 'v option
-
-(** Set value with optional TTL *)
-val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
-
-(** Get or compute and cache *)
-val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
-
-(** Remove value *)
-val remove : ('k, 'v) t -> 'k -> unit
-
-(** Clear all entries *)
-val clear : ('k, 'v) t -> unit
-
-(** Cache statistics *)
-val stats : ('k, 'v) t -> stats
-```
-
-**Example:**
-```ocaml
-(* User cache with 5-minute TTL *)
-let user_cache = Kirin.Cache.create ~config:{
-  max_size = 10000;
-  default_ttl = Some 300.0;  (* 5 minutes *)
-} ()
-
-let get_user id =
-  Kirin.Cache.get_or_set user_cache id (fun () ->
-    Db.fetch_user id  (* Only called on cache miss *)
-  )
-
-(* Response memoization *)
-let expensive_handler req =
-  let cache_key = Kirin.Request.path req in
-  Kirin.Cache.get_or_set ~ttl:60.0 response_cache cache_key (fun () ->
-    compute_expensive_response req
-  )
-```
-
----
-
 ## Performance Tips
 
 ### Streaming for Large Data
 ```ocaml
-(* BAD: Loads entire file into memory *)
-let content = In_channel.read_all "huge.csv"
+(* BAD: The whole file is in memory for each request *)
+let download _req = Kirin.text (Kirin.Fs_compat.load "huge.csv")
 
-(* GOOD: Stream processing *)
-Kirin.Streaming.file_source "huge.csv"
-|> Kirin.Streaming.lines
-|> Kirin.Streaming.fold process_line initial
+(* GOOD: 64 KiB at a time, and a download that broke off can go on *)
+let download = Kirin.file "huge.csv"
 ```
 
 ### Connection Pooling
@@ -3956,11 +4492,9 @@ let handler db req = user db req
 
 ### Caching Hot Data
 ```ocaml
-(* Use get_or_set for transparent memoization *)
+(* When this expires, one request loads it, and the others wait for that *)
 let get_config key =
-  Kirin.Cache.get_or_set config_cache key (fun () ->
-    load_config_from_db key
-  )
+  Kirin.Cache.get_or_set_result configs key (fun () -> load_config_from_db key)
 ```
 
 ---
@@ -3971,7 +4505,8 @@ The `Kirin_react` module provides three levels of React integration.
 
 ### Level 1: Static Serving
 
-Serve Vite build output with SPA fallback.
+`static_routes` has the files that `vite build` has written, and their `index.html` for
+every other path. It reads them when the program starts.
 
 ```ocaml
 open Kirin_react
@@ -3982,6 +4517,10 @@ let () =
   ] in
   Kirin.start ~port:3000 @@ Kirin.router routes
 ```
+
+Browsers keep the files that the manifest lists for a year, because Vite puts a hash into
+their names. For the others they ask each time, such as the page and the files from
+`public/`. Vite writes the manifest with `build: { manifest: true }` in its configuration.
 
 ### Level 2: Hydration
 

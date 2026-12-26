@@ -33,7 +33,7 @@ Features:
 - ETag/304 caching
 - Multipart form parsing (RFC 7578)
 - TLS/HTTPS configuration
-- Response compression (gzip/deflate)
+- Response compression (gzip)
 - gRPC integration (via grpc-direct)
 - Unified HTTP + gRPC server")
  (depends
@@ -42,7 +42,7 @@ Features:
   (eio (>= "1.0"))
   (eio_main (>= "1.0"))
   (http (>= "6.0"))
-  (yojson (>= "2.0"))
+  (yojson (>= "3.0"))
   (uri (>= "4.0"))
   (mirage-crypto (>= "1.0"))
   (mirage-crypto-rng (>= "1.0"))
@@ -66,7 +66,6 @@ Features:
   (graphql (>= "0.14.0"))
   (graphql_parser (>= "0.14.0"))
   (hmap (>= "0.8"))
-  (mcp_protocol (>= "1.0.0"))
   (ws-direct-core (>= "0.3.0"))
   (tls (>= "2.1.5"))
   (x509 (>= "1.2.0"))

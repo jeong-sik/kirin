@@ -22,13 +22,6 @@ val build_action_context :
 val parse_method :
   [> `DELETE | `GET | `PATCH | `POST | `PUT ] ->
   Route_def.http_method
-val redirect_status_of_int :
-  int ->
-  [> `Found
-   | `Moved_permanently
-   | `Permanent_redirect
-   | `See_other
-   | `Temporary_redirect ]
 type 'ctx route_handler = {
   route_id : string;
   loader :

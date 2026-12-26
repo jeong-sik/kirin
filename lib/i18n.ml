@@ -232,7 +232,6 @@ let reading read path =
   match read path with
   | content -> Ok content
   | exception Sys_error message -> Error (Unreadable message)
-  | exception (Eio.Io _ as error) -> Error (Unreadable (Printexc.to_string error))
 
 let load_json ~locale ~path t =
   let messages =

@@ -31,6 +31,8 @@ type t = {
   host : string option;
   server : server;
   time : Application.time;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -55,6 +57,10 @@ let no_server =
   let never () = fst (Eio.Promise.create ()) in
   { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
 
+(* Without a connection there is nothing that a fiber could end with. *)
+let run_now fn =
+  Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
+
 let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
   {
     meth;
@@ -67,6 +73,8 @@ let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
     host = Http.Header.get headers "host";
     server;
     time;
+    fork = run_now;
+    timers = None;
     params = [];
     rest = [];
     ctx = Hmap.empty;
@@ -78,8 +86,11 @@ let of_connection ?(server = no_server) ?exchange (r : Application.request) =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
   let scheme = if r.is_secure then Some `Https else None in
-  create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
-    ~body:r.body r.head.meth r.target
+  let request =
+    create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
+      ~body:r.body r.head.meth r.target
+  in
+  { request with fork = (fun fn -> r.fork fn); timers = r.timers }
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
@@ -130,6 +141,8 @@ let sent_by ?client ?scheme ?host ?id t =
 let server_is_leaving t = Eio.Promise.is_resolved t.server.leaving
 let stopping t = t.server.stopping
 let background t fn = t.server.background fn
+let fork t fn = t.fork fn
+let timers t = t.timers
 
 (* The body *)
 
@@ -202,6 +215,7 @@ let query_fields t = Urlencoded.parse (query_string t)
 (* Copies: they share the body *)
 
 let with_meth meth t = { t with meth }
+let with_headers headers t = { t with headers }
 let with_params params t = { t with params }
 let ctx t = t.ctx
 let with_ctx ctx t = { t with ctx }

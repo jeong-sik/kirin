@@ -89,7 +89,8 @@ type t = {
   body : body;
 }
 
-(** [make ?status ?headers body] creates a response.
+(** [make ?status ?headers body] creates a response. A name that is twice in [headers]
+    gives two header fields.
     [body] is [`String s], or [`Stream write] for a streamed body of unknown
     length (see {!type-body}); {!stream} also takes a length. [`Problem p] is for
     a problem that is there already, otherwise there is {!problem}.
@@ -108,7 +109,7 @@ type t = {
     that takes headers. Also if [status] is below 400 for a [`Problem]. *)
 val make :
   ?status:Http.Status.t ->
-  ?headers:Http.Header.t ->
+  ?headers:(string * string) list ->
   [< `String of string | `Stream of (string -> unit) -> unit | `Problem of Problem.t ] ->
   t
 
@@ -141,12 +142,6 @@ val set_header : string -> string -> t -> t
     may be there several times, such as [Vary], [Link] and [Set-Cookie]. *)
 val add_header : string -> string -> t -> t
 
-(** [with_header name value t] adds a header to the response. *)
-val with_header : string -> string -> t -> t
-
-(** [with_headers hs t] adds multiple headers as [(name, value)] pairs. *)
-val with_headers : (string * string) list -> t -> t
-
 (** [with_status status t] sets the HTTP status.
     @raise Invalid_argument if [t] is a {!problem} and [status] below 400. *)
 val with_status : Http.Status.t -> t -> t
@@ -164,14 +159,47 @@ val json : ?status:Http.Status.t -> Yojson.Safe.t -> t
 (** [json_string ?status body] creates a JSON response from a pre-serialized string. *)
 val json_string : ?status:Http.Status.t -> string -> t
 
+(** [data ~content_type bytes] is for everything without a function of its own, such as a
+    picture, XML or a calendar:
+    {[
+      Response.data ~content_type:"text/calendar; charset=utf-8" (Calendar.to_ics games)
+      |> Response.attachment "경기 일정.ics"
+    ]}
+    A text needs the [charset]: without it, browsers guess one. For what is written
+    while it is sent there is {!stream}, and for a file {!Static.file}. *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> t
+
 (** [empty status] creates an empty response with the given status. *)
 val empty : Http.Status.t -> t
 
-(** [redirect ?status location] creates a redirect response (default 302). *)
-val redirect : ?status:Http.Status.t -> string -> t
+(** The ways to send a client to another address:
 
-(** [redirect_permanent location] creates a 301 redirect. *)
-val redirect_permanent : string -> t
+    - [`See_other] (303): it gets the address with GET, whatever it has done here.
+    - [`Temporary_redirect] (307): it sends the same request again, over there, with
+      its method and its body.
+    - [`Permanent_redirect] (308): the same, for good. Browsers and search engines
+      remember it, and browsers do not ask this server any more. {!set_header} with a
+      [Cache-Control] can say for how long.
+    - [`Found] (302) and [`Moved_permanently] (301) are older. A browser makes a GET of
+      a POST, and repeats every other method: after a DELETE, the next page gets a
+      DELETE, too. *)
+type redirection =
+  [ `See_other
+  | `Temporary_redirect
+  | `Permanent_redirect
+  | `Found
+  | `Moved_permanently ]
+
+(** [redirection_of_int code] is for a number that another program has chosen, such as
+    the one that renders a page. [None] when [code] is none of the five. *)
+val redirection_of_int : int -> redirection option
+
+(** [redirect address] sends the client to [address], which is a path of this site or a
+    whole URL. The default is [`See_other], which is right after a form.
+
+    What no address can contain, such as a space or [가], is percent-encoded. A [%] stays
+    as it is, so nothing is encoded twice. *)
+val redirect : ?status:redirection -> string -> t
 
 (** [is_local target] is [true] if [target] is a path of this site: it starts with
     one [/], and has no backslash and no control character. Browsers read
@@ -186,7 +214,7 @@ val is_local : string -> bool
 
     With {!redirect}, a link to [/login?next=https://evil.example] would lead
     people from this site to the other one. *)
-val redirect_local : ?status:Http.Status.t -> default:string -> string option -> t
+val redirect_local : ?status:redirection -> default:string -> string option -> t
 
 (** {1 Errors} *)
 
@@ -240,6 +268,25 @@ val stream :
   ?length:int ->
   ((string -> unit) -> unit) ->
   t
+
+(** [stream_flow write] is {!stream} for code that writes to a sink of Eio, such
+    as one that passes on what it reads from somewhere else:
+    {[ Response.stream_flow (Eio.Flow.copy source) ]} *)
+val stream_flow :
+  ?status:Http.Status.t ->
+  ?headers:(string * string) list ->
+  ?length:int ->
+  (Eio.Flow.sink_ty Eio.Resource.t -> unit) ->
+  t
+
+(** [attachment name t] makes browsers save the body of [t] as a file called
+    [name], in any language, instead of showing it:
+    {[ Response.stream write_rows |> Response.attachment "보고서.csv" ]}
+    An error, a status of 400 and above, stays as it is, so that the user sees it.
+
+    The name goes into a Content-Disposition field (RFC 6266), in place of the one
+    that is there. A character that no file name can have becomes [_]. *)
+val attachment : string -> t -> t
 
 (** [upgrade ~protocol run] is a 101 response: the client asked to go on with
     [protocol] on this connection. [run] gets the connection after the head was

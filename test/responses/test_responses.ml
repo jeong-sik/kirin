@@ -117,3 +117,19 @@ let only_response ?meths out =
   match responses ?meths out with
   | [ r ] -> r
   | rs -> Alcotest.failf "expected one response, got %d" (List.length rs)
+
+(* What a client makes of a body with [Content-Encoding: gzip]. *)
+let gunzip compressed =
+  let taken = ref 0 in
+  let refill input =
+    let len = min (String.length compressed - !taken) De.io_buffer_size in
+    Bigstringaf.blit_from_string compressed ~src_off:!taken input ~dst_off:0 ~len;
+    taken := !taken + len;
+    len
+  in
+  let plain = Buffer.create (4 * String.length compressed) in
+  let flush output len = Buffer.add_string plain (Bigstringaf.substring output ~off:0 ~len) in
+  let buffer () = De.bigstring_create De.io_buffer_size in
+  match Gz.Higher.uncompress ~refill ~flush (buffer ()) (buffer ()) with
+  | Ok _ -> Buffer.contents plain
+  | Error (`Msg why) -> Alcotest.failf "gunzip: %s" why

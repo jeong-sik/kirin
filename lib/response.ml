@@ -44,8 +44,8 @@ let check_error ~fn status =
     invalid_arg (Printf.sprintf "Response.%s: a problem with the status %d, which is no error" fn code)
 
 (** Create a basic response *)
-let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
-  List.iter (fun (name, value) -> check_header ~fn:"make" name value) (Http.Header.to_list headers);
+let make ?(status = `OK) ?(headers = []) body =
+  List.iter (fun (name, value) -> check_header ~fn:"make" name value) headers;
   let body = match body with
     | `String s -> String s
     | `Stream write -> Stream { length = None; write = (fun { send; _ } -> write send) }
@@ -53,7 +53,7 @@ let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
       check_error ~fn:"make" status;
       Problem problem
   in
-  { status; headers; body }
+  { status; headers = Http.Header.of_list headers; body }
 
 (** Get status code *)
 let status t = t.status
@@ -90,18 +90,6 @@ let add_header name value t =
   check_header ~fn:"add_header" name value;
   { t with headers = Http.Header.add t.headers name value }
 
-(** Add a header to response *)
-let with_header name value t =
-  check_header ~fn:"with_header" name value;
-  let headers = Http.Header.add t.headers name value in
-  { t with headers }
-
-(** Add multiple headers *)
-let with_headers hs t =
-  List.iter (fun (n, v) -> check_header ~fn:"with_headers" n v) hs;
-  let headers = List.fold_left (fun h (n, v) -> Http.Header.add h n v) t.headers hs in
-  { t with headers }
-
 (** Set status code *)
 let with_status status t =
   (match t.body with
@@ -111,40 +99,63 @@ let with_status status t =
 
 (** ---- Response Helpers ---- *)
 
+let data ?status ~content_type bytes =
+  make ?status ~headers:[ ("content-type", content_type) ] (`String bytes)
+
 (** Plain text response *)
-let text ?(status = `OK) body =
-  make ~status (`String body)
-  |> with_header "content-type" "text/plain; charset=utf-8"
+let text ?status body = data ?status ~content_type:"text/plain; charset=utf-8" body
 
 (** HTML response *)
-let html ?(status = `OK) ?(doctype = false) body =
+let html ?status ?(doctype = false) body =
   let body = if doctype then "<!DOCTYPE html>\n" ^ body else body in
-  make ~status (`String body)
-  |> with_header "content-type" "text/html; charset=utf-8"
-
-(** JSON response *)
-let json ?(status = `OK) body =
-  let body = Yojson.Safe.to_string body in
-  make ~status (`String body)
-  |> with_header "content-type" "application/json; charset=utf-8"
+  data ?status ~content_type:"text/html; charset=utf-8" body
 
 (** JSON from string (already serialized) *)
-let json_string ?(status = `OK) body =
-  make ~status (`String body)
-  |> with_header "content-type" "application/json; charset=utf-8"
+let json_string ?status body = data ?status ~content_type:"application/json; charset=utf-8" body
+
+(** JSON response *)
+let json ?status body = json_string ?status (Yojson.Safe.to_string body)
 
 (** Empty response with just status *)
 let empty status =
   make ~status (`String "")
 
-(** Redirect response *)
-let redirect ?(status = `Found) location =
-  make ~status (`String "")
-  |> with_header "location" location
+type redirection =
+  [ `See_other
+  | `Temporary_redirect
+  | `Permanent_redirect
+  | `Found
+  | `Moved_permanently ]
 
-(** Permanent redirect (301) *)
-let redirect_permanent location =
-  redirect ~status:`Moved_permanently location
+let redirection_of_int = function
+  | 301 -> Some `Moved_permanently
+  | 302 -> Some `Found
+  | 303 -> Some `See_other
+  | 307 -> Some `Temporary_redirect
+  | 308 -> Some `Permanent_redirect
+  | _ -> None
+
+(* RFC 3986 section 2: unreserved, reserved, and the sign of what is encoded already. *)
+let is_for_addresses = function
+  | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' -> true
+  | ':' | '/' | '?' | '#' | '[' | ']' | '@' -> true
+  | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' -> true
+  | '%' -> true
+  | _ -> false
+
+let with_escapes address =
+  let written = Buffer.create (String.length address) in
+  String.iter
+    (fun c ->
+      if is_for_addresses c then Buffer.add_char written c
+      else Printf.bprintf written "%%%02X" (Char.code c))
+    address;
+  Buffer.contents written
+
+let redirect ?(status : redirection = `See_other) address =
+  (* A line break is nobody's address. It is an error, as in any other header. *)
+  check_header ~fn:"redirect" "location" address;
+  make ~status:(status :> Http.Status.t) ~headers:[ ("location", with_escapes address) ] (`String "")
 
 (* Browsers read a backslash as a slash, and drop tabs and line breaks before they
    look at an address. https://url.spec.whatwg.org/#concept-basic-url-parser *)
@@ -177,13 +188,45 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
   (match length with
    | Some n when n < 0 -> invalid_arg (Printf.sprintf "Response.stream: negative length %d" n)
    | Some _ | None -> ());
-  { (make ~status (`String "")) with body = Stream { length; write = (fun { send; _ } -> write send) } }
-  |> with_headers headers
+  { (make ~status ~headers (`String "")) with
+    body = Stream { length; write = (fun { send; _ } -> write send) } }
+
+(* An Eio sink over the [send] of a streamed body. *)
+module Body_sink = struct
+  type t = string -> unit
+
+  (* A buffer can be as long as a file. So each call takes one slice of it, and whoever writes
+     calls again for the rest. *)
+  let single_write send buffers =
+    match Cstruct.shiftv buffers 0 with
+    | [] -> send ""; 0
+    | buffer :: _ ->
+      let length = min (Cstruct.length buffer) Kirin_http.Output.slice_size in
+      send (Cstruct.to_string ~len:length buffer);
+      length
+
+  let copy send ~src = Eio.Flow.Pi.simple_copy ~single_write send ~src
+end
+
+let body_sink =
+  let operations = Eio.Flow.Pi.sink (module Body_sink) in
+  fun send -> Eio.Resource.T (send, operations)
+
+let stream_flow ?status ?headers ?length write =
+  stream ?status ?headers ?length (fun send -> write (body_sink send))
+
+let attachment name t =
+  if Http.Status.to_int t.status >= 400 then t
+  else
+    let headers =
+      Http.Header.replace t.headers "content-disposition" (Content_disposition.attachment name)
+    in
+    { t with headers }
 
 (** The answer to a request for another protocol *)
 let upgrade ~protocol ?(headers = []) run =
-  { (make ~status:`Switching_protocols (`String "")) with body = Upgrade run }
-  |> with_headers (("upgrade", protocol) :: ("connection", "upgrade") :: headers)
+  let headers = ("upgrade", protocol) :: ("connection", "upgrade") :: headers in
+  { (make ~status:`Switching_protocols ~headers (`String "")) with body = Upgrade run }
 
 let to_http ?(accept = "") t : Kirin_http.Response.t =
   let { status; headers; body } = t in
@@ -206,9 +249,9 @@ let to_http ?(accept = "") t : Kirin_http.Response.t =
 let htmx ?(status = `OK) ?target ?swap body =
   let resp = html ~status body in
   let resp = match target with
-    | Some t -> with_header "HX-Retarget" t resp
+    | Some t -> set_header "HX-Retarget" t resp
     | None -> resp
   in
   match swap with
-  | Some s -> with_header "HX-Reswap" s resp
+  | Some s -> set_header "HX-Reswap" s resp
   | None -> resp

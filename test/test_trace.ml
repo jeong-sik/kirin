@@ -53,6 +53,10 @@ let whoever_runs () =
   let handler ~sleep req =
     let work name seconds = Trace.span name (fun () -> sleep seconds) in
     Kirin.Request.background req (fun () -> sleep 8.; work "background" 50.);
+    (* It goes on when the handler has returned. *)
+    let (_ : unit Eio.Promise.or_exn) =
+      Kirin.Request.fork req (fun () -> sleep 2.; work "fork" 6.)
+    in
     Trace.span "view" (fun () ->
       sleep 1.;
       work "query" 2.;
@@ -63,7 +67,7 @@ let whoever_runs () =
   in
   let spans = spans_of handler (last "/") in
   check Alcotest.string "each one finds its parent"
-    "GET[view[query a fiber another] stream background]" (tree spans);
+    "GET[view[query a fiber another] fork stream background]" (tree spans);
   let trace_ids = List.map (fun (span : Trace.span) -> span.trace_id) spans in
   check Alcotest.int "one trace" 1 (List.length (List.sort_uniq compare trace_ids));
   let request = named "GET" spans in
@@ -75,7 +79,7 @@ let whoever_runs () =
       check (Alcotest.float 1e-6) (name ^ ": lasts") lasts (seconds span))
     [
       ("GET", 0., 10.); ("view", 0., 6.); ("query", 1., 2.); ("a fiber", 4., 1.);
-      ("another", 5., 1.); ("stream", 7., 3.); ("background", 8., 50.);
+      ("another", 5., 1.); ("fork", 2., 6.); ("stream", 7., 3.); ("background", 8., 50.);
     ]
 
 let each_request () =
@@ -416,6 +420,24 @@ let what_is_lost () =
     ~says:[ "10 spans of traces were lost in all" ] ~lasts:2.
     (fun ~sleep:_ ~make -> make 10)
 
+(* A server and the program around it have the same tracer. The second one waits for its
+   turn, and that is not a part of its 30 seconds. *)
+let two_exporters () =
+  Eio_mock.Backend.run_full @@ fun env ->
+  let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let before = Trace.lost () and count = ref 0 in
+  let tracer =
+    Trace.create (fun spans ->
+      Eio.Time.sleep clock 20.;
+      count := !count + List.length spans)
+  in
+  Trace.exporting tracer ~clock ~mono_clock (fun () ->
+    Trace.exporting tracer ~clock ~mono_clock (fun () ->
+      for _ = 1 to 1024 do Trace.span "work" ignore done;
+      Eio.Time.sleep clock 100.));
+  check Alcotest.int "all are exported" 1024 !count;
+  check Alcotest.int "none is lost" 0 (Trace.lost () - before)
+
 let no_request_waits () =
   let wait = ref ignore and is_busy = ref false in
   let tracer = Trace.create (fun _ -> is_busy := true; !wait 20.; is_busy := false) in
@@ -639,6 +661,7 @@ let () =
         [
           test "when they go" when_they_go;
           test "what is lost" what_is_lost;
+          test "two exporters" two_exporters;
           test "no request waits" no_request_waits;
           test "not about itself" not_about_itself;
           test "a server that is cancelled" a_server_that_is_cancelled;

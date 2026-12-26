@@ -46,25 +46,26 @@ let run connections secure (message : Message.t) ~timers ~(limits : Limits.t) ~s
       ignore (give_back Cut : bool);
       Printexc.raise_with_backtrace exn backtrace
   in
-  let send_over_a_new_one () =
-    let* connection =
-      match
-        Timers.within timers limits.connect (fun _ -> connect connections secure message.url)
-      with
+  (* [`New] or [`Used] says whether the connection has had a request before. *)
+  let a_new_one () =
+    Result.map (fun connection -> connection, `New) (connect connections secure message.url)
+  in
+  let an_idle_or_a_new_one () =
+    match Connections.take connections message.url with
+    | Some connection -> Ok (connection, `Used)
+    | None -> a_new_one ()
+  in
+  let rec send get_connection =
+    let* connection, age =
+      match Timers.within timers limits.connect (fun _ -> get_connection ()) with
       | Ok result -> result
       | Error `Timeout -> Error (Error.Timed_out Connect)
     in
-    match send_over connection with
-    | Exchange.Answered result, _ -> Ok result
-    | Failed reason, _ -> Error reason
-    | Unanswered, _ -> Error Connection_lost
+    match send_over connection, age with
+    | (Exchange.Answered result, _), _ -> Ok result
+    | (Failed reason, _), _ -> Error reason
+    | (Unanswered, has_left), `Used when (not has_left) || Message.is_idempotent message ->
+      send a_new_one
+    | (Unanswered, _), (`Used | `New) -> Error Connection_lost
   in
-  match Connections.take connections message.url with
-  | None -> send_over_a_new_one ()
-  | Some connection -> (
-    match send_over connection with
-    | Exchange.Answered result, _ -> Ok result
-    | Failed reason, _ -> Error reason
-    | Unanswered, has_left ->
-      if has_left && not (Message.is_idempotent message) then Error Connection_lost
-      else send_over_a_new_one ())
+  send an_idle_or_a_new_one

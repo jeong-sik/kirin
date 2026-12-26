@@ -35,7 +35,14 @@ val redirect_response : ?status:int -> string -> response
 val json_response : ?status:int -> Yojson.Safe.t -> response
 val error_response : status:int -> message:string -> response
 val is_static_asset : string -> bool
-val serve_static : config -> string -> response option
+
+(** [serve_static config request] is the file that the path of [request] names, in the
+    build or else in [public_path], as {!Kirin.Static.live} answers for it: with its media
+    type and an ETag, and as a 304 or a part when the headers of [request] ask for that. It
+    is [None] when there is none, and also for names that start with a dot and links that
+    lead out of the directory. *)
+val serve_static : config -> request_info -> response option
+
 val find_route : config -> string -> Route_def.t option
 val handle_static : config -> request_info -> response
 val handle_server : config -> request_info -> response

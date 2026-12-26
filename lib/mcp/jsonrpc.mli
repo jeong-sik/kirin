@@ -1,51 +1,46 @@
-type id = Int of int | String of string | Null
-type error_code =
-    Parse_error
-  | Invalid_request
-  | Method_not_found
-  | Invalid_params
-  | Internal_error
-  | Custom of int
-type error = {
-  code : error_code;
-  message : string;
-  data : Yojson.Safe.t option;
-}
-type request = { id : id; method_ : string; params : Yojson.Safe.t option; }
-type response = {
-  id : id;
-  result : Yojson.Safe.t option;
-  error : error option;
-}
-type notification = { method_ : string; params : Yojson.Safe.t option; }
+(** Messages of JSON-RPC 2.0 as MCP uses them: one at a time, with parameters by
+    name, and with ids that are never null. *)
+
+(** It goes back as it came, digit by digit. *)
+type id = [ `Int of int | `Intlit of string | `String of string ]
+
+(** Parameters that are not there are none. *)
+type params = (string * Yojson.Safe.t) list
+
 type message =
-    Request of request
-  | Response of response
-  | Notification of notification
-val error_code_to_int : error_code -> int
-val error_code_of_int : int -> error_code
-val id_to_json : id -> [> `Int of int | `Null | `String of string ]
-val error_to_json : error -> [> `Assoc of (string * Yojson.Safe.t) list ]
-val encode_request : request -> [> `Assoc of (string * Yojson.Safe.t) list ]
-val encode_response :
-  response -> [> `Assoc of (string * Yojson.Safe.t) list ]
-val encode_notification :
-  notification -> [> `Assoc of (string * Yojson.Safe.t) list ]
-val encode : message -> [> `Assoc of (string * Yojson.Safe.t) list ]
-val id_of_json : [> `Int of int | `Null | `String of string ] -> id
-val error_of_json : Yojson__Safe.t -> error
-val decode_request : Yojson__Safe.t -> request
-val decode_response : Yojson__Safe.t -> response
-val decode_notification : Yojson__Safe.t -> notification
-val decode : Yojson__Safe.t -> message
-val make_request :
-  id:id -> method_:string -> ?params:Yojson.Safe.t -> unit -> request
-val make_response :
-  id:id -> ?result:Yojson.Safe.t -> ?error:error -> unit -> response
-val make_notification :
-  method_:string -> ?params:Yojson.Safe.t -> unit -> notification
-val make_error :
-  code:error_code -> message:string -> ?data:Yojson.Safe.t -> unit -> error
-val success_response : id:id -> Yojson.Safe.t -> response
-val error_response : id:id -> error -> response
-val extract_meta : [> `Assoc of (string * 'a) list ] option -> 'a option
+  | Request of { id : id; meth : string; params : params }
+  | Notification of { meth : string; params : params }
+
+(** What went wrong. The protocol has a number for each. *)
+type code =
+  | Parse_error  (** -32700 *)
+  | Invalid_request  (** -32600 *)
+  | Method_not_found  (** -32601 *)
+  | Invalid_params  (** -32602 *)
+  | Internal_error  (** -32603 *)
+  | Resource_not_found  (** -32002, until 2025-11-25 *)
+  | Header_mismatch  (** -32020, since 2026-07-28 *)
+  | Unsupported_version  (** -32022, since 2026-07-28 *)
+
+type error = { code : code; message : string; data : Yojson.Safe.t option }
+
+val error : ?data:Yojson.Safe.t -> code -> string -> error
+
+(** The members of a result, or an error. *)
+type reply = ((string * Yojson.Safe.t) list, error) result
+
+(** [read text] is the message in [text]. An error comes with the id of the
+    request that it answers, if there is one. *)
+val read : string -> (message, id option * error) result
+
+(** [id_of json] is [None] for what cannot be an id. *)
+val id_of : Yojson.Safe.t -> id option
+
+(** {1 What a server sends} *)
+
+val response : id -> reply -> Yojson.Safe.t
+
+(** An error, also for a message whose id nobody knows. *)
+val failure : id option -> error -> Yojson.Safe.t
+
+val notification : string -> params -> Yojson.Safe.t
