@@ -709,8 +709,9 @@ let () = Kirin.start @@ Kirin.compress @@ Kirin.static assets @@ routes
 ```
 
 `load_exn` reads, hashes and compresses the files once, so call it before the server
-starts. `load` returns a `result` instead, with the path and the reason. `url` raises `Invalid_argument` for a file that is not there. Computed when
-the program starts, as here, a misspelled name stops the start.
+starts. `load` returns a `result` instead, with the path and the reason. `url` raises
+`Invalid_argument` for a file that is not there. Computed when the program starts, as
+here, a misspelled name stops the start.
 
 | Request | Answer |
 |---|---|
