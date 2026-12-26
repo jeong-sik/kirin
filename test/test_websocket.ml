@@ -666,6 +666,23 @@ let no_pings () =
   Alcotest.(check bool) "open" false (C.is_closed c);
   check_seen "nothing was sent" [] c
 
+(* Until the next ping is due, an hour later, nothing else would let go of it. *)
+let a_connection_that_has_ended () =
+  let kept = Weak.create 1 in
+  let run ~sleep:_ ws =
+    Weak.set kept 0 (Some ws);
+    Ws.iter ignore ws
+  in
+  connect ~ping_every:3600. run @@ fun c ->
+  c.sleep 1.;
+  Gc.full_major ();
+  Alcotest.(check bool) "it is there" true (Weak.check kept 0);
+  C.send c (frame Close "");
+  ignore (C.await_closed c : float);
+  c.sleep 1.;
+  Gc.full_major ();
+  Alcotest.(check bool) "and is forgotten" false (Weak.check kept 0)
+
 (* The function neither sends nor receives. *)
 let busy_functions () =
   connect (fun ~sleep _ -> sleep 1000.) @@ fun c ->
@@ -1148,6 +1165,7 @@ let tests =
         Alcotest.test_case "silent clients" `Quick silent_clients;
         Alcotest.test_case "slow clients" `Quick slow_clients;
         Alcotest.test_case "no pings" `Quick no_pings;
+        Alcotest.test_case "a connection that has ended" `Quick a_connection_that_has_ended;
         Alcotest.test_case "busy functions" `Quick busy_functions;
       ] );
     ( "bounds",

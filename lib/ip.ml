@@ -138,9 +138,6 @@ let range text =
            (to_string (Ipaddr.of_raw first)));
     { first; bits }
 
+(* An address of the other kind has another length. *)
 let is_in ranges ip =
-  let bytes = raw ip in
-  List.exists
-    (fun { first; bits } ->
-      String.length first = String.length bytes && String.equal first (first_bits ~bits bytes))
-    ranges
+  List.exists (fun { first; bits } -> String.equal first (first_bits ~bits (raw ip))) ranges

@@ -571,6 +571,45 @@ let failing_on_ready () =
   | () -> Alcotest.fail "it went on"
   | exception Failure why -> Alcotest.(check string) "why" "no" why
 
+(* Who has called [run] may give up, while its switch goes on. *)
+let a_run_that_is_cancelled () =
+  in_a_switch @@ fun ~sw ~env ->
+  let address, set_address = Eio.Promise.create () in
+  Eio.Fiber.first
+    (fun () ->
+      Kirin.run ~config ~port:0 ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env routes)
+    (fun () -> ignore (Eio.Promise.await address : Eio.Net.Sockaddr.stream));
+  match Eio.Net.connect ~sw (Eio.Stdenv.net env) (Eio.Promise.await address) with
+  | (_ : _ Eio.Net.stream_socket) -> Alcotest.fail "it still listens"
+  | exception Eio.Io (Eio.Net.E (Connection_failure (Refused _)), _) -> ()
+
+(* Without brackets nobody could tell where the port begins. Not every machine has this
+   address. *)
+let an_address_of_ipv6 () =
+  let said = ref [] in
+  Kirin.Logger.redirect (fun { message; _ } -> said := message :: !said);
+  Fun.protect ~finally:(fun () -> Kirin.Logger.configure ~output:stderr ()) @@ fun () ->
+  in_a_switch @@ fun ~sw ~env ->
+  let stop, set_stop = Eio.Promise.create () in
+  let rec await_announcement () =
+    match List.find_opt (fun line -> T.contains line "running on") !said with
+    | Some line -> line
+    | None -> Eio.Time.sleep (Eio.Stdenv.clock env) 0.01; await_announcement ()
+  in
+  let check_announcement line =
+    match Scanf.sscanf line "🦒 Kirin running on http://[::1]:%d%!" Fun.id with
+    | port -> Alcotest.(check bool) "its real port" true (port > 0)
+    | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) -> Alcotest.fail line
+  in
+  match
+    Eio.Fiber.both
+      (fun () -> Kirin.run ~config ~host:"::1" ~port:0 ~stop ~sw ~env routes)
+      (fun () -> check_announcement (await_announcement ()); Eio.Promise.resolve set_stop ())
+  with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System (EADDRNOTAVAIL | EAFNOSUPPORT); _ } ->
+    Alcotest.skip ()
+
 let addresses_that_cannot_be_used () =
   let check what config expected =
     match in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~sw ~env routes with
@@ -654,5 +693,7 @@ let () =
           case "work that comes too late" work_that_comes_too_late;
           case "a stop that comes first" a_stop_that_comes_first;
           case "on_ready fails" failing_on_ready;
+          case "a run that is cancelled" a_run_that_is_cancelled;
+          case "an address of IPv6" an_address_of_ipv6;
           case "addresses that cannot be used" addresses_that_cannot_be_used;
           case "settings that make no sense" settings_that_make_no_sense ] ) ]
