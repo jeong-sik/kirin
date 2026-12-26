@@ -1,4 +1,4 @@
 ; So that the tests also compile these.
 (alias
  (name runtest)
- (deps streaming/main.exe high_performance/main.exe))
+ (deps site/main.exe streaming/main.exe high_performance/main.exe))

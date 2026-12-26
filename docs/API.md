@@ -19,9 +19,9 @@ Complete API documentation for the Kirin OCaml web framework.
 - [WebSocket](#websocket)
 - [Server-Sent Events](#server-sent-events)
 - [Multipart Forms](#multipart-forms)
+- [Caching](#caching)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
-- [ETag](#etag)
 - [Database](#database)
 - [React Integration](#react-integration)
 
@@ -440,6 +440,34 @@ Kirin.json_string {|{"ready": true}|}
 Kirin.empty `No_content
 ```
 
+### Streams and Downloads
+
+```ocaml
+(** A body that the function sends while it makes it *)
+val stream :
+  ?status:Http.Status.t -> ?headers:(string * string) list -> ?length:int ->
+  ((string -> unit) -> unit) -> Response.t
+
+(** Makes browsers save the body as a file with this name *)
+val attachment : string -> Response.t -> Response.t
+```
+
+`send` returns when the client has taken the text, so a body may be longer than
+the memory. The function is cancelled when the client goes away.
+
+```ocaml
+let export db _req =
+  Kirin.stream ~headers:[ "Content-Type", "text/csv; charset=utf-8" ] (fun send ->
+    send "day,orders\n";
+    Orders.iter db (fun order -> send (Orders.to_csv order)))
+  |> Kirin.attachment "주문.csv"
+```
+
+`Response.stream_flow` is the same for code that writes to a sink of Eio. In the
+other direction, `Eio.Flow.copy (Request.body_source req) file` writes a request
+body to a file while it arrives. [`examples/streaming`](../examples/streaming/main.ml)
+does both.
+
 ### Error Responses
 
 ```ocaml
@@ -654,31 +682,106 @@ let log_requests : Kirin.middleware = fun handler req ->
 ## Static Files
 
 ```ocaml
-(** Static file middleware *)
-val static : string -> dir:string -> middleware
+(** Answers for the files of a directory, and leaves the rest to the next handler *)
+val static : Static.t -> middleware
+
+(** A handler for one file *)
+val file : ?content_type:string -> string -> Request.t -> Response.t
 ```
 
-**Parameters:**
-- `string` - URL prefix (e.g., "/assets")
-- `~dir` - Local directory path (e.g., "./public")
+### Files of a Release
 
-**Example:**
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.static "/assets" ~dir:"./public"
-  @@ Kirin.static "/uploads" ~dir:"./uploads"
-  @@ routes
+(** The files in a directory and below it, for the URLs below [at] *)
+val Static.load_exn :
+  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) ->
+  ?hidden:string list -> ?memory:int -> at:string -> string -> Static.t
 
-(* GET /assets/css/style.css -> ./public/css/style.css *)
-(* GET /uploads/image.png -> ./uploads/image.png *)
+(** The URL of a file, for its name *)
+val Static.url : Static.t -> string -> string
 ```
 
-**Features:**
-- Automatic MIME type detection
-- Directory index (serves `index.html` for directories)
-- Cache headers (`Cache-Control: public, max-age=3600`)
-- Security: Prevents directory traversal attacks
-- HEAD request support
+```ocaml
+let assets = Kirin.Static.load_exn ~at:"/assets" "public"
+let style = Kirin.Static.url assets "app.css"   (* "/assets/app.3f2a9c1d.css" *)
+
+let () = Kirin.start @@ Kirin.compress @@ Kirin.static assets @@ routes
+```
+
+`load_exn` reads, hashes and compresses the files once, so call it before the server
+starts. `load` returns a `result` instead, with the path and the reason. `url` raises `Invalid_argument` for a file that is not there. Computed when
+the program starts, as here, a misspelled name stops the start.
+
+| Request | Answer |
+|---|---|
+| `/assets/app.3f2a9c1d.css` | The file, for a year: `public, max-age=31536000, immutable` |
+| `/assets/app.css` | The file, and browsers ask each time whether it is still the same: `no-cache` |
+| `/assets/docs/` | `docs/index.html` |
+| `/assets/docs` | A redirect to `/assets/docs/` |
+| `/assets/missing.css`, `/assets/.env`, `POST /assets/app.css` | What the next handler says |
+| `/assets/app.00000000.css` | The same, and a 404 gets `no-store` |
+
+Every file has a media type, an ETag and `Accept-Ranges`. Text also has a gzip form
+for the clients that take it. A client that has the file gets a 304, and one that
+asks for a part gets a 206.
+
+| Argument | |
+|---|---|
+| `~cache` | The policy for the URL without the hash, for the name of a file. A build tool that puts hashes into names itself can have `~cache:(fun _ -> Kirin.Cache_control.immutable)`. |
+| `~types` | [Media types](#media-types) |
+| `~hidden` | Names that are shown although they start with a dot, such as `[ ".well-known" ]` |
+| `~memory` | How many bytes of the files stay in memory, the small files first (default: 64 MiB). The others are read from the disk while they are sent. |
+
+**During a deployment** a page of the old release can ask a new server for a file
+that has another hash there. That is a 404. To avoid it, copy the files of the last
+release into the new directory under the names that they had in their URLs, such as
+`app.3f2a9c1d.css`. The hash is the first 8 digits of `sha256sum app.css`.
+
+### Files That Change
+
+```ocaml
+val Static.live :
+  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) ->
+  ?hidden:string list -> at:string -> string -> Static.t
+```
+
+`live` looks at the disk for each request: in development, and for files that users
+upload. `url` returns the name without a hash, so the same pages work with both.
+
+```ocaml
+(* As a download, because a page among the uploads could run its scripts as a page
+   of this site. *)
+let uploads = Kirin.Static.live ~at:"/uploads" "/var/lib/app/uploads"
+
+let download req =
+  Kirin.Static.middleware uploads (fun _ -> Kirin.not_found ()) req
+  |> Kirin.attachment "upload"
+```
+
+### One File
+
+```ocaml
+Kirin.get "/robots.txt" (Kirin.file "public/robots.txt")
+
+Kirin.get "/report" (fun req ->
+  Kirin.file "/srv/report.pdf" req |> Kirin.attachment "보고서.pdf")
+```
+
+The path is up to the program. For names from a client there is `Static.live`.
+
+### Media Types
+
+One table says what the ending of a name means, and what gzip makes smaller:
+
+```ocaml
+let types =
+  Kirin.Media_type.(
+    default
+    |> add ~ext:".gpx" "application/gpx+xml"
+    |> add ~ext:".glb" "model/gltf-binary")
+
+let assets = Kirin.Static.load_exn ~types ~at:"/assets" "public"
+```
 
 ---
 
@@ -1659,31 +1762,153 @@ same one.
 
 ---
 
+## Caching
+
+[`examples/site`](../examples/site/main.ml) uses all of this in one program.
+
+### Cache-Control
+
+```ocaml
+(** A policy for a group of routes *)
+val cache_control : Cache_control.t -> middleware
+
+module Cache_control : sig
+  val no_store : t                (* nobody keeps it *)
+  val no_cache : t                (* everybody may, and asks before each use *)
+  val private_no_cache : t        (* the same, for the browser of one user *)
+  val private_ : ?stale_while_revalidate:int -> int -> t
+  val public : ?s_maxage:int -> ?stale_while_revalidate:int -> int -> t
+  val immutable : t               (* for a year *)
+end
+```
+
+```ocaml
+Kirin.scope "/posts"
+  [ Kirin.cache_control (Kirin.Cache_control.public ~s_maxage:600 60) ]
+  [ Kirin.get "/:id" show_post ]
+```
+
+The policy goes to answers to GET and HEAD that have no Cache-Control of their own:
+
+- An answer that succeeds, and a 304, get it. If the answer sets a cookie, it is for
+  one user, so a public policy becomes a private one.
+- An error, 400 and above, gets `no-store`. Otherwise a CDN could show a 404 after
+  the page is there.
+- A redirect stays as it is.
+
+### Conditional Requests
+
+```ocaml
+(** Compares pages that are ready with what the client has *)
+val etag : middleware
+
+(** Names the version of a page *)
+val with_etag : Etag.t -> Response.t -> Response.t
+
+(** Decides before the page is made *)
+val Conditional.respond :
+  ?etag:Etag.t -> ?last_modified:float -> ?headers:(string * string) list ->
+  Request.t -> (unit -> Response.t) -> Response.t
+```
+
+`Kirin.etag` gives each 200 the hash of its body as an ETag, unless the handler has
+set one. A client that has this version gets a 304 without a body, and one that asks
+for a part gets a 206. The handler runs each time, so this saves the way and not the
+work. Streams pass through.
+
+A handler that knows the version of what it shows saves the work too:
+
+```ocaml
+let show db req =
+  let post = Posts.find db (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.weak post.revision) (fun () ->
+    Kirin.html (page post))
+```
+
+A tag is `Etag.strong` when it names the exact bytes, and `Etag.weak` when it names
+what the page says. `If-Match` works with a strong one only, and so does a download
+that goes on where it broke off.
+
+With PUT, PATCH and DELETE the function runs only if the client named the current
+version with `If-Match`, or no version at all. Otherwise the answer is a 412, and the
+change of somebody else is not lost:
+
+```ocaml
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.strong document.version) (fun () ->
+    Documents.store db document (Kirin.body req);
+    Kirin.empty `No_content)
+```
+
+Between `find` and `store` somebody else can be faster still. Do both in one
+transaction.
+
+### Values in Memory
+
+```ocaml
+module Cache : sig
+  type ('k, 'v) t
+
+  (* [clock] is for tests *)
+  val create :
+    ?clock:_ Eio.Time.Mono.t -> ?max_size:int -> ?default_ttl:float -> unit -> ('k, 'v) t
+  val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
+  val get : ('k, 'v) t -> 'k -> 'v option
+  val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
+  val remove : ('k, 'v) t -> 'k -> bool
+  val remove_if : ('k, 'v) t -> ('k -> 'v -> bool) -> unit
+  val clear : ('k, 'v) t -> unit
+  val stats : ('k, 'v) t -> stats
+end
+```
+
+```ocaml
+(* Up to 10,000 users, for five minutes *)
+let users = Kirin.Cache.create ~max_size:10_000 ~default_ttl:300. ()
+
+let get_user db id =
+  Kirin.Cache.get_or_set users id (fun () -> Users.find db id)
+
+let rename_user db id name =
+  Users.rename db id name;
+  ignore (Kirin.Cache.remove users id : bool)
+```
+
+- Of all requests that need the same user at the same time, one asks the database.
+  The others wait for its result. If it raises, they get the exception, and nothing is
+  kept.
+- When the cache is full, the entry goes that was not used for the longest time.
+- `remove` goes after the change. A `get_or_set` that read the old user just before
+  does not put it back.
+- Keys are compared by what they contain, so a tuple is a key too. The key has to name
+  everything that the value depends on, such as the user or the language.
+- A cache works in every domain and before the server starts.
+
+---
+
 ## Compression
 
 ```ocaml
-(** Compression middleware (gzip/deflate) *)
-val compress : middleware
-
-(** Compress string using gzip *)
-val compress_gzip : string -> string
-
-(** Compress string using deflate *)
-val compress_deflate : string -> string
+(** gzip for the clients that take it *)
+val compress : ?min_size:int -> middleware
 ```
 
-**Features:**
-- Automatic Accept-Encoding detection
-- Skips already-compressed content (images, video, etc.)
-- Only compresses when it reduces size
-- Adds `Content-Encoding` and `Vary` headers
-
-**Example:**
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.compress  (* Add before routes for response compression *)
-  @@ routes
+let () = Kirin.start @@ Kirin.compress @@ Kirin.etag @@ routes
 ```
+
+It compresses text of 1 KiB and more (`~min_size`). Photos, sound, video and archives
+are compressed already and stay as they are. So do streams, bodies that have a
+Content-Encoding, and responses with `Cache-Control: no-transform`.
+
+The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
+does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
+`etag`.
+
+`Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
+Without a pool it does so in steps, and other requests go on in between.
+`Compress.gzip` compresses a string.
 
 ---
 
@@ -1732,38 +1957,6 @@ let () = Kirin.start ~port:8000
 
 ---
 
-## ETag
-
-```ocaml
-(** ETag type *)
-type t =
-  | Strong of string
-  | Weak of string
-
-(** ETag middleware *)
-val etag : middleware
-
-(** Generate ETag from content *)
-val generate_etag : ?weak:bool -> string -> Etag.t
-
-(** Add ETag header to response *)
-val with_etag : Etag.t -> Response.t -> Response.t
-```
-
-**Example:**
-```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.etag  (* Automatic ETag generation and 304 responses *)
-  @@ routes
-```
-
-**Features:**
-- Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified)
-- Strong and weak ETag support
-
----
-
 ## Internal Modules
 
 For advanced use cases, internal modules are exposed:
@@ -1774,8 +1967,11 @@ module Response = Response
 module Router = Router
 module Middleware = Middleware
 module Static = Static
+module Media_type = Media_type
 module Cookie = Cookie
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
@@ -1787,8 +1983,7 @@ module Template = Template
 **Example:**
 ```ocaml
 (* Direct access to internal functions *)
-let mime = Kirin.Static.get_mime_type "file.json"
-let safe = Kirin.Static.is_safe_path "../etc/passwd"
+let content_type = Kirin.Media_type.(of_name default) "file.json"
 let etag = Kirin.Etag.generate "content"
 ```
 
@@ -1960,75 +2155,6 @@ that failed.
 
 ## High-Performance Modules
 
-### Streaming
-
-Large data handling without memory overflow. Process data incrementally using chunks.
-
-```ocaml
-(** Chunk for streaming *)
-type chunk =
-  | Data of string
-  | End
-
-(** Streaming source - lazy sequence of chunks *)
-type source = unit -> chunk
-
-(** Streaming sink - consumes chunks *)
-type 'a sink = chunk -> 'a
-
-(** Streaming transform - modifies chunks *)
-type transform = chunk -> chunk
-```
-
-#### File Streaming
-
-```ocaml
-(** Stream from file *)
-val file_source : string -> source
-
-(** Stream to file *)
-val file_sink : string -> unit sink
-
-(** Copy file using streaming *)
-val copy_file : src:string -> dst:string -> unit
-```
-
-#### Transformations
-
-```ocaml
-(** Map over chunks *)
-val map : (string -> string) -> transform
-
-(** Filter chunks *)
-val filter : (string -> bool) -> transform
-
-(** Take n bytes *)
-val take : int -> transform
-
-(** Drop n bytes *)
-val drop : int -> transform
-
-(** Compose transforms *)
-val ( >> ) : transform -> transform -> transform
-```
-
-**Example:**
-```ocaml
-(* Process large CSV file line by line *)
-let uppercase_lines =
-  Kirin.Streaming.file_source "input.csv"
-  |> Kirin.Streaming.lines
-  |> Kirin.Streaming.map String.uppercase_ascii
-  |> Kirin.Streaming.to_sink (Kirin.Streaming.file_sink "output.csv")
-
-(* Streaming HTTP response *)
-let stream_handler _req =
-  let source = Kirin.Streaming.file_source "large_file.bin" in
-  Kirin.Streaming.stream_response source
-```
-
----
-
 ### Pool
 
 A pool of connections that several fibers and domains share. It opens
@@ -2170,69 +2296,6 @@ let work_buffer = Kirin.Backpressure.Buffer.create
 let submit_work item =
   if not (Kirin.Backpressure.Buffer.push work_buffer item) then
     Printf.eprintf "Work dropped due to backpressure\n"
-```
-
----
-
-### Cache
-
-LRU (Least Recently Used) cache with optional TTL support.
-
-```ocaml
-(** Cache type *)
-type ('k, 'v) t
-
-(** Cache configuration *)
-type config = {
-  max_size : int;        (** Maximum entries *)
-  default_ttl : float option;  (** Default TTL in seconds *)
-}
-```
-
-#### Operations
-
-```ocaml
-(** Create cache *)
-val create : ?config:config -> unit -> ('k, 'v) t
-
-(** Get value *)
-val get : ('k, 'v) t -> 'k -> 'v option
-
-(** Set value with optional TTL *)
-val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
-
-(** Get or compute and cache *)
-val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
-
-(** Remove value *)
-val remove : ('k, 'v) t -> 'k -> unit
-
-(** Clear all entries *)
-val clear : ('k, 'v) t -> unit
-
-(** Cache statistics *)
-val stats : ('k, 'v) t -> stats
-```
-
-**Example:**
-```ocaml
-(* User cache with 5-minute TTL *)
-let user_cache = Kirin.Cache.create ~config:{
-  max_size = 10000;
-  default_ttl = Some 300.0;  (* 5 minutes *)
-} ()
-
-let get_user id =
-  Kirin.Cache.get_or_set user_cache id (fun () ->
-    Db.fetch_user id  (* Only called on cache miss *)
-  )
-
-(* Response memoization *)
-let expensive_handler req =
-  let cache_key = Kirin.Request.path req in
-  Kirin.Cache.get_or_set ~ttl:60.0 response_cache cache_key (fun () ->
-    compute_expensive_response req
-  )
 ```
 
 ---
@@ -2394,13 +2457,11 @@ let results = Kirin.Parallel.map_chunked ~chunk_size:100 ~domains:4
 
 ### Streaming for Large Data
 ```ocaml
-(* BAD: Loads entire file into memory *)
-let content = In_channel.read_all "huge.csv"
+(* BAD: The whole file is in memory for each request *)
+let download _req = Kirin.text (Kirin.Fs_compat.load "huge.csv")
 
-(* GOOD: Stream processing *)
-Kirin.Streaming.file_source "huge.csv"
-|> Kirin.Streaming.lines
-|> Kirin.Streaming.fold process_line initial
+(* GOOD: 64 KiB at a time, and a download that broke off can go on *)
+let download = Kirin.file "huge.csv"
 ```
 
 ### Connection Pooling
@@ -2418,11 +2479,9 @@ let handler db req = show_user db req
 
 ### Caching Hot Data
 ```ocaml
-(* Use get_or_set for transparent memoization *)
+(* When this expires, one request loads it, and the others wait for that *)
 let get_config key =
-  Kirin.Cache.get_or_set config_cache key (fun () ->
-    load_config_from_db key
-  )
+  Kirin.Cache.get_or_set configs key (fun () -> load_config_from_db key)
 ```
 
 ### Parallel for CPU-Bound Work

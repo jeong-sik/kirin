@@ -239,10 +239,20 @@ Dream.router [
 
 ### Kirin
 ```ocaml
-Kirin.router [
-  Kirin.get "/static/*" (Kirin.static ~dir:"public/" ());
-]
+let assets = Kirin.Static.load_exn ~at:"/static" "public"
+
+let () =
+  Kirin.start
+  @@ Kirin.static assets
+  @@ Kirin.router [ Kirin.get "/" home ]
 ```
+
+**차이점:**
+- 라우트가 아니라 미들웨어입니다. 파일이 없으면 뒤에 있는 라우터가 답합니다.
+- 폴더를 시작할 때 한 번 읽습니다. 개발할 때는 `Static.live` 를 쓰면 요청마다 디스크를 봅니다.
+- `Kirin.Static.url assets "app.css"` 는 `/static/app.3f2a9c1d.css` 처럼 내용의 해시가 든 주소를 줍니다. 브라우저는 이 주소를 1년 동안 다시 묻지 않습니다.
+- `ETag`, 304, 일부만 받기, gzip 이 들어 있습니다.
+- 파일 하나만 보여 줄 때는 `Kirin.get "/robots.txt" (Kirin.file "robots.txt")` 입니다.
 
 ## 폼 처리
 

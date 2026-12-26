@@ -552,7 +552,7 @@ type body =
 body is complete. There is no queue and no `None` at the end. `send` returns once
 the client's connection took the chunk.
 
-`Kirin.stream` and `Stream.response` are called as before.
+`Kirin.stream` is called as before, with its headers as a list of pairs.
 Code that matched on `Producer`, or built a body from an `Eio.Stream.t`, no
 longer compiles.
 
@@ -575,9 +575,7 @@ Three behaviours are different for clients:
   `limits.write` seconds (default 60) loses the connection.
 
 Also removed: `stream_read_timeout` in `Server.config` and `Kirin.start`,
-`Stream.write_to_buffer`, `Stream.to_response`, `Kirin.stream_to_response`,
-`Stream.encode_chunk`, `Stream.final_chunk`,
-`Kirin_solid.Streaming.format_chunk` and `end_chunk`,
+`Kirin.stream_to_response`, `Kirin_solid.Streaming.format_chunk` and `end_chunk`,
 `Kirin_vue.Streaming.encode_chunked` and `encode_chunked_end`, and the type
 `Kirin_vue.Handler.streaming_response`. `Kirin_vue.finish_streaming` and
 `Kirin_vue.Streaming.finish` return `unit`. `Kirin_vue.Handler.auth_middleware`
@@ -1289,8 +1287,7 @@ Functions that put a caller's string into a response header now raise
 - `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`
   and `htmx`
 - `Cookie.make`, for the name, `path` and `domain`
-- `Stream.file_response` and `Stream.file_inline`, for `filename` and
-  `content_type`
+- `Static.file`, for `content_type`
 
 Before, such a byte ended the header line, and the rest of the value
 went out as another header. The server also checks every response with
@@ -1314,28 +1311,175 @@ let tag name resp =
   else Kirin.Response.with_header "X-User" name resp
 ```
 
-### `Static.static` no longer follows symlinks out of `dir`
+### `Kirin.static` takes files that were loaded before
 
-`Static.static` resolves each requested file with `Unix.realpath` and
-serves it only when the real path is inside `dir` (#107). A symlink
-under `dir` that points outside it now falls through to the next
-handler, usually a 404. Before, the target was served. A symlink whose
-target stays inside `dir` still works, and `dir` itself may be a
-symlink.
+`Static.load` reads a directory when the program starts, and `Static.live` looks at
+the disk for each request, as `Kirin.static` did (#170). `Kirin.static` takes what
+they return.
 
-A deployment that links an outside directory into the static root, such
-as `public/uploads -> /var/lib/app/uploads`, stops serving those files.
+What a client gets is different too:
+
+- A file has an ETag and `Cache-Control: no-cache`, so a browser asks each time, and
+  gets a 304 while the file is the same. Before, there was neither, and it got the
+  whole file again. With the URLs of `Static.url` it does not ask for a year.
+- Only GET and HEAD get a file. Other methods go on to the next handler.
+- Names that start with a dot, such as `.env`, are not shown. Name the exceptions
+  with `~hidden:[ ".well-known" ]`.
+- `/docs/` is `docs/index.html`, and `/docs` leads there. Both were a 404.
+- A link that leads out of the directory is not followed (#107).
+- Scripts are `text/javascript`, not `application/javascript` (RFC 9239), and `.woff`
+  is `font/woff`.
 
 #### Migration
 
 ```ocaml
-(* Before: public/uploads is a symlink to /var/lib/app/uploads *)
-let app = Kirin.Static.static "/static" ~dir:"public" routes
+(* Before *)
+let app = Kirin.static "/static" ~dir:"public" routes
 
-(* After: serve the target directory under its own prefix *)
-let app =
-  Kirin.Static.static "/static/uploads" ~dir:"/var/lib/app/uploads"
-    (Kirin.Static.static "/static" ~dir:"public" routes)
+(* After *)
+let files = Kirin.Static.load_exn ~at:"/static" "public"
+let app = Kirin.static files routes
+
+(* Before: public/uploads is a link to /var/lib/app/uploads, where files come and go *)
+let app = Kirin.static "/static" ~dir:"public" routes
+
+(* After *)
+let uploads = Kirin.Static.live ~at:"/static/uploads" "/var/lib/app/uploads"
+let app = Kirin.static uploads @@ Kirin.static files routes
+```
+
+| Before | After |
+|---|---|
+| `Static.static` | `Static.middleware` |
+| `Static.get_mime_type path`, `Stream.mime_of_filename path` | `Media_type.(of_name default) path` |
+| `Static.mime_of_ext ".css"` | `Media_type.(of_name default) "a.css"` |
+| `Static.is_safe_path`, `Static.resolve_under` | `Static.live`, which never leaves its directory |
+
+### The module `Stream` is gone
+
+Streams are in `Response`, files in `Static`, and the body of a request goes to a file
+with a function of Eio (#170).
+
+| Before | After |
+|---|---|
+| `Kirin.stream ~headers write`, `Stream.response ~headers write` | `Kirin.stream ~headers write`, with the headers as a list of pairs |
+| `Stream.flow_response write` | `Response.stream_flow write` |
+| `Kirin.stream_file_inline path`, `Stream.file_inline path` | `Kirin.file path req` |
+| `Kirin.stream_file ~filename path`, `Stream.file_response ~filename path` | `Kirin.file path req \|> Kirin.attachment filename` |
+| `Kirin.save_upload`, `Stream.save_upload_with_progress` | `Eio.Flow.copy (Request.body_source req) file` |
+| `Kirin.read_chunks`, `Stream.read_with_progress` | `Eio.Flow.single_read (Request.body_source req) buffer` |
+| `Stream.of_lines lines`, `Stream.of_seq seq` | `List.iter send lines`, `Seq.iter send seq` |
+| `Stream.with_header`, `Stream.status`, `Stream.headers` | The same functions of `Response` |
+
+`Kirin.file` needs the request, because the answer depends on it: a client that has the
+file gets a 304, and one that asks for a part gets a 206.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let report _req = Kirin.stream_file ~filename:"report.pdf" "/srv/report.pdf"
+
+(* After *)
+let report req = Kirin.file "/srv/report.pdf" req |> Kirin.attachment "report.pdf"
+
+(* Before: the whole body was in memory, and it could have 10 MiB *)
+let save req path = Kirin.save_upload ~request:req ~dest_path:path ()
+
+(* After: [fs] is [Eio.Stdenv.fs env] *)
+let save fs req path =
+  Kirin.Request.set_body_limit 100_000_000 req;
+  Eio.Path.with_open_out ~create:(`Exclusive 0o600) Eio.Path.(fs / path) (fun file ->
+    Eio.Flow.copy (Kirin.Request.body_source req) file)
+```
+
+When the client disappears halfway, `Eio.Flow.copy` raises, and the file has the
+beginning of the upload. `examples/streaming` deletes it then.
+
+### ETags are checked, and `deflate` is gone
+
+`Etag.t` is private, and `Etag.parse` returns an `option` (#170). `Etag.strong` and
+`Etag.weak` make a tag, and raise `Invalid_argument` for a text that no tag can have,
+such as one with a quotation mark.
+
+`deflate` is two different formats on the wire (RFC 9110, 8.4.1.2). Browsers that take
+it take gzip as well.
+
+| Before | After |
+|---|---|
+| `Etag.Strong "7"`, `Etag.Weak "7"` as an expression | `Etag.strong "7"`, `Etag.weak "7"` |
+| `Kirin.generate_etag text` | `Etag.generate text` |
+| `Etag.generate ~weak:true text`, `Etag.generate_from_stats` | `Etag.weak version` |
+| `Etag.parse_if_none_match value` | `Etag.parse_list value` |
+| `Etag.matches a b`, with `~weak_comparison:false` | `Etag.equal_weak a b`, `Etag.equal_strong a b` |
+| `Etag.any_match tags tag` | `List.exists (Etag.equal_weak tag) tags` |
+| `Etag.check_if_match req tag` | `Conditional.respond ~etag:tag req build` |
+| `Etag.middleware` | `Kirin.etag` or `Conditional.middleware` |
+| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.gzip` |
+| `Compress.parse_accept_encoding value` | `Compress.accepts req` |
+| `Compress.skip_compression_for content_type` | `not Media_type.(compresses default content_type)` |
+
+What clients see:
+
+- A compressed page has another ETag than the plain one: it ends in `-gzip`.
+- A page whose handler gives it no Content-Type is not compressed any more.
+- A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
+  and DELETE never get one.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  match Kirin.Etag.check_if_match req (Kirin.Etag.Strong document.version) with
+  | `Precondition_failed -> Kirin.empty `Precondition_failed
+  | `Ok -> store db document req
+
+(* After *)
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.strong document.version) (fun () ->
+    store db document req)
+```
+
+### `Cache` computes a value once, and has fewer functions
+
+Of all callers that need a key at the same time, one runs the function that it gave to
+`get_or_set`, and the others get its result (#170). So this function must not ask the
+same cache for the same key: it would wait for itself.
+
+| Before | After |
+|---|---|
+| `Cache.create ~cleanup_interval` | Delete the argument. Nothing read it. |
+| `Cache.config`, `Cache.default_config` | The arguments of `Cache.create` |
+| `Cache.mem cache key` | `Option.is_some (Cache.get cache key)` |
+| `Cache.size cache`, `Cache.hit_rate cache` | `current_size`, `hits` and `misses` of `Cache.stats cache` |
+| `Cache.cleanup`, `Cache.keys`, `Cache.iter`, `Cache.fold` | `Cache.remove_if` to remove several entries |
+| `Cache.memoize cache ~key_fn f` | `fun x -> Cache.get_or_set cache (key_fn x) (fun () -> f x)` |
+| `Cache.make_key [ a; b ]` | The key `(a, b)`. With `make_key`, `[ "a:b" ]` and `[ "a"; "b" ]` were the same. |
+| `Cache.StringCache.t`, `Cache.IntCache.t` | `(string, user) Cache.t`, `(int, user) Cache.t` |
+
+`Cache.entry_info` has no replacement.
+
+### `Fs_compat` raises `Sys_error` in a server too
+
+In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
+Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too
+when there is a file at the path, instead of `Invalid_argument`. `get_fs` is gone.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.Fs_compat.load path with
+| text -> Some text
+| exception (Eio.Io _ | Sys_error _) -> None
+
+(* After *)
+match Kirin.Fs_compat.load path with
+| text -> Some text
+| exception Sys_error _ -> None
 ```
 
 ### `Multipart` returns typed errors and has two readers

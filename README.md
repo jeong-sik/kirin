@@ -36,17 +36,18 @@ let () = Kirin.start ~port:8000
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **File uploads** - Multipart form-data parsing
-- **Static files** - With MIME type detection and caching
+- **Static files** - URLs with the hash of the file, gzip, ranges
 - **Rate limiting** - Token bucket algorithm
-- **Compression** - Gzip and deflate support
-- **ETag caching** - Automatic 304 responses
+- **Compression** - gzip for the clients that take it
+- **Conditional requests** - 304 for what a client has already, 412 for a lost update
+- **Cache-Control** - One policy for a group of routes
 
 ### Components
-- **Streaming I/O** - Large file handling without memory overflow
+- **Streaming** - Downloads and uploads that are never whole in memory
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
 - **Backpressure** - Flow control to prevent producer overwhelming consumer
-- **LRU Cache** - In-memory caching with TTL support
+- **Cache** - Values in memory with an expiry; requests that need the same one share the work
 - **Background Jobs** - Priority job queue with retry support
 - **Parallel Processing** - OCaml 5 Domain-based true parallelism
 
@@ -63,7 +64,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - http 6.x
 - yojson, uri
 - digestif (for HMAC/hashing)
-- decompress (for gzip/deflate)
+- decompress (for gzip)
 
 ## Quick Start
 
@@ -223,8 +224,8 @@ let () = Kirin.start ~port:8000
   @@ Kirin.logger              (* Log requests/responses *)
   @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.cors ()             (* CORS headers *)
-  @@ Kirin.compress            (* Gzip/deflate compression *)
-  @@ Kirin.etag                (* ETag caching *)
+  @@ Kirin.compress            (* gzip *)
+  @@ Kirin.etag                (* 304 for a page that the client has already *)
   @@ Kirin.rate_limit          (* Rate limiting *)
   @@ Kirin.catch handler       (* Error handling *)
   @@ routes
@@ -275,14 +276,64 @@ let () = Kirin.start ~port:8000
 ## Static Files
 
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.logger
-  @@ Kirin.static "/assets" ~dir:"./public"
-  @@ routes
+let assets = Kirin.Static.load_exn ~at:"/assets" "public"
 
-(* GET /assets/style.css -> ./public/style.css *)
-(* GET /assets/js/app.js -> ./public/js/app.js *)
+let home _req =
+  Kirin.html (Printf.sprintf {|<link rel="stylesheet" href="%s">|}
+    (Kirin.Static.url assets "app.css"))
+
+let () = Kirin.start
+  @@ Kirin.compress
+  @@ Kirin.static assets
+  @@ Kirin.router [
+       Kirin.get "/" home;
+       Kirin.get "/robots.txt" (Kirin.file "robots.txt");
+     ]
 ```
+
+`url` returns `/assets/app.3f2a9c1d.css`. The name has the beginning of the hash
+of the file in it, so browsers keep it for a year without asking. When the file
+changes, the pages name another URL. `/assets/app.css` works too, and browsers ask
+each time whether it is still the same.
+
+`load_exn` reads the directory once, when the program starts. In development use
+`Kirin.Static.live ~at:"/assets" "public"`, which looks at the disk for each
+request. Names that start with a dot, such as `.env`, are not shown.
+
+## Caching
+
+```ocaml
+(* Browsers may show a post for a minute without asking, a CDN for ten. *)
+let blog = Kirin.scope "/posts"
+  [ Kirin.cache_control (Kirin.Cache_control.public ~s_maxage:600 60) ]
+  [ Kirin.get "/:id" show_post ]
+```
+
+A page that sets a cookie is only for the browser that gets it, and an error is
+kept by nobody, whatever the policy says.
+
+`Kirin.etag` compares each page with what the client has already, and answers with
+a 304 without a body when it is the same. The handler still makes the page. One
+that knows the version first saves that work too:
+
+```ocaml
+let show_post req =
+  let post = Posts.find (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.weak post.revision) (fun () ->
+    Kirin.html (page post))
+```
+
+`Kirin.Cache` keeps values in memory. When a hundred requests need the same one at
+once, one of them computes it and the others wait for the result:
+
+```ocaml
+let posts = Kirin.Cache.create ~default_ttl:60. ()
+
+let find_post id =
+  Kirin.Cache.get_or_set posts id (fun () -> Posts.find id)
+```
+
+[`examples/site`](examples/site/main.ml) has all of this in one program.
 
 ## Templates
 
@@ -447,7 +498,8 @@ while it arrives. Its documentation has an example that saves them, and deletes
 them again when the upload breaks off.
 
 The file name comes from the client. It has no directories, but store the file
-under a name of your own.
+under a name of your own. [`examples/streaming`](examples/streaming/main.ml) does
+so with files of up to 100 MiB, and shows them again as downloads.
 
 ## Cookies
 
