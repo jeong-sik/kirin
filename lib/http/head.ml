@@ -41,64 +41,23 @@ let error_status : error -> Http.Status.t = function
   | Unsupported_method -> `Not_implemented
   | Unsupported_version -> `Http_version_not_supported
 
-let max_fields = 100
+let max_fields = Head_text.max_fields
 
 let ( let* ) = Result.bind
 
 let line_end = "\r\n"
 let line_end_length = String.length line_end
 
-(* Finding the end of the head in what has arrived so far. *)
-
-type search =
-  | Found of int  (* the length of the head, its empty line included *)
-  | Bad_line
-  | Need_more of { line_start : int }  (* where the line begins that is not complete *)
-
-(* [search data ~line_start ~from] looks at the lines of [data] from
-   [line_start] on. There is no line feed between [line_start] and [from]. *)
-let rec search (data : Cstruct.t) ~line_start ~from =
-  match Bigstringaf.memchr data.buffer (data.off + from) '\n' (data.len - from) with
-  | -1 -> Need_more { line_start }
-  | at ->
-    let line_feed = at - data.off in
-    if line_feed = line_start || Cstruct.get_char data (line_feed - 1) <> '\r' then Bad_line
-    else
-      let next = line_feed + 1 in
-      if line_feed - 1 = line_start then Found next else search data ~line_start:next ~from:next
-
-let rec head_length r ~line_start ~from =
-  let data = Input.peek r in
-  match search data ~line_start ~from with
-  | Found length -> Ok length
-  | Bad_line -> Error Bad_line_end
-  | Need_more { line_start } -> (
-      let received = Cstruct.length data in
-      match Input.ensure r (received + 1) with
-      | () -> head_length r ~line_start ~from:received
-      | exception Input.Full ->
-        Error (if line_start = 0 then Target_too_long else Fields_too_long))
-
 let skip_empty_line r =
   Input.ensure r line_end_length;
   if Cstruct.to_string ~len:line_end_length (Input.peek r) = line_end then
     Input.consume r line_end_length
 
-(* Reading the fields of a head whose lines all end with CR LF and whose last
-   line is empty, which [head_length] has made sure of. [stop] is the position
-   of the CR. *)
-
-let line_stop s start = String.index_from s start '\n' - 1
-
-let version s : (version, error) result =
-  let is_digit = function '0' .. '9' -> true | _ -> false in
-  match s with
-  | "HTTP/1.1" -> Ok `HTTP_1_1
-  | "HTTP/1.0" -> Ok `HTTP_1_0
-  | _ when String.length s = 8 && String.starts_with ~prefix:"HTTP/" s
-           && is_digit s.[5] && s.[6] = '.' && is_digit s.[7] ->
-    if s.[5] = '1' then Ok `HTTP_1_1 else Error Unsupported_version
-  | _ -> Error Bad_request_line
+let version s =
+  Head_text.version s
+  |> Result.map_error (function
+       | `Not_a_version -> Bad_request_line
+       | `Unsupported -> Unsupported_version)
 
 let request_target meth raw =
   match (meth : Http.Method.t), raw with
@@ -118,15 +77,11 @@ let request_line line =
     Ok (meth, authority, target, version)
   | _ -> Error Bad_request_line
 
-(* The fields are collected in reverse, the order [Http.Header.t] keeps them in. *)
-let rec fields s start count acc =
-  let stop = line_stop s start in
-  if stop = start then Ok (Http.Header.of_list_rev acc)
-  else if count = max_fields then Error Too_many_fields
-  else
-    match Field.parse s ~start ~stop with
-    | Some field -> fields s (stop + line_end_length) (count + 1) (field :: acc)
-    | None -> Error Bad_field
+let fields text =
+  Head_text.fields text
+  |> Result.map_error (function
+       | `Bad_field -> Bad_field
+       | `Too_many_fields -> Too_many_fields)
 
 let host = "host"
 
@@ -143,10 +98,9 @@ let without_ignored_upgrade (version : version) headers =
   | `HTTP_1_0 -> Http.Header.remove headers "upgrade"
   | `HTTP_1_1 -> headers
 
-let parse s =
-  let stop = line_stop s 0 in
-  let* meth, target_authority, target, version = request_line (String.sub s 0 stop) in
-  let* headers = fields s (stop + line_end_length) 0 [] in
+let parse text =
+  let* meth, target_authority, target, version = request_line (Head_text.first_line text) in
+  let* headers = fields text in
   let headers = without_ignored_upgrade version headers in
   let* host_authority = host_field version headers in
   match target_authority with
@@ -155,18 +109,19 @@ let parse s =
     let headers = Http.Header.replace headers host authority in
     Ok { meth; target; authority = Some authority; version; headers }
 
+let read_text r =
+  Head_text.read r
+  |> Result.map_error (function
+       | Head_text.Bad_line_end -> Bad_line_end
+       | First_line_too_long -> Target_too_long
+       | Too_long -> Fields_too_long)
+
 let read r =
   skip_empty_line r;
-  let* length = head_length r ~line_start:0 ~from:0 in
-  let head = Cstruct.to_string ~len:length (Input.peek r) in
-  Input.consume r length;
-  parse head
+  let* text = read_text r in
+  parse text
 
-let wants_connection_kept t =
-  let options = Field.members t.headers "connection" in
-  let has option = List.mem option options in
-  (not (has "close"))
-  && match t.version with `HTTP_1_1 -> true | `HTTP_1_0 -> has "keep-alive"
+let wants_connection_kept t = Head_text.keeps_connection t.version t.headers
 
 let expects_continue t =
   match t.version with

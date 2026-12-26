@@ -72,6 +72,7 @@ Features:
   (ptime (>= "1.2.0"))
   (domain-name (>= "0.4.0"))
   (ipaddr (>= "5.0"))
+  (ca-certs (>= "1.0.0"))
   (bisect_ppx (and (>= 2.8) :with-dev-setup))
   (alcotest (and (>= "1.7.0") :with-test))
   (qcheck-core (and (>= "0.21") :with-test))

@@ -1,0 +1,14 @@
+let () =
+  Alcotest.run "Kirin_client"
+    [
+      "Url", Test_url.tests;
+      "Address", Test_address.tests;
+      "Exchange", Test_exchange.tests;
+      "Connections", Test_connections.tests;
+      "Time", Test_time.tests;
+      "Retry", Test_retry.tests;
+      "Redirect", Test_redirect.tests;
+      "Events", Test_events.tests;
+      "Https", Test_https.tests;
+      "Sockets", Test_sockets.tests;
+    ]
