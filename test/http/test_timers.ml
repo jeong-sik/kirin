@@ -12,9 +12,12 @@ let with_timers fn =
 
 let outcome = Alcotest.(result string (of_pp (fun ppf `Timeout -> Fmt.string ppf "Timeout")))
 
+(* The difference of two times is a little off. *)
+let rounding = 1e-6
+
 (* A limit is never early, and at most a tick late. *)
 let check_took name expected seconds =
-  if seconds < expected || seconds > expected +. tick +. 1e-6 then
+  if seconds < expected -. rounding || seconds > expected +. tick +. rounding then
     Alcotest.failf "%s took %gs, not %gs" name seconds expected
 
 let timed ~now name expected fn =

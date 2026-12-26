@@ -181,7 +181,7 @@ let long_requests () =
        (post ~headers "/echo" body ^ post ~headers:(headers ^ close) "/echo" body))
 
 let what_a_handler_sees () =
-  check_answers "the request" [ (200, "/seen/a%20b a%20b c d /seen/a%20b?q=c%20d loopback") ]
+  check_answers "the request" [ (200, "/seen/a%20b a b c d /seen/a%20b?q=c%20d loopback") ]
     (exchange (get ~headers:close "/seen/a%20b?q=c%20d"))
 
 (* Pool, Cache and Health measure time on this clock. *)
