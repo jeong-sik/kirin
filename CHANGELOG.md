@@ -59,6 +59,7 @@ Source-incompatible changes and their migrations are listed in
 - **Request id**: `Request.id` comes from a random source, or from a proxy that `behind_proxies` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
 
 ### Fixed
+- **Server**: a stop that comes while the server looks up its address ends `run` as usual. Before, `run` raised `Invalid_argument`. (#183)
 - **Redirects**: an address with spaces or with characters such as `가` is percent-encoded. Before, `redirect_local` sent the decoded path of a query as it was. (#184)
 - **Solid**, **Svelte**: a page that redirects with 303, 307 or 308 does so. Before, the response had the status 200, and the browser stayed where it was. (#184)
 - **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
@@ -189,6 +190,8 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **HTTPS**: `Kirin.start` and `Kirin.run` take `~tls`, which `Kirin_tls.server` makes of a certificate. A certificate that was renewed needs no restart, and one that is over is an error in the log. `Kirin.moved_to` sends who comes without HTTPS to the right place. (#183)
+- **HTTP/2**: a server with TLS speaks HTTP/2 with clients that can, and with ``http2 = `Always`` also without TLS, for a proxy. The log and the traces have the protocol of each request. (#183)
 - **Responses**: `Kirin.data ~content_type bytes` for pictures, XML, calendars and everything else without a function of its own. (#184)
 - **HTTP client**: new library `kirin.client` asks other servers over HTTP/1.1, with TLS for `https`. Every wait has a limit, connections stay open for the next request, and an error says whether the server may have got the request. Further tries, with growing pauses and `Retry-After`, and redirects are there for programs that ask for them. `with_response` gives a body to a function while it arrives, and `Events` reads event streams, as language models send them. A program that opens the URLs of its users can refuse addresses inside its own network. `examples/http_client` is a server that uses it. (#181)
 - **HTTP**: `kirin.http` reads what a client gets: the head of a response (`Response_head`), a body that goes on until the connection ends (`Body.until_end`), and dates in their three formats (`Date.parse`). (#181)
@@ -247,6 +250,7 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `redirect_local` leads to an address from the request only if it is a path of this site. `Urlencoded.encode` writes a query. (#168)
 
 ### Changed
+- **Removed**: `Kirin.Tls_config`, `tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string`. No server took what they returned. (#183)
 - **Responses**: `set_header` puts a header in the place of the one before, and `add_header` adds one more. `with_header` did the second and read like the first, so a page could have two `Content-Type`s. It is gone, like the other second names in `Kirin`. (#184)
 - **Redirects**: `redirect` sends 303 instead of 302, so a browser gets the next page with GET also after a PUT or a DELETE. It takes the five statuses of a redirect only. (#184)
 - **Logger**: a terminal gets text; everything else gets JSON, as before. `Fatal`, `emit`, `shutdown`, `config` and `~trace_id` are gone. (#179)

@@ -1,7 +1,6 @@
 module C = Test_client
 module Application = Kirin_http.Application
 module Body = Kirin_http.Body
-module Connection = Kirin_http.Connection
 module Frame = Kirin_http.Frame
 module Hpack = Kirin_http.Hpack
 module Limits = Kirin_http.Limits
@@ -98,8 +97,10 @@ let begun ?(limits = Limits.default) ?(settings = []) c =
   check "the beginning" t (beginning limits);
   t
 
+let agreed = C.agreed (Some "h2")
+
 let with_client ?limits ?settings ?before respond fn =
-  C.with_client ?limits ~on_failure:sorry ?before ~protocol:Http2 respond (fun c ->
+  C.with_client ?limits ~on_failure:sorry ?before ~secure:agreed respond (fun c ->
     fn (begun ?limits ?settings c))
 
 (* How the requests have ended, when the server is done with the connection. *)
@@ -128,7 +129,7 @@ let waits ~sleep (r : Application.request) =
 (* -- requests and responses ------------------------------------------- *)
 
 let beginnings () =
-  let begins fn = C.with_client ~protocol:Http2 ok (fun c -> fn (client c)) in
+  let begins fn = C.with_client ~secure:agreed ok (fun c -> fn (client c)) in
   let whole = preface ^ Test_frame.written (fun out -> Frame.settings out []) in
   let first = greeting Limits.default in
   begins (fun t ->
@@ -178,7 +179,7 @@ let in_pieces () =
       ]
   in
   for cut = 0 to String.length wire - 1 do
-    C.with_client ~limits:fixed_window ~protocol:Http2 echo (fun c ->
+    C.with_client ~limits:fixed_window ~secure:agreed echo (fun c ->
       List.iter (C.send c) (Wire.split [ cut ] wire);
       check (Fmt.str "cut at %d" cut) (client c) (beginning fixed_window @ answered 1 "hello"))
   done
@@ -354,7 +355,7 @@ let body_after_the_end () =
         | exception Body.Failed Cut_short -> "cut short");
     C.text "ok"
   in
-  C.with_client_and_switch ~protocol:Http2 respond (fun c ->
+  C.with_client_and_switch ~secure:agreed respond (fun c ->
     let t = begun c in
     post t 1;
     check "the response" t (answered 1 "ok" @ [ "1: reset NO_ERROR" ]);
@@ -372,7 +373,7 @@ let send_after_the_end () =
           match send "late" with () -> "sent" | exception Invalid_argument _ -> "refused");
       send "in time")
   in
-  C.with_client_and_switch ~protocol:Http2 respond (fun c ->
+  C.with_client_and_switch ~secure:agreed respond (fun c ->
     let t = begun c in
     request t 1 "/";
     check "the response" t [ "1: 200"; {|1: data "in time"|}; {|1: data "", the end|} ];
@@ -1006,7 +1007,7 @@ let finishing () =
     t.c.sleep (patient.close +. 1.);
     check "or without any" t [ last_of_all; "0: going away after 0: NO_ERROR" ]);
   (* The first frame of a server has to be SETTINGS (§3.4). *)
-  C.with_clients ~limits:patient ~protocol:Http2
+  C.with_clients ~limits:patient ~secure:agreed
     (fun ~sw:_ -> waits)
     (fun connect ->
       (connect ()).finish ();
@@ -1047,7 +1048,7 @@ let lost () =
     (List.sort compare (C.endings t.c))
 
 let either_version () =
-  let begins fn = C.with_client ~protocol:By_first_bytes ok fn in
+  let begins fn = C.with_client ~http2:true ok fn in
   begins (fun c ->
     C.send c "P";
     C.send c "OST / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n";

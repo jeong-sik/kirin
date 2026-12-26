@@ -46,18 +46,20 @@ type t = {
   shared : shared;
   sw : Eio.Switch.t;
   peer : Eio.Net.Sockaddr.stream;
+  is_secure : bool;
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
   input : Input.t;
   output : Output.t;
 }
 
-let create shared ~sw ~peer flow =
+let create shared ~sw ~peer ~is_secure flow =
   let { limits; timers; slices; _ } = shared in
   let flow = (flow :> Eio.Flow.two_way_ty Eio.Resource.t) in
   {
     shared;
     sw;
     peer;
+    is_secure;
     flow;
     input = Input.create ~max_size:limits.head_size flow;
     output = Output.create ~timers ~slices ~limit:limits.write flow;
@@ -78,17 +80,20 @@ let await_first_byte { shared; input; _ } ~is_first =
   | Ok () -> true
   | Error `Timeout | (exception End_of_file) -> false
 
-let linger { shared = { timers; limits; _ }; flow; input; _ } =
+(* With TLS that means to send something, and the client may take nothing any more. *)
+let shutdown { shared = { timers; limits; _ }; flow; _ } how =
+  match Timers.within timers limits.close (fun _ -> Eio.Flow.shutdown flow how) with
+  | Ok () | Error `Timeout -> ()
+
+let linger ({ shared = { timers; limits; _ }; input; _ } as t) =
   let rec drop_everything () =
     Input.consume input (Input.length input);
     Input.ensure input 1;
     drop_everything ()
   in
   match
-    (* With TLS, to end this side means to send something, and the client may take
-       nothing any more. *)
     Timers.within timers limits.close (fun _ ->
-      Eio.Flow.shutdown flow `Send;
+      shutdown t `Send;
       drop_everything ())
   with
   | Ok () | Error `Timeout -> ()
