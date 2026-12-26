@@ -50,22 +50,17 @@ type application = {
   report : Head.t option -> trouble -> unit;
 }
 
-(* How far a server has gone that stops. *)
-type phase =
-  | Serving
-  | Leaving  (* a connection ends with its next response *)
-  | Finishing  (* and one without a request ends now *)
-
 type shared = {
   application : application;
   limits : Limits.t;
   timers : Timers.t;
   slices : Output.slices;
   date : Date.clock;
+  leaving : unit Eio.Promise.t;
+  mutable is_finishing : bool;
   (* What to call when the server stops, for the connections that would go on
      as they are. *)
   to_tell : (unit -> unit) Lwt_dllist.t;
-  mutable phase : phase;
 }
 
 (* A limit ends up to a tick late. A tenth is not much for the shortest one,
@@ -74,32 +69,31 @@ let tick_for limits =
   let shortest = 0.01 and longest = 1. in
   Float.min longest (Float.max shortest (Limits.shortest_time limits /. 10.))
 
-let share ~sw ~limits ~clock ~mono_clock application =
+let share ~sw ~limits ~leaving ~clock ~mono_clock application =
   {
     application;
     limits;
     timers = Timers.create ~sw ~tick:(tick_for limits) mono_clock;
     slices = Output.slices ();
     date = Date.clock clock;
+    leaving;
+    is_finishing = false;
     to_tell = Lwt_dllist.create ();
-    phase = Serving;
   }
 
-let leave shared =
-  match shared.phase with
-  | Serving -> shared.phase <- Leaving
-  | Leaving | Finishing -> ()
+(* Whether a connection ends with its next response. This looks at the promise that
+   handlers can look at too: a fiber that passed the news on would run some time
+   after a handler that has it already. *)
+let ends_soon shared = shared.is_finishing || Eio.Promise.is_resolved shared.leaving
 
 let finish shared =
-  shared.phase <- Finishing;
+  shared.is_finishing <- true;
   Lwt_dllist.iter_l (fun tell -> tell ()) shared.to_tell
 
 (* [fn ()]. When the server stops meanwhile, or is stopping already, this calls
    [tell], which must not wait. *)
 let told_to_stop shared tell fn =
-  (match shared.phase with
-   | Finishing -> tell ()
-   | Serving | Leaving -> ());
+  if shared.is_finishing then tell ();
   let place = Lwt_dllist.add_r tell shared.to_tell in
   Fun.protect ~finally:(fun () -> Lwt_dllist.remove place) fn
 
@@ -419,7 +413,7 @@ let send_response c ~(head : Head.t) ~body ~on_upgrade waiting (response : Respo
       Head.wants_connection_kept head
       && (not (Response.asks_to_close response))
       && framing <> Until_close
-      && c.shared.phase = Serving
+      && not (ends_soon c.shared)
     in
     (* The writer of a streamed body may still read the body of the request. For
        any other response this is the time to find out whether the connection
