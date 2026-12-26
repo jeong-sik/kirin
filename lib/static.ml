@@ -28,11 +28,8 @@ let answer req file =
    to the content is not enough: many tools set it to a fixed one, so that two
    builds are the same. *)
 let tag_of_stats (stats : Unix.stats) =
-  match
-    Etag.generate
-      (Printf.sprintf "%d %d %h %h" stats.st_ino stats.st_size stats.st_mtime stats.st_ctime)
-  with
-  | Strong text | Weak text -> Etag.weak text
+  Etag.generate
+    (Printf.sprintf "%d %d %h %h" stats.st_ino stats.st_size stats.st_mtime stats.st_ctime)
 
 let as_it_is_now ~content_type (found : Disk.file) =
   let content = Disk.content ~may_grow:true found in
@@ -60,6 +57,7 @@ let make ~at dir ~find ~name_in_url =
       | [] -> "", []
       | _ :: _ -> path, segments
     in
+    if List.mem "" above then refuse ();
     { dir; prefix; above; find; name_in_url }
   | Ok _ | Error _ -> refuse ()
 
@@ -71,7 +69,7 @@ let encode =
 let url t name =
   match t.name_in_url name with
   | Some name -> t.prefix ^ "/" ^ encode name
-  | None -> t.prefix ^ "/" ^ encode name
+  | None -> invalid_arg (Printf.sprintf "Static.url: there is no file %S in %S" name t.dir)
 
 let digits_in_name = 8
 
@@ -121,7 +119,7 @@ let store ~memory ~types ~content_type (found : Disk.file) =
     let memory = memory - size in
     let gzipped = if Media_type.compresses types content_type then Compress.gzip content else content in
     let gzipped_size = String.length gzipped in
-    if gzipped_size > memory then hash, { plain; gzipped = None }, memory
+    if gzipped_size >= size || gzipped_size > memory then hash, { plain; gzipped = None }, memory
     else
       let one_of_two = with_field "vary" "Accept-Encoding" in
       let gzipped =
@@ -141,7 +139,7 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(hidden = [])
     let hash, file, memory = store ~memory ~types ~content_type found in
     let hashed = with_hash hash name in
     ( Names.add name (hashed, with_cache (cache name) file) by_name,
-      Names.add hashed (with_cache Cache_control.no_cache file) by_hash,
+      Names.add hashed (with_cache Cache_control.immutable file) by_hash,
       memory )
   in
   let by_size (_, (a : Disk.file)) (_, (b : Disk.file)) =
@@ -157,7 +155,7 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(hidden = [])
     let find name =
       match Names.find_opt name by_hash with
       | Some file -> Some file
-      | None -> if has_hash name then None else Option.map snd (Names.find_opt name by_name)
+      | None -> Option.map snd (Names.find_opt name by_name)
     in
     let name_in_url name = Option.map fst (Names.find_opt name by_name) in
     Ok (make ~at dir ~find ~name_in_url)
@@ -232,6 +230,8 @@ let file ?content_type path =
   let content_type =
     Option.value content_type ~default:(Media_type.of_name Media_type.default path)
   in
+  if not (Kirin_http.Field.is_valid ("content-type", content_type)) then
+    invalid_arg (Printf.sprintf "Static.file: %S is not a media type" content_type);
   fun req ->
     match Disk.find path with
     | Some found -> answer req (as_it_is_now ~content_type found)

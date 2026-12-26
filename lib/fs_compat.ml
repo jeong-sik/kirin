@@ -55,7 +55,7 @@ let is_directory path =
 let readdir path =
   with_file path
     ~eio:(fun directory -> Eio.Path.read_dir directory)
-    ~blocking:(fun path -> List.sort (fun a b -> String.compare b a) (Array.to_list (Sys.readdir path)))
+    ~blocking:(fun path -> List.sort String.compare (Array.to_list (Sys.readdir path)))
 
 let rec mkdir_p path =
   if not (is_directory path) then begin
@@ -63,7 +63,7 @@ let rec mkdir_p path =
     if above <> path then mkdir_p above;
     try Unix.mkdir path 0o755 with
     (* Somebody else was faster. *)
-    | Unix.Unix_error (EEXIST, _, _) -> ()
+    | Unix.Unix_error (EEXIST, _, _) when is_directory path -> ()
     | Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)
   end
 

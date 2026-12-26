@@ -1,7 +1,7 @@
 type t = Strong of string | Weak of string
 
 (* The etagc of RFC 9110, 8.8.3. *)
-let is_tag_char c = c = '!' || c >= '#'
+let is_tag_char c = c = '!' || (c >= '#' && c <> '\x7f')
 
 let checked text =
   if not (String.for_all is_tag_char text) then
@@ -13,7 +13,7 @@ let weak text = Weak (checked text)
 
 (* 128 bits. The whole hash would be twice as long, in every response and every
    request for it. *)
-let digits_of_hash = 64
+let digits_of_hash = 32
 
 let of_sha256 hash = Strong (String.sub (Digestif.SHA256.to_hex hash) 0 digits_of_hash)
 let generate content = of_sha256 (Digestif.SHA256.digest_string content)

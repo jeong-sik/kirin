@@ -13,6 +13,8 @@ let immutable =
   { text = "public, " ^ for_a_year; for_one_user = "private, " ^ for_a_year }
 
 let time name seconds =
+  if seconds < 0 then
+    invalid_arg (Printf.sprintf "Cache_control: %s cannot be %d seconds" name seconds);
   Printf.sprintf ", %s=%d" name seconds
 
 let private_ ?stale_while_revalidate seconds =
@@ -24,24 +26,25 @@ let public ?s_maxage ?stale_while_revalidate seconds =
   {
     text =
       "public" ^ time "max-age" seconds
-      ^ Option.fold s_maxage ~none:"" ~some:(time "s-maxage");
+      ^ Option.fold s_maxage ~none:"" ~some:(time "s-maxage")
+      ^ Option.fold stale_while_revalidate ~none:"" ~some:(time "stale-while-revalidate");
     for_one_user = (private_ ?stale_while_revalidate seconds).text;
   }
 
 let to_string t = t.text
 
 let set policy (response : Response.t) =
-  { response with headers = Http.Header.add response.headers field policy.text }
+  { response with headers = Http.Header.replace response.headers field policy.text }
 
 let middleware policy handler (req : Request.t) =
   let response : Response.t = handler req in
   let has name = Http.Header.mem response.headers name in
   match req.meth with
-  | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> response
-  | `GET | `HEAD | `POST ->
+  | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> response
+  | `GET | `HEAD ->
     let code = Http.Status.to_int response.status in
     if has field then response
     else if code >= 400 then set no_store response
-    else if code >= 200 && code < 300 then
+    else if (code >= 200 && code < 300) || response.status = `Not_modified then
       set (if has "set-cookie" then same policy.for_one_user else policy) response
     else response

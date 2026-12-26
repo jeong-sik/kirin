@@ -6,7 +6,7 @@ type table = {
   compressing : Types.t;  (* in addition to the ones that [is_text] knows *)
 }
 
-let unknown = "text/plain"
+let unknown = "application/octet-stream"
 
 let is_text media_type =
   String.starts_with ~prefix:"text/" media_type
@@ -29,7 +29,7 @@ let add ~ext ?(compresses = false) content_type table =
   if not (is_media_type content_type) then
     invalid_arg (Printf.sprintf "Media_type.add: %S is not a type such as \"text/css\"" content_type);
   {
-    by_ending = Endings.update (String.lowercase_ascii ext) (function None -> Some content_type | old -> old) table.by_ending;
+    by_ending = Endings.add (String.lowercase_ascii ext) content_type table.by_ending;
     compressing =
       (if compresses then Types.add (Header_value.main content_type) table.compressing
        else table.compressing);
@@ -40,7 +40,7 @@ let of_name table name =
   Option.value (Endings.find_opt ending table.by_ending) ~default:unknown
 
 let compresses table content_type =
-  let media_type = content_type in
+  let media_type = Header_value.main content_type in
   is_text media_type || Types.mem media_type table.compressing
 
 let text =

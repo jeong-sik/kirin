@@ -54,7 +54,7 @@ let accepts (req : Request.t) =
   in
   (* RFC 9110, 8.4.1.3: x-gzip is gzip. *)
   let gzip =
-    match weight [ "gzip"; "x-gzip" ] with Some weight -> Some weight | None -> None
+    match weight [ "gzip"; "x-gzip" ] with Some weight -> Some weight | None -> weight [ "*" ]
   in
   match gzip, weight [ "identity" ] with
   | (None | Some 0), _ -> false
@@ -114,7 +114,8 @@ let vary_by_encoding (response : Response.t) =
     { response with headers = Http.Header.update_all response.headers vary add }
 
 let may_be_compressed types (response : Response.t) =
-  (not (List.mem "no-transform" (Kirin_http.Field.members response.headers "cache-control")))
+  (not (Http.Header.mem response.headers "content-encoding"))
+  && (not (List.mem "no-transform" (Kirin_http.Field.members response.headers "cache-control")))
   && Option.fold (Response.header "content-type" response) ~none:false
        ~some:(Media_type.compresses types)
 
@@ -122,7 +123,7 @@ let with_compressed_body body (response : Response.t) : Response.t =
   let headers =
     (* The length was the one of the other body, and there are no parts of this
        one, because it is not kept. *)
-    List.fold_left Http.Header.remove response.headers [ "accept-ranges" ]
+    List.fold_left Http.Header.remove response.headers [ "content-length"; "accept-ranges" ]
   in
   let headers = Http.Header.replace headers "content-encoding" "gzip" in
   let response = { response with headers; body = String body } in
@@ -147,9 +148,8 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
   | `Partial_content, _ ->
     if may_be_compressed types response then vary_by_encoding response else response
   | _, String text when String.length text >= min_size && may_be_compressed types response ->
-    let plain = response in
     let response = vary_by_encoding response in
-    if not accepted then plain
+    if not accepted then response
     else
       let compressed = gzip_for_response ?pool text in
       if String.length compressed < String.length text then
