@@ -33,6 +33,7 @@ let () = Kirin.start ~port:8000
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
+- **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
 - **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
@@ -68,6 +69,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - yojson, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip/deflate)
+- logs (for what libraries write)
 
 ## Quick Start
 
@@ -260,6 +262,37 @@ let () =
 
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
+
+## Logs, Metrics and Traces
+
+The server writes one line about each request when it is over, text for a terminal and JSON
+for everything else:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+```
+
+Whatever is written while a request is served has the same id, also in a view, and the
+response has it as `X-Request-Id`. Metrics for Prometheus and traces for OpenTelemetry are
+settings of the server:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+let export spans =
+  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
+  |> Yojson.Safe.to_string |> print_endline
+
+let config =
+  { Kirin.default_config with
+    metrics = Some metrics; tracer = Some (Kirin.Trace.create export) }
+
+let () = Kirin.start ~config
+  @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
+```
+
+[API.md](./docs/API.md#logs-metrics-and-traces) says how to write lines, numbers and spans of
+your own.
 
 ## Errors
 

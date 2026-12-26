@@ -8,6 +8,8 @@ type entry = {
   context : (string * Yojson.Safe.t) list;
   backtrace : string option;
   request_id : string option;
+  trace_id : string option;
+  span_id : string option;
 }
 
 (* -- Settings --------------------------------------------------------------- *)
@@ -78,7 +80,9 @@ let add_text buffer ~says_all entry =
     (fun (name, value) ->
       Log_text.add buffer (" " ^ name ^ "=");
       Log_text.add_value buffer value)
-    ((if says_all then [] else entry.context) @ text "request" entry.request_id);
+    ((if says_all then [] else entry.context)
+     @ text "request" entry.request_id
+     @ text "trace" entry.trace_id);
   let add_below line =
     Buffer.add_string buffer "\n  ";
     Log_text.add buffer line
@@ -98,6 +102,8 @@ let add_json buffer entry =
             [ ("message", `String entry.message) ];
             context;
             text "request_id" entry.request_id;
+            text "trace_id" entry.trace_id;
+            text "span_id" entry.span_id;
             text "backtrace" entry.backtrace ]))
 
 let line format ~says_all entry =
@@ -115,6 +121,7 @@ let text_of_backtrace backtrace =
   | text -> Some text
 
 let entry ?source ?(ctx = []) ?backtrace level message =
+  let span = Span.ids () in
   {
     time = Unix.gettimeofday ();
     level;
@@ -123,12 +130,14 @@ let entry ?source ?(ctx = []) ?backtrace level message =
     context = ctx;
     backtrace = Option.bind backtrace text_of_backtrace;
     request_id = Option.map (fun { Exchange.id; _ } -> id) (Exchange.current ());
+    trace_id = Option.map fst span;
+    span_id = Option.map snd span;
   }
 
 (* This is about nobody's request, although one may have to write it. *)
 let missing lines =
   let message = Printf.sprintf "%d lines are missing here: nobody has read the log" lines in
-  { (entry Warn message) with request_id = None }
+  { (entry Warn message) with request_id = None; trace_id = None; span_id = None }
 
 let write { format; output; errors; _ } ~says_all entry =
   let { channel; is_terminal } =

@@ -106,6 +106,9 @@ type entry = {
   backtrace : string option;
   request_id : string option;
       (** The {!Request.id}, when this was said while a request was served. *)
+  trace_id : string option;
+  span_id : string option;
+      (** Where in a {!Trace} it was said. None for a trace that is not kept. *)
 }
 
 (** [finished request] writes the line that a server has about a request: what was asked
@@ -139,5 +142,6 @@ val reporter : unit -> Logs.reporter
 (** {1 For the server} *)
 
 (** [start sw] sets the {!reporter}, and has a thread write the lines until [sw] ends.
-    The lines from before are written then, unless nobody has read any for a second. *)
+    The lines from before are written then, unless nobody has read any for a second.
+    {!Server.run} does this. Who calls {!Server.serve} does it before. *)
 val start : Eio.Switch.t -> unit
