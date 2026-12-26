@@ -11,6 +11,7 @@ let () =
       ("body", Test_body.tests);
       ("timers", Test_timers.tests);
       ("date", Test_date.tests);
+      ("inbox", Test_inbox.tests);
       ("outbox", Test_outbox.tests);
       ("connection", Test_connection.tests);
       ("listener", Test_listener.tests);

@@ -24,9 +24,6 @@ let error_status : error -> Http.Status.t = function
 
 let fail e = raise (Failed e)
 
-(* What has arrived, seen in the buffer of the connection. [view] waits until
-   there is something, and is empty at the end of the body. [consume n] takes
-   the first [n] bytes of the last view. *)
 type decoder = { view : limit:int -> Cstruct.t; consume : int -> unit }
 
 let wait ensure n = try ensure n with End_of_file -> fail Cut_short
@@ -191,12 +188,7 @@ let of_string s =
     lock = Eio.Mutex.create ();
   }
 
-let of_connection r framing ~ensure ~limit =
-  let decoder, length =
-    match (framing : Framing.t) with
-    | Length n -> sized r ~ensure n, Some n
-    | Chunked -> chunked r ~ensure, None
-  in
+let read_by decoder ~length ~limit =
   {
     decoder;
     length;
@@ -207,6 +199,11 @@ let of_connection r framing ~ensure ~limit =
     kept_length = 0;
     lock = Eio.Mutex.create ();
   }
+
+let of_connection r framing ~ensure ~limit =
+  match (framing : Framing.t) with
+  | Length n -> read_by (sized r ~ensure n) ~length:(Some n) ~limit
+  | Chunked -> read_by (chunked r ~ensure) ~length:None ~limit
 
 let length t = t.length
 let limit t = t.limit
