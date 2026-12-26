@@ -2184,7 +2184,8 @@ let () = Kirin.start ~port:8000
 
 **Features:**
 - Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified)
+- If-None-Match handling (304 Not Modified, with the header fields of the page, such as
+  `Cache-Control` and `Vary`)
 - Strong and weak ETag support
 
 ---

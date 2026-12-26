@@ -49,6 +49,7 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
+- **ETag**: a 304 has the header fields of the page, such as `Cache-Control`, `Vary`, `Set-Cookie` and `Content-Security-Policy`, without those about its content. Before, it had the `ETag` only, and a browser kept the fields that a middleware further out had added for want of them. (#172)
 - **CORS**: with a list of origins, every response has `Vary: Origin`. Before, only those to a page of the list had it, so a cache could give such a page a response that it may not read. An `OPTIONS` request that is not the question of a browser goes to the router. `~expose` names header fields that a page may read. (#172)
 - **Password**: PBKDF2 follows RFC 8018, so other libraries get the same result, and `pbkdf2` returns keys of any length. New hashes are stored as PHC strings, `$pbkdf2-sha256$i=600000,l=32$salt$hash`. Hashes of earlier releases still verify, and `needs_rehash` is `true` for them. `verify` returns `Error` for a damaged hash instead of `false`. (#137, #162)
 - **Auth middleware**: `Middleware.session` takes `?cookie`. Before, it read `kirin_session` only, so an app that gave its session cookie another name was sent to `/login` on every request. (#162)
