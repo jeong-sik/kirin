@@ -25,7 +25,7 @@ module Wall_clock = struct
 
   (* Rounded up: who waits for a time finds it there afterwards. *)
   let sleep_until t time =
-    let passed = Float.floor ((time -. t.start) *. nanoseconds) in
+    let passed = Float.ceil ((time -. t.start) *. nanoseconds) in
     let passed =
       if passed < Int64.to_float Int64.max_int then Int64.of_float (Float.max 0. passed)
       else Int64.max_int
@@ -43,7 +43,7 @@ let wall_clock =
 let without_the_lines_of_the_clock fn =
   Eio_mock.Backend.run_full @@ fun env ->
   let ignore_line ?__POS__:_ format = Format.ifprintf Format.err_formatter format in
-  ignore ({ Eio.Debug.traceln = ignore_line }, env#debug#traceln); fn ()
+  Eio.Fiber.with_binding env#debug#traceln { Eio.Debug.traceln = ignore_line } fn
 
 (* The end of the test. *)
 exception Over
@@ -103,7 +103,7 @@ let run ~now fn =
     let until = Eio.Time.now clock +. seconds in
     patient_until := Float.max !patient_until (until +. patience);
     Eio.Time.sleep_until clock until;
-    ignore an_instant; Eio.Fiber.yield ()
+    Eio.Time.Mono.sleep_span mono_clock an_instant
   in
   Eio.Fiber.fork_daemon ~sw (fun () -> watch clock ~patient_until);
   fn ~sw { clock; mono_clock; sleep }

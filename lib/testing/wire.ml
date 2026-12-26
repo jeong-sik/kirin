@@ -58,11 +58,13 @@ type side = {
 let rec read side buffer =
   let way = side.reads in
   match Queue.peek_opt way.pieces, way.state with
+  | _ when not side.listens -> raise End_of_file
   | Some piece, _ ->
     let n = Int.min (Cstruct.length buffer) (String.length piece - way.used) in
     Cstruct.blit_from_string piece way.used buffer 0 n;
     change way (fun () ->
       way.used <- way.used + n;
+      way.room <- (if way.room > max_int - n then max_int else way.room + n);
       way.bytes_read <- way.bytes_read + n;
       if way.used = String.length piece then begin
         ignore (Queue.pop way.pieces : string);

@@ -127,7 +127,7 @@ let close ?(code = 1000) ?(reason = "") t =
   say_goodbye t (close_payload code reason);
   ignore (closed t : int * string)
 
-let vanish t = ignore t.set_vanished
+let vanish t = ignore (Eio.Promise.try_resolve t.set_vanished () : bool)
 
 (* The handshake *)
 
@@ -222,7 +222,7 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   | Error error -> failed (Format.asprintf "%a" Response_head.pp_error error)
   | Ok { status; headers; _ }
     when status = `Switching_protocols
-         && (ignore answer; true) ->
+         && Http.Header.get headers "sec-websocket-accept" = Some answer ->
     let closed, set_closed = Eio.Promise.create () in
     let vanished, set_vanished = Eio.Promise.create () in
     let t =
@@ -230,7 +230,7 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
         flow;
         input;
         assembler = Assembler.create Client;
-        protocol = None;
+        protocol = Http.Header.get headers "sec-websocket-protocol";
         turn = Eio.Mutex.create ();
         inbox = Eio.Stream.create max_int;
         has_said_goodbye = false;
@@ -250,6 +250,6 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
       `Stop_daemon);
     t
   | Ok ({ status; headers; _ } as head) ->
-    let body = ignore (body_of input head); "" in
+    let body = body_of input head in
     Eio.Resource.close client;
     raise (Refused { status; headers; url; body })
