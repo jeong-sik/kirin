@@ -285,13 +285,26 @@ let another_logger_fails () =
       Logger.redirect (fun _ -> failwith "it is broken");
       Logger.info "a";
       Logger.info "b";
+      (* Nobody has cancelled this one. The exception is that of somebody else, which a lazy
+         value has kept, for example. *)
       Logger.redirect (fun _ -> raise (Eio.Cancel.Cancelled Exit));
-      match Logger.info "c" with
-      | () -> Alcotest.fail "who is cancelled does not go on"
-      | exception Eio.Cancel.Cancelled Exit -> ())
+      Logger.info "c";
+      Eio_main.run (fun _ -> Logger.info "d"))
   in
   check Alcotest.(list string) "nothing is written" [] written;
-  check Alcotest.int "what is lost" 2 (Logger.lost () - lost)
+  check Alcotest.int "what is lost" 4 (Logger.lost () - lost)
+
+let who_is_cancelled_does_not_go_on () =
+  let lost = Logger.lost () and goes_on = ref false in
+  let written =
+    lines_of ~format:`Text (fun () ->
+      Logger.redirect (fun _ -> Eio.Fiber.await_cancel ());
+      Eio_main.run @@ fun _ ->
+      Eio.Fiber.first (fun () -> Logger.info "a"; goes_on := true) ignore)
+  in
+  check Alcotest.bool "it does not go on" false !goes_on;
+  check Alcotest.(list string) "nothing is written" [] written;
+  check Alcotest.int "what is lost" 1 (Logger.lost () - lost)
 
 (* -- Logs ------------------------------------------------------------------- *)
 
@@ -363,24 +376,45 @@ let with_pipe fn =
       Logger.configure ~format:`Text ~output ~errors:output ();
       fn ~input ~output (fun count -> List.init count (fun _ -> input_line input)))
 
+let padding = String.make 7500 '.'
+let padded count = List.init count (fun n -> Printf.sprintf "%s %s" (numbered (n + 1)) padding)
+
+(* 9 MB, and 8 MiB have room. The number of lines that are there, and that are not. *)
+let more_than_has_room () =
+  let before = Logger.lost () and count = 1200 in
+  for n = 1 to count do Logger.info "%06d %s" n padding done;
+  let lost = Logger.lost () - before in
+  if lost <= 0 || lost > count / 4 then Alcotest.failf "%d lines are lost" lost;
+  (count - lost, lost)
+
+let check_what_is_missing name lost lines =
+  let note = Printf.sprintf " WARN  %d lines are missing here: nobody has read the log" lost in
+  check_lines name [ note; " INFO  after" ] lines
+
 let nobody_reads () =
   with_pipe @@ fun ~input:_ ~output:_ read ->
   while_a_thread_writes @@ fun () ->
   let before = Logger.lost () in
-  (* 9 MB, and 8 MiB have room. *)
-  let count = 1200 and padding = String.make 7500 '.' in
-  for n = 1 to count do Logger.info "%06d %s" n padding done;
-  let lost = Logger.lost () - before in
-  if lost <= 0 || lost > count / 4 then Alcotest.failf "%d lines are lost" lost;
-  let there = count - lost in
-  check_lines "the first ones"
-    (List.init there (fun n -> Printf.sprintf "%s %s" (numbered (n + 1)) padding))
-    (read there);
+  let there, lost = more_than_has_room () in
+  check_lines "the first ones" (padded there) (read there);
   Logger.info "after";
-  check_lines "how many are missing, where they are"
-    [ Printf.sprintf " WARN  %d lines are missing here: nobody has read the log" lost; " INFO  after" ]
-    (read 2);
+  check_what_is_missing "how many are missing, where they are" lost (read 2);
   check Alcotest.int "nothing else is lost" lost (Logger.lost () - before)
+
+(* The errors have a channel of their own, and somebody reads that one. *)
+let nobody_reads_one_of_two () =
+  with_pipe @@ fun ~input:_ ~output:errors read_errors ->
+  with_pipe @@ fun ~input:_ ~output read ->
+  Logger.configure ~output ~errors ();
+  while_a_thread_writes @@ fun () ->
+  let there, lost = more_than_has_room () in
+  Logger.error "a";
+  check_lines "an error arrives" [ " ERROR a" ] (read_errors 1);
+  check_lines "the others wait" (padded there) (read there);
+  Logger.info "after";
+  check_what_is_missing "what is missing there" lost (read 2);
+  Logger.error "b";
+  check_lines "and only there" [ " ERROR b" ] (read_errors 1)
 
 let fill_the_pipe () = for _ = 1 to 100 do Logger.info "%s" (String.make 8000 '.') done
 
@@ -464,6 +498,85 @@ let a_channel_that_refuses () =
   Logger.error "b";
   Logger.configure ~output:stderr ~errors:stderr ();
   check Alcotest.int "both are lost" 2 (Logger.lost () - before)
+
+(* A disk that is full takes a part of a line. Here it is a reader who leaves. *)
+let a_line_in_part () =
+  with_pipe @@ fun ~input ~output _ ->
+  let before = Logger.lost () in
+  let reader = Thread.create (fun () -> ignore (input_char input : char); close_in input) () in
+  Logger.info "a" ~ctx:(List.init 100 (fun n -> (string_of_int n, `String padding)));
+  Thread.join reader;
+  check Alcotest.int "it is lost" 1 (Logger.lost () - before);
+  let after =
+    written (fun file ->
+      (* The channel takes something again. *)
+      Unix.dup2 ~cloexec:true (Unix.descr_of_out_channel file) (Unix.descr_of_out_channel output);
+      Logger.info "b";
+      Logger.info "c")
+  in
+  match after with
+  | end_of_the_first :: after ->
+    check Alcotest.string "nothing hangs on it" "" end_of_the_first;
+    check_lines "the next ones" [ " INFO  b"; " INFO  c" ] after;
+    check Alcotest.int "are not lost" 1 (Logger.lost () - before)
+  | [] -> Alcotest.fail "nothing is written"
+
+exception From_outside
+
+(* As [Sys.Break], which comes when somebody presses Ctrl-C while the log waits. *)
+let an_exception_from_outside () =
+  with_pipe @@ fun ~input:_ ~output read ->
+  let has_come = ref false in
+  let come _ = if not !has_come then begin has_come := true; raise From_outside end in
+  let behaviour = Sys.signal Sys.sigusr1 (Signal_handle come) in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigusr1 behaviour) @@ fun () ->
+  let before = Logger.lost () and count = ref 0 in
+  let is_full () =
+    match Unix.select [] [ Unix.descr_of_out_channel output ] [] 0. with
+    | _, room, _ -> room = []
+  in
+  let interrupt () =
+    ignore (Thread.sigmask Unix.SIG_BLOCK [ Sys.sigusr1 ] : int list);
+    while not (is_full ()) do Thread.delay 0.001 done;
+    while not !has_come do Thread.delay 0.05; Unix.kill (Unix.getpid ()) Sys.sigusr1 done
+  in
+  let interrupter = Thread.create interrupt () in
+  (match while true do incr count; Logger.info "%06d %s" !count padding done with
+   | () -> ()
+   | exception From_outside -> ());
+  Thread.join interrupter;
+  let writer = Thread.create (fun () -> Logger.info "after") () in
+  check_lines "all lines, and each of them whole" (padded !count) (read !count);
+  check_lines "it goes on" [ " INFO  after" ] (read 1);
+  Thread.join writer;
+  check Alcotest.int "none is lost" 0 (Logger.lost () - before)
+
+(* The runtime calls a function of [Gc.finalise_last] in the middle of anything, also of the
+   log. *)
+let finalisers () =
+  let before = Logger.lost () and said = ref 0 in
+  let say () = incr said; Logger.info "a" in
+  let lines =
+    lines_of ~format:`Text (fun () ->
+      for _ = 1 to 20_000 do
+        Gc.finalise_last say (Sys.opaque_identity (ref 0));
+        say ()
+      done;
+      Gc.full_major ())
+  in
+  if !said < 30_000 then Alcotest.failf "only %d lines, so few have run" !said;
+  check Alcotest.int "a line is written, or it counts as lost" !said
+    (List.length lines + Logger.lost () - before)
+
+(* Its file is closed when [configure] returns. *)
+let another_channel () =
+  while_a_thread_writes @@ fun () ->
+  let before = Logger.lost () and count = 1000 in
+  let lines =
+    lines_of ~format:`Text (fun () -> for n = 1 to count do Logger.info "%06d %s" n padding done)
+  in
+  check_lines "all lines" (padded count) lines;
+  check Alcotest.int "none is lost" 0 (Logger.lost () - before)
 
 let several_domains () =
   let domains = 4 and count = 2000 in
@@ -557,18 +670,28 @@ let () =
           test "errors elsewhere" errors_elsewhere;
           test "backtraces" backtraces;
         ] );
-      ("another logger", [ test "it gets values" another_logger; test "it fails" another_logger_fails ]);
+      ( "another logger",
+        [
+          test "it gets values" another_logger;
+          test "it fails" another_logger_fails;
+          test "who is cancelled does not go on" who_is_cancelled_does_not_go_on;
+        ] );
       ("libraries", [ test "Logs" libraries ]);
       ( "who writes",
         [
           test "the end of a server" the_end_of_a_server;
           test "the end of another server" the_end_of_another_server;
           test "nobody reads" nobody_reads;
+          test "nobody reads one of two" nobody_reads_one_of_two;
           test "a whole server that nobody reads" a_whole_server;
           test "nobody reads at the end" nobody_reads_at_the_end;
           test "a slow reader" a_slow_reader;
           test "a channel that does not wait" a_channel_that_does_not_wait;
           test "a channel that refuses" a_channel_that_refuses;
+          test "a line in part" a_line_in_part;
+          test "an exception from outside" an_exception_from_outside;
+          test "finalisers" finalisers;
+          test "another channel" another_channel;
           test "signals" signals;
           test "several domains" several_domains;
         ] );

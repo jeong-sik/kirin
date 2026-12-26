@@ -82,7 +82,7 @@ let method_not_supported = -32005
 let wrong_method_response ~allow message =
   error_response ~code:method_not_supported message
   |> Response.with_status `Method_not_allowed
-  |> Response.with_header "allow" allow
+  |> Response.set_header "allow" allow
 
 (* The number that tRPC has for UNSUPPORTED_MEDIA_TYPE. *)
 let unsupported_media_type = -32015

@@ -154,7 +154,8 @@ servers, such as a test, calls `Kirin.Server.go_on ()`.
 
 A statement that a database has not answered yet cannot be cancelled. `run` waits one
 second for such things, and then returns without them. The switch still waits for
-their end. The last spans of a [tracer](#traces) have two seconds more.
+their end. The last spans of a [tracer](#traces) have two seconds more, and the last lines
+of the log have one when nobody reads it.
 
 Who sends the signal also decides how long all of this may take, and kills the
 program when the time is over:
@@ -165,6 +166,9 @@ program when the time is over:
 | [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
 | [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+With a [tracer](#traces), each `grace` has to be two seconds shorter: `grace = 6.` in place
+of the default, and `grace = 1.` for Fly.io.
 
 A handler that waits for something, such as a long poll, should answer when the
 server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
@@ -226,9 +230,32 @@ the others, and a worker that ends is started again. Linux shares the clients ou
 evenly. macOS gives all of them to one worker.
 
 SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
-`start ~grace` changes that. It has to be more than the `notice`, `grace` and
-`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
-above.
+`start ~grace` changes that. A worker needs its `notice`, `grace` and `cleanup` together, a
+second more for what cannot be cancelled, and two more with a [tracer](#traces). With the
+settings for Kubernetes above, `~grace:29.` gives them nearly all of its 30 seconds.
+
+Each worker counts for itself, and on the port that they share, any of them answers. So
+[metrics](#metrics) need a port of their own in each worker, such as the first one that is
+free:
+
+```ocaml
+let rec serve_metrics ~sw ~env port =
+  match Kirin.run ~sw ~env ~port (Kirin.Metrics.handler metrics) with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System EADDRINUSE; _ } ->
+    serve_metrics ~sw ~env (port + 1)
+
+let serve () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config = { Kirin.default_config with reuse_port = true; metrics = Some metrics } in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~config routes)
+    (fun () -> serve_metrics ~sw ~env 9101)
+```
+
+With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
+process with several `domains` has one set of numbers and needs none of this.
 
 ### Limits
 
@@ -300,8 +327,11 @@ text, and everything else JSON:
 
 The time goes from the first byte of the request to the last one of the response, and the
 size is all that was sent. A stream has its line at its end, and so has a WebSocket. A
-request that no handler has seen, because it could not be read, has one as well. The query
-is not there, because it can hold what does not belong into a log.
+request that no handler has seen, because it could not be read, has one as well.
+
+The query is not there, because it can hold what does not belong into a log. The path is
+there as it was asked for, so for a route such as `/reset/:token` it has the token.
+`on_finished`, below, can leave such a request out. The metrics have only the route.
 
 The application writes into the same log:
 
@@ -315,14 +345,17 @@ of a stream, in `Request.fork` and `Request.background`. The response has it as
 or it is the one that a [proxy](#behind-a-proxy) has given.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
-reads the log. When 8 MiB wait for them, lines are left out, and a line says how many.
+reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
+is so while a server runs. A program without one, or with `Kirin.Grpc.Server.serve`, calls
+`Kirin.Logger.start sw` for it.
 
 ```ocaml
 let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
 ```
 
 Some platforms take standard output for the log and standard error for what is wrong:
-`configure ~output:stdout ~errors:stderr`.
+`configure ~output:stdout ~errors:stderr`. Neither of the two waits for the one who reads the
+other.
 
 `on_finished` in the configuration of the server decides about the lines for requests. It
 gets each one as a value:
@@ -335,11 +368,13 @@ let on_finished (request : Kirin.Finished.t) =
 let config = { Kirin.default_config with on_finished }
 ```
 
-A program that has a logger already gets all entries as values, those of Kirin too:
+A program that has a logger already gets all entries as values, those of Kirin too. Kirin
+itself writes nothing any more then, so the function keeps each of them:
 
 ```ocaml
 let () =
-  Kirin.Logger.redirect (fun { level; message; request_id; _ } ->
+  Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
+    My_logger.write (severity_of level) message context;
     if level = Error then Alarm.ring ?request_id message)
 ```
 
@@ -400,6 +435,10 @@ The names are those of [OpenTelemetry](https://opentelemetry.io/docs/specs/semco
 where it has one. These numbers tell a lot about a program, so `/metrics` should not be open
 to everybody.
 
+They are the numbers of one process. All its `domains` count together, but each worker of
+`Kirin.Cluster` counts for itself and needs [a port of its own](#several-processes) for
+`/metrics`.
+
 ### Traces
 
 A trace says what a program has done for a request, in which order and for how long. It goes
@@ -410,13 +449,16 @@ let send_mail order =
   Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
     Mail.send order)
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
 let () =
-  let tracer = Some (Kirin.Trace.create export) in
-  Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let tracer = Some (Kirin.Trace.create (export ~env)) in
+  Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
 ```
 
 The server makes a span for each request, and `Kirin.Trace.span` one for a part of it. It
@@ -424,9 +466,13 @@ finds by itself what it is a part of, wherever the code runs that belongs to the
 lines of the log have the id of the trace.
 
 `export` gets the spans that are over, every 5 seconds or as soon as there are 512, and may
-take its time: no request waits for it. `Trace.otlp` makes what a
+take its time: no request waits for it, as long as it waits with functions of Eio.
+`print_endline` would hold up the server until somebody reads. `Trace.otlp` makes what a
 [collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry takes, as the body of
 a POST to `/v1/traces`, or as a line of a file.
+
+The span of a request is over when its response is out. Work of `Request.background` that
+goes on after that belongs into a span of its own.
 
 Another program goes on with the trace when it gets the headers for that:
 
@@ -488,7 +534,7 @@ val rest : Request.t -> string list
 (* GET /users/J%C3%BCrgen *)
 Kirin.get "/users/:name" (fun req ->
   let name = Kirin.param "name" req in          (* "Jürgen" *)
-  Kirin.html ("Hello, " ^ Kirin.html_escape name))
+  Kirin.html ("Hello, " ^ Kirin.Template.html_escape name))
 
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
@@ -909,44 +955,56 @@ exception too. `Kirin.Server.answer app req` is what a client gets.
 ### Redirects
 
 ```ocaml
-(** Redirect (302 Found) *)
-val redirect : ?status:Http.Status.t -> string -> Response.t
+(** Sends the client to another address *)
+val redirect : ?status:Response.redirection -> string -> Response.t
 
-(** Permanent redirect (301 Moved Permanently) *)
-val redirect_permanent : string -> Response.t
-
-(** Redirect to a path of this site. Anything else leads to [default] *)
-val redirect_local : ?status:Http.Status.t -> default:string -> string option -> Response.t
+(** The same for a path of this site. Anything else leads to [default] *)
+val redirect_local : ?status:Response.redirection -> default:string -> string option -> Response.t
 ```
 
 **Example:**
 ```ocaml
 Kirin.redirect "/dashboard"
-Kirin.redirect ~status:`See_other "/login"
-Kirin.redirect_permanent "/new-url"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 Kirin.redirect_local ~default:"/" (Kirin.query "next" req)
 ```
+
+| `status` | What the client does |
+|---|---|
+| `` `See_other `` (303), the default | Gets the address with GET, whatever it has done here. This is right after a form. |
+| `` `Temporary_redirect `` (307) | Sends the same request again over there, with its method and its body |
+| `` `Permanent_redirect `` (308) | The same, and remembers it. Browsers do not ask here again, unless a `Cache-Control` says so. |
+| `` `Found `` (302), `` `Moved_permanently `` (301) | Older. Browsers make a GET of a POST, and repeat every other method: after a DELETE, the next page gets a DELETE, too. |
+
+What no address can contain, such as a space or `가`, is percent-encoded. A `%` stays as it
+is, so an address that is encoded already does not change.
 
 Use `redirect_local` for an address that came with the request. With `redirect`, a link to
 `/login?next=https://evil.example` would lead people from this site to the other one.
 Browsers read `//evil.example` and `/\evil.example` in the same way.
 
-### Response Modifiers
+### Headers and Status
 
 ```ocaml
-(** Add header to response *)
-val with_header : string -> string -> Response.t -> Response.t
+(** This one header, whatever the response had before under that name *)
+val set_header : string -> string -> Response.t -> Response.t
 
-(** Set response status *)
+(** One more header, for the few that may be there several times *)
+val add_header : string -> string -> Response.t -> Response.t
+
+(** The same response with another status *)
 val with_status : Http.Status.t -> Response.t -> Response.t
 ```
 
 **Example:**
 ```ocaml
-Kirin.json data
-|> Kirin.with_header "Location" "/users/42"
-|> Kirin.with_status `Created
+Kirin.json ~status:`Created user
+|> Kirin.set_header "Location" "/users/42"
+|> Kirin.add_header "Vary" "Accept-Language"
 ```
+
+`Vary`, `Link` and `Set-Cookie` may be there several times. Of a header such as `Content-Type`
+or `Cache-Control` there has to be one: with two of them, each client takes another one.
 
 ### HTMX Support
 
@@ -964,17 +1022,19 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 ### Response Inspection
 
 ```ocaml
-(** Get response body: a text, a stream, an upgrade or a problem *)
-val response_body : Response.t -> Response.body
+(* In Kirin.Response *)
 
-(** The whole body as one text, for tests. A problem is JSON. *)
-val Kirin.Response.body_to_string : Response.t -> string
+val status : t -> Http.Status.t
+val status_code : t -> int
 
-(** Get response status code *)
-val response_status : Response.t -> int
+(** The first header with this name *)
+val header : string -> t -> string option
 
-(** Get response header *)
-val response_header : string -> Response.t -> string option
+(** A text, a stream, an upgrade or a problem *)
+val body : t -> body
+
+(** The whole body as one text, for tests. A problem is JSON *)
+val body_to_string : t -> string
 ```
 
 ---
@@ -1136,19 +1196,19 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
-  ?id:string ->       (* X-Request-Id *)
+  ?id:string ->       (* none: the id of a request is random *)
   string list -> middleware
 ```
 
 ```ocaml
-(* nginx on the same machine *)
-Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
+(* nginx on the same machine. It sets X-Request-Id, see below *)
+Kirin.behind_proxies ~id:"X-Request-Id" [ "127.0.0.1"; "::1" ]
 
 (* A load balancer in a private network, with a CDN in front of it *)
 Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
-Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+Kirin.behind_proxies ~client:"CF-Connecting-IP" ~id:"CF-Ray" [ "127.0.0.1"; "::1" ]
 
 (* The external load balancer of Google Cloud, which adds its own address too *)
 Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
@@ -1165,7 +1225,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
-| `Request.id` | random | the one of the proxy, or random when it has sent none |
+| `Request.id` | random | the same, or the field given as `~id` |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -1185,8 +1245,11 @@ Some things have to be right outside of the program:
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
-  proxy_set_header X-Request-Id $request_id;
+  proxy_set_header X-Request-Id $request_id;  # for ~id:"X-Request-Id"
   ```
+- Name a field as `~id` only when the proxy writes it. nginx without the last line, Cloudflare
+  and others pass on the `X-Request-Id` of a client, who could give all of its requests the
+  same id, or that of somebody else.
 - Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
   With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
   `canonical` would send them around in a circle. There, nginx has to pass on what the
@@ -1332,7 +1395,7 @@ failure as well, and then the exception goes on:
 ```ocaml
 let with_version : Kirin.middleware =
   Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Version" version response)
+    Kirin.set_header "X-Version" version response)
 ```
 
 **Example - Authentication:**
@@ -1341,21 +1404,6 @@ let auth_required : Kirin.middleware = fun handler req ->
   match Kirin.header "Authorization" req with
   | Some token when verify_token token -> handler req
   | _ -> Kirin.problem `Unauthorized
-```
-
-**Example - Request Logging:**
-```ocaml
-let log_requests : Kirin.middleware = fun handler req ->
-  let start = Unix.gettimeofday () in
-  let log req response =
-    Printf.eprintf "%s %s %d %.3fms\n"
-      (Http.Method.to_string (Kirin.Request.meth req))
-      (Kirin.Request.path req)
-      (Kirin.Response.status_code response)
-      ((Unix.gettimeofday () -. start) *. 1000.0);
-    response
-  in
-  Kirin.on_response log handler req
 ```
 
 ---
@@ -1760,11 +1808,11 @@ let sessions =
 let log_in (name, password) req =
   match check_password name password with
   | Some user ->
-    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query "next" req)
+    Kirin.redirect_local ~default:"/account" (Kirin.query "next" req)
     |> Session.start sessions req { user_id = user.id }
   | None -> login_page "Wrong name or password."
 
-let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "/")
+let log_out req = Session.stop sessions req (Kirin.redirect "/")
 ```
 
 | Function | What it does |
@@ -1807,7 +1855,7 @@ let messages =
 let save_settings _user req =
   Session.update messages req ~initial:[]
     (fun texts -> ("Saved" :: texts, ()))
-    (fun _ -> Kirin.redirect ~status:`See_other "/settings")
+    (fun _ -> Kirin.redirect "/settings")
 
 let settings _user req =
   Session.update messages req
@@ -1833,12 +1881,12 @@ let login = Auth.first [ Session.check sessions; Session.check remembered ]
 (* The other one ends, or the browser would have two logins, maybe of two people. *)
 let log_in user ~remember req =
   let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
-  Kirin.redirect ~status:`See_other "/account"
+  Kirin.redirect "/account"
   |> Session.stop other req
   |> Session.start wanted req { user_id = user.id }
 
 let log_out req =
-  Kirin.redirect ~status:`See_other "/"
+  Kirin.redirect "/"
   |> Session.stop sessions req
   |> Session.stop remembered req
 ```
@@ -2084,17 +2132,14 @@ request.
 ### Parsing
 
 ```ocaml
-type template = Template.t
+(* In Kirin.Template, like everything in this chapter *)
 
 (** The template, or the first mistake in the text *)
-val template_parse : string -> (template, Template.error) result
+val parse : string -> (t, error) result
 
 (** The same for a template in the program text. Raises [Invalid_argument] *)
-val template_parse_exn : string -> template
-```
+val parse_exn : string -> t
 
-```ocaml
-(* In Kirin.Template *)
 type error = { line : int; column : int; reason : reason }
 
 type reason =
@@ -2115,7 +2160,7 @@ val error_to_string : error -> string
 **Example:**
 ```ocaml
 let () =
-  match Kirin.template_parse "{{#if admin}}<a href=/admin>Admin</a>" with
+  match Kirin.Template.parse "{{#if admin}}<a href=/admin>Admin</a>" with
   | Ok _ -> ()
   | Error e -> prerr_endline (Kirin.Template.error_to_string e)
   (* line 1, column 1: {{#if admin}} has no {{/if admin}} *)
@@ -2124,41 +2169,38 @@ let () =
 ### Context
 
 ```ocaml
-(** Template context type *)
-type template_context = Yojson.Safe.t
+(** The values of a page *)
+type context = Yojson.Safe.t
 
-(** Empty context *)
-val template_context_empty : template_context
+val empty_context : context
 
-(** Create context from string pairs *)
-val template_context : (string * string) list -> template_context
+(** An object of strings *)
+val context : (string * string) list -> context
 
-(** Create context with various types *)
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
+(** An object of any values *)
+val context_of : (string * Yojson.Safe.t) list -> context
 ```
 
 ### Rendering
 
 ```ocaml
-(* In Kirin.Template: the template for {{> name}}. None prints nothing *)
+(** The template for {{> name}}. None prints nothing *)
 type partials = string -> t option
-```
 
-```ocaml
-(** Render template with context *)
-val template_render : ?partials:Template.partials -> template_context -> template -> string
+(** The text of the page *)
+val render : ?partials:partials -> context -> t -> string
 
-(** Render template to HTML response *)
-val template_html : ?partials:Template.partials -> template_context -> template -> Response.t
+(** The page as a response *)
+val html : ?partials:partials -> context -> t -> Response.t
 
-(** Replace {{name}} in plain text; no parsing and no escaping *)
-val template_interpolate : string -> (string * string) list -> string
+(** Replaces {{name}} in plain text, without escaping *)
+val interpolate : string -> (string * string) list -> string
 
-(** HTML escape string *)
+(** For HTML text, and for attribute values in quotes *)
 val html_escape : string -> string
 ```
 
-`template_interpolate` reads the text once and never looks into the values. A
+`interpolate` reads the text once and never looks into the values. A
 placeholder without a value stays as it is.
 
 Partials nest at most 32 deep and expand at most 100,000 times per render. An
@@ -2181,7 +2223,7 @@ include past a limit prints nothing and logs one warning.
 - `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
   belong to the innermost open section.
 - Spaces and line breaks inside the braces do not matter.
-- Every other text between two braces is a mistake that `template_parse`
+- Every other text between two braces is a mistake that `parse`
   reports. To show two braces on a page, take them from a value: values are
   never searched for tags.
 - A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters
@@ -2206,7 +2248,7 @@ for the children of an item needs `{{#each this.children}}`.
 
 **Example:**
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
 <ul>
 {{#each users}}
   <li class="{{#if @first}}first{{/if}}">
@@ -2219,8 +2261,8 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  Kirin.template_html
-    (Kirin.template_context_of [
+  Kirin.Template.html
+    (Kirin.Template.context_of [
        ("base", `String "/users");
        ("users", `List [
          `Assoc [("id", `Int 1); ("name", `String "Alice"); ("email", `String "alice@example.com")];
@@ -2285,7 +2327,7 @@ through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
 Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
 are plain text: they are not searched for placeholders, and not HTML-escaped. In
 a page, print a translation with `{{name}}` in a template or with
-`Kirin.html_escape`.
+`Kirin.Template.html_escape`.
 
 A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
 the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
@@ -2306,7 +2348,7 @@ let handler req =
   let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
   Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
   (* So that a cache does not give it to readers of other languages. *)
-  |> Kirin.with_header "vary" "Accept-Language"
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
 
 ### Plural Forms
@@ -2481,8 +2523,8 @@ let page req =
   let t = I18n.translator catalogue ~locale in
   Kirin.html
     (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
-       (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
-  |> Kirin.with_header "vary" "Accept-Language"
+       (Kirin.Template.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
 
 A page with a tag of its own has the locale in the tag, and `Vary` in `~headers`: see

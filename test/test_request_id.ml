@@ -52,7 +52,7 @@ let the_one_of_the_application () =
   let seen = ref "" in
   let handler ~sleep:_ req =
     seen := Request.id req;
-    Kirin.text "ok" |> Kirin.with_header "X-Request-Id" "mine"
+    Kirin.text "ok" |> Kirin.set_header "X-Request-Id" "mine"
   in
   match S.responses handler (last "/") with
   | [ response ] ->
@@ -88,21 +88,23 @@ let taken ?id ?(from = proxy) headers =
   | ids -> Alcotest.failf "%d responses" (List.length ids)
 
 let from_a_proxy () =
-  let check_taken ?id name value =
-    check Alcotest.string value value (taken ?id [ (name, value) ])
-  in
+  let check_taken id value = check Alcotest.string value value (taken ~id [ (id, value) ]) in
   List.iter
     (check_taken "X-Request-Id")
     [ "a"; "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"; "Root=1-67891233-abcdef;Self=1:2/3+4@5_6.7";
       String.make 128 'x' ];
-  check_taken ~id:"X-Trace" "X-Trace" "another-field";
-  let check_not_taken ?id ?from name headers = check_random name [ taken ?id ?from headers ] in
+  check_taken "CF-Ray" "230b030023ae2822-SJC";
+  let check_not_taken ?(id = "X-Request-Id") ?from name headers =
+    check_random name [ taken ~id ?from headers ]
+  in
   List.iter
     (fun value -> check_not_taken (Printf.sprintf "%S" value) [ ("X-Request-Id", value) ])
     [ ""; "a b"; "a,b"; "a\"b"; "a\\b"; "<a>"; "a\tb"; "\xc3\xa9"; String.make 129 'x' ];
   check_not_taken "from anybody" ~from:"192.0.2.1" [ ("X-Request-Id", "a") ];
-  check_not_taken "another field" ~id:"X-Trace" [ ("X-Request-Id", "a") ];
-  check_not_taken "nothing" []
+  check_not_taken "another field" ~id:"CF-Ray" [ ("X-Request-Id", "a") ];
+  check_not_taken "nothing" [];
+  (* The proxy may have passed on what the client has written. *)
+  check_random "no field is named" [ taken [ ("X-Request-Id", "a"); ("CF-Ray", "b") ] ]
 
 let the_wrong_id () =
   match Request.sent_by ~id:"a b" (Request.make `GET "/") with

@@ -36,7 +36,7 @@ Source-incompatible changes and their migrations are listed in
 - **Session**: the server ends a session some time after its last request, and some time after its start. Before, a copied cookie was good until the program stopped, unless the application did something about it. The store keeps a hash of the id, so a copy of the store opens no session, and every login gets a new id. An id counts only for the kind of session that it was made for. The cookie is named `__Host-session`, so another subdomain cannot set it. (#168, #162)
 - **OAuth2**: a login checks the `state`, the PKCE verifier, and the issuer, audience, times and nonce of the `id_token`. A callback counts once. An e-mail address comes with whether the provider has verified it. The cookie has a `__Host-` name, so another subdomain cannot log a user in to the account of an attacker. (#168, #162, #136, #115)
 - **JWT**: `Jwt.verify` is told the keys, the issuer and the audience. It refuses a token without an end, one with a claim twice, and one with an extension that it does not know. Keys have the length of the hash or more. Before, `decode` accepted a token for another application, an empty secret, and an `exp` in a text, which then never ended the token. (#168, #116)
-- **Response headers**: `Response.make`, `with_header`, `with_headers`, `redirect`, `stream` and `htmx` raise `Invalid_argument` when a header name or value has a character that HTTP does not allow there, such as a line break. The server checks every response and answers 500 instead of sending such a header. (#118)
+- **Response headers**: `Response.make`, `set_header`, `add_header`, `data`, `redirect`, `stream` and `htmx` raise `Invalid_argument` when a header name or value has a character that HTTP does not allow there, such as a line break. The server checks every response and answers 500 instead of sending such a header. (#118)
 - **SSE**: `event` and `with_id` raise `Invalid_argument` on CR or LF. `encode` splits `data` on CR, LF and CRLF. `Sse.event` is a private record. The Vue, Solid, Svelte, tRPC and React adapters write SSE through `Sse.encode`. (#126)
 - **GraphQL**: only a POST runs a mutation. Before, `introspection_handler` and a GET to `middleware` ran any operation, so a link or an image on another site could change something with the cookies of a user. (#174)
 - **GraphQL**: of two operations with one name none is run. The library takes the last, so a check of the first one said nothing. (#174)
@@ -56,9 +56,11 @@ Source-incompatible changes and their migrations are listed in
 - **I18n**: arguments of a translation are plain text. Before, a backslash in a value (a user name, a file path) raised an exception or changed the text, and one value could print another. (#164)
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 - **Logger**: a message is one line, and nothing in it gives orders to a terminal, whatever a client has put there. Before, a line break in a text stayed one, so a client could write lines of its own into the log. (#179)
-- **Request id**: `Request.id` comes from a random source, or from a proxy that `behind_proxies` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
+- **Request id**: `Request.id` comes from a random source, or from the field that `behind_proxies ~id` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
 
 ### Fixed
+- **Redirects**: an address with spaces or with characters such as `가` is percent-encoded. Before, `redirect_local` sent the decoded path of a query as it was. (#184)
+- **Solid**, **Svelte**: a page that redirects with 303, 307 or 308 does so. Before, the response had the status 200, and the browser stayed where it was. (#184)
 - **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
 - **GraphQL**: without introspection, `__typename` and a text such as `"__type"` are allowed, which clients like Apollo and Relay need. Before, every request that contained these letters got 403. (#174)
 - **GraphQL**: the Playground of `middleware ~path` asks that path, and not always `/graphql`. (#174)
@@ -126,8 +128,9 @@ Source-incompatible changes and their migrations are listed in
 - **Router**: a method that a path does not have is answered with 405 and `Allow`, HEAD goes to the handler for GET, OPTIONS gets a 204, and a path that differs in the slash at its end a 308. Before, all of them were 404. (#169)
 - **Router**: a path below the prefix of a `scope` goes through the middlewares of the scope, also when it has no route, or when only a route outside fits, such as `/*`. Before, the first was a 404 and the second went to the route outside, both past the middlewares, so anybody could find out which pages there are behind a login. (#169)
 - **Router**: a `scope` applies its middlewares once. Before, it did that for each of its routes, so a middleware that keeps something between requests, such as a limiter, counted for each route alone. (#169)
-- **Logger**: a server does not wait for the one who reads its log, with `run` as well as with `start`. A thread writes the lines, 8 MiB can wait for it, and what does not fit is counted. Before, the server stopped answering when nobody read its standard error. (#179)
-- **gRPC**: `logging_interceptor` writes one line about each call to the log, when it is over, also when it fails. Before, it printed to standard output, and about a call that failed only that it had begun. `start_unified` writes to the log too, and no longer says that an HTTP server starts: it has never started one. (#179)
+- **Logger**: a server does not wait for the one who reads its log, with `run` as well as with `start`. Threads write the lines, 8 MiB can wait for each channel, and what does not fit is counted. Before, the server stopped answering when nobody read its standard error. (#179)
+- **Cluster**: neither SIGTERM nor the restart of a worker waits for the one who reads the log. Before, the supervisor wrote about both first, so a pipe that nobody read kept the workers running. (#179)
+- **gRPC**: `logging_interceptor` writes one line about each unary call to the log, when it is over, also when it fails. Before, it printed to standard output, and about a call that failed only that it had begun. `start_unified` writes to the log too, and no longer says that an HTTP server starts: it has never started one. (#179)
 - **Metrics**: metrics can be made before the server starts, and in any domain. Before, the example of the documentation ended the program with `Effect.Unhandled`. (#179)
 - **Metrics**: requests are counted by the server, when they are over: also those that ended with an exception, took too long or lost their client, and a stream with all of its time. Before, a middleware counted, which saw none of these, and `http_requests_in_flight` grew by one for each of them. (#169, #179)
 - **Metrics**: requests are split by their route and not by their path. Before, everybody could make a new series for each request, with any path. (#179)
@@ -136,7 +139,7 @@ Source-incompatible changes and their migrations are listed in
 - **Trace**: `traceparent` and `tracestate` are read as the W3C says. Before, ids of zeros were taken, a header of a later version was refused, `tracestate` was not passed on, and a trace that its sender did not want to keep was kept here. (#179)
 - **Trace**: the exporter writes valid JSON. Before, a quote in an error message made the line useless, and most exceptions have one. (#179)
 - **Trace**: the workers of a cluster make different ids. Before, the first request of every worker had the same. (#179)
-- **Middleware**: the response to an exception, to a handler that takes too long and to a body that cannot be read goes through `cors`, `with_headers` and `on_problem`. Before, the server answered outside of them: a 500 had no CORS headers, so a page from another site could not even see that it was a 500. (#169)
+- **Middleware**: the response to an exception, to a handler that takes too long and to a body that cannot be read goes through `cors` and `on_problem`. Before, the server answered outside of them: a 500 had no CORS headers, so a page from another site could not even see that it was a 500. (#169)
 - **Cluster**: SIGTERM and SIGINT stop the workers as well, and those that do not end in time are killed. Before, only the first process ended, and the workers went on and kept the port. While one worker waits for its next start, the others are looked after. (#166)
 - **Health**: the checks run at the same time, and one that has no answer within half a second is `Unhealthy`, whether it can be cancelled or not. Before, one database that did not answer kept every probe waiting. (#166)
 - **Response**: `stream_flow`, which was `Stream.flow_response`, runs its writer. Before, it sent an empty body. (#155)
@@ -187,6 +190,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Responses**: `Kirin.data ~content_type bytes` for pictures, XML, calendars and everything else without a function of its own. (#184)
 - **Server**: writes one line about each request when it is over: what was asked for, the status, the time, the size, who has asked, and how it ended. Requests that no handler has seen, streams and WebSockets have one too. `config.on_finished` gets the same as a value, `Kirin.Finished.t`. (#179)
 - **Request id**: every response has an `X-Request-Id`, and every line that is written while the request is served has it as well: in a view, in the function of a stream, in the background. (#179)
 - **Logger**: `configure ~errors` is a second place for warnings and errors, `redirect` gives all entries to another logger, `~backtrace` says where an exception has come from, and libraries that write with `Logs` come out in the same log. (#179)
@@ -244,6 +248,8 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `redirect_local` leads to an address from the request only if it is a path of this site. `Urlencoded.encode` writes a query. (#168)
 
 ### Changed
+- **Responses**: `set_header` puts a header in the place of the one before, and `add_header` adds one more. `with_header` did the second and read like the first, so a page could have two `Content-Type`s. It is gone, like the other second names in `Kirin`. (#184)
+- **Redirects**: `redirect` sends 303 instead of 302, so a browser gets the next page with GET also after a PUT or a DELETE. It takes the five statuses of a redirect only. (#184)
 - **Logger**: a terminal gets text; everything else gets JSON, as before. `Fatal`, `emit`, `shutdown`, `config` and `~trace_id` are gone. (#179)
 - **Metrics**: a label is a function from a value of the program to a text, and `counter`, `gauge` and `histogram` are functions of one module. `Summary`, `middleware`, `http_metrics` and the modules `Counter`, `Gauge` and `Histogram` are gone. (#179)
 - **Trace**: a span is a function around the work. `middleware`, `start`, `finish`, `child_span` and the exporters are gone, and a response has no `traceparent`. (#179)
@@ -278,7 +284,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Jobs`, which lost its queue when the program ended and kept every result; `Parallel`, which stopped the other requests of its core; `Backpressure` and `Sync`. `docs/API.md` has the code for long computations, functions that block and other programs, with a limit for each. (#178)
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
-- **Dependencies**: `logs`, for the messages of libraries. (#179)
+- **Dependencies**: `logs`, for the messages of libraries, and `yojson` >= 3.0, which has no values that are not JSON. (#179)
 - **Dependencies**: `kirin.tls` needs `tls` >= 2.1.5, `x509` >= 1.2.0, `ptime`, `domain-name` and `ipaddr`. `grpc-direct` and `ocaml-webrtc` brought all of them before. (#177)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
 - **Tests**: the database tests run on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, and through PgBouncer in transaction mode when `KIRIN_TEST_PGBOUNCER` holds the URI of the proxy, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#165)

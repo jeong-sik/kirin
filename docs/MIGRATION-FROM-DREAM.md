@@ -103,7 +103,7 @@ Dream.router [
 Kirin.router [
   Kirin.get "/users/:id" (fun req ->
     let id = Kirin.param "id" req in  (* 순서 다름! *)
-    Kirin.html ("User: " ^ Kirin.html_escape id));
+    Kirin.html ("User: " ^ Kirin.Template.html_escape id));
 
   Kirin.post "/users" (fun req ->
     let body = Kirin.Request.body req in  (* let%lwt 불필요 *)
@@ -331,7 +331,7 @@ Kirin.post "/submit" (fun req ->
   | Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
   | Ok fields ->
     match List.assoc_opt "name" fields with
-    | Some name -> Kirin.html ("Hello " ^ Kirin.html_escape name)
+    | Some name -> Kirin.html ("Hello " ^ Kirin.Template.html_escape name)
     | None -> Kirin.bad_request ())
 ```
 
@@ -377,7 +377,7 @@ let () =
 
     Kirin.get "/account"
       (Auth.require ~login:"/login" (Session.check logins) (fun user _req ->
-        Kirin.html (Kirin.html_escape user)));
+        Kirin.html (Kirin.Template.html_escape user)));
   ]
 ```
 

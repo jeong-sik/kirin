@@ -174,7 +174,7 @@ last segment), `/:name.json` (a parameter that is a part of a segment),
 
 **Parameters are decoded.** `Kirin.param` gives `Jürgen` for `/users/J%C3%BCrgen`, and
 patterns are written with the characters themselves. A parameter can hold any
-character: **escape it with `Kirin.html_escape` before it goes into a page**, and look
+character: **escape it with `Kirin.Template.html_escape` before it goes into a page**, and look
 at it before it becomes a part of a file name. Remove a `Uri.pct_decode` around it.
 
 **The star.** It stands for whole segments at the end of a pattern, and
@@ -226,6 +226,36 @@ What a client may leave out is an `option`, and what the pattern guarantees is n
 is a mistake in the program, and a 500. Only in a middleware of a scope, on a path
 without a route, it is a 404.
 
+### A response has one function for each thing
+
+**`with_header` is gone** (#184). It added a header, and read as if it set one: a page
+with `Kirin.html page |> Kirin.with_header "content-type" "application/xhtml+xml"` had two
+types. Now there are two functions, whose names say what they do.
+
+| Before | Now |
+|---|---|
+| `with_header name value` | `set_header name value` for a header of which there is one. `add_header name value` for `Vary`, `Link`, `Set-Cookie` and others that may be there several times. |
+| `Response.with_headers list response` | `Response.make ~headers:list`, or `set_header` for each |
+| `Middleware.with_headers list` | `Kirin.on_response (fun _req response -> Kirin.set_header ... response)` |
+| `Response.make ~headers:(Http.Header.of_list list)` | `Response.make ~headers:list`, as in `Response.stream` |
+| `redirect_permanent url` | `` redirect ~status:`Permanent_redirect url ``, or `` `Moved_permanently `` as before |
+| `Kirin.response_status`, `Kirin.response_header`, `Kirin.response_body` | `Kirin.Response.status_code`, `header`, `body` |
+| `Kirin.template_parse`, `template_render` and the others | `Kirin.Template.parse`, `render`, ... |
+| `Kirin.html_escape` | `Kirin.Template.html_escape` |
+| `Kirin.webrtc_connection_state` | `Kirin.WebRTC.connection_state` |
+
+**`redirect` sends 303 instead of 302.** A browser gets the next page with GET then. After
+a 302 it does so for a POST only: a script that had sent a DELETE sent another DELETE to
+the next page. Pass `` ~status:`Found `` for a 302. `static` sends 307 instead of 302 to
+whoever asks for a directory without the slash at its end.
+
+**`redirect` takes the five statuses of a redirect only.** With any other status it did not
+lead anywhere, and now it does not compile. `Response.redirection_of_int` is for a number
+that comes from elsewhere.
+
+**`redirect` encodes** what no address can contain, such as a space or `가`. An address that
+is encoded already stays as it is.
+
 ### Errors are problems, and one function decides how they look
 
 `Response.problem` makes an error that has no text yet. The nearest
@@ -265,7 +295,7 @@ before, so that a transaction around the handler is rolled back. In the end it
 becomes a 500, and it is written to the log. To answer for an exception of your own,
 pass `~on_exception` to `Kirin.router`.
 
-`cors`, `with_headers` and `on_problem` see the response to an exception now. A
+`cors` and `on_problem` see the response to an exception now. A
 middleware of your own does with `on_response`:
 
 ```ocaml
@@ -275,7 +305,7 @@ let with_version handler req =
 
 (* After *)
 let with_version =
-  Kirin.on_response (fun _req response -> Kirin.with_header "x-version" version response)
+  Kirin.on_response (fun _req response -> Kirin.set_header "x-version" version response)
 ```
 
 **A handler that takes too long** is cancelled, and the response is a 504, which goes
@@ -312,8 +342,8 @@ each request as a value, `Kirin.Finished.t`, and decides what to do with it.
 - The query is not in the line, because it can hold a token. `Kirin.Finished.t` has the
   whole head of the request.
 - Every response has an `X-Request-Id`, which is `Request.id`. If the application has set
-  one, it is replaced. An id that a proxy has given is taken from proxies in
-  `behind_proxies` only.
+  one, it is replaced. An id that a proxy has given is taken when the program names the
+  proxy and the field: `behind_proxies ~id:"X-Request-Id" [ "10.0.0.0/8" ]`.
 - `X-Response-Time` is gone. The line, the metrics and the traces have the time until the
   last byte is out, and the header could only say when the handler had returned. This shows
   that to the developer tools of a browser:
@@ -323,7 +353,7 @@ let server_timing ~mono_clock handler req =
   let start = Eio.Time.Mono.now mono_clock in
   let response = handler req in
   let took = Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)) in
-  Kirin.with_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
+  Kirin.add_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
 ```
 
 ### `Logger` has fewer names
@@ -349,6 +379,9 @@ different (#179):
 - What libraries write with `Logs` comes out here as well, unless the program has set a
   reporter. `logs` is a new dependency.
 - When nobody reads the log, lines are lost and counted. Before, the server waited.
+- Kirin requires `yojson` 3.0 or later, whose values are JSON: `Yojson.Safe.t` has neither
+  `` `Tuple `` nor `` `Variant `` there, and `Yojson.Safe.to_string` raises for a float that
+  is not finite.
 
 ### `Metrics` has labels with types, and the server fills it
 
@@ -420,11 +453,13 @@ let show_user req =
   Kirin.html (page user)
 
 (* After *)
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
-let config = { Kirin.default_config with tracer = Some (Kirin.Trace.create export) }
+let config ~env =
+  { Kirin.default_config with tracer = Some (Kirin.Trace.create (export ~env)) }
 
 let show_user req =
   let user = Kirin.Trace.span "find user" (fun () -> find_user (Kirin.param "id" req)) in
@@ -681,8 +716,7 @@ Some input is judged differently:
 
 ### Templates are parsed once, and a mistake in a template is an error
 
-`Template.render`, `Template.html`, `Kirin.template_render` and
-`Kirin.template_html` take a parsed template, not a string (#164).
+`Template.render` and `Template.html` take a parsed template, not a string (#164).
 `Template.parse` returns a `Result`. `Template.parse_exn` raises
 `Invalid_argument` and is meant for templates in the program text: at the top
 level of a module it stops the program when it starts. A `partials` function
@@ -740,15 +774,15 @@ let partials = function "footer" -> Some "<footer>{{site}}</footer>" | _ -> None
 let handler _req = Kirin.template_html ~partials context template
 
 (* After *)
-let page = Kirin.template_parse_exn
+let page = Kirin.Template.parse_exn
   "{{#if admin}}<a href=/admin>{{label}}</a>{{/if}}{{> footer}}"
-let footer = Kirin.template_parse_exn "<footer>{{site}}</footer>"
+let footer = Kirin.Template.parse_exn "<footer>{{site}}</footer>"
 let partials = function "footer" -> Some footer | _ -> None
-let handler _req = Kirin.template_html ~partials context page
+let handler _req = Kirin.Template.html ~partials context page
 
 (* After: a template from a file *)
 let load path =
-  match Kirin.template_parse (Kirin.Fs_compat.load path) with
+  match Kirin.Template.parse (Kirin.Fs_compat.load path) with
   | Ok page -> page
   | Error e -> failwith (path ^ ": " ^ Kirin.Template.error_to_string e)
 ```
@@ -792,7 +826,7 @@ let handler req =
   let locale = I18n.detect_locale i18n header in
   Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
   (* So that a cache does not give it to readers of other languages. *)
-  |> Response.with_header "vary" "Accept-Language"
+  |> Response.add_header "vary" "Accept-Language"
 ```
 
 ### Plural forms: `Two`, and no English rule for unknown languages
@@ -2007,7 +2041,7 @@ let () =
 Functions that put a caller's string into a response header now raise
 `Invalid_argument` when the string contains CR, LF or NUL (#109, #118):
 
-- `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`
+- `Response.make`, `set_header`, `add_header`, `data`, `redirect`, `stream`
   and `htmx`
 - `Cookie.make`, for the name, `path` and `domain`
 - `Static.file`, for `content_type`
@@ -2026,12 +2060,12 @@ name, into a header must check it first.
 (* Before: a line break in [name] added a second header *)
 let tag name resp = Kirin.Response.with_header "X-User" name resp
 
-(* After: with_header raises Invalid_argument on CR, LF or NUL *)
+(* After: set_header raises Invalid_argument on CR, LF or NUL *)
 let has_line_break s = String.exists (fun c -> c = '\r' || c = '\n' || c = '\000') s
 
 let tag name resp =
   if has_line_break name then Kirin.Response.bad_request ()
-  else Kirin.Response.with_header "X-User" name resp
+  else Kirin.Response.set_header "X-User" name resp
 ```
 
 ### `Kirin.static` takes files that were loaded before

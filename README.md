@@ -15,7 +15,7 @@ let () = Kirin.start ~port:8000
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
          let name = Kirin.param "name" req in
-         Kirin.html ("Hello, " ^ Kirin.html_escape name ^ "!"));
+         Kirin.html ("Hello, " ^ Kirin.Template.html_escape name ^ "!"));
        Kirin.get "/api/users/:id" (fun req ->
          match int_of_string_opt (Kirin.param "id" req) with
          | Some id -> Kirin.json (`Assoc [("id", `Int id)])
@@ -68,7 +68,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - OCaml 5.2+
 - eio, eio_main
 - http 6.x
-- yojson, uri
+- yojson 3.x, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip)
 - logs (for what libraries write)
@@ -122,7 +122,7 @@ Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
 ```
 
 Parameters are decoded: `/users/J%C3%BCrgen` has the `id` `Jürgen`. They are what
-somebody typed, so escape them (`Kirin.html_escape`) before they go into a page.
+somebody typed, so escape them (`Kirin.Template.html_escape`) before they go into a page.
 
 The order of the routes does not matter. `/users/new` goes before `/users/:id`,
 and `/users/:id` before `/users/*`. Two routes for the same requests stop the
@@ -208,6 +208,7 @@ Kirin.html "<h1>Hello</h1>"
 Kirin.text "plain text"
 Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"already": "serialized"}|}
+Kirin.data ~content_type:"image/svg+xml" svg
 
 (* Status codes *)
 Kirin.empty `No_content
@@ -218,14 +219,14 @@ Kirin.not_found ()
 Kirin.bad_request ~detail:"The date is in the past." ()
 Kirin.problem `Conflict ~detail:"Somebody else has this seat."
 
-(* Redirects *)
-Kirin.redirect "/new-url"
-Kirin.redirect_permanent "/moved"
+(* Redirects: 303, which is right after a form, or another one *)
+Kirin.redirect "/account"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 
 (* Modify responses *)
 Kirin.html "content"
-|> Kirin.with_header "X-Custom" "value"
-|> Kirin.with_status `Created
+|> Kirin.set_header "Cache-Control" "no-store"   (* this one instead of any before *)
+|> Kirin.add_header "Vary" "Accept-Language"     (* one more *)
 
 (* Cookies *)
 Kirin.html "content"
@@ -281,15 +282,19 @@ settings of the server:
 ```ocaml
 let metrics = Kirin.Metrics.create ()
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
-let config =
-  { Kirin.default_config with
-    metrics = Some metrics; tracer = Some (Kirin.Trace.create export) }
-
-let () = Kirin.start ~config
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config =
+    { Kirin.default_config with
+      metrics = Some metrics; tracer = Some (Kirin.Trace.create (export ~env)) }
+  in
+  Kirin.run ~sw ~env ~config
   @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
 ```
 
@@ -346,7 +351,7 @@ let auth_middleware : Kirin.middleware = fun handler req ->
 
 (* On every response, also on the one to an exception *)
 let with_version : Kirin.middleware =
-  Kirin.on_response (fun _req response -> Kirin.with_header "X-Version" version response)
+  Kirin.on_response (fun _req response -> Kirin.set_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
@@ -480,7 +485,7 @@ Mustache-like syntax with automatic HTML escaping. A template is parsed once,
 when the program starts, so a mistake in it stops the start and not a request:
 
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
   <html>
   <head><title>{{title}}</title></head>
   <body>
@@ -506,7 +511,7 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  let ctx = Kirin.template_context_of [
+  let ctx = Kirin.Template.context_of [
     ("title", `String "My Shop");
     ("name", `String "Alice");
     ("logged_in", `Bool true);
@@ -516,10 +521,10 @@ let handler _req =
     ]);
     ("raw_html", `String "<b>Bold</b>");
   ] in
-  Kirin.template_html ctx page
+  Kirin.Template.html ctx page
 ```
 
-`Kirin.template_parse` returns a `Result` instead, for templates that are read
+`Kirin.Template.parse` returns a `Result` instead, for templates that are read
 from files. The error has the line, the column and the reason.
 
 ### Template Features

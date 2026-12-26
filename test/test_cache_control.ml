@@ -32,7 +32,7 @@ let test_negative_times () =
 let policies response = Http.Header.get_multi (Response.headers response) "cache-control"
 
 let test_set () =
-  Kirin.text "" |> Kirin.with_header "Cache-Control" "no-store"
+  Kirin.text "" |> Kirin.set_header "Cache-Control" "no-store"
   |> Cache_control.(set (private_ 60))
   |> policies
   |> check (list string) "the new one alone" [ "private, max-age=60" ]
@@ -70,8 +70,8 @@ let test_errors_are_not_kept () =
   gets [ "no-store" ] "500" (Kirin.empty `Internal_server_error);
   gets [ "public, max-age=5" ] "an error with a policy"
     (Cache_control.(set (public 5)) (Kirin.not_found ()));
-  gets [] "302" (Kirin.redirect "/");
-  gets [] "301" (Kirin.redirect_permanent "/")
+  gets [] "303" (Kirin.redirect "/");
+  gets [] "308" (Kirin.redirect ~status:`Permanent_redirect "/")
 
 (* The application makes a page out of the exception, and does not say how long it may be kept. Of a 404
    a cache may guess that (RFC 9111, 4.2.2). *)
@@ -95,7 +95,7 @@ let test_other_methods () =
    to the others. *)
 let test_cookies () =
   let with_cookie policy =
-    after ~policy (Kirin.text "a" |> Kirin.with_header "Set-Cookie" "session=1")
+    after ~policy (Kirin.text "a" |> Kirin.add_header "Set-Cookie" "session=1")
   in
   let is expected policy = check (list string) expected [ expected ] (with_cookie policy) in
   is "private, max-age=60" (Cache_control.public 60);

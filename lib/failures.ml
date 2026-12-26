@@ -29,11 +29,8 @@ let () =
     | Too_slow -> Some "the handler took too long"
     | _ -> None)
 
-let is_cancelled () =
-  match Eio.Fiber.is_cancelled () with
-  | is_cancelled -> is_cancelled
-  (* A test may call a handler without an event loop. *)
-  | exception Effect.Unhandled _ -> false
+(* A test may call a handler without an event loop. *)
+let is_cancelled = With_or_without_eio.is_cancelled
 
 let on_exception req exn backtrace =
   response ~line:(line_of_request req) (Raised (exn, backtrace))

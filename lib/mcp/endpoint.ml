@@ -100,7 +100,7 @@ let initialize t watch id params =
   let reply = Server.initialize t.server watch params in
   let response = respond id reply in
   if Result.is_ok reply then
-    Response.with_header session_header (Kirin.Secure_random.random_base64url 32) response
+    Response.set_header session_header (Kirin.Secure_random.random_base64url 32) response
   else response
 
 (* Both *)
