@@ -417,6 +417,16 @@ let reports_from_other_domains () =
     Alcotest.(check string) "the answer" "done" (text_of answer)
   | events -> Alcotest.failf "%d events" (List.length events)
 
+(* Looks again and again, so that two domains can meet. With fewer processors than
+   domains, the other one may not be running: then it takes its time. *)
+let wait_for counter i =
+  let rec look times =
+    if Atomic.get counter < i then
+      if times = 0 then begin Unix.sleepf 0.0001; look 1000 end
+      else begin Domain.cpu_relax (); look (times - 1) end
+  in
+  look 1000
+
 (* In each round the tool reports an odd number, and another domain the next one, at
    the same moment. The tool holds its domain until both are done, so the client can
    only get what is left at the end of a round. *)
@@ -425,7 +435,6 @@ let reports_at_the_same_moment () =
   let tool =
     Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
       let round = Atomic.make 0 and answered = Atomic.make 0 in
-      let wait_for counter i = while Atomic.get counter < i do Domain.cpu_relax () done in
       let other =
         Domain.spawn (fun () ->
           for i = 1 to rounds do
@@ -434,16 +443,17 @@ let reports_at_the_same_moment () =
             Atomic.set answered i
           done)
       in
-      for i = 1 to rounds do
-        Atomic.set round i;
-        (* The other domain needs a moment to see that. Nobody knows how long, so this
-           one tries every delay, up to about half a microsecond. *)
-        for step = 1 to i mod 500 do ignore (Sys.opaque_identity step : int) done;
-        Mcp.progress call (float_of_int ((2 * i) - 1));
-        wait_for answered i;
-        Eio.Fiber.yield ()
-      done;
-      Domain.join other;
+      Fun.protect ~finally:(fun () -> Atomic.set round rounds; Domain.join other) (fun () ->
+        for i = 1 to rounds do
+          Atomic.set round i;
+          (* The other domain needs a moment to see that. Nobody knows how long, so this
+             one tries every delay, up to about half a microsecond. *)
+          for step = 1 to i mod 500 do ignore (Sys.opaque_identity step : int) done;
+          Mcp.progress call (float_of_int ((2 * i) - 1));
+          wait_for answered i;
+          (* The report goes out before the next round. *)
+          for _ = 1 to 3 do Eio.Fiber.yield () done
+        done);
       Ok [ Mcp.text "done" ])
   in
   let wire = call ~token:(`Int 1) ~headers:C.close "work" [] in
