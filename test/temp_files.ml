@@ -26,13 +26,22 @@ let with_files files f =
 (* Nothing is forbidden to root. *)
 let is_root = Unix.geteuid () = 0
 
-(* What a client has got when the body of [response] fails. *)
-let sent_before_failure response =
+(* The function that gives the body of [response] to a [send], block by block. *)
+let body_writer response =
   match Kirin.Response.body response with
   | String _ | Upgrade _ -> Alcotest.fail "the body is not read while it is sent"
-  | Stream { write; length = _ } -> (
-      let sent = Buffer.create 100 in
-      let stopping, _ = Eio.Promise.create () in
-      match write { send = Buffer.add_string sent; stopping; timers = None } with
-      | () -> Alcotest.failf "the body did not fail, but sent %S" (Buffer.contents sent)
-      | exception _ -> Buffer.contents sent)
+  | Stream { write; length = _ } ->
+    let stopping, _ = Eio.Promise.create () in
+    fun send -> write { send; stopping; timers = None }
+
+(* What a client has got when the body of [response] fails. [send] runs after each
+   block. *)
+let sent_before_failure ?(send = ignore) response =
+  let write = body_writer response and sent = Buffer.create 100 in
+  let send_and_keep block =
+    Buffer.add_string sent block;
+    send block
+  in
+  match write send_and_keep with
+  | () -> Alcotest.failf "the body did not fail, but sent %d bytes" (Buffer.length sent)
+  | exception _ -> Buffer.contents sent

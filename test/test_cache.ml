@@ -153,6 +153,23 @@ let test_leaving_alone () =
     (fun () -> ());
   check string "the next one computes" "value" (Cache.get_or_set cache "k" (fun () -> "value"))
 
+(* A job that the computation needed was stopped, and not this request. The others
+   are not stopped either, so they must not get this exception. *)
+let test_cancelled_elsewhere () =
+  let cache = Cache.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  Eio.Switch.run @@ fun sw ->
+  let ask compute = Eio.Fiber.fork_promise ~sw (fun () -> Cache.get_or_set cache "k" compute) in
+  let first =
+    ask (fun () ->
+      Eio.Promise.await stop;
+      raise (Eio.Cancel.Cancelled (Failure "the job was stopped")))
+  in
+  let second = ask (fun () -> "value") in
+  Eio.Promise.resolve set_stop ();
+  check bool "for the one who computes" true (Result.is_error (Eio.Promise.await first));
+  check string "the next one computes" "value" (Eio.Promise.await_exn second)
+
 let test_waiting_one_leaves () =
   let cache = Cache.create () in
   let finish, set_finish = Eio.Promise.create () in
@@ -254,15 +271,35 @@ let test_together_in_domains () =
   check (list string) "for all" (List.init callers (fun _ -> "value")) results;
   check int "computed once" 1 (Atomic.get runs)
 
-(* Nobody can wait there, so they do not share. *)
+(* Also when the second one asks just as the first one is done. *)
+let test_close_behind () =
+  let callers = 2 and keys = 1000 in
+  let cache = Cache.create ~max_size:keys () and runs = Atomic.make 0 in
+  let ready = Array.init keys (fun _ -> Atomic.make 0) in
+  let ask_for_all seed () =
+    let state = Random.State.make [| seed |] in
+    for key = 0 to keys - 1 do
+      Atomic.incr ready.(key);
+      while Atomic.get ready.(key) < callers do Domain.cpu_relax () done;
+      for _ = 1 to Random.State.int state 100 do Domain.cpu_relax () done;
+      Cache.get_or_set cache key (fun () -> Atomic.incr runs)
+    done
+  in
+  Eio_main.run @@ fun env ->
+  Eio.Fiber.List.iter
+    (fun seed -> Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (ask_for_all seed))
+    (List.init callers Fun.id);
+  check int "each key once" keys (Atomic.get runs)
+
+(* Nobody can wait there, so the second one computes for itself. *)
 let test_domains_without_eio () =
-  let callers = 2 in
-  let cache = Cache.create () and runs = Atomic.make 0 in
-  let compute = compute_when_all_miss ~callers cache runs in
-  let ask () = Domain.spawn (fun () -> Cache.get_or_set cache "k" compute) in
-  let domains = List.init callers (fun _ -> ask ()) in
-  check (list string) "for all" (List.init callers (fun _ -> "value"))
-    (List.map Domain.join domains)
+  let cache = Cache.create () and second = ref "" in
+  let ask_elsewhere () =
+    Domain.join (Domain.spawn (fun () -> Cache.get_or_set cache "k" (fun () -> "second")))
+  in
+  let first = Cache.get_or_set cache "k" (fun () -> second := ask_elsewhere (); "first") in
+  check (pair string string) "each has its own" ("first", "second") (first, !second);
+  check value "kept" (Some "first") (Cache.get cache "k")
 
 let test_at_the_same_time () =
   let size = 10 and rounds = 20_000 in
@@ -314,6 +351,7 @@ let () =
           case "who computes leaves" (in_eio test_leaving);
           case "and raises something else" (in_eio test_leaving_with_another_exception);
           case "who computes leaves, and nobody waits" (in_eio test_leaving_alone);
+          case "something else is cancelled" (in_eio test_cancelled_elsewhere);
           case "who waits leaves" (in_eio test_waiting_one_leaves);
         ] );
       ( "changes",
@@ -326,6 +364,7 @@ let () =
       ( "domains",
         [
           case "one computes" test_together_in_domains;
+          case "close behind each other" test_close_behind;
           case "without Eio" test_domains_without_eio;
           case "at the same time" test_at_the_same_time;
         ] );

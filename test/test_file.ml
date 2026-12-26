@@ -96,6 +96,12 @@ let test_other_file_while_sending () =
   replace path "xyz";
   check string "another one" "" (sent_before_failure replaced)
 
+(* The headers have promised the whole length. *)
+let test_shorter_while_sending () =
+  with_file (String.make 200_000 'a') @@ fun path ->
+  let cut (_ : string) = Unix.truncate path 100_000 in
+  check int "what was left" 100_000 (String.length (sent_before_failure ~send:cut (ask path)))
+
 let test_long_file () =
   let content = String.init 200_001 (fun i -> Char.chr (i mod 251)) in
   with_file content @@ fun path ->
@@ -125,18 +131,12 @@ let test_cancelled () =
   let open_files () = Array.length (Sys.readdir "/dev/fd") in
   Eio_main.run @@ fun _ ->
   let send_and_leave () =
-    match Response.body (ask path) with
-    | String _ | Upgrade _ -> fail "a file is read while it is sent"
-    | Stream { write; length = _ } ->
-      let first_block, resolve = Eio.Promise.create () in
-      let stopping, _ = Eio.Promise.create () in
-      let send (_ : string) =
-        Eio.Promise.resolve resolve ();
-        Eio.Fiber.await_cancel ()
-      in
-      Eio.Fiber.first
-        (fun () -> write { send; stopping; timers = None })
-        (fun () -> Eio.Promise.await first_block)
+    let write = body_writer (ask path) and first_block, resolve = Eio.Promise.create () in
+    let send (_ : string) =
+      Eio.Promise.resolve resolve ();
+      Eio.Fiber.await_cancel ()
+    in
+    Eio.Fiber.first (fun () -> write send) (fun () -> Eio.Promise.await first_block)
   in
   send_and_leave ();
   let before = open_files () in
@@ -190,6 +190,7 @@ let () =
           case "type" test_content_type;
           case "a file that grows" test_growing_file;
           case "another file while it is sent" test_other_file_while_sending;
+          case "a file that gets shorter while it is sent" test_shorter_while_sending;
           case "a long file" test_long_file;
           case "other requests in the meantime" test_others_go_on;
           case "a client that leaves" test_cancelled;
