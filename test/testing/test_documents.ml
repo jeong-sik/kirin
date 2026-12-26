@@ -3,7 +3,7 @@
 module Client = Kirin_client
 module T = Kirin_testing
 
-(* {1 kirin_testing.mli} *)
+(* {1 kirin_testing.mli, README.md and docs/API.md} *)
 
 module Login = struct
   module My_app = struct
@@ -29,8 +29,8 @@ module Login = struct
         match ask name with
         | Ok { status = `OK; body; _ } ->
           Session.start logins req { name = body } (redirect ~status:`See_other "/")
-        | Ok _ -> problem `Unauthorized
-        | Error _ -> problem `Bad_gateway
+        | Ok { status = `Not_found; _ } -> problem `Unauthorized
+        | Ok _ | Error _ -> problem `Bad_gateway
       in
       let home user _req =
         match user with
@@ -60,6 +60,18 @@ module Login = struct
     T.sleep t (31. *. 86_400.);
     let page = T.ok (Client.get ann "http://localhost/") in
     assert (page.status = `See_other)
+
+  let accounts_that_fail () =
+    T.run @@ fun t ->
+    T.serve t "https://accounts.example" (fun _ -> Kirin.problem `Service_unavailable);
+    T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+    let log_in () =
+      let fields = Client.form [ "name", "ann" ] in
+      T.ok (Client.post (T.client t) "http://localhost/login" ~body:fields)
+    in
+    assert ((log_in ()).status = `Bad_gateway);
+    T.stop t "https://accounts.example";
+    assert ((log_in ()).status = `Bad_gateway)
 end
 
 module New_user = struct
@@ -93,5 +105,81 @@ module New_user = struct
     assert (answer.status = `Created)
 end
 
+(* {1 BREAKING-CHANGES.md} *)
+
+module Profile = struct
+  module My_app = struct
+    let routes ~client =
+      let name = Kirin.Schema.(obj (field "name" (string ()))) in
+      let profile req =
+        let url = "https://users.example/users/" ^ Client.Url.encode (Kirin.param "id" req) in
+        let user = T.ok (Client.get client url) in
+        match Kirin.Schema.decode name (Yojson.Safe.from_string user.body) with
+        | Ok name -> Kirin.text name
+        | Error _ -> Kirin.problem `Bad_gateway
+      in
+      Kirin.router [ Kirin.get "/profile/:id" profile ]
+  end
+
+  let a_profile () =
+    T.run @@ fun t ->
+    let user _req = Kirin.json (`Assoc [ "name", `String "Ann" ]) in
+    T.serve t "https://users.example" (Kirin.router [ Kirin.get "/users/7" user ]);
+    T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+    let page = T.ok (Client.get (T.client t) "http://localhost/profile/7") in
+    assert (page.status = `OK);
+    assert (page.body = "Ann")
+end
+
+(* {1 docs/API.md and docs/MIGRATION-FROM-DREAM.md} *)
+
+let app =
+  Kirin.router [ Kirin.get "/users/:id" (fun req -> Kirin.text ("user " ^ Kirin.param "id" req)) ]
+
+let a_page () =
+  let answer = Kirin.Server.answer app (Kirin.Request.make `GET "/users/7") in
+  assert (Kirin.response_status answer = 200);
+  assert (Kirin.Response.body_to_string answer = "user 7")
+
+let a_mail () =
+  T.run @@ fun t ->
+  let mails = ref [] in
+  let sign_up req =
+    Kirin.Request.background req (fun () -> mails := "Welcome" :: !mails);
+    Kirin.empty `Accepted
+  in
+  T.serve t "http://localhost" sign_up;
+  ignore (T.ok (Client.get (T.client t) "http://localhost/"));
+  T.sleep t 0.;
+  assert (!mails = [ "Welcome" ])
+
+let an_echo () =
+  T.run @@ fun t ->
+  T.serve t "http://localhost" (fun req ->
+    Kirin.Websocket.upgrade req (fun ws -> Kirin.Websocket.iter (Kirin.Websocket.send ws) ws));
+  let ws = T.Websocket.connect t "ws://localhost/" in
+  T.Websocket.send ws (Text "hello");
+  assert (T.Websocket.receive ws = Some (Text "hello"));
+  T.stop t "http://localhost";
+  assert (T.Websocket.closed ws = (1001, ""))
+
+let half_a_request () =
+  T.run @@ fun t ->
+  T.serve t "http://localhost" (fun _ -> Kirin.text "hello");
+  let c = T.Connection.connect t "http://localhost" in
+  T.Connection.send c "GET / HT";
+  let start = T.now t in
+  assert (T.Connection.await_closed c >= start +. Kirin.Limits.default.head);
+  assert (String.starts_with ~prefix:"HTTP/1.1 408 " (T.Connection.received c))
+
 let tests =
-  [ "a login", `Quick, Login.a_login; "a new user", `Quick, New_user.a_new_user ]
+  [
+    "a login", `Quick, Login.a_login;
+    "accounts that fail", `Quick, Login.accounts_that_fail;
+    "a new user", `Quick, New_user.a_new_user;
+    "a profile", `Quick, Profile.a_profile;
+    "a page", `Quick, a_page;
+    "a mail", `Quick, a_mail;
+    "an echo", `Quick, an_echo;
+    "half a request", `Quick, half_a_request;
+  ]

@@ -23,9 +23,10 @@
     streams.
 
     {b What a handler returns} is easier to see without a network:
-    [Kirin.Server.answer handler (Kirin.Request.make `GET "/users/1")] is its response, and
-    needs no event loop. This library is for tests with several requests, with time,
-    streams, WebSockets or other servers, and for what happens on a connection.
+    [Kirin.Server.answer handler (Kirin.Request.make `GET "/users/1")] is its response. It
+    needs an event loop only when the handler waits for something, and [run (fun _ -> ...)]
+    is one. The network is for tests with several requests, with time, streams, WebSockets
+    or other servers, and for what happens on a connection.
 
     It works with every test framework: what goes wrong is an exception.
 

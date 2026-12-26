@@ -49,6 +49,7 @@ let () = Kirin.start ~port:8000
 - **Compression** - gzip for the clients that take it
 - **Conditional requests** - 304 for what a client has already, 412 for a lost update
 - **Cache-Control** - One policy for a group of routes
+- **Tests** - Handlers as servers on a network in memory, with real clients and a clock that nobody waits for
 
 ### Components
 - **Streaming** - Downloads and uploads that are never whole in memory
@@ -635,8 +636,9 @@ let () =
 ```
 
 An error says whether the other server may have got the request, so a program knows when
-it can ask again. `examples/http_client` also passes on an event stream while it arrives,
-as a page in front of a language model does.
+it can ask again. [examples/http_client](examples/http_client/app.ml) also passes on an event
+stream while it arrives, as a page in front of a language model does, and has tests in which
+the test plays the other server.
 
 ## Model Context Protocol (MCP)
 
@@ -774,6 +776,32 @@ send, so forms need no token.
 The library also has hashes for passwords, checks for API keys and JSON Web Tokens, and
 logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connect. See the
 [API reference](docs/API.md#sessions).
+
+## Testing
+
+A handler is a function, and `Kirin.Server.answer` gives its response to one request. For
+several requests, for time, streams, WebSockets and other servers there is `kirin.testing`:
+a network in memory, whose servers are handlers.
+
+```ocaml
+module Client = Kirin_client
+module T = Kirin_testing
+
+let a_login () =
+  T.run @@ fun t ->
+  T.serve t "https://accounts.example" fake_accounts;
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let ann = T.visitor t in
+  let fields = Client.form [ "name", "ann" ] in
+  let page = T.ok (Client.post ann "http://localhost/login" ~body:fields ~redirects:1) in
+  assert (page.body = "Hello, ann");
+  T.sleep t (31. *. 86_400.);
+  let page = T.ok (Client.get ann "http://localhost/") in
+  assert (page.status = `See_other)
+```
+
+The month in it takes no time. What goes wrong is an exception, so every test framework
+can run it. The [API reference](docs/API.md#testing) says what else there is.
 
 ## Philosophy
 

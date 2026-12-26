@@ -168,6 +168,11 @@ let other_domains () =
   let stored = Password.hash ~pool ~iterations:1 "secret" in
   Alcotest.(check bool) "a password" true (Password.verify ~pool "secret" stored = Ok true)
 
+let without_a_server () =
+  let slow _req = Kirin.Time_compat.sleep 60.; Kirin.text "a minute later" in
+  let answer = T.run (fun _ -> Kirin.Server.answer slow (Kirin.Request.make `GET "/")) in
+  Alcotest.(check string) "its answer" "a minute later" (Kirin.Response.body_to_string answer)
+
 (* A handler that needs more of Eio than there is gets an exception, and does not wait. *)
 let not_there () =
   T.run @@ fun t ->
@@ -197,5 +202,6 @@ let tests =
     "nothing is left", `Quick, nothing_is_left;
     "the clock is silent", `Quick, silence;
     "other domains", `Quick, other_domains;
+    "without a server", `Quick, without_a_server;
     "what is not there", `Quick, not_there;
   ]

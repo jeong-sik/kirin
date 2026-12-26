@@ -1,3 +1,15 @@
+; What the server answers is a library, because the program and the tests use it.
+(library
+ (name app)
+ (modules app)
+ (libraries kirin kirin.client http))
+
 (executable
  (name main)
- (libraries kirin kirin.client eio eio_main http))
+ (modules main)
+ (libraries app kirin kirin.client eio eio_main))
+
+(test
+ (name test)
+ (modules test)
+ (libraries app kirin kirin.client kirin.testing alcotest http))
