@@ -72,6 +72,27 @@ let test_etag_middleware_304 () =
     check int "304 status" 304 (Kirin.Response.status_code resp2)
   | None -> failwith "no etag header"
 
+(* RFC 9110, section 15.4.5: what a cache has to know, and nothing about a content that the
+   304 does not have. *)
+let test_etag_middleware_304_fields () =
+  let kept =
+    [ ("cache-control", "max-age=60"); ("content-location", "/en"); ("expires", "0"); ("set-cookie", "a=1");
+      ("set-cookie", "b=2"); ("vary", "Accept-Language") ]
+  and left_out =
+    [ ("content-encoding", "identity"); ("content-language", "en"); ("content-length", "13");
+      ("last-modified", "Sat, 26 Dec 2026 00:00:00 GMT") ]
+  in
+  let handler _ = Kirin.html "<h1>Test</h1>" |> Kirin.Response.with_headers (kept @ left_out) in
+  let etag = Kirin.Etag.(to_string (generate "<h1>Test</h1>")) in
+  let response = Kirin.etag handler (make_test_request "/" ~headers:[ ("if-none-match", etag) ]) in
+  check int "status" 304 (Kirin.Response.status_code response);
+  check string "no content" "" (Kirin.Response.body_to_string response);
+  check (list (pair string string)) "fields"
+    (List.sort compare (("etag", etag) :: kept))
+    (Http.Header.to_list (Kirin.Response.headers response)
+     |> List.map (fun (name, value) -> (String.lowercase_ascii name, value))
+     |> List.sort compare)
+
 (* RFC 7232 §3.1 — If-Match MUST use strong comparison.
 
    Before the fix, [check_if_match] reused [parse_if_none_match] +
@@ -144,6 +165,7 @@ let tests = [
   test_case "etag matches" `Quick test_etag_matches;
   test_case "middleware adds etag" `Quick test_etag_middleware_adds_header;
   test_case "middleware 304" `Quick test_etag_middleware_304;
+  test_case "middleware 304, its fields" `Quick test_etag_middleware_304_fields;
   test_case "if-match strong passes" `Quick test_etag_if_match_strong_passes;
   test_case "if-match weak rejected" `Quick test_etag_if_match_weak_rejected;
   test_case "if-match weak/weak rejected" `Quick test_etag_if_match_weak_to_weak_rejected;

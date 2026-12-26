@@ -296,7 +296,8 @@ Middlewares are handler transformers: `handler -> handler`
 let () = Kirin.start ~port:8000
   @@ Kirin.logger              (* Log requests/responses *)
   @@ Kirin.timing              (* X-Response-Time header *)
-  @@ Kirin.cors ()             (* CORS headers *)
+  @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
+  @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
   @@ Kirin.compress            (* Gzip/deflate compression *)
   @@ Kirin.etag                (* ETag caching *)
   @@ Kirin.on_problem error_page (* How errors look *)
@@ -323,21 +324,18 @@ function. So a transaction around the handler is rolled back, and what comes aft
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
 to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
 
-### CORS Configuration
+### Pages of Other Sites
 
 ```ocaml
-let cors_config : Kirin.cors_config = {
-  origins = ["https://example.com"; "https://app.example.com"];
-  methods = ["GET"; "POST"; "PUT"; "DELETE"];
-  headers = ["Content-Type"; "Authorization"];
-  credentials = true;
-  max_age = Some 86400;
-}
-
 let () = Kirin.start ~port:8000
-  @@ Kirin.cors ~config:cors_config ()
-  @@ routes
+  @@ Kirin.cors ~credentials:true (`Only [ "https://app.example.com" ])
+  @@ log_in
+  @@ Kirin.router routes
 ```
+
+Pages of `https://app.example.com` may use this API, with the cookies of their users.
+`` Kirin.cors `Any`` lets every page read the responses, but without cookies. It can also
+be around a few routes only, in a scope.
 
 ### Rate Limiting
 

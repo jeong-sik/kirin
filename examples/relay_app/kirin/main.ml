@@ -58,6 +58,6 @@ let routes = Kirin.router [
 
 let () = Kirin.start ~port:9000
   @@ Kirin.logger
-  @@ Kirin.cors ()
+  @@ Kirin.cors `Any
   @@ Kirin.Graphql.middleware schema
   @@ routes

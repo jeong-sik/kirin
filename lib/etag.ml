@@ -84,11 +84,21 @@ let parse_if_none_match header_value =
 let any_match etags target =
   List.exists (fun etag -> matches etag target) etags
 
+(* What describes a content, which a 304 does not have. RFC 9110, section 15.4.5: a
+   [Last-Modified] is of use only without an [ETag]. *)
+let about_content =
+  [ "content-type"; "content-encoding"; "content-language"; "content-length"; "last-modified" ]
+
+(* The cache takes the other fields over into what it has stored (RFC 9111, section 3.2),
+   and whoever is around this one sees that the handler has set them. *)
+let not_modified response : Response.t =
+  let headers = List.fold_left Http.Header.remove (Response.headers response) about_content in
+  { status = `Not_modified; headers; body = String "" }
+
 (** ETag middleware for automatic caching *)
 let middleware : (Request.t -> Response.t) -> (Request.t -> Response.t) =
   fun handler req ->
     let resp = handler req in
-    
     match Response.body resp with
     | Stream _ | Upgrade _ -> resp (* ETag not supported for streams yet *)
     | Problem _ -> resp
@@ -96,24 +106,11 @@ let middleware : (Request.t -> Response.t) -> (Request.t -> Response.t) =
       (* Only add ETag for successful responses with body *)
       if Response.status_code resp = 200 && String.length body > 0 then
         let etag = generate body in
-        let etag_str = to_string etag in
-
-        (* Check If-None-Match header *)
+        let resp = Response.with_header "etag" (to_string etag) resp in
         match Request.header "if-none-match" req with
-        | Some inm_value ->
-          let client_etags = parse_if_none_match inm_value in
-          if any_match client_etags etag then
-            (* Return 304 Not Modified *)
-            Response.empty `Not_modified
-            |> Response.with_header "etag" etag_str
-          else
-            (* Add ETag to response *)
-            Response.with_header "etag" etag_str resp
-        | None ->
-          (* Just add ETag header *)
-          Response.with_header "etag" etag_str resp
-      else
-        resp
+        | Some value when any_match (parse_if_none_match value) etag -> not_modified resp
+        | Some _ | None -> resp
+      else resp
 
 (** Check precondition for If-Match (for PUT/DELETE).
 

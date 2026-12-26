@@ -36,6 +36,7 @@ Source-incompatible changes and their migrations are listed in
 - **JWT**: `decode` and `decode_unsafe` return `Error` instead of raising on malformed input. `decode` returns `Error "Invalid claim: <name>"` for a standard claim with the wrong JSON type, and treats a token as expired when `exp <= now`. New optional `?now` argument. (#116)
 - **Response headers**: `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`, `htmx`, `Stream.file_response` and `Stream.file_inline` raise `Invalid_argument` when a header name or value has a character that HTTP does not allow there, such as a line break. The server checks every response and answers 500 instead of sending such a header. `file_response` escapes `"` and `\` in `filename`. (#118)
 - **SSE**: `event` and `with_id` raise `Invalid_argument` on CR or LF. `encode` splits `data` on CR, LF and CRLF. `Sse.event` is a private record. The Vue, Solid, Svelte, tRPC and React adapters write SSE through `Sse.encode`. (#126)
+- **CORS**: all origins together with credentials raise `Invalid_argument`. Before, they let every page on the web read responses with the cookies of its user. (#172)
 - **Rate limit**: who a client is comes from `Request.client`: the address of the connection, or the one that a proxy named in `behind_proxies` has seen. Before, it was the first `X-Forwarded-For` entry, which any client can write, so a client could have a new limit for each request or use up that of someone else. Of an IPv6 address the first 64 bits count. (#125, #171)
 - **Rate limit**: each `rate_limit` counts for itself. Before, all of them shared one count for each client, so a request to a page with a generous limit filled the strict one of the login up again. (#171)
 - **GraphQL Relay**: `connection_from_list` returns `Error` for a cursor it did not issue, a cursor outside the list, and a negative `first` or `last`, instead of reading a bad cursor as index 0. `first` and `last` are clamped to `?max_page_size` (default `default_max_page_size`, 1000). New `connection_error` and `connection_error_message`. (#114)
@@ -48,6 +49,8 @@ Source-incompatible changes and their migrations are listed in
 - **Db**: the log and the error messages have neither the parameters of a database address nor a part of its password. `connect` refuses an address in which a part of the password would be read as a host, a port or a path. Before, `safe_uri` kept `?password=...`. (#165)
 
 ### Fixed
+- **ETag**: a 304 has the header fields of the page, such as `Cache-Control`, `Vary`, `Set-Cookie` and `Content-Security-Policy`, without those about its content. Before, it had the `ETag` only, and a browser kept the fields that a middleware further out had added for want of them. (#172)
+- **CORS**: with a list of origins, every response has `Vary: Origin`. Before, only those to a page of the list had it, so a cache could give such a page a response that it may not read. An `OPTIONS` request that is not the question of a browser goes to the router. `~expose` names header fields that a page may read. (#172)
 - **Password**: PBKDF2 follows RFC 8018, so other libraries get the same result, and `pbkdf2` returns keys of any length. New hashes are stored as PHC strings, `$pbkdf2-sha256$i=600000,l=32$salt$hash`. Hashes of earlier releases still verify, and `needs_rehash` is `true` for them. `verify` returns `Error` for a damaged hash instead of `false`. (#137, #162)
 - **Auth middleware**: `Middleware.session` takes `?cookie`. Before, it read `kirin_session` only, so an app that gave its session cookie another name was sent to `/login` on every request. (#162)
 - **Cookie**: `get` and `get_all` read every `Cookie` header of a request. Before, they read the last one only. A response that sets or deletes the same cookie twice sends the last line only. (#162)
@@ -142,6 +145,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
 - **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. The log has one warning when a proxy is not named. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
 - **Errors**: `Kirin.problem` says what is wrong, and `Kirin.on_problem` how errors look, for those of handlers and for those of Kirin. Without it, browsers get a small page and others JSON (RFC 9457). New `Kirin.Problem`. (#169)
 - **Middleware**: `Kirin.on_response` changes every response, also the one to a failure. `Kirin.Server.answer` is what a client gets from a handler, for tests of what fails. (#169)
@@ -176,6 +180,7 @@ Source-incompatible changes and their migrations are listed in
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
+- **CORS**: `` Kirin.cors (`Only [ "https://app.example.com" ])`` names the pages that may read responses. A page may use the methods and header fields that it asks for, so there are no lists of them. `Middleware.cors_config` and `default_cors_config` are gone. (#172)
 - **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about a client that has left is removed after twice the time of the limit; before, it stayed until the program called `Store.cleanup`. Of a key with more than 64 bytes, only the SHA-256 is kept. (#171)
 - **WebSocket**: `` `Same_host`` compares with `Request.host`, and a port that is the usual one counts as none. (#171)
 - **Server**: without a `host` a server listens on 127.0.0.1 and is reached from the same machine only. A container needs `~host:"0.0.0.0"`. (#166)

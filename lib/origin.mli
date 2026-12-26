@@ -16,6 +16,10 @@ val parse : string -> t option
 (** What ["null"] stands for. A page of anybody can have it. *)
 val null : t
 
+(** [named ~by text] is the origin [text] that a program gives to the function [by].
+    @raise Invalid_argument if it is none, or ["null"]. *)
+val named : by:string -> string -> t
+
 val equal : t -> t -> bool
 
 (** [without_usual_port scheme host] is [host] without the port that a browser leaves

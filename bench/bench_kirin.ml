@@ -249,7 +249,7 @@ let silent_logger : Kirin.middleware = fun handler req ->
   response
 
 let timing_middleware = Kirin.timing
-let cors_middleware = Kirin.cors ()
+let cors_middleware = Kirin.cors `Any
 let compress_middleware = Kirin.compress
 
 let combined_middleware = Kirin.pipeline [
