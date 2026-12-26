@@ -2,7 +2,7 @@
 
 module Body = Kirin_http.Body
 module Target = Kirin_http.Target
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 
 type params = (string * string) list
 
@@ -30,7 +30,7 @@ type t = {
   scheme : scheme option;
   host : string option;
   server : server;
-  time : Connection.time;
+  time : Application.time;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -73,7 +73,7 @@ let create ~server ~time ~exchange ~peer ~headers ~body meth target =
     routing = not_yet_routed exchange;
   }
 
-let of_connection ?(server = no_server) ?exchange (r : Connection.request) =
+let of_connection ?(server = no_server) ?exchange (r : Application.request) =
   let exchange =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
@@ -86,7 +86,7 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
   match Target.parse target with
   | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
   | Ok (_, target) ->
-    create ~server ~time:Connection.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
+    create ~server ~time:Application.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
       ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
 
 let meth t = t.meth

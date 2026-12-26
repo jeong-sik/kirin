@@ -1,4 +1,4 @@
-type ending = Kirin_http.Connection.ending =
+type ending = Kirin_http.Application.ending =
   | Whole
   | Cut
   | Stalled

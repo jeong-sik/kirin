@@ -9,6 +9,8 @@ type t = {
   write : float;
   unread : int;
   close : float;
+  streams : int;
+  window : int;
 }
 
 let kibibyte = 1024
@@ -25,6 +27,8 @@ let default =
     write = 60.;
     unread = 256 * kibibyte;
     close = 2.;
+    streams = 100;
+    window = 256 * kibibyte;
   }
 
 let shortest_time t = List.fold_left Float.min t.idle [ t.head; t.body; t.handler; t.write; t.close ]

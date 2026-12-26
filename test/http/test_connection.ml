@@ -1,5 +1,6 @@
 module C = Test_client
 module T = Test_responses
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Body = Kirin_http.Body
 module Limits = Kirin_http.Limits
@@ -37,8 +38,8 @@ let first c = List.hd (T.responses (C.received c))
 let ok ~sleep:_ _ = C.text "ok"
 
 (* The bytes that each request has cost, as the server counts them. *)
-let sent (c : C.t) = List.rev_map (fun (_, f) -> f.Connection.sent) c.finished
-let seconds (c : C.t) = List.rev_map (fun (_, f) -> f.Connection.seconds) c.finished
+let sent (c : C.t) = List.rev_map (fun (_, f) -> f.Application.sent) c.finished
+let seconds (c : C.t) = List.rev_map (fun (_, f) -> f.Application.seconds) c.finished
 
 let chunked chunks =
   String.concat ""
@@ -71,7 +72,7 @@ let status_lines () =
   check (`Code 599) "HTTP/1.1 599 "
 
 let one_after_another () =
-  let respond ~sleep:_ (r : Connection.request) =
+  let respond ~sleep:_ (r : Application.request) =
     C.text (r.target.path ^ " " ^ Body.to_string r.body)
   in
   let wire =
@@ -108,7 +109,7 @@ let send_all chunks send = List.iter send chunks
 
 let framing () =
   let check name ?(meth = "GET") ?(version = "1.1") response ~framing ?(goes_on = true) body =
-    let respond ~sleep:_ (r : Connection.request) =
+    let respond ~sleep:_ (r : Application.request) =
       if r.target.path = "/next" then C.text "next" else response
     in
     let headers = if version = "1.0" then [ ("Connection", "keep-alive") ] else [] in
@@ -195,7 +196,7 @@ let next = C.request ~headers:C.close "/next"
 
 (* Answers [/next] with "next", and any other request with what [fn] makes of
    its body. *)
-let with_body fn ~sleep:_ (r : Connection.request) =
+let with_body fn ~sleep:_ (r : Application.request) =
   if r.target.path = "/next" then C.text "next" else C.text (fn r.body)
 
 let post ?(headers = []) body = C.request ~meth:"POST" ~headers ~body "/"
@@ -251,7 +252,7 @@ let the_rest_never_comes () =
   check_time "the end" (2. *. Limits.default.close) closed
 
 (* A streamed response may still read the request. *)
-let echo ~sleep:_ (r : Connection.request) =
+let echo ~sleep:_ (r : Application.request) =
   C.stream (fun send ->
     let source = Body.source r.body in
     let buffer = Cstruct.create 3 in
@@ -297,7 +298,7 @@ let the_go_ahead () =
   check_answers "not when nobody reads" [ (200, "no") ] c;
   Alcotest.(check (option string)) "nobody knows what comes next" (Some "close")
     (T.header "connection" (first c));
-  let late ~sleep:_ (r : Connection.request) =
+  let late ~sleep:_ (r : Application.request) =
     C.stream (fun send -> send "a"; send (Body.to_string r.body))
   in
   C.with_client late (fun c ->
@@ -309,7 +310,7 @@ let the_go_ahead () =
 
 (* What is known about a request does not stay for the one after it. *)
 let the_second_request () =
-  let respond ~sleep:_ (r : Connection.request) =
+  let respond ~sleep:_ (r : Application.request) =
     match r.target.path with
     | "/first" -> C.text "first"
     | "/fails" -> C.stream (fun _ -> failwith "before it has sent anything")
@@ -378,7 +379,7 @@ let slow_bodies () =
 (* What a handler does between two reads is not the client's fault. *)
 let slow_reader () =
   let limits = { Limits.default with body = 5.; handler = infinity } in
-  let respond ~sleep (r : Connection.request) =
+  let respond ~sleep (r : Application.request) =
     let read = reader r.body in
     let first = read 2 in
     sleep 20.;
@@ -416,7 +417,7 @@ let slow_head () =
 
 let slow_handlers () =
   let check name ?set ~takes expected at =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       Option.iter r.time.set set;
       sleep takes;
       C.text "ok"
@@ -435,9 +436,9 @@ let slow_handlers () =
    not get through. The middlewares around it still have time for that. *)
 let time_for_a_part () =
   let check name ?set ~takes expected at =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       sleep 10.;
-      let part (time : Connection.time) = Option.iter time.set set; sleep takes; C.text "ok" in
+      let part (time : Application.time) = Option.iter time.set set; sleep takes; C.text "ok" in
       let response =
         match r.time.inside part with
         | Ok response -> response
@@ -466,7 +467,7 @@ let a_slow_body_for_a_part () =
     ignore (C.await_closed c);
     check_answers name [ (200, "hello") ] c
   in
-  let read (r : Connection.request) = C.text (Body.to_string r.body) in
+  let read (r : Application.request) = C.text (Body.to_string r.body) in
   check "the part reads it" (fun r ->
     match r.time.inside (fun _ -> read r) with
     | Ok response -> response
@@ -520,7 +521,7 @@ let secret = "secret"
 
 let failing_handlers () =
   let check name ?(expected = 500) ~failure respond =
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       if r.target.path = "/next" then C.text "next" else respond ~sleep r
     in
     let c = exchange respond (post "hello" ^ next) in
@@ -678,7 +679,7 @@ let failing_refusals () =
 (* A client that could still be sending has to get its response first. *)
 let how_it_ends () =
   let check name ?version ?headers ?(answer = []) ?(handler = fun _ -> "ok") ~lingers wire =
-    let respond ~sleep:_ (r : Connection.request) = C.text ~headers:answer (handler r.body) in
+    let respond ~sleep:_ (r : Application.request) = C.text ~headers:answer (handler r.body) in
     let c = exchange respond (wire ?version ?headers ()) in
     Alcotest.(check (option (float 0.))) (name ^ ": the server ends its side")
       (if lingers then Some 0. else None)
@@ -804,7 +805,7 @@ let sending_without_end () =
 
 let forks () =
   let past_the_handler = 2. *. Limits.default.handler in
-  let respond ~sleep (r : Connection.request) =
+  let respond ~sleep (r : Application.request) =
     match r.target.path with
     | "/next" -> C.text "next"
     | "/fails" -> (
@@ -822,7 +823,7 @@ let forks () =
 let forks_that_are_cancelled () =
   let check name ~after_five_seconds respond =
     let cancelled = ref false in
-    let respond ~sleep (r : Connection.request) =
+    let respond ~sleep (r : Application.request) =
       let work () = Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> cancelled := true) in
       let (_ : unit Eio.Promise.or_exn) = r.fork work in
       respond ~sleep
@@ -840,7 +841,7 @@ let forks_that_are_cancelled () =
   check "the handler still waits" ~after_five_seconds:false (fun ~sleep -> sleep 20.; C.text "ok")
 
 let forks_that_do_not_stop () =
-  let respond ~sleep (r : Connection.request) =
+  let respond ~sleep (r : Application.request) =
     if r.target.path = "/next" then C.text "next"
     else begin
       let work () = Eio.Cancel.protect (fun () -> sleep 7.) in
@@ -1096,7 +1097,7 @@ let sends_do_not_mix () =
 
 (* A fiber that outlives the writer still holds [send]. *)
 let send_after_the_end () =
-  C.with_client_and_switch (fun ~sw ~sleep (r : Connection.request) ->
+  C.with_client_and_switch (fun ~sw ~sleep (r : Application.request) ->
       if r.target.path = "/next" then (sleep 5.; C.text "next")
       else
         C.stream (fun send ->
@@ -1195,7 +1196,7 @@ let around_a_request () =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let respond (r : Connection.request) =
+  let respond (r : Application.request) =
     see "respond";
     match r.target.path with
     | "/stream" -> C.stream (fun _ -> see "writer"; failwith secret)
@@ -1204,7 +1205,7 @@ let around_a_request () =
   in
   let application =
     {
-      Connection.respond;
+      Application.respond;
       on_failure = (fun _ _ -> see "on_failure"; C.text "sorry");
       amend = (fun response -> see "amend"; response);
       report = (fun _ _ -> see "report");
@@ -1277,7 +1278,7 @@ let gen_plan =
     in
     pure { meth; sent; reads; answer })
 
-let respond_as plans ~sleep:_ (r : Connection.request) =
+let respond_as plans ~sleep:_ (r : Application.request) =
   let plan = plans.(int_of_string (String.sub r.target.path 1 (String.length r.target.path - 1))) in
   let body = contents plan.sent in
   (match plan.reads with

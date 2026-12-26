@@ -9,7 +9,7 @@
 
     @since 3.0.0 *)
 
-type ending = Kirin_http.Connection.ending =
+type ending = Kirin_http.Application.ending =
   | Whole  (** The whole response was sent. For a WebSocket: its function has returned. *)
   | Cut  (** The application failed in the middle of the response. The log has the error. *)
   | Stalled  (** The client has not taken the response in time. *)

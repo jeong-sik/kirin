@@ -13,7 +13,7 @@ let error = Alcotest.testable Framing.pp_error ( = )
 let of_fields ?(meth = "POST") ?(version = "HTTP/1.1") fields =
   let wire = String.concat "\r\n" ((meth ^ " / " ^ version) :: "Host: a" :: fields) ^ "\r\n\r\n" in
   match Head.read (Wire.reader [ wire ]) with
-  | Ok head -> Framing.of_head head
+  | Ok (version, head) -> Framing.of_request version head.headers
   | Error e -> Alcotest.failf "%a" Head.pp_error e
 
 let check ?meth ?version fields expected =
@@ -54,6 +54,19 @@ let codings () =
   check [ "Content-Length: 0"; "Transfer-Encoding: identity" ] (Error Bad_coding);
   check ~version:"HTTP/1.0" [ "Transfer-Encoding: chunked" ] (Error Bad_coding)
 
+(* For HTTP/2 *)
+let length_alone () =
+  let check name headers expected =
+    Alcotest.(check (result (option int) error))
+      name expected
+      (Framing.length (Http.Header.of_list headers))
+  in
+  check "none" [] (Ok None);
+  check "one" [ "content-length", "5" ] (Ok (Some 5));
+  check "not a number" [ "content-length", "five" ] (Error Bad_length);
+  check "too large" [ "content-length", String.make 20 '9' ] (Error Length_too_large);
+  check "two" [ "content-length", "5"; "content-length", "5" ] (Error Bad_length)
+
 let error_statuses () =
   List.iter
     (fun (e, expected) ->
@@ -66,5 +79,6 @@ let tests =
     Alcotest.test_case "no body announced" `Quick no_body;
     Alcotest.test_case "Content-Length" `Quick lengths;
     Alcotest.test_case "Transfer-Encoding" `Quick codings;
+    Alcotest.test_case "Content-Length alone" `Quick length_alone;
     Alcotest.test_case "statuses of the errors" `Quick error_statuses;
   ]

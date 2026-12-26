@@ -1,4 +1,4 @@
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 module Listener = Kirin_http.Listener
 
 type t = { on_finished : Finished.t -> unit }
@@ -7,7 +7,7 @@ let create ~on_finished = { on_finished }
 let id_field = "x-request-id"
 
 (* What the client cannot be told, so nobody but the log learns of it. *)
-let report head (trouble : Connection.trouble) =
+let report head (trouble : Application.trouble) =
   let log what failure =
     let why, backtrace = Failures.explain failure in
     Logger.error ?backtrace "%s: %s: %s" what (Asked_for.line_of_head head) why
@@ -30,12 +30,12 @@ let for_request { on_finished } ~respond ~on_failure ~peer serve =
   let amend (response : Kirin_http.Response.t) =
     { response with headers = Http.Header.replace response.headers id_field exchange.id }
   in
-  let on_finished head ({ status; sent; seconds; ending } : Connection.finished) =
+  let on_finished head ({ status; sent; seconds; ending } : Application.finished) =
     let { Exchange.id; client; route; refused } = exchange in
     tell on_finished { Finished.id; client; head; route; status; refused; sent; seconds; ending }
   in
   Exchange.inside exchange (fun () ->
-    serve { Connection.respond = respond exchange; on_failure; amend; report; on_finished })
+    serve { Application.respond = respond exchange; on_failure; amend; report; on_finished })
 
 let on_event _ (event : Listener.event) =
   match event with

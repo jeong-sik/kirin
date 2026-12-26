@@ -5,6 +5,7 @@
    for the server takes no time, and one in which the server waits for
    something that never comes fails at once. *)
 
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Response = Kirin_http.Response
@@ -25,7 +26,7 @@ type t = {
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
-  mutable finished : (Kirin_http.Head.t option * Connection.finished) list;
+  mutable finished : (Kirin_http.Head.t option * Application.finished) list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   server_leaves : unit -> unit;  (* says that it will stop *)
@@ -193,10 +194,10 @@ let stream ?length ?(headers = []) write : Response.t =
   { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
 
 let on_failure _ failure =
-  text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
+  text (Fmt.str "%a" Application.pp_failure failure) ~status:(Application.failure_status failure)
 
 (* An application that has nothing to say about itself. *)
-let application ?(on_failure = on_failure) respond : Connection.application =
+let application ?(on_failure = on_failure) respond : Application.t =
   {
     respond;
     on_failure;
@@ -223,10 +224,10 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
       application with
       on_failure =
         (fun head failure ->
-          note failures Connection.pp_failure failure;
+          note failures Application.pp_failure failure;
           application.on_failure head failure);
       amend;
-      report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
+      report = (fun _ trouble -> note troubles Application.pp_trouble trouble);
       on_finished = (fun head one -> finished := (head, one) :: !finished);
     }
   in
@@ -266,7 +267,7 @@ let with_client ?limits ?on_failure ?amend respond fn =
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =
-  let describe (head, { Connection.status; ending; _ }) =
+  let describe (head, { Application.status; ending; _ }) =
     let request =
       match head with
       | Some { Kirin_http.Head.meth; target = Resource { path; _ }; _ } ->

@@ -31,7 +31,7 @@ type t = private {
   scheme : scheme option;
   host : string option;
   server : server;
-  time : Kirin_http.Connection.time;
+  time : Kirin_http.Application.time;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -56,7 +56,7 @@ val make :
 
 (** The request that a connection has read, for the server. [exchange] is what the
     server has written down about it. *)
-val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Connection.request -> t
+val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t

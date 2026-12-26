@@ -49,10 +49,12 @@ let arriving ?(limit = max_int) framing source =
     Printf.sprintf "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: %s\r\n\r\n" boundary_b
   in
   match Kirin_http.Head.read (Input.create ~max_size:1000 (Eio.Flow.string_source head)) with
-  | Ok ({ target = Resource target; _ } as head) ->
+  | Ok (_, ({ target = Resource target; _ } as head)) ->
     let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000) in
-    Kirin.Request.of_connection { head; target; body; peer; time = Kirin_http.Connection.no_limit }
-  | Ok { target = Whole_server; _ } | Error _ -> fail "the head of the request"
+    let fork _ = fail "no work goes on here" in
+    Kirin.Request.of_connection
+      { head; target; body; peer; time = Kirin_http.Application.no_limit; fork; timers = None }
+  | Ok (_, { target = Whole_server; _ }) | Error _ -> fail "the head of the request"
 
 (* A request whose body arrives in [chunks]. *)
 let request ?limit chunks =
