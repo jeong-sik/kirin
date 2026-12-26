@@ -27,11 +27,12 @@ type t = {
   mutable troubles : string list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
+  server_leaves : unit -> unit;  (* says that it will stop *)
   finish : unit -> unit;  (* stops the server *)
   cancel : unit -> unit;  (* cancels it, so that it finishes nothing *)
 }
 
-let create ?(finish = ignore) ?(cancel = ignore) mono_clock =
+let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) mono_clock =
   {
     now = (fun () -> Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9);
     sleep = Eio.Time.Mono.sleep mono_clock;
@@ -48,6 +49,7 @@ let create ?(finish = ignore) ?(cancel = ignore) mono_clock =
     failures = [];
     troubles = [];
     closed = Eio.Promise.create ();
+    server_leaves;
     finish;
     cancel;
   }
@@ -172,6 +174,7 @@ let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond f
   let connect () =
     let t =
       create mono_clock
+        ~server_leaves:(fun () -> Connection.leave shared)
         ~finish:(fun () -> Connection.finish shared)
         ~cancel:(Eio.Promise.resolve cancel)
     in

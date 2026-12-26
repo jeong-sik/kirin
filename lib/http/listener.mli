@@ -16,23 +16,35 @@ val pp_event : Format.formatter -> event -> unit
 (** 1. *)
 val pause : float
 
+(** The error of the operating system that is behind an exception of Eio about
+    sockets. *)
+val unix_error : exn -> Unix.error option
+
 (** A limit for the number of open connections. The listeners of several
     domains can share one. *)
 type slots
 
 val slots : int -> slots
 
-(** [run ~stop ~slots ~on_event ~mono_clock share socket] accepts connections
-    on [socket], and serves each in a fiber of its own, until [stop] is
-    resolved. It returns when the last one has ended: the ones without a
+(** How many connections are open now. *)
+val taken : slots -> int
+
+(** [run ~leaving ~stop ~slots ~on_event ~mono_clock share socket] accepts
+    connections on [socket], and serves each in a fiber of its own, until [stop]
+    is resolved. It returns when the last one has ended: the ones without a
     request end at once, and the others with their response. To give them only
-    so much time, cancel [run].
+    so much time, cancel [run]. [socket] may be closed as soon as [stop] is
+    resolved.
+
+    From when [leaving] is resolved, every connection ends with its next
+    response. New ones are still accepted. See {!Connection.leave}.
 
     [share sw] is called once, for the connections of this listener; see
     {!Connection.share}.
     @raise Eio.Io when [socket] cannot be used any more, such as one that was
     closed. *)
 val run :
+  leaving:unit Eio.Promise.t ->
   stop:unit Eio.Promise.t ->
   slots:slots ->
   on_event:(event -> unit) ->

@@ -75,13 +75,18 @@ val share :
 (** [serve shared ~peer ~reset flow] serves the client at the other end of
     [flow] until one side ends the connection. The caller closes [flow]
     afterwards. [reset] is called when that would make a cut response look
-    complete, and has to prevent it. *)
+    complete, and has to prevent it. It must not wait. *)
 val serve :
   shared ->
   peer:Eio.Net.Sockaddr.stream ->
   reset:(unit -> unit) ->
   _ Eio.Flow.two_way ->
   unit
+
+(** [leave shared] is for a server that will stop soon. It serves as before, but
+    each connection ends with its next response, which says so: a client that
+    knows does not send a request into a connection that is being closed. *)
+val leave : shared -> unit
 
 (** [finish shared] is for a server that stops. A connection between two
     requests ends at once, and one that is working on a request after its

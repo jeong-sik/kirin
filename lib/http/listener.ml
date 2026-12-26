@@ -19,6 +19,7 @@ type slots = {
 }
 
 let slots count = { count; free = Eio.Semaphore.make count; is_full = Atomic.make false }
+let taken slots = slots.count - Eio.Semaphore.get_value slots.free
 
 let take_slot slots ~on_event =
   let is_full = Eio.Semaphore.get_value slots.free = 0 in
@@ -27,6 +28,8 @@ let take_slot slots ~on_event =
   Eio.Semaphore.acquire slots.free
 
 let unix_error : exn -> Unix.error option = function
+  (* On macOS, Eio lets those of bind(2) and listen(2) through as they are. *)
+  | Unix.Unix_error (error, _, _) -> Some error
   | Eio.Io
       ( ( Eio.Exn.X cause
         | Eio.Net.E (Connection_reset cause)
@@ -85,9 +88,13 @@ let serve shared flow peer =
       send_at_once peer flow;
       Connection.serve shared ~peer ~reset:(reset flow) flow)
 
-let run ~stop ~slots ~on_event ~mono_clock share socket =
+let run ~leaving ~stop ~slots ~on_event ~mono_clock share socket =
   Eio.Switch.run ~name:"listener" @@ fun sw ->
   let shared = share sw in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Eio.Promise.await leaving;
+    Connection.leave shared;
+    `Stop_daemon);
   let give_back () = Eio.Semaphore.release slots.free in
   let rec accept () =
     take_slot slots ~on_event;
@@ -105,6 +112,8 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
         | No_resources ->
           on_event (Cannot_accept exn);
           Eio.Time.Mono.sleep mono_clock pause
+        (* Somebody has closed it, because the server stops. *)
+        | This_socket when Eio.Promise.is_resolved stop -> Eio.Fiber.await_cancel ()
         | This_socket -> raise exn));
     accept ()
   in
