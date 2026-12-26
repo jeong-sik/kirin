@@ -2031,15 +2031,17 @@ may return errors of its own, here `` `Not_enough_money ``, next to the ones of
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that. PostgreSQL may refuse such a transaction
 because of another one, and the app has to run it again. `Kirin_postgresql` in the
-library `kirin.postgresql` tells these errors from others:
+library `kirin.postgresql` tells these errors from others. The pauses give the
+other transaction time to end. Until then PostgreSQL would refuse this one again:
 
 ```ocaml
-let rec serializable ?(attempts = 3) db f =
+let rec serializable ?(pause = 0.01) db f =
   match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
   | Error error
-    when attempts > 1
+    when pause < 1.
          && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
-    serializable ~attempts:(attempts - 1) db f
+    Eio_unix.sleep (Random.float pause);
+    serializable ~pause:(2. *. pause) db f
   | result -> result
 ```
 

@@ -11,14 +11,16 @@ val sqlstate : [> Kirin.Db.error ] -> string option
     [None] if the error is not PostgreSQL's answer to a statement.
 
     ["40001"] and ["40P01"] mean that the transaction got in the way of another
-    one and can succeed when it runs again from its start:
+    one and can succeed when it runs again from its start. The pauses give the other
+    one time to end. Until then PostgreSQL would refuse this one again:
     {[
-      let rec serializable ?(attempts = 3) db f =
+      let rec serializable ?(pause = 0.01) db f =
         match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
         | Error error
-          when attempts > 1
+          when pause < 1.
                && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
-          serializable ~attempts:(attempts - 1) db f
+          Eio_unix.sleep (Random.float pause);
+          serializable ~pause:(2. *. pause) db f
         | result -> result
     ]}
     What [f] does outside of the database, such as sending a mail, then happens
