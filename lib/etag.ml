@@ -22,15 +22,15 @@ let weak parts =
   let open Digestif.SHA256 in
   (* With its length, a part cannot be taken for the end of the one before it. *)
   let feed hash part =
-    feed_string hash part
+    feed_string (feed_string hash (string_of_int (String.length part) ^ ":")) part
   in
   Weak (beginning_of (get (List.fold_left feed empty parts)))
 
 let text (Strong text | Weak text) = text
 
 let map f = function
-  | Strong text -> Strong (f text)
-  | Weak text -> Strong (checked (f text))
+  | Strong text -> Strong (checked (f text))
+  | Weak text -> Weak (checked (f text))
 
 let weak_prefix = "W/"
 

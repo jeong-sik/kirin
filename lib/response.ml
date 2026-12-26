@@ -152,7 +152,7 @@ module Body_sink = struct
     match Cstruct.shiftv buffers 0 with
     | [] -> send ""; 0
     | buffer :: _ ->
-      let length = Cstruct.length buffer in
+      let length = min (Cstruct.length buffer) Kirin_http.Output.slice_size in
       send (Cstruct.to_string ~len:length buffer);
       length
 

@@ -13,7 +13,7 @@ let override headers fields =
 let of_every_304 =
   List.map
     (fun name -> name, Atomic.make false)
-    [ "Cache-Control"; "Content-Location"; "Vary" ]
+    [ "Cache-Control"; "Content-Location"; "Expires"; "Vary" ]
 
 let warn req (name, said) =
   if not (Atomic.exchange said true) then
