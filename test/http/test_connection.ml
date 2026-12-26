@@ -784,6 +784,62 @@ let sending_without_end () =
     (String.sub (C.received c) 0 15);
   ignore (C.await_closed c)
 
+(* -- work that goes on ---------------------------------------------------- *)
+
+let forks () =
+  let past_the_handler = 2. *. Limits.default.handler in
+  let respond ~sleep (r : Connection.request) =
+    match r.target.path with
+    | "/next" -> C.text "next"
+    | "/fails" -> (
+      match Eio.Promise.await (r.fork (fun () -> failwith secret)) with
+      | Error (Failure why) when why = secret -> C.text "it failed"
+      | Ok () | Error _ -> C.text "nobody knows")
+    | _ ->
+      let result = r.fork (fun () -> sleep past_the_handler; "b") in
+      C.stream (fun send -> send "a"; send (Eio.Promise.await_exn result))
+  in
+  let c = exchange respond (C.request "/" ^ C.request "/fails" ^ next) in
+  check_answers "the body waits for the result" [ (200, "ab"); (200, "it failed"); (200, "next") ] c;
+  check_reports "work that goes on" c
+
+let forks_that_are_cancelled () =
+  let check name ~after_five_seconds respond =
+    let cancelled = ref false in
+    let respond ~sleep (r : Connection.request) =
+      let work () = Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> cancelled := true) in
+      let (_ : unit Eio.Promise.or_exn) = r.fork work in
+      respond ~sleep
+    in
+    C.with_client respond @@ fun c ->
+    C.send c (C.request "/");
+    c.sleep 5.;
+    Alcotest.(check bool) name after_five_seconds !cancelled;
+    C.leave c;
+    if C.await_closed c > 5. +. 1. +. latest then Alcotest.failf "%s: nobody has noticed" name;
+    Alcotest.(check bool) (name ^ ", and the client leaves") true !cancelled;
+    check_reports name c
+  in
+  check "the response has been sent" ~after_five_seconds:true (fun ~sleep:_ -> C.text "ok");
+  check "the handler still waits" ~after_five_seconds:false (fun ~sleep -> sleep 20.; C.text "ok")
+
+let forks_that_do_not_stop () =
+  let respond ~sleep (r : Connection.request) =
+    if r.target.path = "/next" then C.text "next"
+    else begin
+      let work () = Eio.Cancel.protect (fun () -> sleep 7.) in
+      let (_ : unit Eio.Promise.or_exn) = r.fork work in
+      C.text "ok"
+    end
+  in
+  C.with_client respond @@ fun c ->
+  C.send c (C.request "/" ^ next);
+  c.sleep 6.;
+  check_answers "the response goes out" [ (200, "ok") ] c;
+  c.sleep 2.;
+  check_answers "the next request waits for the work" [ (200, "ok"); (200, "next") ] c;
+  check_reports "work that goes on" c
+
 (* -- stopping ------------------------------------------------------------ *)
 
 (* It serves as before, but nobody shall begin another request on a connection
@@ -1154,6 +1210,9 @@ let tests =
     Alcotest.test_case "half-closed connections" `Quick half_closed;
     Alcotest.test_case "sending without end" `Quick sending_without_end;
     Alcotest.test_case "leaving" `Quick leaving;
+    Alcotest.test_case "work that goes on" `Quick forks;
+    Alcotest.test_case "work that is cancelled" `Quick forks_that_are_cancelled;
+    Alcotest.test_case "work that does not stop" `Quick forks_that_do_not_stop;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;

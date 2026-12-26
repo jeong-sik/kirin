@@ -37,7 +37,7 @@ lib/
 ├── Protocol Adapters
 │   ├── grpc.ml            - gRPC integration
 │   ├── graphql_adapter.ml - GraphQL integration
-│   └── mcp_adapter.ml     - MCP (AI agent) integration
+│   └── mcp/               - MCP server, a library of its own (kirin.mcp)
 │
 ├── High-Performance (Phase 9)
 │   ├── pool.ml        - Connection pooling
@@ -269,12 +269,11 @@ lib/
 ### Phase 8: MCP Integration ✅ Complete
 **Goal**: AI 에이전트 통합
 
-- [x] MCP Server (tools/resources/prompts 제공)
-- [x] MCP Client (외부 MCP 서버 연결)
+- [x] MCP Server (tools/resources/prompts 제공, 2026-07-28 과 2025-11-25·2025-06-18)
+- [ ] MCP Client (외부 MCP 서버 연결)
 - [x] JSON-RPC 2.0 구현
-- [x] stdio/HTTP+SSE 전송
-- [x] Kirin 어댑터 통합
-- [x] 22 tests for MCP module
+- [x] stdio/Streamable HTTP 전송
+- [x] 공식 conformance suite 를 CI 에서 실행
 
 ---
 
@@ -835,7 +834,7 @@ dune exec examples/background_work/main.exe
 | 5 | gRPC | 8 |
 | 6 | GraphQL | 8 |
 | 7 | Browser | 0 |
-| 8 | MCP | 22 |
+| 8 | MCP | 75 |
 | 9 | High-Performance | 44 |
 | 10 | Production | 21 |
 | 11 | WebRTC | 12 |
@@ -845,7 +844,7 @@ dune exec examples/background_work/main.exe
 | 15 | i18n | 36 |
 | 16 | Typed input | 25 |
 | 17 | Testing | 44 |
-| 18 | React | 58 |
+| 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
 | 21 | TanStack Router | 90 |
@@ -854,7 +853,7 @@ dune exec examples/background_work/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1047** |
+| **Total** | | **1059** |
 
 ---
 

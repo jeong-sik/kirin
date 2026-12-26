@@ -72,8 +72,8 @@ type 'p check
 
     [parameters] go into the [WWW-Authenticate] of a 401 that this check causes,
     where [error="invalid_token"] is added when a token was there. The default is
-    [[ ("realm", "api") ]]. A server for MCP puts its [resource_metadata] there
-    (RFC 9728).
+    [[ ("realm", "api") ]]. The [resource_metadata] of a protected resource belongs
+    there (RFC 9728).
 
     @raise Invalid_argument if [parameters] is empty or cannot stand in a header. *)
 val bearer :

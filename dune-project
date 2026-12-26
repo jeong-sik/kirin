@@ -65,7 +65,6 @@ Features:
   (graphql (>= "0.14.0"))
   (graphql_parser (>= "0.14.0"))
   (hmap (>= "0.8"))
-  (mcp_protocol (>= "1.0.0"))
   (ws-direct-core (>= "0.3.0"))
   (tls (>= "2.1.5"))
   (x509 (>= "1.2.0"))
