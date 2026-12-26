@@ -3,8 +3,8 @@ module Response = Kirin.Response
 module Timers = Kirin_http.Timers
 
 (* Who can take a call back with a message: the one who has started it, in the same
-   session. *)
-type client = { owner : string; session : string }
+   session. The [id] of the caller, and the name of the session. *)
+type client = string * string
 
 type 'p t = {
   server : 'p Server.t;
@@ -90,9 +90,8 @@ let check_legacy req =
   | Some version -> Error (invalid ("Unsupported protocol version: " ^ version))
   | None -> mismatch version_header "is missing"
 
-let client_of t req principal =
-  let client session = { owner = Access.id t.access principal; session } in
-  Option.map client (Request.header session_header req)
+let client_of t req principal : client option =
+  Option.map (fun session -> (Access.id t.access principal, session)) (Request.header session_header req)
 
 (* A session is a name that the client gets, and says with everything it sends. It
    is not written down anywhere. All it does is to tell two clients of the same
