@@ -69,7 +69,8 @@ let timestamp time =
 
 let text name value = Option.to_list (Option.map (fun text -> (name, `String text)) value)
 
-let add_text buffer entry =
+(* [says_all]: the values in [context] are in the message already. *)
+let add_text buffer ~says_all entry =
   Printf.bprintf buffer "%s %-5s " (timestamp entry.time) (name_of_level entry.level);
   Option.iter (fun source -> Log_text.add buffer (source ^ ": ")) entry.source;
   Log_text.add buffer entry.message;
@@ -77,7 +78,7 @@ let add_text buffer entry =
     (fun (name, value) ->
       Log_text.add buffer (" " ^ name ^ "=");
       Log_text.add_value buffer value)
-    (entry.context @ text "request" entry.request_id);
+    ((if says_all then [] else entry.context) @ text "request" entry.request_id);
   let add_below line =
     Buffer.add_string buffer "\n  ";
     Log_text.add buffer line
@@ -99,9 +100,9 @@ let add_json buffer entry =
             text "request_id" entry.request_id;
             text "backtrace" entry.backtrace ]))
 
-let line format entry =
+let line format ~says_all entry =
   let buffer = Buffer.create 256 in
-  (match format with `Text -> add_text buffer entry | `Json -> add_json buffer entry);
+  (match format with `Text -> add_text buffer ~says_all entry | `Json -> add_json buffer entry);
   Buffer.add_char buffer '\n';
   Buffer.contents buffer
 
@@ -129,7 +130,7 @@ let missing lines =
   let message = Printf.sprintf "%d lines are missing here: nobody has read the log" lines in
   { (entry Warn message) with request_id = None }
 
-let write { format; output; errors; _ } entry =
+let write { format; output; errors; _ } ~says_all entry =
   let { channel; is_terminal } =
     match entry.level with
     | Debug | Info -> output
@@ -138,20 +139,23 @@ let write { format; output; errors; _ } entry =
   let line =
     line (match format with Some format -> format | None -> if is_terminal then `Text else `Json)
   in
-  Log_writer.write channel (line entry) ~missing:(fun lines -> line (missing lines))
+  Log_writer.write channel (line ~says_all entry) ~missing:(fun lines ->
+    line ~says_all:false (missing lines))
 
-let emit entry =
+let emit ?(says_all = false) entry =
   let settings = Atomic.get settings in
   match settings.redirect with
-  | None -> write settings entry
+  | None -> write settings ~says_all entry
   | Some fn -> (
       try fn entry with
       | Eio.Cancel.Cancelled _ as exn -> raise exn
       (* Nothing fails because somebody cannot write about it. *)
       | _ -> Log_writer.lose_one ())
 
+let is_written level = level >= (Atomic.get settings).min_level
+
 let log level ?ctx ?backtrace fmt =
-  if level >= (Atomic.get settings).min_level then
+  if is_written level then
     Printf.ksprintf (fun message -> emit (entry ?ctx ?backtrace level message)) fmt
   else Printf.ikfprintf ignore () fmt
 
@@ -159,6 +163,14 @@ let debug ?ctx ?backtrace fmt = log Debug ?ctx ?backtrace fmt
 let info ?ctx ?backtrace fmt = log Info ?ctx ?backtrace fmt
 let warn ?ctx ?backtrace fmt = log Warn ?ctx ?backtrace fmt
 let error ?ctx ?backtrace fmt = log Error ?ctx ?backtrace fmt
+
+let finished (request : Finished.t) =
+  if is_written Info then
+    emit ~says_all:true
+      {
+        (entry Info (Finished.to_string request) ~ctx:(Finished.fields request)) with
+        request_id = Some request.id;
+      }
 
 (* -- Logs ------------------------------------------------------------------- *)
 

@@ -2,9 +2,10 @@ type t = {
   mutable id : string;
   mutable client : Ip.t option;
   mutable route : string option;
+  mutable refused : string option;
 }
 
-let make client = { id = Random_id.long (); client; route = None }
+let make client = { id = Random_id.long (); client; route = None; refused = None }
 let key : t Eio.Fiber.key = Eio.Fiber.create_key ()
 let inside t fn = Eio.Fiber.with_binding key t fn
 
@@ -12,6 +13,9 @@ let current () =
   match Eio.Fiber.get key with
   | t -> t
   | exception Effect.Unhandled _ -> None
+
+let refused t why =
+  Option.iter (fun t -> t.refused <- Some (Log_text.cut ~at:Log_text.max_from_client why)) t
 
 let max_id_length = 128
 

@@ -126,5 +126,4 @@ let () =
 
   Printf.printf "Server running at http://localhost:3000\n%!";
   Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ handler

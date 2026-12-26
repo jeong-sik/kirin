@@ -245,6 +245,11 @@
  (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
+ (name test_finished)
+ (modules test_finished)
+ (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
+
+(test
  (name test_provide)
  (modules test_provide)
  (libraries kirin alcotest eio test_client test_served))

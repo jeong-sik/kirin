@@ -7,7 +7,7 @@ Kirin is a modern OCaml 5.x web framework built on Eio for direct-style async.
 
 Features:
 - Routing with path parameters (/users/:id)
-- Middleware composition (logger, CORS, compression, rate limiting)
+- Middleware composition (CORS, compression, rate limiting)
 - WebSocket support (RFC 6455)
 - Server-Sent Events (SSE)
 - HTML template engine (Mustache-like syntax)

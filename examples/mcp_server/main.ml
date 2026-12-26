@@ -100,4 +100,4 @@ let () =
   Printf.printf "Starting Kirin MCP Server on http://localhost:8080\n%!";
   Printf.printf "MCP endpoint: http://localhost:8080/mcp\n%!";
   Printf.printf "Test with: npx @anthropic/mcp-inspector http://localhost:8080/mcp\n%!";
-  start ~port:8080 @@ logger @@ routes
+  start ~port:8080 routes

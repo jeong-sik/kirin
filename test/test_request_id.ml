@@ -124,7 +124,8 @@ let ids_in received =
    number of the response that has it. *)
 let said handler wire =
   let ids = ref [] in
-  let entries = S.entries_of (fun () -> ids := ids_in (S.exchange handler wire)) in
+  let config = { Kirin.default_config with on_finished = ignore } in
+  let entries = S.entries_of (fun () -> ids := ids_in (S.exchange ~config handler wire)) in
   let number id =
     match List.find_index (String.equal id) !ids with
     | Some number -> string_of_int number
@@ -159,13 +160,6 @@ let whoever_writes () =
       ("Response cut short: GET /stream: Failure(\"it breaks\")", Some "2");
     ]
     (said handler (C.request "/first" ^ C.request "/raises" ^ C.request "/stream"))
-
-let requests_without_a_handler () =
-  check
-    Alcotest.(list (pair string (option string)))
-    "malformed"
-    [ ("Refused: a request that could not be read: malformed request line", Some "0") ]
-    (said (fun ~sleep:_ _ -> Kirin.text "ok") "nonsense\r\n\r\n")
 
 let outside_of_requests () =
   let entries = S.entries_of (fun () -> Logger.info "nobody asks") in
@@ -241,7 +235,6 @@ let () =
       ( "in the log",
         [
           test "whoever writes" whoever_writes;
-          test "requests without a handler" requests_without_a_handler;
           test "outside of requests" outside_of_requests;
           test "in a line" in_a_line;
         ] );

@@ -1,4 +1,5 @@
 let max_length = 8192
+let max_from_client = 512
 
 let cut ~at text =
   let more = String.length text - at in

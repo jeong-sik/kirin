@@ -7,7 +7,6 @@
     {[
       let app =
         Kirin.behind_proxies [ "10.0.0.0/8" ]
-        @@ Kirin.logger
         @@ Kirin.router routes
     ]}
 

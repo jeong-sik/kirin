@@ -211,4 +211,4 @@ let () =
   Printf.printf "  POST /upload     - Upload file\n";
   Printf.printf "\nPress Ctrl+C to stop\n\n%!";
 
-  start ~port:8080 @@ logger @@ routes
+  start ~port:8080 routes

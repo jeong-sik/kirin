@@ -58,9 +58,7 @@ val start :
 ```
 
 ```ocaml
-let () = Kirin.start ~port:3000
-  @@ Kirin.logger
-  @@ Kirin.router [...]
+let () = Kirin.start ~port:3000 @@ Kirin.router [...]
 ```
 
 `host` and `port` replace those of `config`. `on_ready` gets the address when
@@ -655,9 +653,8 @@ all of them:
 An exception goes through the middlewares as it is: a transaction around the
 handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
 once, and its text goes to the log only. The middlewares of Kirin that add something
-to a response get this one as well: CORS headers are there, the logger has the
-status, a metric counts it. [One of your own](#custom-middleware) does that with
-`on_response`.
+to a response get this one as well: CORS headers are there, a metric counts it.
+[One of your own](#custom-middleware) does that with `on_response`.
 
 An application can answer for exceptions of its own:
 
@@ -853,12 +850,6 @@ patterns has.
 ### Built-in Middleware
 
 ```ocaml
-(** Logger - logs requests and responses *)
-val logger : middleware
-
-(** Timing - adds X-Response-Time header *)
-val timing : middleware
-
 (** Who asks, when there are proxies in front, see Behind a Proxy *)
 val behind_proxies :
   ?client:string -> ?scheme:string -> ?host:string -> ?id:string -> string list -> middleware

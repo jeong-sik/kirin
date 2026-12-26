@@ -47,7 +47,6 @@ let () =
 ```ocaml
 let () =
   Kirin.start ~port:8080
-  @@ Kirin.logger
   @@ Kirin.router [
     Kirin.get "/" (fun _ -> Kirin.html "Hello!");
   ]
@@ -55,6 +54,7 @@ let () =
 
 **차이점:** `Dream.run` → `Kirin.start ~port:8080`, `~interface:"0.0.0.0"` → `~host:"0.0.0.0"`.
 둘 다 따로 적지 않으면 같은 컴퓨터에서만 접속할 수 있습니다.
+`Dream.logger`에 해당하는 미들웨어는 없습니다. 서버가 요청마다 로그를 한 줄씩 남깁니다.
 
 ## 라우팅
 

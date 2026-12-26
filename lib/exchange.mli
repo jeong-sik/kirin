@@ -9,6 +9,7 @@ type t = {
   mutable id : string;
   mutable client : Ip.t option;
   mutable route : string option;
+  mutable refused : string option;
 }
 
 val make : Ip.t option -> t
@@ -21,6 +22,10 @@ val inside : t -> (unit -> 'a) -> 'a
     of the request, until somebody has called {!inside} there. It works without an event
     loop. *)
 val current : unit -> t option
+
+(** [refused t why] writes down what the client has done wrong, for the line about its
+    request. The beginning of a long text is kept. *)
+val refused : t option -> string -> unit
 
 (** Whether somebody else may choose this id for a request. It goes into a header and
     into the log: 1 to 128 letters, digits and [-_.:;=/+@]. *)

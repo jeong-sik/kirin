@@ -6,6 +6,9 @@
 (** So many bytes are kept of one text. *)
 val max_length : int
 
+(** 512. Enough of one thing that a client has sent, such as a path. *)
+val max_from_client : int
+
 (** [cut ~at text] is [text], or its first [at] bytes and how many there were more. *)
 val cut : at:int -> string -> string
 

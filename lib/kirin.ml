@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -69,7 +68,6 @@ let through = Router.through
 
 (** {1 Middleware} *)
 
-let logger = Middleware.logger
 let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
@@ -78,7 +76,6 @@ let behind_proxies = Proxies.trust
 let canonical = Proxies.canonical
 let cors = Cors.allow
 let security_headers = Security_headers.add
-let timing = Middleware.timing
 let pipeline = Middleware.pipeline
 
 (** {1 Server} *)
@@ -200,6 +197,7 @@ module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics

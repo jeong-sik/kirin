@@ -15,6 +15,7 @@ type config = {
   notice : float;
   grace : float;
   cleanup : float;
+  on_finished : Finished.t -> unit;
 }
 
 let default_config =
@@ -29,6 +30,7 @@ let default_config =
     notice = 0.;
     grace = 8.;
     cleanup = 5.;
+    on_finished = Logger.finished;
   }
 
 let check config =
@@ -43,7 +45,6 @@ let check config =
   refuse_if (not (config.cleanup > 0.)) "cleanup <= 0"
 
 let accept_field = "accept"
-let id_field = "x-request-id"
 
 let answer = Failures.answered
 
@@ -54,27 +55,7 @@ let on_failure head failure =
   let accept =
     Option.bind head (fun (head : Kirin_http.Head.t) -> Http.Header.get head.headers accept_field)
   in
-  Response.to_http ?accept (Failures.response ~line:(Failures.line_of_head head) failure)
-
-let report head (trouble : Connection.trouble) =
-  let log what failure =
-    let why, backtrace = Failures.explain failure in
-    Logger.error ?backtrace "%s: %s: %s" what (Failures.line_of_head head) why
-  in
-  match trouble with
-  | Writer_failed failure -> log "Response cut short" failure
-  | Upgraded_failed failure -> log "Failed after the upgrade" failure
-  | No_failure_response failure -> log "No response for a failure" failure
-
-let on_event (event : Listener.event) =
-  match event with
-  | Opened | Closed | Not_opened _ -> ()
-  | Full n -> Logger.warn "%d connections are open, new ones have to wait" n
-  | Cannot_accept exn ->
-    Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
-      (Printexc.to_string exn)
-  | Failed (exn, backtrace) ->
-    Logger.error ~backtrace "Connection ended by a defect: %s" (Printexc.to_string exn)
+  Response.to_http ?accept (Failures.response ~line:(Asked_for.line_of_head head) failure)
 
 (* Serving *)
 
@@ -114,24 +95,18 @@ let background ~sw { in_the_background; _ } fn =
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let observer = Observer.create ~on_finished:config.on_finished in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond exchange request =
       let req = Request.of_connection ~server ~exchange request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    let for_request ~peer serve =
-      let exchange = Exchange.make (Ip.of_peer peer) in
-      let amend (response : Kirin_http.Response.t) =
-        { response with headers = Http.Header.replace response.headers id_field exchange.id }
-      in
-      Exchange.inside exchange (fun () ->
-        serve
-          { respond = respond exchange; on_failure; amend; report; on_finished = (fun _ _ -> ()) })
-    in
-    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock for_request
+    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
+      (Observer.for_request observer ~respond ~on_failure)
   in
-  Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
+  Listener.run share socket ~stop ~slots:counts.slots ~mono_clock
+    ~on_event:(Observer.on_event observer)
 
 (* Pool and Health measure time on this global clock. *)
 let set_clock env =

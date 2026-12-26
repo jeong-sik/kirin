@@ -108,6 +108,13 @@ type entry = {
       (** The {!Request.id}, when this was said while a request was served. *)
 }
 
+(** [finished request] writes the line that a server has about a request: what was asked
+    for, the status, how long it took, how many bytes went out, who asked, and what went
+    wrong. The level is [Info].
+    {v 2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 127.0.0.1 request=b1946ac9 v}
+    In JSON the parts are values too, see {!Finished.fields}. *)
+val finished : Finished.t -> unit
+
 (** [redirect fn] gives every entry from [min_level] on to [fn], and nothing is written
     here any more, until {!configure} gets an [output]:
     {[

@@ -30,6 +30,7 @@ type t = {
   sw : Eio.Switch.t;
   turn : Eio.Mutex.t;  (* held while a frame is on its way *)
   request_line : string;  (* for the log *)
+  exchange : Exchange.t option;  (* for the line about the request *)
   protocol : string option;
   max_message : int;
   ping_every : float;
@@ -282,9 +283,12 @@ let rec read t =
     client_has_closed t
       (Option.fold code ~none:"" ~some:(fun code -> close_payload (code_of_int code) ""))
   | Fail { code; reason } ->
-    Logger.info "WebSocket closed: %s: %s" t.request_line reason;
+    Exchange.refused t.exchange reason;
     client_has_closed t (close_payload code (fitting reason))
-  | exception End_of_file -> enter t Ended
+  | exception End_of_file ->
+    if t.phase = Open then
+      Exchange.refused t.exchange "the client has left without a Close frame";
+    enter t Ended
 
 (* -- Pings ------------------------------------------------------------------ *)
 
@@ -295,7 +299,7 @@ let ping_later t =
   let time_is_up () =
     match t.ping with
     | Sent at when t.listening_since < at ->
-      Logger.debug "WebSocket closed: %s: the client does not answer" t.request_line;
+      Exchange.refused t.exchange "the client does not answer";
       enter t Ended
     | Not_due | Due | Sent _ ->
       t.ping <- Due;
@@ -487,10 +491,10 @@ let refuse req refusal =
     | Bad_protocols -> `Bad_request, [], "Sec-WebSocket-Protocol has to be a list of tokens"
     | Origin_not_allowed -> `Forbidden, [], "Pages from this origin may not connect here"
   in
-  Logger.info "WebSocket refused: %s: %s" (Failures.line_of_request req) why
-    ~ctx:
-      (Http.Header.get (Request.headers req) "origin"
-       |> Option.fold ~none:[] ~some:(fun origin -> [ ("origin", `String origin) ]));
+  let origin =
+    Option.fold (Request.header "origin" req) ~none:"" ~some:(Printf.sprintf " (origin %s)")
+  in
+  Exchange.refused (Exchange.current ()) (why ^ origin);
   Response.problem status ~detail:why |> Response.with_headers headers
 
 let default_max_message = 1024 * 1024
@@ -530,6 +534,7 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
             sw;
             turn = Eio.Mutex.create ();
             request_line = Failures.line_of_request req;
+            exchange = Exchange.current ();
             protocol;
             max_message;
             ping_every;

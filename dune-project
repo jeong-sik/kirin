@@ -25,7 +25,7 @@
 
 Features:
 - Routing with path parameters (/users/:id)
-- Middleware composition (logger, CORS, compression, rate limiting)
+- Middleware composition (CORS, compression, rate limiting)
 - WebSocket support (RFC 6455)
 - Server-Sent Events (SSE)
 - HTML template engine (Mustache-like syntax)

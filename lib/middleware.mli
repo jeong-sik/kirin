@@ -41,18 +41,15 @@ val ( >> ) : t -> t -> t
     An exception of a handler goes through the middlewares as through any other
     function. So a transaction is rolled back, and a cache keeps nothing. But what
     comes after [let response = handler req in] is skipped, and that is wrong for a
-    middleware whose work belongs to a 500 as well, such as the headers of CORS or a
-    line in the log. [on_response] shows it the response that the client will get, and
-    then the exception goes on.
+    middleware whose work belongs to a 500 as well, such as the headers of CORS.
+    [on_response] shows it the response that the client will get, and then the exception
+    goes on.
 
     When the time of the handler is over, [change] gets the 504. When the client has
     left, it gets nothing.
 
     All middlewares of Kirin that add something to a response are made with this. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> t
-
-(** [logger] logs request method, path, status, and timing to stderr. *)
-val logger : t
 
 (** [on_problem page] decides how errors look: those that handlers return with
     {!Response.problem}, those that the router and the middlewares inside make, and
@@ -62,7 +59,7 @@ val logger : t
       let page req status problem =
         Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
-      let app = Kirin.on_problem page @@ Kirin.logger @@ Kirin.router routes
+      let app = Kirin.on_problem page @@ Kirin.router routes
     ]}
     Its body is used and its headers. The status stays that of the problem, so an
     error page cannot go out as a 200, and so do the headers that say more about
@@ -107,6 +104,3 @@ val with_headers : (string * string) list -> t
     its request, see {!Request.with_ctx}: [Eio.Fiber.get] works only inside of an event
     loop. *)
 val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> t
-
-(** [timing] adds an [X-Response-Time] header to responses. *)
-val timing : t

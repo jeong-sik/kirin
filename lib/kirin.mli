@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -97,8 +96,6 @@ val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
-val logger : Middleware.t
-
 (** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
 
@@ -134,7 +131,6 @@ val cors :
 val security_headers :
   ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
 
-val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
@@ -318,6 +314,7 @@ module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
 module Health = Health
 module Metrics = Metrics
