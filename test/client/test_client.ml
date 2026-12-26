@@ -159,8 +159,9 @@ let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond f
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let failures = ref [] and troubles = ref [] in
   let note list pp x = list := Fmt.str "%a" pp x :: !list in
+  let leaving, leave = Eio.Promise.create () in
   let shared =
-    Connection.share ~sw ~limits ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
       {
         respond = (fun request -> respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock) request);
         on_failure =
@@ -174,7 +175,7 @@ let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond f
   let connect () =
     let t =
       create mono_clock
-        ~server_leaves:(fun () -> Connection.leave shared)
+        ~server_leaves:(Eio.Promise.resolve leave)
         ~finish:(fun () -> Connection.finish shared)
         ~cancel:(Eio.Promise.resolve cancel)
     in
