@@ -1,0 +1,3 @@
+(test
+ (name doc_blocks)
+ (libraries kirin kirin.auth eio eio_main))
