@@ -3,7 +3,7 @@
     {[
       match Flow.server config connection with
       | Ok tls -> talk (Flow.flow tls)
-      | Error error -> Logger.warn "%a" Flow.pp_error error
+      | Error error -> Format.eprintf "%a@." Flow.pp_error error
     ]}
 
     [ocaml-tls] does the protocol. This is the part between it and Eio:
