@@ -2024,6 +2024,9 @@ let add_seat req =
   | Error error -> Hx.respond ~status:`Unprocessable_entity ~layout:page (seat_form error) req
 ```
 
+[`examples/shopping_list`](../examples/shopping_list/shopping_list.ml) is a list with such
+forms. It works without JavaScript, too.
+
 By itself, htmx 2 shows no answer with a status from 400 on. `config` makes it show those with
 422, so a form comes back with its mistakes.
 
