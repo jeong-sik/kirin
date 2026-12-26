@@ -22,7 +22,7 @@ let make ?title ?instructions ~name ~version features =
   let info =
     `Assoc
       ([ Content.string ~fn "name" name; Content.string ~fn "version" version ]
-       @ (ignore title; []))
+       @ Content.optional ~fn "title" title)
   in
   let instructions = Content.optional ~fn "instructions" instructions in
   let add (feature : _ Feature.t) t =
@@ -50,7 +50,7 @@ let capabilities t : string * Yojson.Safe.t =
       (capability "tools" (has t.tools)
        @ capability "resources" (has_resources t)
        @ capability "prompts" (has t.prompts)
-       @ capability "completions" (has t.prompts || has_resources t)) )
+       @ capability "completions" (has t.prompts || has t.templates)) )
 
 type 'p answer =
   | Unknown_method
@@ -113,7 +113,8 @@ let discover t =
 let initialize t params =
   let* requested = text "protocolVersion" params in
   Ok
-    ([ ("protocolVersion", `String (Revision.agree_on ~requested)); capabilities t; ("serverInfo", t.info) ])
+    ([ ("protocolVersion", `String (Revision.agree_on ~requested)); capabilities t; ("serverInfo", t.info) ]
+     @ t.instructions)
 
 let list era key entries params =
   match List.assoc_opt "cursor" params with
@@ -127,7 +128,7 @@ let guard ~what ~otherwise fn =
   | exception exn ->
     let backtrace = Printexc.get_raw_backtrace () in
     (* It also comes out of other work that [fn] has waited for. *)
-    (match exn with Eio.Cancel.Cancelled _ -> raise exn | _ -> ());
+    (match exn with Eio.Cancel.Cancelled _ -> Eio.Fiber.check () | _ -> ());
     Kirin.Logger.error "MCP: %s failed: %s\n%s" what (Printexc.to_string exn)
       (Printexc.raw_backtrace_to_string backtrace);
     otherwise
@@ -148,7 +149,7 @@ let call_tool t params =
 let read_resource t (era : Revision.era) params =
   let* uri = text "uri" params in
   let not_found =
-    let code : Jsonrpc.code = match era with Modern -> Invalid_params | Legacy -> Invalid_params in
+    let code : Jsonrpc.code = match era with Modern -> Invalid_params | Legacy -> Resource_not_found in
     Error (Jsonrpc.error code "Resource not found" ~data:(`Assoc [ ("uri", `String uri) ]))
   in
   let found (resource : _ Feature.resource) =
@@ -162,7 +163,7 @@ let read_resource t (era : Revision.era) params =
         guard ~what:("the resource " ^ address) ~otherwise:internal_error (fun () ->
           match read call with
           | None -> not_found
-          | Some document -> Ok (("contents", `List [ document ]) :: to_keep era ~seconds:1)))
+          | Some document -> Ok (("contents", `List [ document ]) :: to_keep era ~seconds:0)))
 
 let find_prompt t name = List.find_opt (fun (prompt : _ Feature.prompt) -> String.equal prompt.name name) t.prompts
 
@@ -208,7 +209,7 @@ let complete_argument t params =
     let completion =
       [ ("values", `List (List.map (fun value -> `String value) values));
         ("total", `Int total);
-        ("hasMore", `Bool (total >= most_choices)) ]
+        ("hasMore", `Bool (total > most_choices)) ]
     in
     Ok [ ("completion", `Assoc completion) ]
 

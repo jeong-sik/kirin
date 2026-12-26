@@ -12,7 +12,7 @@ type t = {
 
 let start ~fork ~principal id params work =
   let token = Revision.progress_token params in
-  let hub = Hub.create ~keep:1000 () in
+  let hub = Hub.create ~keep:1 () in
   let reports = Hub.subscribe hub in
   let report = if Option.is_some token then Hub.publish hub else ignore in
   let reply =
@@ -26,7 +26,7 @@ let notification token { Call.value; total; message } =
   in
   Jsonrpc.notification "notifications/progress"
     ([ ("progressToken", (token : Jsonrpc.id :> Yojson.Safe.t)); ("progress", `Float value) ]
-     @ message)
+     @ total @ message)
 
 (* The protocol wants every report to say more than the one before. *)
 let rec next t =
@@ -38,7 +38,7 @@ let rec next t =
   | Closed, _ ->
     (match Eio.Promise.await_exn t.reply with
      | Some reply -> Last (Jsonrpc.response t.id reply)
-     | None -> Last (Jsonrpc.response t.id (Ok [])))
+     | None -> Cancelled)
 
 let rec pass_on t send = function
   | Progress json -> send json; pass_on t send (next t)

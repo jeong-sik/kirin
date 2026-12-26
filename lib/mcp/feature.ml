@@ -72,7 +72,7 @@ let check_name name =
 let contents parts : Content.members = [ ("content", `List (List.map Content.to_json parts)) ]
 
 (* The model reads [why]. *)
-let failed why = contents [ Content.text why ]
+let failed why = contents [ Content.text why ] @ [ ("isError", `Bool true) ]
 
 let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~description name input run =
   check_name name;
@@ -81,7 +81,7 @@ let any_tool ?title ?read_only ?destructive ?idempotent ?open_world ?output ~des
   let hints =
     List.filter_map hint
       [ ("readOnlyHint", read_only); ("destructiveHint", destructive);
-        ("idempotent", idempotent); ("openWorldHint", open_world) ]
+        ("idempotentHint", idempotent); ("openWorldHint", open_world) ]
   in
   let fn = "tool" in
   let entry =
@@ -204,7 +204,7 @@ let prompt ?title ?description name arguments build =
   let argument field : Yojson.Safe.t =
     `Assoc
       ((("name", `String field.name) :: optional ~fn "description" field.description)
-       @ [ ("required", `Bool true) ])
+       @ [ ("required", `Bool field.is_required) ])
   in
   let description = optional ~fn "description" description in
   let entry =

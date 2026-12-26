@@ -35,6 +35,7 @@ let protection_of { resource; authorization_servers; scopes } =
    | Some ("https" | "http"), Some _, None -> ()
    | _, _, _ -> invalid_arg (Printf.sprintf "Mcp.access: %S is not the URL of a server" resource));
   if authorization_servers = [] then invalid_arg "Mcp.access: there is no authorization server";
+  check_scopes scopes;
   let path = match Uri.path uri with "/" -> well_known | path -> well_known ^ path in
   let strings texts : Yojson.Safe.t = `List (List.map (fun text -> `String text) texts) in
   let document : Yojson.Safe.t =

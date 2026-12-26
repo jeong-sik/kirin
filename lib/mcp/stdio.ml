@@ -42,7 +42,7 @@ let serve ~principal ~stdin ~stdout server =
       in
       Running.pass_on running send (Running.next running)
     in
-    ignore sw; ignore (Calls.run calls id call : unit option)
+    Eio.Fiber.fork ~sw (fun () -> ignore (Calls.run calls id call : unit option))
   in
   let answer era id meth params =
     match Server.answer server era meth params with
@@ -68,7 +68,8 @@ let serve ~principal ~stdin ~stdout server =
     match next_line input with
     | Line line -> receive line; go_on ()
     | Too_long ->
-      send (Jsonrpc.failure None (Jsonrpc.error Invalid_request "Invalid request: the line is too long"))
+      send (Jsonrpc.failure None (Jsonrpc.error Invalid_request "Invalid request: the line is too long"));
+      go_on ()
     | End -> Eio.Promise.resolve end_input ()
   in
   go_on ()

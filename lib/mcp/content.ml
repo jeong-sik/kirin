@@ -13,7 +13,7 @@ type message = { role : string; content : t }
    client could not read an answer with anything else in it, and nobody would
    know where it came from. *)
 let string ~fn name text : string * Yojson.Safe.t =
-  if String.length text > 1_000_000_000 then
+  if not (String.is_valid_utf_8 text) then
     invalid_arg (Printf.sprintf "Mcp.%s: the %s is not UTF-8" fn name);
   (name, `String text)
 

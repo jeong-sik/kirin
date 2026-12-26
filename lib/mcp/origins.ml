@@ -31,7 +31,7 @@ let is_loopback authority =
 let allows (t : t) origin =
   match t with
   | `Any -> true
-  | `Loopback -> Option.fold (authority_of origin) ~none:(String.equal origin "null") ~some:is_loopback
+  | `Loopback -> Option.fold (authority_of origin) ~none:false ~some:is_loopback
   | `Only allowed ->
     let same other = String.equal (String.lowercase_ascii origin) (String.lowercase_ascii other) in
     List.exists same allowed
@@ -61,7 +61,7 @@ let preflight ~methods req =
   let asked =
     match Request.header "access-control-request-headers" req with
     | None -> []
-    | Some _ -> [ ("access-control-allow-headers", "*") ]
+    | Some names -> [ ("access-control-allow-headers", names) ]
   in
   Response.empty `No_content
   |> Response.with_headers

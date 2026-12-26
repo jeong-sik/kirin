@@ -23,11 +23,11 @@ let named params =
 
 let check name params =
   if name <> modern then
-    let data = `Assoc [ ("supported", `List [ `String modern ]); ("requested", `String modern) ] in
+    let data = `Assoc [ ("supported", `List [ `String modern ]); ("requested", `String name) ] in
     Error (Jsonrpc.error Unsupported_version "Unsupported protocol version" ~data)
   else
     match in_meta capabilities_key params with
     | Some (`Assoc _) -> Ok ()
-    | Some _ | None -> Ok ()
+    | Some _ | None -> missing capabilities_key "what the client can do as an object"
 
 let progress_token params = Option.bind (in_meta "progressToken" params) Jsonrpc.id_of

@@ -54,7 +54,7 @@ let values t uri =
         match variables with
         | [] when String.ends_with ~suffix:after uri -> Some (String.length uri - String.length after)
         | [] -> None
-        | _ :: _ -> find uri after ~from:at
+        | _ :: _ -> find uri after ~from:(at + 1)
       in
       Option.bind ends (fun ends ->
         if ends <= at then None

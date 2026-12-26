@@ -22,6 +22,7 @@ let accepted () = Response.empty `Accepted
    event stream. When the client leaves, the work is cancelled with the
    request. *)
 let run req ~principal id params work =
+  Request.set_time_limit infinity req;
   let running = Running.start ~fork:(fun fn -> Request.fork fn req) ~principal id params work in
   let stream first =
     Kirin.Sse.stream (fun send ->
@@ -144,9 +145,9 @@ let is_json req =
      | [] -> false)
 
 let post t req =
-  match ignore (Request.body req : string); Access.check t.access req with
-  | Error response when is_json req -> response
-  | (Error _ | Ok _) when not (is_json req) ->
+  match Access.check t.access req with
+  | Error response -> response
+  | Ok _ when not (is_json req) ->
     refuse `Unsupported_media_type None (invalid "The Content-Type has to be application/json")
   | Ok principal -> (
     match Jsonrpc.read (Request.body req) with
@@ -159,7 +160,7 @@ let post t req =
 let delete t req =
   match Access.check t.access req, Request.header session_header req with
   | Error response, _ -> response
-  | Ok _, None -> no_session None
+  | Ok _, None -> refuse `Bad_request None (invalid "There is no session to end")
   | Ok principal, Some session ->
     if Sessions.stop t.sessions ~now:(now req) ~owner:(Access.id t.access principal) session then
       Response.empty `No_content
@@ -169,7 +170,7 @@ let methods = "POST, DELETE"
 
 (* A client of 2025 may ask for a stream of what the server says by itself. This
    one says nothing by itself. *)
-let get _ = Response.empty `Method_not_allowed
+let get _ = Response.with_header "allow" methods (Response.empty `Method_not_allowed)
 
 let routes ?(path = "/mcp") ?(origins = `Loopback) ~access server =
   Origins.check origins;
