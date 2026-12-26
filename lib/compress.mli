@@ -25,7 +25,14 @@
 
     {b Time.} A body of up to 64 KiB is compressed at once. A longer one is done
     in steps of 64 KiB, and other requests go on in between, or on another domain
-    if there is a [pool]. *)
+    if there is a [pool].
+
+    {b Secrets.} Text that is there twice makes a compressed body shorter. So a
+    page that shows a secret, such as a key, and also text from the request gets
+    shorter when that text is the beginning of the secret. Somebody who can make
+    the browser of a user ask for the page, and can see the lengths, finds the
+    secret letter by letter. This attack is called BREACH. Send such a page with
+    [Cache-Control: no-transform]. Then a CDN does not compress it either. *)
 val middleware :
   ?min_size:int ->
   ?types:Media_type.table ->

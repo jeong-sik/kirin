@@ -1914,6 +1914,11 @@ does not see that: it finds its own tag in `If-None-Match`. So `compress` goes a
 Without a pool it does so in steps, and other requests go on in between.
 `Compress.gzip` compresses a string.
 
+A page that shows a secret, such as a key, and also text from the request should not be
+compressed. It gets shorter when that text is the beginning of the secret, so its length
+gives the secret away letter by letter (an attack called BREACH). Send such a page with a
+`Cache-Control` like `private, no-cache, no-transform`.
+
 ---
 
 ## Rate Limiting
