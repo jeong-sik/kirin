@@ -241,6 +241,25 @@ val stream :
   ((string -> unit) -> unit) ->
   t
 
+(** [stream_flow write] is {!stream} for code that writes to a sink of Eio, such
+    as one that passes on what it reads from somewhere else:
+    {[ Response.stream_flow (Eio.Flow.copy source) ]} *)
+val stream_flow :
+  ?status:Http.Status.t ->
+  ?headers:(string * string) list ->
+  ?length:int ->
+  (Eio.Flow.sink_ty Eio.Resource.t -> unit) ->
+  t
+
+(** [attachment name t] makes browsers save the body of [t] as a file called
+    [name], in any language, instead of showing it:
+    {[ Response.stream write_rows |> Response.attachment "보고서.csv" ]}
+    An error, a status of 400 and above, stays as it is, so that the user sees it.
+
+    The name goes into a Content-Disposition field (RFC 6266), in place of the one
+    that is there. A character that no file name can have becomes [_]. *)
+val attachment : string -> t -> t
+
 (** [upgrade ~protocol run] is a 101 response: the client asked to go on with
     [protocol] on this connection. [run] gets the connection after the head was
     sent, and the connection closes when [run] returns.

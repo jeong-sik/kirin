@@ -187,6 +187,7 @@ let query_fields t = Urlencoded.parse (query_string t)
 (* Copies: they share the body *)
 
 let with_meth meth t = { t with meth }
+let with_headers headers t = { t with headers }
 let with_params params t = { t with params }
 let ctx t = t.ctx
 let with_ctx ctx t = { t with ctx }

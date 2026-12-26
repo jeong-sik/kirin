@@ -92,9 +92,11 @@ type config = Server.config
 let default_config = Server.default_config
 module Limits = Kirin_http.Limits
 
-(** {1 Static Files} *)
+(** {1 Files} *)
 
-let static = Static.static
+let static = Static.middleware
+let file = Static.file
+let attachment = Response.attachment
 
 (** {1 Cookie Shortcuts} *)
 
@@ -108,29 +110,22 @@ let delete_cookie_signed = Cookie.Signed.delete
 
 (** {1 Compression} *)
 
-let compress = Compress.middleware
-let compress_gzip = Compress.compress_gzip
-let compress_deflate = Compress.compress_deflate
+let compress ?min_size handler = Compress.middleware ?min_size handler
 
 (** {1 Rate Limiting} *)
 
 let rate_limit ?key ~per requests =
   Ratelimit.middleware ?key (Ratelimit.create ~requests ~per)
 
-(** {1 ETag} *)
+(** {1 Caching} *)
 
-let etag = Etag.middleware
-let generate_etag = Etag.generate
-let with_etag etag resp =
-  Response.with_header "etag" (Etag.to_string etag) resp
+let etag = Conditional.middleware
+let with_etag = Etag.set
+let cache_control = Cache_control.middleware
 
 (** {1 Streaming} *)
 
-let stream = Stream.response
-let stream_file = Stream.file_response
-let stream_file_inline = Stream.file_inline
-let save_upload = Stream.save_upload
-let read_chunks = Stream.read_chunks
+let stream = Response.stream
 
 (** {1 Template Shortcuts} *)
 
@@ -176,6 +171,7 @@ module Router = Router
 module Middleware = Middleware
 module Server = Server
 module Static = Static
+module Media_type = Media_type
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
@@ -183,6 +179,8 @@ module Signed = Signed
 module Secret = Secret
 module Cross_origin = Cross_origin
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
@@ -193,7 +191,6 @@ module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
 module Cache = Cache
 module Websocket = Websocket

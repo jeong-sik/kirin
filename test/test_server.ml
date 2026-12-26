@@ -40,9 +40,9 @@ let routes =
         wait (2. *. handler_time);
         Kirin.text "done");
       Kirin.get "/boom" (fun _ -> failwith secret);
-      Kirin.get "/boom/stream" (fun _ -> Kirin.Stream.response (fun _ -> failwith secret));
+      Kirin.get "/boom/stream" (fun _ -> Kirin.stream (fun _ -> failwith secret));
       Kirin.get "/boom/late" (fun _ ->
-        Kirin.Stream.response (fun send -> send "a"; failwith secret));
+        Kirin.stream (fun send -> send "a"; failwith secret));
       Kirin.get "/bad-header" (fun _ ->
         (* Past the constructors, which refuse it. *)
         { (Kirin.text "ok") with headers = Http.Header.of_list [ ("x", "a\r\nset-cookie: b") ] });

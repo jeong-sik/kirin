@@ -18,10 +18,13 @@ lib/
 │
 ├── Web Features
 │   ├── cookie.ml      - Cookie handling (signed)
-│   ├── static.ml      - Static file serving
+│   ├── static.ml      - Files, with their hash in the URL
+│   ├── media_type.ml  - Types of files
 │   ├── multipart.ml   - Multipart form parsing
-│   ├── etag.ml        - ETag caching
-│   ├── compress.ml    - Gzip/deflate compression
+│   ├── etag.ml        - ETags
+│   ├── conditional.ml - 304, 412 and 206
+│   ├── cache_control.ml - Policies for caches
+│   ├── compress.ml    - gzip
 │   ├── ratelimit.ml   - Rate limiting
 │   ├── template.ml    - HTML template engine
 │   └── tls_config.ml  - TLS/HTTPS configuration
@@ -37,7 +40,6 @@ lib/
 │   └── mcp_adapter.ml     - MCP (AI agent) integration
 │
 ├── High-Performance (Phase 9)
-│   ├── stream.ml      - Streaming I/O
 │   ├── pool.ml        - Connection pooling
 │   ├── cache.ml       - LRU cache with TTL
 │   └── schedule.ml    - Work that is done again and again
@@ -217,7 +219,7 @@ lib/
 - [x] Static file serving
 - [x] Multipart form parsing (RFC 7578)
 - [x] ETag / conditional requests
-- [x] Compression (gzip, deflate)
+- [x] Compression (gzip)
 - [x] Rate limiting middleware
 
 ### Phase 3: Advanced ✅ Complete

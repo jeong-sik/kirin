@@ -277,6 +277,15 @@ let test_handler_config () =
   check bool "default ssr mode" (default_config.mode = SSR) true;
   check bool "fallback enabled" default_config.fallback_to_csr true
 
+(* The engine gets the cookies, so the page can be for one user. *)
+let test_handler_policy () =
+  let open Kirin_angular.Handler in
+  let engine = Kirin_angular.Ssr.(create default_config) in
+  let config = { default_config with ssr_engine = Some engine } in
+  let request = request_info ~path:"/account" ~headers:[ "cookie", "session=1" ] () in
+  check (option string) "no CDN keeps it" (Some "private, no-cache")
+    (List.assoc_opt "Cache-Control" (handle ~config ~request ()).headers)
+
 let test_handler_html_response () =
   let open Kirin_angular.Handler in
   let response = html_response "<html></html>" in
@@ -395,8 +404,43 @@ let ssr_tests = [
   "shutdown", `Quick, test_ssr_shutdown;
 ]
 
+(* The files of a build, and one that is next to it. The path comes from the program, which may
+   have decoded it by itself. *)
+let test_handler_files () =
+  Temp_files.with_files
+    [
+      "secret.js", "secret"; "dist/main.js", "main()"; "dist/about.html", "<h1>About</h1>";
+      "dist/.vscode/settings.js", "settings";
+    ]
+  @@ fun dir ->
+  let config =
+    Kirin_angular.Handler.{ default_config with mode = Prerender; dist_path = Filename.concat dir "dist" }
+  in
+  let ask ?headers path =
+    Kirin_angular.Handler.(catch_all_handler config (request_info ~path ?headers ()))
+  in
+  let shows path content =
+    let response = ask path in
+    check (pair int string) path (200, content) (response.status, response.body)
+  in
+  shows "/main.js" "main()";
+  shows "/about" "<h1>About</h1>";
+  let field name = List.assoc_opt name (ask "/main.js").headers in
+  check (option string) "media type" (Some "text/javascript; charset=utf-8") (field "content-type");
+  let headers = [ "If-None-Match", Option.get (field "etag") ] in
+  check int "the client has it" 304 (ask ~headers "/main.js").status;
+  let after_the_end = ask ~headers:[ "Range", "bytes=6-" ] "/main.js" in
+  check (pair int (option string)) "a part that is not there"
+    (416, Some "text/plain; charset=utf-8")
+    (after_the_end.status, List.assoc_opt "content-type" after_the_end.headers);
+  List.iter
+    (fun path -> check int path 404 (ask path).status)
+    [ "/../secret.js"; "/a%2F..%2F..%2Fsecret.js"; "/.vscode/settings.js"; "/missing.js" ]
+
 let handler_tests = [
+  "files of a build", `Quick, test_handler_files;
   "config", `Quick, test_handler_config;
+  "who may keep a page", `Quick, test_handler_policy;
   "html response", `Quick, test_handler_html_response;
   "redirect", `Quick, test_handler_redirect;
   "error", `Quick, test_handler_error;

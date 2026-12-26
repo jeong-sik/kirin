@@ -1,60 +1,56 @@
-(** Response compression middleware.
+(** Responses with gzip, for the clients that take it.
 
-    Supports gzip and deflate compression. Automatically negotiates encoding
-    via the Accept-Encoding header. Skips already-compressed content types
-    (images, video, audio, archives) and payloads below a minimum size.
+    gzip is the only coding here, because every browser knows it. [deflate] is
+    two different formats on the wire (RFC 9110, 8.4.1.2), and the others need a
+    C library. *)
 
-    @since 1.0.0
-    @status stable *)
+(** [middleware handler] compresses a response when it is worth it: its media
+    type gets smaller (see {!Media_type.compresses}), its body has at least
+    [min_size] bytes (default: 1024), and the client accepts gzip. It leaves alone
 
-(** {1 Types} *)
+    - a stream, because its first bytes should not wait for later ones,
+    - a {{!Response.problem}problem}, because its text is written later, and is short.
+      A page that {!Middleware.on_problem} makes inside of this one is a page,
+    - a response with a Content-Encoding, with [Cache-Control: no-transform], or
+      with the status 204, 206 or 304,
+    - a body that gzip does not make smaller.
 
-(** Compression algorithms. *)
-type algorithm =
-  | Gzip
-  | Deflate
+    Caches learn from [Vary: Accept-Encoding] that another client would get
+    another answer, also when this client got the body as it is. A 304 has it too.
 
-(** {1 Encoding Negotiation} *)
+    {b Tags.} Two forms of a page have two tags: ["abc"] is ["abc-gzip"] for the
+    compressed one, and [W/"abc"] is [W/"abc-gzip"]. The handler does not have to
+    know that. When a client sends back the tag of a compressed page, the handler
+    sees both, and a 304 names the one that the client has. So [middleware] goes
+    around {!Conditional.middleware}:
+    {[ Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes ]}
+    The files of {!Static} have all of this already, so they can stay outside.
 
-(** [parse_accept_encoding header_value] parses an Accept-Encoding header
-    (RFC 9110 §12.5.3) and returns the acceptable algorithm with the
-    highest weight; gzip wins a tie. Coding names are case-insensitive,
-    [x-gzip] means gzip, and [*] covers a coding the header does not name.
-    A weight of 0 means not acceptable. An element whose weight is not
-    RFC 9110 qvalue syntax accepts nothing. [None] when neither gzip nor
-    deflate is acceptable. *)
-val parse_accept_encoding : string -> algorithm option
+    A Content-Digest and a Repr-Digest are about the bytes that the handler has made
+    (RFC 9530). A compressed response is without them.
 
-(** [skip_compression_for content_type] returns [true] for content types
-    that should not be compressed (images, video, audio, archives). *)
-val skip_compression_for : string -> bool
+    {b Time.} A body of up to 64 KiB is compressed at once. A longer one is done
+    in steps of 64 KiB, and other requests go on in between, or on another domain
+    if there is a [pool].
 
-(** {1 Compression} *)
-
-(** [compress_gzip input] compresses a string using gzip. *)
-val compress_gzip : string -> string
-
-(** [compress_deflate input] compresses a string using deflate (zlib). *)
-val compress_deflate : string -> string
-
-(** [compress algo input] compresses using the specified algorithm. *)
-val compress : algorithm -> string -> string
-
-(** [content_encoding_of algo] returns the Content-Encoding header value
-    for the given algorithm (["gzip"] or ["deflate"]). *)
-val content_encoding_of : algorithm -> string
-
-(** {1 Configuration} *)
-
-(** Minimum body size in bytes to apply compression (default: 1024).
-    Payloads smaller than this are not compressed. *)
-val min_compress_size : int
-
-(** {1 Middleware} *)
-
-(** [middleware ?min_size handler] applies response compression.
-    Compresses string bodies above [min_size] bytes when the client
-    supports it. Streaming and producer bodies are passed through unchanged. *)
+    {b Secrets.} Text that is there twice makes a compressed body shorter. So a
+    page that shows a secret, such as a key, and also text from the request gets
+    shorter when that text is the beginning of the secret. Somebody who can make
+    the browser of a user ask for the page, and can see the lengths, finds the
+    secret letter by letter. This attack is called BREACH. Send such a page with
+    [Cache-Control: no-transform]. Then a CDN does not compress it either. *)
 val middleware :
   ?min_size:int ->
-  (Request.t -> Response.t) -> (Request.t -> Response.t)
+  ?types:Media_type.table ->
+  ?pool:Eio.Executor_pool.t ->
+  (Request.t -> Response.t) ->
+  Request.t ->
+  Response.t
+
+(** [accepts req] is [true] when the request allows gzip in its Accept-Encoding
+    (RFC 9110, 12.5.3), and does not like the body better as it is. *)
+val accepts : Request.t -> bool
+
+(** [gzip text] is [text] in the format of gzip. The same text always gives the
+    same bytes. Nothing else runs on this domain in the meantime. *)
+val gzip : string -> string

@@ -180,6 +180,38 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
   { (make ~status (`String "")) with body = Stream { length; write = (fun { send; _ } -> write send) } }
   |> with_headers headers
 
+(* An Eio sink over the [send] of a streamed body. *)
+module Body_sink = struct
+  type t = string -> unit
+
+  (* A buffer can be as long as a file. So each call takes one slice of it, and whoever writes
+     calls again for the rest. *)
+  let single_write send buffers =
+    match Cstruct.shiftv buffers 0 with
+    | [] -> send ""; 0
+    | buffer :: _ ->
+      let length = min (Cstruct.length buffer) Kirin_http.Output.slice_size in
+      send (Cstruct.to_string ~len:length buffer);
+      length
+
+  let copy send ~src = Eio.Flow.Pi.simple_copy ~single_write send ~src
+end
+
+let body_sink =
+  let operations = Eio.Flow.Pi.sink (module Body_sink) in
+  fun send -> Eio.Resource.T (send, operations)
+
+let stream_flow ?status ?headers ?length write =
+  stream ?status ?headers ?length (fun send -> write (body_sink send))
+
+let attachment name t =
+  if Http.Status.to_int t.status >= 400 then t
+  else
+    let headers =
+      Http.Header.replace t.headers "content-disposition" (Content_disposition.attachment name)
+    in
+    { t with headers }
+
 (** The answer to a request for another protocol *)
 let upgrade ~protocol ?(headers = []) run =
   { (make ~status:`Switching_protocols (`String "")) with body = Upgrade run }
