@@ -88,8 +88,7 @@ let initial_value s = s.initial_value
 
 (** Generate signal declaration *)
 let to_declaration s =
-  let value_str = Yojson.Safe.to_string s.initial_value in
-  Printf.sprintf "const %s = signal(%s);" s.name value_str
+  Printf.sprintf "const %s = signal(%s);" s.name (Kirin.Json.for_script s.initial_value)
 
 (** Generate computed declaration *)
 let computed_to_declaration c =
@@ -113,7 +112,7 @@ let effect_to_code e =
 (** Generate batch operation code *)
 let batch_to_code b =
   let ops = List.map (fun (name, value) ->
-    Printf.sprintf "  %s.value = %s;" name (Yojson.Safe.to_string value)
+    Printf.sprintf "  %s.value = %s;" name (Kirin.Json.for_script value)
   ) b.operations |> String.concat "\n" in
   Printf.sprintf "batch(() => {\n%s\n});" ops
 

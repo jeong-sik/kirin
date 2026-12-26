@@ -105,8 +105,8 @@ let css_module ~id content =
 (** Render adopted stylesheet link (for client) *)
 let adopted_stylesheet_script modules =
   let module_code = modules |> List.map (fun m ->
-    Printf.sprintf "const %s = new CSSStyleSheet();\n%s.replaceSync(`%s`);"
-      m.css_id m.css_id m.css_content
+    Printf.sprintf "const %s = new CSSStyleSheet();\n%s.replaceSync(%s);"
+      m.css_id m.css_id (Kirin.Json.for_script (`String m.css_content))
   ) |> String.concat "\n" in
 
   Printf.sprintf {|<script type="module">

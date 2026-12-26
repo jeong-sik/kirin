@@ -48,8 +48,8 @@ let shell_with_placeholder ~head ~body_start ~suspense_fallbacks =
 (** Suspense replacement script *)
 let replacement_script ~suspense_id ~content =
   Printf.sprintf {|<script>
-$SR("s%s",%s)
-</script>|} suspense_id (Yojson.Safe.to_string (`String content))
+$SR(%s,%s)
+</script>|} (Data.serialize (`String ("s" ^ suspense_id))) (Data.serialize (`String content))
 
 (** Streaming runtime script *)
 let runtime_script = {|<script>
@@ -177,7 +177,7 @@ let ooo_placeholder ~id ~fallback =
 let ooo_replacement ~id ~content =
   Printf.sprintf {|<script>
 (function(){
-  var t=document.getElementById("%s");
+  var t=document.getElementById(%s);
   if(t){
     var p=t.parentNode,n=t.nextSibling;
     t.remove();
@@ -186,7 +186,7 @@ let ooo_replacement ~id ~content =
     while(d.firstChild)p.insertBefore(d.firstChild,n);
   }
 })();
-</script>|} id (Yojson.Safe.to_string (`String content))
+</script>|} (Data.serialize (`String id)) (Data.serialize (`String content))
 
 (** {1 Error Boundary Streaming} *)
 
@@ -201,5 +201,5 @@ let error_boundary_fallback ~boundary_id ~error_message =
 let error_recovery_script ~boundary_id =
   Printf.sprintf {|<script>
 window.__solidErrorBoundary = window.__solidErrorBoundary || {};
-window.__solidErrorBoundary["%s"] = true;
-</script>|} boundary_id
+window.__solidErrorBoundary[%s] = true;
+</script>|} (Data.serialize (`String boundary_id))

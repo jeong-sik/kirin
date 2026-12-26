@@ -109,7 +109,7 @@ let render_internal engine ~tag_name ?(props = `Null) ?(slots = []) () =
           | `Float f -> string_of_float f
           | _ -> Yojson.Safe.to_string v
         in
-        Printf.sprintf " %s=\"%s\"" k value
+        Printf.sprintf " %s=\"%s\"" k (Kirin.Template.html_escape value)
       ) |> String.concat ""
     | _ -> ""
   in

@@ -314,7 +314,7 @@ let playground_handler ?(endpoint = "/graphql") _req =
   <script>
     window.addEventListener('load', function (event) {
       GraphQLPlayground.init(document.getElementById('root'), {
-        endpoint: '%s',
+        endpoint: %s,
         settings: {
           'request.credentials': 'include',
         }
@@ -322,7 +322,7 @@ let playground_handler ?(endpoint = "/graphql") _req =
     })
   </script>
 </body>
-</html>|} endpoint
+</html>|} (Json.for_script (`String endpoint))
   in
   Response.html html
 

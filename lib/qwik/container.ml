@@ -162,14 +162,7 @@ let of_json json =
 (** {1 HTML Serialization} *)
 
 (** Serialize container for HTML embedding *)
-let serialize container =
-  let json = to_json container in
-  let json_str = Yojson.Safe.to_string json in
-  (* Escape for safe HTML embedding *)
-  json_str
-  |> Str.global_replace (Str.regexp "<") "\\u003c"
-  |> Str.global_replace (Str.regexp ">") "\\u003e"
-  |> Str.global_replace (Str.regexp "&") "\\u0026"
+let serialize container = Kirin.Json.for_script (to_json container)
 
 (** Generate container script tag *)
 let script_tag container =

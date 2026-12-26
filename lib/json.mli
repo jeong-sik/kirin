@@ -55,7 +55,10 @@ val parse : ?max_depth:int -> string -> (Yojson.Safe.t, error) result
 
 (** [for_script value] is [value] for the inside of a [<script>] element. A browser looks
     there for the end of the element before anything reads the JSON, so the text
-    [</script>] in [value] would be that end. {!Html.json_script} makes the element. *)
+    [</script>] in [value] would be that end. {!Html.json_script} makes the element.
+
+    It is not for an attribute, since the quotes of the JSON stay as they are. There JSON is
+    a text like any other, for {!Html.a_data} or {!Template.html_escape}. *)
 val for_script : Yojson.Safe.t -> string
 
 (** [for_header value] is [value] in ASCII, for a header field. Browsers take each byte of

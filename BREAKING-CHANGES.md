@@ -2418,12 +2418,23 @@ input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.targ
 
 ### JSON for a script of a page is written by `Kirin.Json.for_script`
 
-`Kirin_react.Data.escape_for_html_embed` and `is_safe_for_embed` are gone (#185).
+The functions with which the adapters escaped by themselves are gone (#185).
 
 | Before | After |
 |---|---|
-| `Data.escape_for_html_embed (Yojson.Safe.to_string json)` | `Kirin.Json.for_script json` |
-| `Data.is_safe_for_embed json` | always so with `Kirin.Json.for_script` |
+| `Kirin_react.Data.escape_for_html_embed (Yojson.Safe.to_string json)` | `Kirin.Json.for_script json` |
+| `Kirin_react.Data.is_safe_for_embed json` | always so with `Kirin.Json.for_script` |
+| `escape_for_html` in `Kirin_vue.Data` and `Kirin_svelte.Data`, `Kirin_solid.Data.escape_for_js`, `Kirin_preact.Hydrate.escape_json` | `Kirin.Json.for_script json` |
+| `Codegen.escape_ts_string text` of Angular, Qwik and Vue, between quotes | ``Kirin.Json.for_script (`String text)``, which has its quotes |
+
+What the adapters write is different, too:
+
+- `data-props` of an island of Solid or Svelte, and `props` of one of Astro, is JSON for a
+  script that reads the attribute. Before, it had a backslash or `\u0022` where the quotes
+  are, and the one of Astro ended at the first quote. Take out what a script did about this.
+- `Kirin_alpine` escapes the values of attributes. Write an expression as Alpine reads it,
+  such as `Directive.show "count > 0 && open"`. One with `&amp;` would be escaped twice.
+- `Kirin_alpine` writes names as strings: `Alpine.data("counter", () => ({ "count": 0 }))`.
 
 ### `Kirin_react.static_routes` shows the build with `Kirin.Static`
 

@@ -190,7 +190,7 @@ let create_handler ~config ~ctx_factory ~registry =
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <script>window.__ROUTE_ID__ = '%s';</script>
+  <script>window.__ROUTE_ID__ = %s;</script>
   <script>window.__ROUTE_PARAMS__ = %s;</script>
 </head>
 <body>
@@ -198,8 +198,8 @@ let create_handler ~config ~ctx_factory ~registry =
   <script type="module" src="/app.js"></script>
 </body>
 </html>
-|} route.Manifest.id
-          (Yojson.Safe.to_string (`Assoc (List.map (fun (k, v) ->
+|} (Json.for_script (`String route.Manifest.id))
+          (Json.for_script (`Assoc (List.map (fun (k, v) ->
             (k, `String v)) route_match.Manifest.params))))
   in
   fun req ->

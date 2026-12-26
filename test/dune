@@ -169,6 +169,14 @@
  (modules test_remix)
  (libraries kirin kirin.remix alcotest str unix))
 
+; What the adapters for frontends write into pages for scripts.
+(test
+ (name test_script_data)
+ (modules test_script_data)
+ (libraries kirin kirin.alpine kirin.angular kirin.astro kirin.lit kirin.preact
+  kirin.qwik kirin.react kirin.remix kirin.solid kirin.svelte kirin.tanstack
+  kirin.vue test_markup test_responses alcotest yojson))
+
 (test
  (name test_graphql_http)
  (modules test_graphql_http)

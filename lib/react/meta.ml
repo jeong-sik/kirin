@@ -5,17 +5,7 @@
 *)
 
 (** Escape HTML special characters *)
-let escape_html s =
-  let buf = Buffer.create (String.length s) in
-  String.iter (function
-    | '<' -> Buffer.add_string buf "&lt;"
-    | '>' -> Buffer.add_string buf "&gt;"
-    | '&' -> Buffer.add_string buf "&amp;"
-    | '"' -> Buffer.add_string buf "&quot;"
-    | '\'' -> Buffer.add_string buf "&#x27;"
-    | c -> Buffer.add_char buf c
-  ) s;
-  Buffer.contents buf
+let escape_html = Kirin.Template.html_escape
 
 (** Generate title tag *)
 let title t =

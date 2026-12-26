@@ -84,8 +84,8 @@ let init_script state =
   let component_regs = state.components |> List.map Component.to_alpine_data in
   let store_regs = state.stores |> List.map Store.to_alpine_store in
   let data_assignments = state.initial_data |> List.map (fun (key, value) ->
-    Printf.sprintf "window.__ALPINE_DATA__ = window.__ALPINE_DATA__ || {}; window.__ALPINE_DATA__['%s'] = %s"
-      key (Yojson.Safe.to_string value)
+    Printf.sprintf "window.__ALPINE_DATA__ = window.__ALPINE_DATA__ || {}; window.__ALPINE_DATA__[%s] = %s"
+      (Kirin.Json.for_script (`String key)) (Kirin.Json.for_script value)
   ) in
   let all = data_assignments @ component_regs @ store_regs in
   match all with
@@ -102,7 +102,9 @@ document.addEventListener('alpine:init', () => {
 (** Render element with Alpine directives *)
 let render_element ~tag ~directives ?(attrs = []) ?(children = "") () =
   let directive_attrs = directives |> List.map Directive.to_attribute |> String.concat " " in
-  let other_attrs = attrs |> List.map (fun (k, v) -> Printf.sprintf "%s=\"%s\"" k v) |> String.concat " " in
+  let other_attrs = attrs |> List.map (fun (k, v) ->
+    Printf.sprintf "%s=\"%s\"" k (Kirin.Template.html_escape v)
+  ) |> String.concat " " in
   let all_attrs = String.concat " " (List.filter (fun s -> s <> "") [directive_attrs; other_attrs]) in
   Printf.sprintf "<%s %s>%s</%s>" tag all_attrs children tag
 
