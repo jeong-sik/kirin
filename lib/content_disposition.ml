@@ -1,11 +1,10 @@
-let is_control c = c < ' ' || c = '\x7f'
+(* What cannot be in the name of a file. A program that does not know that a slash means
+   nothing here would write into another directory. *)
+let is_forbidden = function '/' | '\\' | '\x7f' -> true | c -> c < ' '
 
-(* What every program reads the same way in a quoted string: some take a
-   backslash or a percent sign for an escape, and a slash for a directory
-   (RFC 6266, 4.3 and appendix D). *)
-let is_plain = function
-  | '"' | '\\' | '%' | '/' -> false
-  | c -> c >= ' ' && c < '\x7f'
+(* What every program reads the same way in a quoted string: some take a percent sign
+   for an escape (RFC 6266, appendix D). *)
+let is_plain = function '"' | '%' -> false | c -> c >= ' ' && c < '\x7f'
 
 (* One [_] for each character, however many bytes it has. The bytes of UTF-8
    after the first one are 0x80 to 0xBF. *)
@@ -25,7 +24,7 @@ let is_attribute_char = function
   | _ -> false
 
 let attachment name =
-  let name = String.map (fun c -> if is_control c then '_' else c) (Octets.to_utf_8 name) in
+  let name = String.map (fun c -> if is_forbidden c then '_' else c) (Octets.to_utf_8 name) in
   let quoted = Printf.sprintf "attachment; filename=\"%s\"" (in_ascii name) in
   if String.for_all is_plain name then quoted
   else quoted ^ "; filename*=UTF-8''" ^ Octets.escape ~plain:is_attribute_char name
