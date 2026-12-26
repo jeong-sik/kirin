@@ -14,7 +14,11 @@ let contains = Test_responses.contains
 let seconds_for_a_test = 60
 
 let within_its_time test () =
-  let too_late _ = Alcotest.failf "not within %d seconds" seconds_for_a_test in
+  let too_late _ =
+    (* A server writes about a handler that fails, and would wait there again. *)
+    Logger.configure ~output:stderr ~errors:stderr ();
+    Alcotest.failf "not within %d seconds" seconds_for_a_test
+  in
   let behaviour = Sys.signal Sys.sigalrm (Signal_handle too_late) in
   ignore (Unix.alarm seconds_for_a_test : int);
   Fun.protect test ~finally:(fun () ->
