@@ -149,13 +149,14 @@ val post :
 module Body : sig
   type t = Body.t
 
-  (** [source t] is what arrives, from the beginning and once. It raises
-      {!Error.Failed} when the body ends too early, or when nothing comes for
-      {!Limits.t.silence} seconds. *)
+  (** [source t] is what arrives, once: another source of [t] goes on where this one
+      has stopped. Reading raises {!Error.Failed} when the body ends too early, or when
+      nothing comes for {!Limits.t.silence} seconds. *)
   val source : t -> Eio.Flow.source_ty Eio.Resource.t
 
   (** [to_string t] is all of it, if that is no more than {!Limits.t.body_size} bytes.
-      It raises {!Error.Failed} otherwise, and in the cases of {!source}. *)
+      It raises {!Error.Failed} otherwise, and in the cases of {!source}.
+      @raise Invalid_argument if a part of it was read through {!source}. *)
   val to_string : t -> string
 
   (** [of_string text] is for the test of a function that reads a body. *)

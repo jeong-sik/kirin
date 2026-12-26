@@ -248,6 +248,23 @@ let streams () =
   check_result Alcotest.string "but not kept" (failed (Too_large { limit = 5 }))
     (with_body client Client.Body.to_string)
 
+(* One reads a part, and another one the rest. *)
+let turns () =
+  let read n body = Eio.Buf_read.(take n (of_flow (Client.Body.source body) ~initial_size:n ~max_size:n)) in
+  run (always (response "hello")) @@ fun client _ ->
+  check_result Alcotest.(pair string string) "a source after another one" (Ok ("he", "llo"))
+    (with_body client (fun body ->
+       let first = read 2 body in
+       first, Eio.Flow.read_all (Client.Body.source body)));
+  check_result Alcotest.(pair string string) "a source after to_string" (Ok ("hello", "hello"))
+    (with_body client (fun body ->
+       let whole = Client.Body.to_string body in
+       whole, Eio.Flow.read_all (Client.Body.source body)));
+  check_result Alcotest.string "not all of it after a source" (Ok "refused")
+    (with_body client (fun body ->
+       ignore (read 2 body : string);
+       try Client.Body.to_string body with Invalid_argument _ -> "refused"))
+
 (* A body fails while the function of the program reads it. *)
 let failures_inside () =
   let short = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhell" in
@@ -325,6 +342,7 @@ let tests =
     Alcotest.test_case "a connection that is cut" `Quick cut_or_closed;
     Alcotest.test_case "the size of a body" `Quick sizes;
     Alcotest.test_case "a body as a stream" `Quick streams;
+    Alcotest.test_case "a body in turns" `Quick turns;
     Alcotest.test_case "failures inside of the function" `Quick failures_inside;
     Alcotest.test_case "the failure of another response" `Quick failure_of_another_response;
     Alcotest.test_case "a body after the function" `Quick after_the_function;
