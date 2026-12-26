@@ -3,7 +3,6 @@
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
           test_etag_suite test_compress_suite
-          test_ratelimit_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
@@ -210,6 +209,16 @@
  (name test_router)
  (modules test_router)
  (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
+
+(test
+ (name test_proxies)
+ (modules test_proxies)
+ (libraries kirin alcotest eio qcheck-core qcheck-alcotest str))
+
+(test
+ (name test_ratelimit)
+ (modules test_ratelimit)
+ (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
  (name test_problem)

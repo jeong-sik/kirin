@@ -109,6 +109,14 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
+    it around everything that asks for {!Request.client}. *)
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+
+(** One address for a site, see {!Proxies.canonical}. *)
+val canonical : ?from:string list -> string -> Middleware.t
+
 val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
 val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
@@ -184,18 +192,11 @@ val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 
-val rate_limit :
-  ?config:Ratelimit.config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
-
-type rate_limit_config =
-  Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
-
-val default_rate_limit_config : Ratelimit.config
+(** [rate_limit 100 ~per:60.] lets each client send 100 requests in 60 seconds, to
+    all routes together that this one value is put around, see {!Ratelimit}.
+    {!Ratelimit.client} says who a client is, unless there is a [key].
+    @raise Invalid_argument as {!Ratelimit.create} does. *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> Middleware.t
 
 (** {1 ETag} *)
 
@@ -286,6 +287,8 @@ module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Proxies = Proxies
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace

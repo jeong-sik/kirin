@@ -17,6 +17,8 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
+type scheme = [ `Http | `Https ]
+
 (** A request. Copies made by the [with_] functions share its body, whose bytes
     can be taken off the connection only once. *)
 type t = private {
@@ -25,6 +27,9 @@ type t = private {
   headers : Http.Header.t;
   body : Kirin_http.Body.t;
   peer : Eio.Net.Sockaddr.stream;
+  client : Ip.t option;
+  scheme : scheme option;
+  host : string option;
   server : server;
   time : Kirin_http.Connection.time;
   params : params;
@@ -52,11 +57,6 @@ val make :
 (** The request that a connection has read, for the server. *)
 val of_connection : ?server:server -> Kirin_http.Connection.request -> t
 
-(** [peer req] is the address of the connection [req] arrived on.  Behind
-    a reverse proxy this is the proxy, not the client; see
-    {!Ratelimit.get_client_id}. *)
-val peer : t -> Eio.Net.Sockaddr.stream
-
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
 
@@ -76,6 +76,35 @@ val headers : t -> Http.Header.t
 
 (** [header name req] returns the value of header [name], if present. *)
 val header : string -> t -> string option
+
+(** {1:sender Who asks, and for which site}
+
+    Behind a reverse proxy, all connections come from the proxy, and it decides
+    what the server gets to see. {!Proxies.trust} makes the three functions below
+    say what the proxy knows. *)
+
+(** [client req] is the address that [req] came from, and [None] when it came over
+    a Unix socket. *)
+val client : t -> Ip.t option
+
+(** [scheme req] is what the client used, and [None] when nobody has said it: the
+    server knows only that the connection to itself is not encrypted, but there may
+    be a proxy in front of it that ends TLS. *)
+val scheme : t -> scheme option
+
+(** [host req] is the host that the client asked for, with the port when it is not
+    the usual one. Only a client of HTTP/1.0 may leave it out.
+
+    The client chooses it, and can send any. Do not write it into a link that
+    somebody else gets to see, such as the one in a mail for a lost password. *)
+val host : t -> string option
+
+(** [peer req] is the address of the connection itself. *)
+val peer : t -> Eio.Net.Sockaddr.stream
+
+(** [sent_by ?client ?scheme ?host req] is [req] as if it had come from there. For
+    {!Proxies.trust}, and for tests. *)
+val sent_by : ?client:Ip.t -> ?scheme:scheme -> ?host:string -> t -> t
 
 (** {1 Body}
 

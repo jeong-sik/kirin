@@ -6,7 +6,8 @@ let client_timeout_s = 5.0
 
 let routes =
   Kirin.router
-    [ Kirin.get "/peer" (fun req -> Kirin.text (Kirin.Ratelimit.get_client_id req)) ]
+    [ Kirin.get "/peer" (fun req ->
+        Kirin.text (Option.fold (Kirin.Request.client req) ~none:"" ~some:Kirin.Ip.to_string)) ]
 
 let test_peer_is_the_connection_address () =
   let response =
