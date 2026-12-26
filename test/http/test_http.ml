@@ -6,10 +6,15 @@ let () =
       ("head", Test_head.tests);
       ("response head", Test_response_head.tests);
       ("framing", Test_framing.tests);
+      ("hpack", Test_hpack.tests);
+      ("frame", Test_frame.tests);
+      ("field section", Test_field_section.tests);
       ("body", Test_body.tests);
       ("timers", Test_timers.tests);
       ("output", Test_output.tests);
       ("date", Test_date.tests);
+      ("inbox", Test_inbox.tests);
+      ("outbox", Test_outbox.tests);
       ("connection", Test_connection.tests);
       ("listener", Test_listener.tests);
     ]

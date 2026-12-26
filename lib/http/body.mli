@@ -58,6 +58,18 @@ val of_string : string -> t
 val of_connection :
   Input.t -> Framing.t -> ensure:(int -> unit) -> limit:int -> t
 
+(** What has arrived of a body, seen in the buffer where it is. *)
+type decoder = {
+  view : limit:int -> Cstruct.t;
+      (** Waits until there is something, and is empty at the end of the body. It raises
+          [Failed], also when the body is longer than [limit]. *)
+  consume : int -> unit;  (** Takes that many bytes of the last view. *)
+}
+
+(** [read_by decoder ~length ~limit] is a body of which the client has announced
+    [length]. *)
+val read_by : decoder -> length:int option -> limit:int -> t
+
 (** [until_end r ~ensure ~limit] is the body that starts at the next byte of [r] and
     goes on until the connection ends: until [ensure 1] raises [End_of_file]. When
     the connection was cut and not closed, [ensure] has to raise [Failed Cut_short]
