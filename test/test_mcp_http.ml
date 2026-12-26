@@ -9,10 +9,10 @@ module Schema = Kirin.Schema
 
 (* -- both ends -------------------------------------------------------------- *)
 
-let serve_to access features =
-  Kirin.router (Mcp.routes (Mcp.server ~name:"test" ~version:"1" features) ~access)
+let serve_to access ?on_finished features =
+  Kirin.router (Mcp.routes (Mcp.server ~name:"test" ~version:"1" features) ?on_finished ~access)
 
-let serve features = serve_to Mcp.anyone features
+let serve ?on_finished features = serve_to Mcp.anyone ?on_finished features
 
 (* [fn connect] with the server that [serve ~sleep] makes, once. *)
 let with_clients ?limits serve fn =
@@ -121,8 +121,8 @@ let reports () =
   let tool ~sleep =
     Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
       List.iter
-        (fun value -> sleep 1.; Mcp.progress call value ~total:4.)
-        [ 1.; 1.; 0.5; 3.; 4. ];
+        (fun values -> sleep 1.; List.iter (Mcp.progress call ~total:10.) values)
+        [ [ 1. ]; [ 1. ]; [ 0.5 ]; [ 3. ]; [ 10.; 5. ] ];
       sleep 1.;
       Error "it has failed")
   in
@@ -134,7 +134,7 @@ let reports () =
   c.sleep 5.;
   (match List.rev (events c) with
    | answer :: reports ->
-     Alcotest.(check (list M.json)) "every one is more than the last" [ `Float 1.; `Float 3.; `Float 4. ]
+     Alcotest.(check (list M.json)) "every one is more than the last" [ `Float 1.; `Float 3.; `Float 10. ]
        (List.rev_map progress reports);
      M.check_json "a tool can still fail" {|"it has failed"|} (M.at "result.content.0.text" answer);
      M.check_json "as an error" "true" (M.at "result.isError" answer)
@@ -160,25 +160,43 @@ let a_slow_client () =
   C.take c max_int;
   c.sleep 1.;
   match List.rev (events c) with
-  | answer :: newest :: before ->
+  | answer :: last :: before ->
     Alcotest.(check string) "the answer" "done" (text_of answer);
-    M.check_json "the newest report" "1000.0" (M.at "params.progress" newest);
+    M.check_json "the last report" "1000.0" (M.at "params.progress" last);
     Alcotest.(check bool) "and not all the others" true (List.length before < 20)
   | _ -> Alcotest.fail "no events"
 
 (* -- the end of a call ------------------------------------------------------ *)
 
+(* Some code makes an exception of its own out of every other one. *)
+let wrapped ~sleep ended =
+  Mcp.tool "wrapped" ~description:"" Schema.(field "seconds" (float ())) (fun _ seconds ->
+    match sleep seconds with
+    | () -> ended := Some "done"; Ok [ Mcp.text "done" ]
+    | exception exn -> ended := Some "cancelled"; failwith ("the work has failed: " ^ Printexc.to_string exn))
+
+(* The log has nothing about it, and whoever listens hears of it to the end. *)
 let the_client_leaves () =
   let log = ref "" in
-  let check after =
+  let check name after =
     let ended = ref None in
-    with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
-    let c = send connect (call "wait" (seconds 1000.)) in
+    let heard = ref [] in
+    let serve ~sleep =
+      let on_finished (call : unit Mcp.finished) =
+        sleep 1.;
+        heard := (call.name, call.outcome = Mcp.Cancelled) :: !heard
+      in
+      serve ~on_finished [ wait ~sleep ended; wrapped ~sleep ended ]
+    in
+    with_clients serve @@ fun connect ->
+    let c = send connect (call name (seconds 1000.)) in
     c.sleep after;
     check_ended "it runs" None ended;
     C.leave c;
     c.sleep 0.1;
-    check_ended "it was cancelled" (Some "cancelled") ended
+    check_ended "it was cancelled" (Some "cancelled") ended;
+    c.sleep 2.;
+    Alcotest.(check (list (pair (option string) bool))) "whoever listens" [ (Some name, true) ] !heard
   in
   let path = Filename.temp_file "kirin-mcp-log" ".txt" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
@@ -187,8 +205,10 @@ let the_client_leaves () =
       Fun.protect
         ~finally:(fun () -> Kirin.Logger.configure ~format:`Json ~output:stderr ())
         (fun () ->
-          check 3.;
-          check 20.));
+          check "wait" 3.;
+          check "wait" 20.;
+          check "wrapped" 3.;
+          check "wrapped" 20.));
     log := In_channel.with_open_bin path In_channel.input_all);
   Alcotest.(check bool) ("that is no failure of the tool: " ^ !log) false (T.contains !log "failed")
 
@@ -221,15 +241,50 @@ let taken_back () =
   c.sleep 1.;
   Alcotest.(check string) "the next one with this id is another call" "done" (answer c)
 
+(* Only the one who has started a call can take it back, in the same session. *)
+let whose_call () =
+  let ended = ref None in
+  let name req = Option.to_result (Kirin.Request.header "authorization" req) ~none:Mcp.Unauthenticated in
+  with_clients (fun ~sleep -> serve_to (Mcp.access ~id:Fun.id name) [ wait ~sleep ended ]) @@ fun connect ->
+  let post who session message =
+    let session = Option.fold session ~none:[] ~some:(fun session -> [ ("Mcp-Session-Id", session) ]) in
+    let headers = [ M.content_type; ("MCP-Protocol-Version", M.legacy); ("Authorization", who) ] in
+    send connect (post (headers @ session) message)
+  in
+  let start who session =
+    ended := None;
+    post who session (M.message ~id:(`Int 5) "tools/call" (M.call "wait" (seconds 10.)))
+  in
+  let cancel who session = Alcotest.(check int) "it is heard" 202 (status (post who session (M.cancelled (`Int 5)))) in
+  let c = start "ada" (Some "one") in
+  cancel "bob" (Some "one");
+  cancel "ada" (Some "two");
+  cancel "ada" None;
+  c.sleep 0.1;
+  check_ended "the call of ada goes on" None ended;
+  cancel "ada" (Some "one");
+  c.sleep 0.1;
+  check_ended "until ada takes it back" (Some "cancelled") ended;
+  let c = start "ada" None in
+  cancel "ada" None;
+  cancel "ada" (Some "one");
+  c.sleep 11.;
+  check_ended "a call without a session goes on to its end" (Some "done") ended;
+  Alcotest.(check string) "with an answer" "done" (answer c)
+
+(* The client says that it goes. It is not gone before it closes the connection. *)
 let the_session_ends () =
   let ended = ref None in
   with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
   let session = start connect in
-  let c = send connect (call_in session "wait" (seconds 20.)) in
+  let c = send connect (call_in session "wait" (seconds 100.)) in
   let delete = C.request ~meth:"DELETE" ~headers:[ ("Mcp-Session-Id", session) ] "/mcp" in
-  Alcotest.(check int) "the client ends it" 204 (status (send connect delete));
+  Alcotest.(check int) "nothing is kept that could end" 405 (status (send connect delete));
   c.sleep 0.1;
-  check_ended "and its call" (Some "cancelled") ended
+  check_ended "the call goes on" None ended;
+  C.leave c;
+  c.sleep 0.1;
+  check_ended "until then" (Some "cancelled") ended
 
 (* A tool can be told that something else was cancelled. That is a failure. *)
 let another_cancellation () =
@@ -263,62 +318,57 @@ let two_clients () =
   check one 10.;
   check other 20.
 
-let a_day_later () =
-  with_clients (fun ~sleep:_ -> serve [ Mcp.tool "a" ~description:"" (Schema.return ()) (fun _ () -> Ok []) ])
-  @@ fun connect ->
-  let session = start connect in
-  let ping () =
-    let c = send connect (in_session session (M.message ~id:(`Int 1) "ping" [])) in
-    (c, status c)
-  in
-  let hour = 3600. in
-  let c, first = ping () in
-  Alcotest.(check int) "at once" 200 first;
-  c.sleep (23.9 *. hour);
-  Alcotest.(check int) "within a day" 200 (snd (ping ()));
-  c.sleep (23.9 *. hour);
-  Alcotest.(check int) "a day after the last request" 200 (snd (ping ()));
-  c.sleep (24.1 *. hour);
-  Alcotest.(check int) "later" 404 (snd (ping ()))
-
-(* Requests come in on several domains, also those of the same session. *)
+(* A call, and the message that takes it back, may come in on two domains. *)
 let on_several_domains () =
-  let handler = serve [ Mcp.tool "a" ~description:"" (Schema.return ()) (fun _ () -> Ok []) ] in
-  let send meth headers body = handler (Kirin.Request.make meth "/mcp" ~headers ~body) in
-  let is_there session =
-    let response = send `POST (M.session_headers session) (M.message ~id:(`Int 1) "ping" []) in
-    Kirin.Response.status_code response = 200
+  let session = M.session_headers "one" in
+  let post handler body = handler (Kirin.Request.make `POST "/mcp" ~headers:session ~body) in
+  let start handler id = post handler (M.message ~id "tools/call" (M.call "wait" [])) in
+  let has_no_answer response = M.events (Kirin.Response.body_to_string response) = [] in
+  let wait began =
+    Mcp.tool "wait" ~description:"" (Schema.return ()) (fun _ () -> began (); Eio.Fiber.await_cancel ())
   in
-  let start () =
-    Option.get (Kirin.Response.header "mcp-session-id" (send `POST [ M.content_type ] (M.initialize ())))
+  Eio_main.run @@ fun env ->
+  let on_another_domain fn = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) fn in
+  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 60. @@ fun () ->
+  let handler = serve [ wait ignore ] in
+  let calls number =
+    on_another_domain (fun () ->
+      List.for_all
+        (fun i ->
+          let id = `Int ((number * 1000) + i) in
+          let response, _ = Eio.Fiber.pair (fun () -> start handler id) (fun () -> post handler (M.cancelled id)) in
+          has_no_answer response)
+        (List.init 1000 Fun.id))
   in
-  let ends session =
-    Kirin.Response.status_code (send `DELETE [ ("Mcp-Session-Id", session) ] "") = 204
+  Alcotest.(check (list bool)) "nobody loses a call" [ true; true; true; true ]
+    (Eio.Fiber.List.map calls [ 0; 1; 2; 3 ]);
+  let has_begun, begin_ = Eio.Promise.create () in
+  let handler = serve [ wait (fun () -> Eio.Promise.resolve begin_ ()) ] in
+  let cancelled, () =
+    Eio.Fiber.pair
+      (fun () -> on_another_domain (fun () -> has_no_answer (start handler (`Int 1))))
+      (fun () ->
+        Eio.Promise.await has_begun;
+        Alcotest.(check int) "it is heard" 202 (Kirin.Response.status_code (post handler (M.cancelled (`Int 1)))))
   in
-  let shared = start () in
-  let client () =
-    let sessions = List.init 1000 (fun _ -> start ()) in
-    List.for_all is_there sessions
-    && List.for_all (fun _ -> is_there shared) sessions
-    && List.for_all ends sessions
-    && not (List.exists is_there sessions)
-  in
-  let clients = List.init 4 (fun _ -> Domain.spawn client) in
-  Alcotest.(check (list bool)) "nobody loses a session" [ true; true; true; true ]
-    (List.map Domain.join clients)
+  Alcotest.(check bool) "from one domain to another" true cancelled
 
-(* A tool may use another domain, and report from there. *)
-let reports_from_another_domain () =
+(* A tool may use other domains, and report from there. *)
+let reports_from_other_domains () =
   let tool =
     Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
-      Domain.join (Domain.spawn (fun () -> Mcp.progress call 1.));
+      let report from =
+        Domain.spawn (fun () ->
+          for i = 0 to 999 do Mcp.progress call (float_of_int ((4 * i) + from)) done)
+      in
+      List.iter Domain.join (List.init 4 report);
       Ok [ Mcp.text "done" ])
   in
   let wire = call ~token:(`Int 1) ~headers:C.close "work" [] in
   let response = T.only_response (Test_socket.exchange (serve [ tool ]) wire) in
   match M.events (T.body response) with
   | [ report; answer ] ->
-    M.check_json "the report" "1.0" (M.at "params.progress" report);
+    M.check_json "the highest one" "3999.0" (M.at "params.progress" report);
     Alcotest.(check string) "the answer" "done" (text_of answer)
   | events -> Alcotest.failf "%d events" (List.length events)
 
@@ -352,9 +402,9 @@ let () =
           case "a slow client" a_slow_client ] );
       ( "the end of a call",
         [ case "the client leaves" the_client_leaves; case "the client takes it back" taken_back;
-          case "the session ends" the_session_ends; case "another cancellation" another_cancellation ] );
+          case "whose call it is" whose_call; case "the session ends" the_session_ends;
+          case "another cancellation" another_cancellation ] );
       ( "several clients",
-        [ case "two at a time" two_clients; case "a day later" a_day_later;
-          case "on several domains" on_several_domains;
-          case "reports from another domain" reports_from_another_domain ] );
+        [ case "two at a time" two_clients; case "on several domains" on_several_domains;
+          case "reports from other domains" reports_from_other_domains ] );
       ("limits", [ case "before the body" before_the_body; case "a long body" a_long_body ]) ]

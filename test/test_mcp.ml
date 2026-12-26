@@ -45,7 +45,8 @@ let list_of_tools () =
             "required": [ "numbers" ],
             "additionalProperties": false },
           "outputSchema": {
-            "type": "object", "properties": { "sum": { "type": "integer" } }, "required": [ "sum" ] } } ]|}
+            "type": "object", "properties": { "sum": { "type": "integer" } }, "required": [ "sum" ],
+            "additionalProperties": false } } ]|}
     (at "tools" result)
 
 let calls () =
@@ -77,8 +78,8 @@ let structured_results () =
     Mcp.structured_tool "pair" ~description:"" (Schema.return ())
       ~output:
         Schema.(
-          let+ a = field "a" (int ()) and+ b = optional_field "b" (string ()) in
-          (a, b))
+          let+ a = field "a" (int ()) and+ b = optional_field "b" (string ()) and+ c = optional_field "c" json in
+          (a, b, c))
       (fun _ () -> result)
   in
   let call json = call (on [ pair json ]) "pair" [] in
@@ -92,24 +93,70 @@ let structured_results () =
         (fun (name, json) ->
           check_failed name "The tool failed because of an internal error." (call (Ok json)))
         [ ("another shape", `Assoc [ ("a", `String "1") ]);
+          ("a member that nobody has declared", `Assoc [ ("a", `Int 1); ("password", `String "x") ]);
           ("a number that JSON does not have", `Assoc [ ("a", `Int 1); ("c", `Float nan) ]);
           ("a text that is not UTF-8", `Assoc [ ("a", `Int 1); ("c", `String "\xff") ]) ])
   in
-  check_log "the log says what is wrong with it" "a must be a whole number" log
+  check_log "the log says what is wrong with it" "a must be a whole number" log;
+  check_log "and what is too much" "password is not a known field" log
+
+(* A schema that the application has from somewhere else. *)
+let json_schemas () =
+  let schema =
+    Yojson.Safe.from_string
+      {|{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+          "properties": { "city": { "type": "string" }, "near": { "$ref": "#/$defs/place" } },
+          "$defs": { "place": { "type": [ "number", "null" ] } }, "required": [ "city" ] }|}
+  in
+  let echo =
+    Mcp.json_tool "echo" ~title:"Echo" ~description:"Says it again" ~read_only:true schema (fun _ arguments ->
+      match arguments with
+      | `Assoc [ ("city", `Null) ] -> Error "city has to be a text"
+      | _ -> Ok [ Mcp.text (Yojson.Safe.to_string arguments) ])
+  in
+  let handler = on [ echo ] in
+  Alcotest.check M.json "clients get it as it is"
+    (`Assoc
+      [ ("name", `String "echo"); ("title", `String "Echo"); ("description", `String "Says it again");
+        ("inputSchema", schema); ("annotations", `Assoc [ ("readOnlyHint", `Bool true) ]) ])
+    (at "tools.0" (result "the list" (ask handler "tools/list" [])));
+  let text = at "content.0.text" in
+  check_json "the arguments as they came" {|"{\"city\":7,\"b\":[1.5,null]}"|}
+    (text (call handler "echo" [ ("city", `Int 7); ("b", `List [ `Float 1.5; `Null ]) ]));
+  check_json "no arguments" {|"{}"|}
+    (text (result "none" (ask handler "tools/call" [ ("name", `String "echo") ])));
+  check_failed "the tool finds a mistake" "city has to be a text" (call handler "echo" [ ("city", `Null) ]);
+  let declare schema : unit Mcp.feature = Mcp.json_tool "a" ~description:"" schema (fun _ _ -> Ok []) in
+  List.iter
+    (fun (name, schema) -> refuses name (fun () -> declare (Yojson.Safe.from_string schema)))
+    [ ("anything", "true"); ("a list", "[]"); ("no type", "{}"); ("a text", {|{ "type": "string" }|});
+      ("also null", {|{ "type": [ "object", "null" ] }|});
+      ( "an argument in a header",
+        {|{ "type": "object", "properties": { "a": { "allOf": [ { "x-mcp-header": "Region" } ] } } }|} ) ];
+  let with_title title = `Assoc [ ("type", `String "object"); ("title", title) ] in
+  refuses "a text that is not UTF-8" (fun () -> declare (with_title (`String "\xff")));
+  refuses "a number that JSON does not have" (fun () -> declare (with_title (`Float nan)))
 
 (* The client gets to know nothing about the inside of the application. *)
 let failures () =
   let fail _ = failwith "a secret" in
+  (* To read an argument runs a function of the application, too. *)
+  let argument = Schema.(field "a" (map fail (string ()))) in
   let handler =
     on
       [ Mcp.tool "tool" ~description:"" (Schema.return ()) (fun call () -> fail call);
+        Mcp.tool "reading" ~description:"" argument (fun _ () -> Ok []);
         Mcp.resource ~name:"resource" "a://b" fail;
         Mcp.template ~name:"template" "c://{d}" Schema.(field "d" (string ())) (fun call _ -> fail call);
-        Mcp.prompt "prompt" (Schema.return ()) (fun call () -> fail call) ]
+        Mcp.template ~name:"reading" "e://{a}" argument (fun _ () -> None);
+        Mcp.prompt "prompt" (Schema.return ()) (fun call () -> fail call);
+        Mcp.prompt "reading" argument (fun _ () -> Ok []) ]
   in
   let log =
     log_of (fun () ->
-      check_failed "a tool" "The tool failed because of an internal error." (call handler "tool" []);
+      let failed = "The tool failed because of an internal error." in
+      check_failed "a tool" failed (call handler "tool" []);
+      check_failed "its argument" failed (call handler "reading" [ ("a", `String "") ]);
       let check name meth params =
         let response = ask handler meth params in
         check_error name ~id:(`Int 1) ~status:200 ~code:(-32603) response;
@@ -117,11 +164,14 @@ let failures () =
       in
       check "a resource" "resources/read" [ ("uri", `String "a://b") ];
       check "a template" "resources/read" [ ("uri", `String "c://d") ];
-      check "a prompt" "prompts/get" [ ("name", `String "prompt") ])
+      check "its variable" "resources/read" [ ("uri", `String "e://f") ];
+      check "a prompt" "prompts/get" [ ("name", `String "prompt") ];
+      check "an argument of one" "prompts/get" (M.call "reading" [ ("a", `String "") ]))
   in
   List.iter
     (fun what -> check_log "the log" (Printf.sprintf "MCP: %s failed: Failure(\"a secret\")" what) log)
-    [ "the tool tool"; "the resource a://b"; "the resource c://{d}"; "the prompt prompt" ]
+    [ "the tool tool"; "the tool reading"; "the resource a://b"; "the resource c://{d}"; "the resource e://{a}";
+      "the prompt prompt"; "the prompt reading" ]
 
 let contents () =
   let all =
@@ -158,7 +208,7 @@ let contents () =
   check_json "the tool goes on" {|"done"|} (at "content.0.text" (call (on [ tool ]) "report" []))
 
 (* Without a connection the work is done before anybody looks at its reports. So
-   the client is as slow as it can be, and gets the newest one. *)
+   the client is as slow as it can be, and gets only the last one. *)
 let progress () =
   let tool =
     Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
@@ -172,7 +222,7 @@ let progress () =
     (Response.header "content-type" response);
   (match M.events (Response.body_to_string response) with
    | [ report; answer ] ->
-     check_json "the newest report"
+     check_json "the last report"
        {|{ "jsonrpc": "2.0", "method": "notifications/progress",
            "params": { "progressToken": "abc", "progress": 2.0, "total": 3.0, "message": "nearly" } }|}
        report;
@@ -188,12 +238,16 @@ let progress () =
         Ok [])
     in
     let response = ask (on [ tool ]) ~token:(`Int 7) "tools/call" (M.call "work" []) in
+    let value event = match at "params.progress" event with `Float value -> Some value | _ -> None in
     match Response.header "content-type" response with
-    | Some "text/event-stream" -> List.length (M.events (Response.body_to_string response)) - 1
-    | _ -> 0
+    | Some "text/event-stream" -> List.filter_map value (M.events (Response.body_to_string response))
+    | _ -> []
   in
-  Alcotest.(check (list int)) "only numbers are sent" [ 1; 0; 0; 0 ]
-    (List.map reports [ [ -5. ]; [ nan ]; [ infinity ]; [ neg_infinity ] ]);
+  Alcotest.(check (list (list (float 0.)))) "only numbers are sent" [ [ -5. ]; []; []; []; [ 2. ] ]
+    (List.map reports [ [ -5. ]; [ nan ]; [ infinity ]; [ neg_infinity ]; [ 1.; nan; 2.; infinity ] ]);
+  Alcotest.(check (list (list (float 0.)))) "a lower one does not take the place of a higher one"
+    [ [ 10. ]; [ 7. ] ]
+    (List.map reports [ [ 10.; 5. ]; [ 3.; 7.; 7.; 6. ] ]);
   let tool =
     Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
       Mcp.progress call 1. ~total:nan;
@@ -315,15 +369,18 @@ let review =
       (text, tone, lines))
     (fun _ (text, tone, lines) ->
       let lines = Option.fold lines ~none:"" ~some:(Printf.sprintf " in %d lines") in
-      [ Mcp.user (Mcp.text (Printf.sprintf "Be %s%s: %s" tone lines text)); Mcp.assistant (Mcp.text "Yes") ])
+      if text = "" then Error "There is nothing to look at: 넷"
+      else
+        Ok [ Mcp.user (Mcp.text (Printf.sprintf "Be %s%s: %s" tone lines text)); Mcp.assistant (Mcp.text "Yes") ])
 
 let prompts () =
-  let handler = on [ review; Mcp.prompt "plain" (Schema.return ()) (fun _ () -> []) ] in
+  let broken = Mcp.prompt "broken" (Schema.return ()) (fun _ () -> Error "\xff") in
+  let handler = on [ review; Mcp.prompt "plain" (Schema.return ()) (fun _ () -> Ok []); broken ] in
   check_json "the list"
     {|[ { "name": "review", "title": "Review", "description": "Looks at a text",
           "arguments": [ { "name": "text", "description": "What to look at", "required": true },
                          { "name": "tone", "required": false }, { "name": "lines", "required": false } ] },
-        { "name": "plain" } ]|}
+        { "name": "plain" }, { "name": "broken" } ]|}
     (at "prompts" (result "prompts/list" (ask handler "prompts/list" [])));
   let get arguments = ask handler "prompts/get" (M.call "review" arguments) in
   let result = result "prompts/get" (get [ ("text", `String "abc"); ("lines", `String "3") ]) in
@@ -340,17 +397,26 @@ let prompts () =
   check "arguments that do not fit" "Invalid arguments: tone must be one of: kind, strict\nlines must be a whole number"
     (get [ ("text", `String "abc"); ("tone", `String "loud"); ("lines", `String "x") ]);
   check "arguments are texts" "the argument lines has to be a string" (get [ ("text", `String "abc"); ("lines", `Int 3) ]);
-  check "an unknown prompt" "Unknown prompt: nothing" (ask handler "prompts/get" (M.call "nothing" []))
+  check "what the prompt finds wrong" "There is nothing to look at: 넷" (get [ ("text", `String "") ]);
+  check "an unknown prompt" "Unknown prompt: nothing" (ask handler "prompts/get" (M.call "nothing" []));
+  let log =
+    log_of (fun () ->
+      check_error "an error that nobody could read" ~id:(`Int 1) ~status:200 ~code:(-32603)
+        (ask handler "prompts/get" (M.call "broken" [])))
+  in
+  check_log "the log" "the prompt broken failed" log
 
 let completion () =
   let numbers = List.init 150 (fun i -> (Printf.sprintf "n%03d" i, i)) in
-  let many = Mcp.prompt "many" Schema.(field "n" (enum numbers)) (fun _ _ -> []) in
+  let many = Mcp.prompt "many" Schema.(field "n" (enum numbers)) (fun _ _ -> Ok []) in
+  let sizes = Schema.(nullable (enum [ ("small", 1); ("large", 2) ])) in
+  let maybe = Mcp.prompt "maybe" (Schema.optional_field "size" sizes) (fun _ _ -> Ok []) in
   let colour =
     Mcp.template ~name:"colour" "c://{colour}"
       Schema.(field "colour" (enum [ ("red", ()); ("rose", ()); ("blue", ()) ]))
       (fun _ () -> None)
   in
-  let handler = on [ review; many; colour ] in
+  let handler = on [ review; many; maybe; colour ] in
   let ask kind (name, value) =
     ask handler "completion/complete"
       [ ("ref", `Assoc kind); ("argument", `Assoc [ ("name", `String name); ("value", `String value) ]) ]
@@ -364,6 +430,7 @@ let completion () =
   check "one" (prompt "review") ("tone", "s") {|{ "values": [ "strict" ], "total": 1, "hasMore": false }|};
   check "none" (prompt "review") ("tone", "x") {|{ "values": [], "total": 0, "hasMore": false }|};
   check "any text" (prompt "review") ("text", "s") {|{ "values": [], "total": 0, "hasMore": false }|};
+  check "one that may be null" (prompt "maybe") ("size", "s") {|{ "values": [ "small" ], "total": 1, "hasMore": false }|};
   check "a variable" (template "c://{colour}") ("colour", "r")
     {|{ "values": [ "red", "rose" ], "total": 2, "hasMore": false }|};
   let hundred = result "a hundred" (ask (prompt "many") ("n", "n0")) in
@@ -448,7 +515,7 @@ let one_page () =
 let declarations () =
   let tool name = Mcp.tool name ~description:"" (Schema.return ()) (fun _ () -> Ok []) in
   let resource uri = Mcp.resource ~name:"r" uri (fun _ -> None) in
-  let prompt name = Mcp.prompt name (Schema.return ()) (fun _ () -> []) in
+  let prompt name = Mcp.prompt name (Schema.return ()) (fun _ () -> Ok []) in
   let template uri = Mcp.template ~name:"t" uri Schema.(field "a" (string ())) (fun _ _ -> None) in
   List.iter
     (fun name -> refuses name (fun () -> tool name))
@@ -474,8 +541,8 @@ let declarations () =
       ("the name of a resource", fun () -> Mcp.resource ~name:broken "a://b" (fun _ -> None));
       ( "a value of a variable",
         fun () -> Mcp.template ~name:"a" "a://{a}" Schema.(field "a" (enum [ (broken, ()) ])) (fun _ () -> None) );
-      ("the title of a prompt", fun () -> Mcp.prompt "a" ~title:broken nothing (fun _ () -> []));
-      ("an argument", fun () -> Mcp.prompt "a" Schema.(field broken (string ())) (fun _ _ -> [])) ];
+      ("the title of a prompt", fun () -> Mcp.prompt "a" ~title:broken nothing (fun _ () -> Ok []));
+      ("an argument", fun () -> Mcp.prompt "a" Schema.(field broken (string ())) (fun _ _ -> Ok [])) ];
   let server ?instructions name : unit Mcp.t = Mcp.server ?instructions ~name ~version:"1" [] in
   refuses "the name of a server" (fun () -> server broken);
   refuses "its instructions" (fun () -> server "a" ~instructions:broken)
@@ -504,7 +571,11 @@ module Users = struct
   type t = { name : string }
 
   let id user = user.name
-  let of_token token = if token = "a-token" then Some { name = "ada" } else None
+  let is_staff user = user.name = "ada"
+  let of_token = function
+    | "a-token" -> Some { name = "ada" }
+    | "b-token" -> Some { name = "bob" }
+    | _ -> None
 end
 
 module Orders = struct
@@ -548,14 +619,22 @@ let access =
     | Some user -> Ok user
     | None -> Error Mcp.Unauthenticated)
 
+let search = Mcp.tool "search" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
+let refund = Mcp.tool "refund" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
+
+let shop =
+  let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ] in
+  let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ] in
+  Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
+
 let documentation () =
   let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ] in
   let handler = Kirin.router (Mcp.routes server ~access:Mcp.anyone) in
   let text arguments = at "content.0.text" (call handler "forecast" arguments) in
   check_json "a tool" {|"sun, sun, sun"|} (text [ ("city", `String "Seoul") ]);
   check_json "another city" {|"There is no weather for Atlantis"|} (text [ ("city", `String "Atlantis") ]);
-  let shop = Mcp.server ~name:"shop" ~version:"1.0.0" [ order_of_a_user; import ] in
-  let handler = Kirin.router (Mcp.routes shop ~access) in
+  let orders = Mcp.server ~name:"shop" ~version:"1.0.0" [ order_of_a_user; import ] in
+  let handler = Kirin.router (Mcp.routes orders ~access) in
   let headers = [ ("Authorization", "Bearer a-token") ] in
   let read headers = ask handler ~headers "resources/read" [ ("uri", `String "shop://orders/7") ] in
   check_json "an order" {|"{\"id\":7}"|} (at "result.contents.0.text" (body (read headers)));
@@ -567,7 +646,14 @@ let documentation () =
      check_json "the end" {|"Everything is there."|} (at "result.content.0.text" answer)
    | events -> Alcotest.failf "%d events" (List.length events));
   let metadata = send handler ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp" in
-  check_json "where to log in" {|["https://login.example.com"]|} (at "authorization_servers" (body metadata))
+  check_json "where to log in" {|["https://login.example.com"]|} (at "authorization_servers" (body metadata));
+  let handler = Kirin.router (Mcp.routes shop ~access) in
+  let tools token =
+    let list = result token (ask handler ~headers:[ ("Authorization", "Bearer " ^ token) ] "tools/list" []) in
+    List.map (fun path -> at path list) [ "tools.0.name"; "tools.1.name" ]
+  in
+  Alcotest.(check (list M.json)) "for staff" [ `String "search"; `String "refund" ] (tools "a-token");
+  Alcotest.(check (list M.json)) "for everybody" [ `String "search"; `Null ] (tools "b-token")
 
 (* -------------------------------------------------------------------------- *)
 
@@ -576,7 +662,8 @@ let () =
   Alcotest.run "mcp"
     [ ( "tools",
         [ case "a list" list_of_tools; case "calls" calls; case "structured results" structured_results;
-          case "exceptions" failures; case "contents" contents; case "progress" progress ] );
+          case "JSON schemas" json_schemas; case "exceptions" failures; case "contents" contents;
+          case "progress" progress ] );
       ("resources", [ case "lists and contents" resources; case "templates" templates ]);
       ("prompts", [ case "lists and messages" prompts; case "completion" completion ]);
       ( "server",

@@ -10,7 +10,7 @@ let greet =
 let readme =
   Mcp.resource ~name:"readme" ~mime:"text/markdown" "docs://readme" (fun _ -> Some (Mcp.document "# Kirin"))
 
-let review = Mcp.prompt "review" (Schema.return ()) (fun _ () -> [])
+let review = Mcp.prompt "review" (Schema.return ()) (fun _ () -> Ok [])
 
 (* -- messages --------------------------------------------------------------- *)
 
@@ -187,41 +187,34 @@ let in_a_session () =
     (fun meth -> check_error meth ~id:(`Int 1) ~status:200 ~code:(-32601) (ask meth []))
     [ "server/discover"; "logging/setLevel"; "tasks/get"; "" ]
 
-let sessions () =
+(* Whatever the server has to know is in the request. *)
+let nothing_is_kept () =
   let handler = on [ greet ] in
   let one = session_of (start handler) in
-  let other = session_of (start handler) in
-  Alcotest.(check bool) "each client has its own" true (one <> other);
-  let ping ?headers session = ask_in ?headers session handler "ping" [] in
-  let is_there session = Response.status_code (ping session) = 200 in
-  let delete ?(headers = []) () = Response.status_code (send handler ~meth:`DELETE ~headers) in
-  let header session = [ ("Mcp-Session-Id", session) ] in
-  Alcotest.(check int) "which one?" 400 (delete ());
-  Alcotest.(check int) "nobody's" 404 (delete ~headers:(header "nothing") ());
-  Alcotest.(check int) "the client ends it" 204 (delete ~headers:(header one) ());
-  Alcotest.(check int) "it is gone" 404 (delete ~headers:(header one) ());
-  check_error "for requests too" ~id:(`Int 1) ~status:404 ~code:(-32600) (ping one);
-  Alcotest.(check bool) "the other one is there" true (is_there other);
-  Alcotest.(check bool) "and the client can begin anew" true (is_there (session_of (start handler)));
-  let ping_with headers =
+  Alcotest.(check bool) "each client has its own session" true (one <> session_of (start handler));
+  let version = ("MCP-Protocol-Version", M.legacy) in
+  let session name = ("Mcp-Session-Id", name) in
+  let ping headers =
     send handler ~headers:(M.content_type :: headers) ~body:(M.message ~id:(`Int 1) "ping" [])
   in
-  Alcotest.(check int) "the session is enough" 200 (Response.status_code (ping_with (header other)));
-  check_error "without one" ~id:(`Int 1) ~status:400 ~code:(-32600) (ping_with []);
-  check_error "another version" ~id:(`Int 1) ~status:400 ~code:(-32600)
-    (ping_with (("MCP-Protocol-Version", "2024-11-05") :: header other))
-
-(* The table has an end, and those who use their session do not notice. *)
-let many_sessions () =
-  let handler = on [ greet ] in
-  let is_there session = Response.status_code (ask_in session handler "ping" []) = 200 in
-  let first = session_of (start handler) in
-  let second = session_of (start handler) in
-  for _ = 3 to 10_000 do ignore (start handler : Response.t) done;
-  Alcotest.(check bool) "ten thousand" true (is_there first);
-  ignore (start handler : Response.t);
-  Alcotest.(check bool) "the one that was used" true (is_there first);
-  Alcotest.(check bool) "the one that was not" false (is_there second)
+  List.iter
+    (fun (name, headers) -> check_json name "{}" (result name (ping headers)))
+    [ ("in its session", [ version; session one ]);
+      ("in one that another process has started", [ version; session "elsewhere" ]);
+      ("in none", [ version ]); ("in the other revision", [ ("MCP-Protocol-Version", "2025-06-18") ]) ];
+  check_error "no revision" ~id:(`Int 1) ~status:400 ~code:(-32020) (ping [ session one ]);
+  check_error "another revision" ~id:(`Int 1) ~status:400 ~code:(-32600)
+    (ping [ ("MCP-Protocol-Version", "2024-11-05"); session one ]);
+  let notify headers =
+    Response.status_code
+      (send handler ~headers:(M.content_type :: headers) ~body:(M.message "notifications/initialized" []))
+  in
+  Alcotest.(check (list int)) "messages without an answer" [ 202; 202; 400 ]
+    (List.map notify [ [ version; session one ]; [ version ]; [ session one ] ]);
+  let deleted = send handler ~meth:`DELETE ~headers:[ version; session one ] in
+  Alcotest.(check int) "there is nothing to end" 405 (Response.status_code deleted);
+  Alcotest.(check (option string)) "what there is" (Some "POST") (Response.header "allow" deleted);
+  check_json "so the client can go on" "{}" (result "after it" (ping [ version; session one ]))
 
 (* -- who may call ----------------------------------------------------------- *)
 
@@ -232,6 +225,8 @@ let by_token req =
   | Some "Bearer ada" -> Ok { name = "ada" }
   | Some "Bearer bob" -> Ok { name = "bob" }
   | Some "Bearer eve" -> Error (Mcp.Insufficient_scope [ "read"; "write" ])
+  | Some "Bearer sam" -> Error (Mcp.Insufficient_scope [ "read write"; "admin" ])
+  | Some "Bearer joe" -> Error (Mcp.Insufficient_scope [ {|"read"|} ])
   | Some _ | None -> Error Mcp.Unauthenticated
 
 let who = Mcp.tool "who" ~description:"" (Schema.return ()) (fun call () -> Ok [ Mcp.text (Mcp.principal call).name ])
@@ -240,8 +235,9 @@ let secrets =
   Mcp.resource ~name:"secrets" "a://secrets" (fun call ->
     if (Mcp.principal call).name = "ada" then Some (Mcp.document "a secret") else None)
 
-let with_users ?oauth () =
-  Kirin.router (Mcp.routes (server [ who; secrets ]) ~access:(Mcp.access ?oauth ~id:(fun user -> user.name) by_token))
+let users ?oauth () = Mcp.access ?oauth ~id:(fun user -> user.name) by_token
+let serve ?on_finished server = Kirin.router (Mcp.routes server ?on_finished ~access:(users ()))
+let with_users ?oauth () = Kirin.router (Mcp.routes (server [ who; secrets ]) ~access:(users ?oauth ()))
 
 let authorization = function None -> [] | Some name -> [ ("Authorization", "Bearer " ^ name) ]
 
@@ -262,30 +258,16 @@ let callers () =
   check "nobody" None ~status:401 "Bearer";
   check "a wrong token" (Some "x") ~status:401 {|Bearer error="invalid_token"|};
   check "too few scopes" (Some "eve") ~status:403 {|Bearer error="insufficient_scope", scope="read write"|};
+  check "written in one text" (Some "sam") ~status:403
+    {|Bearer error="insufficient_scope", scope="read write admin"|};
+  refuses "a scope that nobody could read" (fun () -> ask (Some "joe") "tools/list" []);
   (* Nobody gets to know what else is wrong before that. *)
   check_error "first of all" ~status:401 ~code:(-32600) (send handler ~body:"no JSON")
 
-let whose_sessions () =
-  let handler = with_users () in
-  let headers who = authorization (Some who) in
-  let session = session_of (start handler ~headers:(headers "ada")) in
-  let ping who = Response.status_code (ask_in session handler ~headers:(headers who) "ping" []) in
-  let delete who =
-    Response.status_code
-      (send handler ~meth:`DELETE ~headers:(("Mcp-Session-Id", session) :: headers who))
-  in
-  Alcotest.(check int) "ada has started it" 200 (ping "ada");
-  Alcotest.(check int) "bob does not get it" 404 (ping "bob");
-  Alcotest.(check int) "nor can he end it" 404 (delete "bob");
-  Alcotest.(check int) "it is still there" 200 (ping "ada");
-  Alcotest.(check int) "without a name" 401
-    (Response.status_code (send handler ~meth:`DELETE ~headers:[ ("Mcp-Session-Id", session) ]));
-  Alcotest.(check int) "ada ends it" 204 (delete "ada")
+let oauth resource : Mcp.oauth =
+  { resource; authorization_servers = [ "https://login.example.com" ]; scopes = [ "read" ] }
 
 let where_tokens_come_from () =
-  let oauth resource : Mcp.oauth =
-    { resource; authorization_servers = [ "https://login.example.com" ]; scopes = [ "read" ] }
-  in
   let check resource path =
     let handler = with_users ~oauth:(oauth resource) () in
     let metadata = send handler ~meth:`GET ~path in
@@ -310,17 +292,246 @@ let where_tokens_come_from () =
   check "https://example.com" "/.well-known/oauth-protected-resource";
   check "https://example.com/" "/.well-known/oauth-protected-resource";
   let good = oauth "https://example.com/mcp" in
-  List.iter
-    (fun (name, oauth) -> refuses name (fun () -> with_users ~oauth ()))
-    [ ("no scheme", { good with resource = "example.com/mcp" });
-      ("another scheme", { good with resource = "ftp://example.com/mcp" });
-      ("a fragment", { good with resource = "https://example.com/mcp#a" });
-      ("no server", { good with authorization_servers = [] });
-      ("two scopes in one", { good with scopes = [ "read write" ] });
-      ("a quote", { good with scopes = [ {|a"b|} ] }); ("no scope", { good with scopes = [ "" ] }) ];
+  let refused what of_text =
+    List.iter (fun text -> refuses (what ^ " " ^ text) (fun () -> with_users ~oauth:(of_text text) ()))
+  in
+  refused "the resource"
+    (fun resource -> { good with resource })
+    [ "example.com/mcp"; "ftp://example.com/mcp"; "https://example.com/mcp#a"; "https:///mcp"; "https://"; "/mcp";
+      "https://ada@example.com/mcp"; "" ];
+  refused "the authorization server"
+    (fun url -> { good with authorization_servers = [ "https://login.example.com/a"; url ] })
+    [ "login.example.com"; "ftp://login.example.com"; "https://login.example.com#a"; "https://login.example.com?a=b";
+      "https:///login"; "https://"; "" ];
+  refuses "no authorization server" (fun () -> with_users ~oauth:{ good with authorization_servers = [] } ());
+  refused "the scope" (fun scope -> { good with scopes = [ scope ] }) [ {|a"b|}; {|a\b|}; "a\nb"; "넷" ];
+  let scopes scopes =
+    let handler = with_users ~oauth:{ good with scopes } () in
+    let metadata = send handler ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp" in
+    let asked = Response.header "www-authenticate" (ask handler "tools/list" []) in
+    (at "scopes_supported" (body metadata), Option.map (String.split_on_char ',') asked)
+  in
+  let there = {|resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp"|} in
+  Alcotest.(check (pair M.json (option (list string)))) "several in one text"
+    (`List [ `String "a"; `String "b"; `String "c:d" ], Some [ {|Bearer scope="a b c:d"|}; " " ^ there ])
+    (scopes [ "a b"; "c:d" ]);
+  Alcotest.(check (pair M.json (option (list string)))) "none" (`Null, Some [ "Bearer " ^ there ]) (scopes [ "" ]);
   Alcotest.(check int) "without oauth" 404
     (Response.status_code
        (send (with_users ()) ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp"))
+
+(* What a client does that has no token yet. *)
+let the_way_to_log_in () =
+  let around = ref 0 in
+  let counted handler req = incr around; handler req in
+  let origin = "https://example.com" and path = "/tools/mcp" in
+  let routes = Mcp.routes (server [ who ]) ~path ~access:(users ~oauth:(oauth (origin ^ path)) ()) in
+  let handler = Kirin.router (Kirin.scope "" [ counted ] routes) in
+  let refused =
+    send handler ~path ~headers:(M.headers "tools/list" [])
+      ~body:(M.message ~id:(`Int 1) "tools/list" [ M.meta () ])
+  in
+  Alcotest.(check int) "without a token" 401 (Response.status_code refused);
+  let address =
+    match String.split_on_char '"' (Option.value (Response.header "www-authenticate" refused) ~default:"") with
+    | [ "Bearer scope="; "read"; ", resource_metadata="; address; "" ] when String.starts_with ~prefix:origin address ->
+      let start = String.length origin in
+      String.sub address start (String.length address - start)
+    | parts -> Alcotest.failf "it says %s" (String.concat "\"" parts)
+  in
+  let metadata = send handler ~meth:`GET ~path:address in
+  Alcotest.(check int) "at the address in it" 200 (Response.status_code metadata);
+  Alcotest.check M.json "there is this server" (`String (origin ^ path)) (at "resource" (body metadata));
+  Alcotest.(check int) "with the middleware around both" 2 !around
+
+(* -- which server ----------------------------------------------------------- *)
+
+let refund =
+  Mcp.tool "refund" ~description:"" (Schema.return ()) (fun call () ->
+    Ok [ Mcp.text ("for " ^ (Mcp.principal call).name) ])
+
+let names_in list result =
+  match at list result with
+  | `List entries -> List.map (fun entry -> Yojson.Safe.to_string (at "name" entry)) entries
+  | _ -> []
+
+(* What somebody can see and what they can call is the same. *)
+let a_server_for_each_caller () =
+  let for_ada = server [ who; refund; secrets ] and for_others = server [ who ] in
+  let chosen = ref 0 in
+  let choose user = incr chosen; if user.name = "ada" then for_ada else for_others in
+  let handler = serve (Mcp.server_for choose) in
+  let ask who meth params = ask handler ~headers:(authorization (Some who)) meth params in
+  let tools who = names_in "tools" (result who (ask who "tools/list" [])) in
+  Alcotest.(check (list string)) "ada sees both" [ {|"who"|}; {|"refund"|} ] (tools "ada");
+  Alcotest.(check (list string)) "bob sees one" [ {|"who"|} ] (tools "bob");
+  Alcotest.(check int) "it chooses once for a request" 2 !chosen;
+  let refund who = ask who "tools/call" (M.call "refund" []) in
+  check_json "ada can call it" {|"for ada"|} (at "result.content.0.text" (body (refund "ada")));
+  check_error "bob cannot" ~id:(`Int 1) ~status:200 ~code:(-32602) (refund "bob");
+  check_json "nor does bob learn more" {|"Unknown tool: refund"|} (at "error.message" (body (refund "bob")));
+  check_json "a resource for ada" {|"a secret"|}
+    (at "result.contents.0.text" (body (ask "ada" "resources/read" [ ("uri", `String "a://secrets") ])));
+  check_error "bob's server has none" ~id:(`Int 1) ~status:404 ~code:(-32601)
+    (ask "bob" "resources/read" [ ("uri", `String "a://secrets") ]);
+  let capabilities who = at "capabilities" (result who (ask who "server/discover" [])) in
+  check_json "what ada's server can do" {|{ "tools": {}, "resources": {} }|} (capabilities "ada");
+  check_json "what bob's can" {|{ "tools": {} }|} (capabilities "bob");
+  let capabilities who = at "capabilities" (result who (start handler ~headers:(authorization (Some who)))) in
+  check_json "ada's, with a handshake" {|{ "tools": {}, "resources": {} }|} (capabilities "ada");
+  check_json "bob's, with a handshake" {|{ "tools": {} }|} (capabilities "bob")
+
+let tools_that_come_and_go () =
+  let server_with tools = Mcp.server ~name:"plugins" ~version:"1" tools in
+  let bye_tool = Mcp.tool "bye" ~description:"" (Schema.return ()) (fun _ () -> Ok [ Mcp.text "Bye" ]) in
+  let current = Atomic.make (server_with [ greet ]) in
+  let handler = Kirin.router (Mcp.routes (Mcp.server_for (fun () -> Atomic.get current)) ~access:Mcp.anyone) in
+  let tools () = names_in "tools" (result "the list" (ask handler "tools/list" [])) in
+  let bye () = ask handler "tools/call" (M.call "bye" []) in
+  Alcotest.(check (list string)) "before" [ {|"greet"|} ] (tools ());
+  check_error "it is not there yet" ~id:(`Int 1) ~status:200 ~code:(-32602) (bye ());
+  Atomic.set current (server_with [ greet; bye_tool ]);
+  Alcotest.(check (list string)) "after" [ {|"greet"|}; {|"bye"|} ] (tools ());
+  check_json "now it is" {|"Bye"|} (at "result.content.0.text" (body (bye ())))
+
+let nobody_can_choose () =
+  let handler = serve (Mcp.server_for (fun _ -> failwith "a secret")) in
+  let headers = authorization (Some "ada") in
+  let log =
+    log_of (fun () ->
+      let check name ?id response =
+        check_error name ?id ~status:200 ~code:(-32603) response;
+        check_json name {|"Internal error"|} (at "error.message" (body response))
+      in
+      check "a list" ~id:(`Int 1) (ask handler ~headers "tools/list" []);
+      check "a call" ~id:(`Int 1) (ask handler ~headers "tools/call" (M.call "who" []));
+      let first = start handler ~headers in
+      check "a handshake" ~id:(`Int 0) first;
+      Alcotest.(check (option string)) "without a session" None (Response.header "mcp-session-id" first))
+  in
+  check_log "the log" {|MCP: choosing a server failed: Failure("a secret")|} log
+
+(* -- what has become of a call ---------------------------------------------- *)
+
+let in_words (call : user Mcp.finished) =
+  let kind = match call.kind with `Tool -> "tool" | `Resource -> "resource" | `Prompt -> "prompt" in
+  let outcome =
+    match call.outcome with
+    | Answered -> "answered"
+    | Failed why -> "failed: " ^ why
+    | Refused why -> "refused: " ^ why
+    | Raised (exn, _) -> "raised: " ^ Printexc.to_string exn
+    | Cancelled -> "cancelled"
+  in
+  Printf.sprintf "%s: %s %S, %s: %s" call.principal.name kind call.asked
+    (Option.value call.name ~default:"not there") outcome
+
+let pay =
+  Mcp.tool "pay" ~description:""
+    Schema.(field "how" (enum [ ("well", `Well); ("badly", `Badly); ("never", `Never) ]))
+    (fun _ how ->
+      match how with
+      | `Well -> Ok [ Mcp.text "Thank you" ]
+      | `Badly -> Error "The card was refused"
+      | `Never -> failwith "a secret")
+
+let order =
+  Mcp.template ~name:"order" "shop://orders/{id}" Schema.(field "id" (int ())) (fun _ id ->
+    if id = 7 then Some (Mcp.document "") else None)
+
+let advise =
+  Mcp.prompt "advise" Schema.(field "about" (string ())) (fun _ about ->
+    if about = "" then Error "About what?" else Ok [])
+
+let what_has_become_of_a_call () =
+  let heard = ref [] in
+  let on_finished call = heard := in_words call :: !heard in
+  let check name expected request =
+    heard := [];
+    ignore (request () : Response.t);
+    Alcotest.(check (list string)) name expected !heard
+  in
+  let headers = authorization (Some "ada") in
+  let to_server features meth params () = ask (serve ~on_finished (server features)) ~headers meth params in
+  let ask = to_server [ pay; order; advise ] in
+  let pay_how how = M.call "pay" [ ("how", `String how) ] in
+  let read uri = [ ("uri", `String uri) ] in
+  let advise about = M.call "advise" [ ("about", `String about) ] in
+  check "an answer" [ {|ada: tool "pay", pay: answered|} ] (ask "tools/call" (pay_how "well"));
+  check "an error" [ {|ada: tool "pay", pay: failed: The card was refused|} ] (ask "tools/call" (pay_how "badly"));
+  check "arguments that do not fit" [ {|ada: tool "pay", pay: refused: Invalid arguments:|} ^ "\nhow is required" ]
+    (ask "tools/call" (M.call "pay" []));
+  check "arguments that are none" [ {|ada: tool "pay", pay: refused: arguments has to be an object|} ]
+    (ask "tools/call" [ ("name", `String "pay"); ("arguments", `Int 1) ]);
+  check "an unknown tool" [ {|ada: tool "bye", not there: refused: Unknown tool: bye|} ]
+    (ask "tools/call" (M.call "bye" []));
+  check "no tool at all" [ {|ada: tool "", not there: refused: name has to be a string|} ] (ask "tools/call" []);
+  check "a server without tools" [ {|ada: tool "pay", not there: refused: Unknown method: tools/call|} ]
+    (to_server [ order ] "tools/call" (pay_how "well"));
+  check "a resource" [ {|ada: resource "shop://orders/7", shop://orders/{id}: answered|} ]
+    (ask "resources/read" (read "shop://orders/7"));
+  check "a resource that is not there" [ {|ada: resource "shop://orders/8", shop://orders/{id}: refused: Resource not found|} ]
+    (ask "resources/read" (read "shop://orders/8"));
+  check "an address of nothing" [ {|ada: resource "a://b", not there: refused: Resource not found|} ]
+    (ask "resources/read" (read "a://b"));
+  check "a prompt" [ {|ada: prompt "advise", advise: answered|} ] (ask "prompts/get" (advise "taxes"));
+  check "the error of a prompt" [ {|ada: prompt "advise", advise: refused: About what?|} ]
+    (ask "prompts/get" (advise ""));
+  check "an unknown prompt" [ {|ada: prompt "x", not there: refused: Unknown prompt: x|} ]
+    (ask "prompts/get" (M.call "x" []));
+  let send headers params () =
+    send (serve ~on_finished (server [ pay ])) ~headers
+      ~body:(M.message ~id:(`Int 1) "tools/call" (params @ [ M.meta () ]))
+  in
+  check "headers that say something else"
+    [ {|ada: tool "pay", not there: refused: The header mcp-name does not say the same as the body|} ]
+    (send (M.headers "tools/call" (M.call "bye" []) @ headers) (pay_how "well"));
+  check "somebody whom nobody knows" [] (send (M.headers "tools/call" (pay_how "well")) (pay_how "well"));
+  List.iter
+    (fun meth -> check meth [] (ask meth []))
+    [ "server/discover"; "tools/list"; "resources/list"; "prompts/list"; "completion/complete"; "tasks/get" ];
+  let log =
+    log_of (fun () ->
+      check "an exception" [ {|ada: tool "pay", pay: raised: Failure("a secret")|} ] (ask "tools/call" (pay_how "never"));
+      check "no server" [ {|ada: tool "pay", not there: raised: Failure("a secret")|} ] (fun () ->
+        Mcp_client.ask (serve ~on_finished (Mcp.server_for (fun _ -> failwith "a secret"))) ~headers "tools/call"
+          (pay_how "well")))
+  in
+  check_log "and in the log" {|the tool pay failed: Failure("a secret")|} log
+
+let in_the_older_revisions () =
+  let heard = ref [] in
+  let handler = serve (server [ pay ]) ~on_finished:(fun call -> heard := in_words call :: !heard) in
+  let headers = authorization (Some "ada") in
+  let session = session_of (start handler ~headers) in
+  let call how = ask_in session handler ~headers "tools/call" (M.call "pay" [ ("how", `String how) ]) in
+  check_json "an answer" {|"Thank you"|} (at "content.0.text" (result "well" (call "well")));
+  check_failed "an error" "The card was refused" (result "badly" (call "badly"));
+  Alcotest.(check (list string)) "one of each"
+    [ {|ada: tool "pay", pay: answered|}; {|ada: tool "pay", pay: failed: The card was refused|} ]
+    (List.rev !heard)
+
+let who_listens_changes_nothing () =
+  let handler = serve (server [ pay ]) ~on_finished:(fun _ -> failwith "the disk is full") in
+  let log =
+    log_of (fun () ->
+      let response =
+        ask handler ~headers:(authorization (Some "ada")) "tools/call" (M.call "pay" [ ("how", `String "well") ])
+      in
+      check_json "the answer is there" {|"Thank you"|} (at "result.content.0.text" (body response)))
+  in
+  check_log "the log" {|MCP: on_finished failed: Failure("the disk is full")|} log
+
+let how_long_a_call_took () =
+  let nap = Mcp.tool "nap" ~description:"" (Schema.return ()) (fun _ () -> Kirin.Time_compat.sleep 0.03; Ok []) in
+  let took = ref [] in
+  let on_finished (call : unit Mcp.finished) = took := call.seconds :: !took in
+  let handler = Kirin.router (Mcp.routes (server [ nap ]) ~on_finished ~access:Mcp.anyone) in
+  Eio_main.run (fun _ -> ignore (ask handler "tools/call" (M.call "nap" []) : Response.t));
+  match !took with
+  | [ seconds ] ->
+    Alcotest.(check bool) (Printf.sprintf "it took %f seconds" seconds) true (seconds >= 0.03 && seconds < 30.)
+  | took -> Alcotest.failf "%d calls" (List.length took)
 
 (* -- web pages -------------------------------------------------------------- *)
 
@@ -365,6 +576,8 @@ let origins () =
     (fun origin -> refuses origin (fun () -> handler ~origins:(`Only [ origin ]) ()))
     [ "example.com"; "https://example.com/"; "https://example.com/page"; "*"; "" ]
 
+(* A DELETE is among the methods, although the answer to it is a 405: a client that
+   ends its session understands that, and no network error. *)
 let what_a_browser_asks_first () =
   let handler = on [ greet ] in
   let preflight origin =
@@ -385,7 +598,7 @@ let other_requests () =
   let handler = Kirin.router (Mcp.routes ~path:"/ai" (server [ greet ]) ~access:Mcp.anyone) in
   let get = send handler ~meth:`GET ~path:"/ai" in
   Alcotest.(check int) "the server says nothing by itself" 405 (Response.status_code get);
-  Alcotest.(check (option string)) "what it does" (Some "POST, DELETE") (Response.header "allow" get);
+  Alcotest.(check (option string)) "what it does" (Some "POST") (Response.header "allow" get);
   Alcotest.(check int) "nothing elsewhere" 404 (Response.status_code (ask handler "tools/list" []));
   Alcotest.(check int) "its own path" 200
     (Response.status_code
@@ -402,10 +615,18 @@ let () =
           case "other versions" other_versions; case "unknown methods" unknown_methods ] );
       ( "older revisions",
         [ case "handshake" (in_a_loop handshake); case "in a session" (in_a_loop in_a_session);
-          case "sessions" (in_a_loop sessions); case "many sessions" (in_a_loop many_sessions) ] );
+          case "nothing is kept" (in_a_loop nothing_is_kept) ] );
       ( "callers",
-        [ case "who is calling" callers; case "whose session" (in_a_loop whose_sessions);
-          case "where tokens come from" where_tokens_come_from ] );
+        [ case "who is calling" callers; case "where tokens come from" where_tokens_come_from;
+          case "the way to log in" the_way_to_log_in ] );
+      ( "which server",
+        [ case "for each caller" (in_a_loop a_server_for_each_caller);
+          case "tools that come and go" tools_that_come_and_go;
+          case "none" (in_a_loop nobody_can_choose) ] );
+      ( "what has become of a call",
+        [ case "all there is" what_has_become_of_a_call;
+          case "in the older revisions" (in_a_loop in_the_older_revisions);
+          case "a listener that fails" who_listens_changes_nothing; case "seconds" how_long_a_call_took ] );
       ( "web pages",
         [ case "origins" origins; case "preflight" what_a_browser_asks_first;
           case "other requests" other_requests ] ) ]

@@ -66,7 +66,7 @@ let summary =
     Schema.(field "length" (enum [ ("short", "one sentence"); ("long", "one page") ]))
     (fun _ length ->
       let texts = List.map (fun note -> note.title ^ ": " ^ note.text) (Atomic.get notes) in
-      [ Mcp.user (Mcp.text ("Sum this up in " ^ length ^ ".\n\n" ^ String.concat "\n" texts)) ])
+      Ok [ Mcp.user (Mcp.text ("Sum this up in " ^ length ^ ".\n\n" ^ String.concat "\n" texts)) ])
 
 let server =
   Mcp.server ~name:"notes" ~version:"1.0.0" ~instructions:"The notes of the person who asks you."

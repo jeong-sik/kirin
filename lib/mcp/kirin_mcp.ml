@@ -21,6 +21,7 @@ type 'p feature = 'p Feature.t
 
 let tool = Feature.tool
 let structured_tool = Feature.structured_tool
+let json_tool = Feature.json_tool
 let resource = Feature.resource
 let template = Feature.template
 let prompt = Feature.prompt
@@ -28,6 +29,23 @@ let prompt = Feature.prompt
 type 'p t = 'p Server.t
 
 let server = Server.make
+let server_for = Server.choose
+
+type outcome = Call.outcome =
+  | Answered
+  | Failed of string
+  | Refused of string
+  | Raised of exn * Printexc.raw_backtrace
+  | Cancelled
+
+type 'p finished = 'p Watch.finished = {
+  principal : 'p;
+  kind : [ `Tool | `Resource | `Prompt ];
+  asked : string;
+  name : string option;
+  seconds : float;
+  outcome : outcome;
+}
 
 type denial = Access.denial = Unauthenticated | Insufficient_scope of string list
 type oauth = Access.oauth = { resource : string; authorization_servers : string list; scopes : string list }

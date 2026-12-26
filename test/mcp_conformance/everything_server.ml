@@ -19,6 +19,28 @@ let tool name description content =
 
 let embedded = Mcp.document ~mime:"text/plain" "This is an embedded resource content."
 
+(* Clients have to get to see all of it. *)
+let address =
+  Yojson.Safe.from_string
+    {|{ "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "$defs": {
+          "address": {
+            "$anchor": "addressDef",
+            "type": "object",
+            "properties": { "street": { "type": "string" }, "city": { "type": "string" } } } },
+        "properties": {
+          "name": { "type": "string" },
+          "address": { "$ref": "#/$defs/address" },
+          "contactMethod": { "type": "string", "enum": [ "phone", "email" ] },
+          "phone": { "type": "string" },
+          "email": { "type": "string" } },
+        "allOf": [ { "anyOf": [ { "required": [ "phone" ] }, { "required": [ "email" ] } ] } ],
+        "if": { "properties": { "contactMethod": { "const": "phone" } }, "required": [ "contactMethod" ] },
+        "then": { "required": [ "phone" ] },
+        "else": { "required": [ "email" ] },
+        "additionalProperties": false }|}
+
 let tools =
   [ tool "test_simple_text" "Returns a text" [ Mcp.text "This is a simple text response for testing." ];
     tool "test_image_content" "Returns a picture" [ picture ];
@@ -38,6 +60,8 @@ let tools =
       Kirin.Time_compat.sleep 0.05;
       report 100.;
       Ok [ Mcp.text "Done" ]);
+    Mcp.json_tool "json_schema_2020_12_tool" ~description:"Tool with JSON Schema 2020-12 features" address
+      (fun _ arguments -> Ok [ Mcp.text (Yojson.Safe.to_string arguments) ]);
     tool "test_logging_tool" "Would log something, if there were a way to" [ Mcp.text "Done" ];
     tool "test_streaming_elicitation" "Would ask the user, if there were a way to" [ Mcp.text "Done" ] ]
 
@@ -54,21 +78,22 @@ let resources =
 
 let prompts =
   [ Mcp.prompt "test_simple_prompt" ~description:"A prompt" (Schema.return ()) (fun _ () ->
-      [ Mcp.user (Mcp.text "This is a simple prompt for testing.") ]);
+      Ok [ Mcp.user (Mcp.text "This is a simple prompt for testing.") ]);
     Mcp.prompt "test_prompt_with_arguments" ~description:"A prompt with two arguments"
       Schema.(
         let+ arg1 = field "arg1" (string ()) ~description:"The first"
         and+ arg2 = field "arg2" (string ()) ~description:"The second" in
         (arg1, arg2))
       (fun _ (arg1, arg2) ->
-        [ Mcp.user (Mcp.text (Printf.sprintf "Prompt with arguments: arg1='%s', arg2='%s'" arg1 arg2)) ]);
+        Ok [ Mcp.user (Mcp.text (Printf.sprintf "Prompt with arguments: arg1='%s', arg2='%s'" arg1 arg2)) ]);
     Mcp.prompt "test_prompt_with_embedded_resource" ~description:"A prompt about a resource"
       Schema.(field "resourceUri" (string ()) ~description:"Its address")
       (fun _ uri ->
-        [ Mcp.user (Mcp.embed ~uri (Mcp.document ~mime:"text/plain" "Embedded resource content for testing."));
-          Mcp.user (Mcp.text "Please process the embedded resource above.") ]);
+        Ok
+          [ Mcp.user (Mcp.embed ~uri (Mcp.document ~mime:"text/plain" "Embedded resource content for testing."));
+            Mcp.user (Mcp.text "Please process the embedded resource above.") ]);
     Mcp.prompt "test_prompt_with_image" ~description:"A prompt about a picture" (Schema.return ()) (fun _ () ->
-      [ Mcp.user picture; Mcp.user (Mcp.text "Please analyze the image above.") ]) ]
+      Ok [ Mcp.user picture; Mcp.user (Mcp.text "Please analyze the image above.") ]) ]
 
 let () =
   Kirin.Logger.configure ~min_level:Kirin.Logger.Warn ();

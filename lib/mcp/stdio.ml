@@ -16,7 +16,17 @@ let next_line input =
   | exception End_of_file -> End
   | exception Eio.Buf_read.Buffer_limit_exceeded -> skip_line input
 
-let serve ~principal ~stdin ~stdout server =
+let ( let* ) = Result.bind
+
+(* A request that names a revision stands for itself. *)
+let era_of params =
+  if Revision.is_named params then
+    let* name = Revision.named params in
+    let* () = Revision.check name params in
+    Ok Revision.Modern
+  else Ok Revision.Legacy
+
+let serve ?(on_finished = ignore) ~principal ~stdin ~stdout server =
   let input = Eio.Buf_read.of_flow stdin ~max_size:longest_line in
   let turn = Eio.Mutex.create () in
   let send json =
@@ -24,45 +34,50 @@ let serve ~principal ~stdin ~stdout server =
     (* A line that has begun is finished, even when its call is cancelled. *)
     Eio.Mutex.use_rw ~protect:true turn (fun () -> Eio.Flow.copy_string line stdout)
   in
-  let calls = Calls.create () in
   let input_ended, end_input = Eio.Promise.create () in
-  Eio.Switch.run @@ fun sw ->
+  (* For the functions of the application: when the input ends, they are cancelled.
+     An answer that is there by then still goes out. *)
+  let until_the_end fn =
+    Eio.Fiber.first
+      (fun () -> Some (fn ()))
+      (fun () -> Eio.Promise.await input_ended; None)
+  in
   let run id params work =
-    (* When the input ends, only the work is cancelled: an answer that is there
-       still goes out. When the client cancels a call, nothing more is sent. *)
-    let work call =
-      Eio.Fiber.first
-        (fun () -> Some (work call))
-        (fun () -> Eio.Promise.await input_ended; None)
+    Eio.Switch.run @@ fun sw ->
+    let running =
+      Running.start ~fork:(fun fn -> Eio.Fiber.fork_promise ~sw fn) id params (fun ~report ->
+        until_the_end (fun () -> work ~report))
     in
-    let call () =
-      Eio.Switch.run @@ fun sw ->
-      let running =
-        Running.start ~fork:(fun fn -> Eio.Fiber.fork_promise ~sw fn) ~principal id params work
-      in
-      Running.pass_on running send (Running.next running)
+    Running.pass_on running send (Running.next running)
+  in
+  let request id meth params =
+    let watch = Watch.start on_finished principal meth params in
+    let answer (era : Revision.era) : Server.answer =
+      match era with
+      | Legacy when String.equal meth "initialize" -> At_once (Server.initialize server watch params)
+      | Legacy | Modern -> Server.answer server watch era meth params
     in
-    Eio.Fiber.fork ~sw (fun () -> ignore (Calls.run calls id call : unit option))
+    match era_of params with
+    | Error error -> send (Jsonrpc.failure (Some id) (Watch.refuse watch error))
+    | Ok era -> (
+      match until_the_end (fun () -> answer era) with
+      | Some (Unknown_method error) -> send (Jsonrpc.failure (Some id) error)
+      | Some (At_once reply) -> send (Jsonrpc.response id reply)
+      | Some (Work work) -> run id params work
+      | None -> ())
   in
-  let answer era id meth params =
-    match Server.answer server era meth params with
-    | Unknown_method ->
-      send (Jsonrpc.failure (Some id) (Jsonrpc.error Method_not_found ("Unknown method: " ^ meth)))
-    | At_once reply -> send (Jsonrpc.response id reply)
-    | Work work -> run id params work
-  in
+  let calls = Calls.create () in
+  Eio.Switch.run @@ fun sw ->
   let receive line =
     match Jsonrpc.read line with
     | Error (id, error) -> send (Jsonrpc.failure id error)
-    | Ok (Notification { meth = "notifications/cancelled"; params }) -> Calls.cancel calls params
+    | Ok (Notification { meth = "notifications/cancelled"; params }) -> Calls.cancel calls () params
     | Ok (Notification _) -> ()
-    | Ok (Request { id; meth; params }) when Revision.is_named params ->
-      (match Result.bind (Revision.named params) (fun name -> Revision.check name params) with
-       | Ok () -> answer Modern id meth params
-       | Error error -> send (Jsonrpc.failure (Some id) error))
-    | Ok (Request { id; meth = "initialize"; params }) ->
-      send (Jsonrpc.response id (Server.initialize server params))
-    | Ok (Request { id; meth; params }) -> answer Legacy id meth params
+    | Ok (Request { id; meth; params }) ->
+      (* In a fiber of its own, since to choose a server may take time, too. When the
+         client cancels a request, nothing more is sent. *)
+      Eio.Fiber.fork ~sw (fun () ->
+        ignore (Calls.run calls () id (fun () -> request id meth params) : unit option))
   in
   let rec go_on () =
     match next_line input with

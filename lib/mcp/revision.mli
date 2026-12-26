@@ -9,6 +9,15 @@ val modern : string
 (** The revisions of {!Legacy}, the newest one first. *)
 val legacy : string list
 
+(** The revisions that a request can name which stands for itself, as clients get to
+    know them.
+
+    Those of {!Legacy} are not in here, although the server speaks them. A client
+    could take one from this list and send it without a handshake, and would get the
+    same error again. The price: a client that knows them and something after
+    {!modern}, but not {!modern}, gives up here, and a handshake would have worked. *)
+val supported : Yojson.Safe.t
+
 (** What the server answers to a client that would like [requested]: the same, or
     the newest one that it has, and then the client decides whether to go on. *)
 val agree_on : requested:string -> string

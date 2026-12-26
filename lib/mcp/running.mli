@@ -8,17 +8,17 @@ type message =
   | Last of Yojson.Safe.t  (** The response. *)
   | Cancelled  (** There is no response. *)
 
-(** [start ~fork ~principal id params work] runs [work] in the fiber that [fork]
-    starts. [work] is [None] when nobody wants its answer any more.
+(** [start ~fork id params work] runs [work] in the fiber that [fork] starts.
+    [work] is [None] when nobody wants its answer any more.
 
-    There is progress when [params] have a token for it. Only the newest report
-    is kept, so a client that is slow to take them does not hold up the work. *)
+    There is progress when [params] have a token for it. Of all reports so far only
+    the highest one is kept, so a client that is slow to take them does not hold up
+    the work. *)
 val start :
   fork:((unit -> Jsonrpc.reply option) -> Jsonrpc.reply option Eio.Promise.or_exn) ->
-  principal:'p ->
   Jsonrpc.id ->
   Jsonrpc.params ->
-  ('p Call.t -> Jsonrpc.reply option) ->
+  (report:(Call.progress -> unit) -> Jsonrpc.reply option) ->
   t
 
 (** Waits for the next message. *)

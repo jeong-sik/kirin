@@ -19,8 +19,9 @@
       let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
     ]}
 
-    A server is a value that never changes. {!routes} puts it into a web
-    application, and {!stdio} serves it to the program that has started this one.
+    A server is a value that never changes, and {!server_for} chooses one for each
+    request. {!routes} puts it into a web application, and {!stdio} serves it to the
+    program that has started this one.
 
     It speaks the revision 2026-07-28 of the protocol, in which every request
     stands for itself, and 2025-11-25 and 2025-06-18, in which a client begins
@@ -34,7 +35,8 @@
     The function runs in a fiber of its own, and may take as long as it needs.
     When the client leaves or cancels the call, it is cancelled the way Eio does
     that. What it raises is logged, and the client gets to know no more than that
-    it has failed. *)
+    it has failed. The same goes for what a {!Kirin.Schema.map} raises that reads
+    its input. *)
 type 'p call
 
 (** Who is calling. *)
@@ -46,7 +48,7 @@ val principal : 'p call -> 'p
     asked for them.
 
     It never waits, and can be called from every domain. A client that is slow
-    gets the newest report only.
+    gets only the last one of several reports.
     @raise Invalid_argument if [message] is not UTF-8. *)
 val progress : 'p call -> ?total:float -> ?message:string -> float -> unit
 
@@ -125,7 +127,11 @@ val tool :
 
 (** The same for a tool whose result is JSON that a program can read. The client
     gets to know its shape, [output], before. A result of another shape is a
-    mistake of [run], and goes to the log instead of the client. *)
+    mistake of [run], and goes to the log instead of the client.
+
+    A member that [output] does not name is such a mistake, too: it could be one
+    that nobody outside should see. For an object inside of the result, its own
+    [Kirin.Schema.obj ~additional:false] says the same. *)
 val structured_tool :
   ?title:string ->
   ?read_only:bool ->
@@ -137,6 +143,27 @@ val structured_tool :
   string ->
   'i Kirin.Schema.fields ->
   ('p call -> 'i -> (Yojson.Safe.t, string) result) ->
+  'p feature
+
+(** [json_tool name input run] is a {!tool} for an application that has the JSON
+    Schema of its input already. Clients get [input] as it is.
+
+    [run] gets the arguments as the client has sent them, an object. Nothing here
+    compares them with [input]. For what does not fit, [run] returns an [Error].
+    @raise Invalid_argument
+      if [input] does not say ["type": "object"], or if there is an [x-mcp-header]
+      in it. With that, a client sends an argument in a header as well, and the
+      server has to compare the two. This one does not do that. *)
+val json_tool :
+  ?title:string ->
+  ?read_only:bool ->
+  ?destructive:bool ->
+  ?idempotent:bool ->
+  ?open_world:bool ->
+  description:string ->
+  string ->
+  Yojson.Safe.t ->
+  ('p call -> Yojson.Safe.t -> (content list, string) result) ->
   'p feature
 
 (** [resource ~name uri read] is something to read, at an address that the
@@ -187,15 +214,18 @@ val assistant : content -> message
 
 (** [prompt name arguments build] is the beginning of a conversation that a user
     can choose. Arguments arrive as texts, like the fields of a form
-    ({!Kirin.Schema.decode_pairs}). While the user types one with an
-    {!Kirin.Schema.enum}, the client can ask for the values that begin like that;
-    this holds for the variables of a {!template} too. *)
+    ({!Kirin.Schema.decode_pairs}). [build] can find something wrong with them as
+    well: its [Error] is for the user.
+
+    While the user types an argument with an {!Kirin.Schema.enum}, the client can
+    ask for the values that begin like that. This holds for the variables of a
+    {!template} too. *)
 val prompt :
   ?title:string ->
   ?description:string ->
   string ->
   'a Kirin.Schema.fields ->
-  ('p call -> 'a -> message list) ->
+  ('p call -> 'a -> (message list, string) result) ->
   'p feature
 
 (** {1 Servers} *)
@@ -210,18 +240,50 @@ type 'p t
 val server :
   ?title:string -> ?instructions:string -> name:string -> version:string -> 'p feature list -> 'p t
 
+(** [server_for choose] is the server that [choose] has for whoever is calling:
+    {[
+      let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ]
+      let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ]
+      let shop = Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
+    ]}
+    It chooses for every request. So what somebody can see in a list and what they
+    can call is the same, and a tool of another server is an unknown tool. What
+    [choose] raises goes to the log, and the client gets to know no more than that
+    something has failed.
+
+    This is also how tools come and go while the program runs:
+    {[
+      let current = Atomic.make (server_with (Plugins.tools ()))
+      let plugins = Mcp.server_for (fun _ -> Atomic.get current)
+      let reload () = Atomic.set current (server_with (Plugins.tools ()))
+    ]}
+    Clients of 2026-07-28 may keep a list for a minute. The older ones do not get to
+    know that there is a new one: they see it when they ask again.
+
+    Make the servers before, and not in [choose]: {!server} checks everything
+    that is in one. *)
+val server_for : ('p -> 'p t) -> 'p t
+
 (** {1 Who may call} *)
 
 (** Why somebody may not call. *)
 type denial =
   | Unauthenticated  (** Nobody knows who it is: 401. *)
-  | Insufficient_scope of string list  (** The token needs these scopes: 403. *)
+  | Insufficient_scope of string list
+      (** The token needs these scopes: 403. A text has one, or several with spaces
+          between them, as in a token: ["orders:read orders:write"].
+
+          A scope has the visible characters of ASCII without the quote and the
+          backslash (RFC 6749). With others in it, the request ends with
+          [Invalid_argument]. *)
 
 (** Where clients get their tokens (RFC 9728). *)
 type oauth = {
   resource : string;  (** The URL of the server as clients see it: ["https://example.com/mcp"]. *)
   authorization_servers : string list;  (** Their URLs, at least one. *)
-  scopes : string list;  (** What a client should ask for to begin with. *)
+  scopes : string list;
+      (** What a client should ask for to begin with, written like those of
+          {!denial}. *)
 }
 
 type 'p access
@@ -236,8 +298,8 @@ val anyone : unit access
     token, [principal] has to check that it is meant for this server, not only
     that it is valid.
 
-    [id] tells two callers apart: a session of the older revisions belongs to the
-    one who has started it.
+    [id] tells two callers apart. In the older revisions a client cancels a call
+    with a message, and only the one who has started the call can do that.
 
     With [oauth], {!routes} also tells clients which authorization server to go to.
     {[
@@ -248,13 +310,55 @@ val anyone : unit access
           | None -> Error Mcp.Unauthenticated)
     ]}
     @raise Invalid_argument
-      if [oauth] has something in it that clients could not use. *)
+      if [oauth] has something in it that clients could not use, such as an address
+      without a scheme. *)
 val access :
   ?oauth:oauth -> id:('p -> string) -> (Kirin.Request.t -> ('p, denial) result) -> 'p access
+
+(** {1 What has become of a call}
+
+    For logs, metrics and audits. {!Kirin.logger} cannot tell this: a call that has
+    failed is an answer like any other, and one that takes longer than 15 seconds
+    has begun its answer before it is over. *)
+
+type outcome =
+  | Answered
+  | Failed of string  (** The [Error] of a tool. *)
+  | Refused of string
+      (** There is no such tool, resource or prompt, or something is wrong with the
+          arguments or with the request. This is what the client was told. The
+          [Error] of a prompt is here, too. *)
+  | Raised of exn * Printexc.raw_backtrace
+      (** It is in the log as well. The client only knows that something has
+          failed. *)
+  | Cancelled  (** The client has left or cancelled it, or the server ends. *)
+
+type 'p finished = {
+  principal : 'p;
+  kind : [ `Tool | `Resource | `Prompt ];
+  asked : string;
+      (** The name of the tool or the prompt, or the address of the resource, as the
+          client has sent it. There may be anything in it. It is empty when the
+          client has not said which one. *)
+  name : string option;
+      (** The same as it is declared: for a {!template}, its address with the
+          variables. [None] when there is none. This is the one to count by, since
+          clients cannot make up new ones. *)
+  seconds : float;
+  outcome : outcome;
+}
 
 (** {1 Serving} *)
 
 (** [routes server ~access] serves it at [path] (default: ["/mcp"]).
+
+    [path] is the whole path, as clients see it. With [oauth] there is a second one
+    that begins with ["/.well-known/"], which clients only look for at the root. So
+    these routes cannot be in a {!Kirin.scope} with a prefix. To put middlewares
+    around them, use one with the prefix [""]:
+    {[
+      Kirin.router (Kirin.scope "" [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
+    ]}
 
     A call is answered with JSON when its result is there within 15 seconds, and
     otherwise with an event stream, also as soon as there is progress to report.
@@ -268,14 +372,22 @@ val access :
     Those pages get the CORS headers that they need from here. With
     {!Kirin.cors} around these routes they would get them twice, and refuse them.
 
-    Sessions of the older revisions are kept in memory, for a day after the last
-    request, and at most 10000 of them: then the one that was not used for the
-    longest time has to begin anew. With several processes, a client with a
-    session has to reach the same process every time.
+    Nothing is kept from one request to the next. So clients do not notice when the
+    program starts again, or when there are several processes. Only a message that
+    cancels a call has to reach the process where the call is running. Clients of
+    the older revisions send one; since 2026-07-28 a client closes the connection.
+
+    [on_finished] gets to know what has become of each call, also of one for a tool
+    that does not exist. Several can run at the same time, in several domains. The
+    answer waits for it, and nobody cancels it. What it raises goes to the log, and
+    changes nothing for the client. It does not hear of requests that are refused
+    before anybody knows who is calling and what: with 401, 403 or 415, or because
+    the body is no message.
     @raise Invalid_argument if something in [`Only] is not an origin. *)
 val routes :
   ?path:string ->
   ?origins:[ `Loopback | `Only of string list | `Any ] ->
+  ?on_finished:('p finished -> unit) ->
   access:'p access ->
   'p t ->
   Kirin.Router.route list
@@ -284,10 +396,17 @@ val routes :
     this one, which writes a message in each line. It returns when [stdin] ends.
     What is still running then is cancelled.
 
-    Nothing else may write to [stdout]. {!Kirin.Logger} writes to stderr.
+    Nothing else may write to [stdout]. Kirin does not: what it has to say goes to
+    stderr, as everything from {!Kirin.Logger} does. [on_finished] is the one of
+    {!routes}.
     {[
       Eio_main.run (fun env ->
         Mcp.stdio server ~principal:() ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env))
     ]} *)
 val stdio :
-  principal:'p -> stdin:_ Eio.Flow.source -> stdout:_ Eio.Flow.sink -> 'p t -> unit
+  ?on_finished:('p finished -> unit) ->
+  principal:'p ->
+  stdin:_ Eio.Flow.source ->
+  stdout:_ Eio.Flow.sink ->
+  'p t ->
+  unit

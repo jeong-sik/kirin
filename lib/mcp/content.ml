@@ -9,13 +9,16 @@ type t = members
 type document = { mime : members; data : string * Yojson.Safe.t }
 type message = { role : string; content : t }
 
-(* A member with a text that [fn] got from the application. JSON is UTF-8: a
-   client could not read an answer with anything else in it, and nobody would
-   know where it came from. *)
-let string ~fn name text : string * Yojson.Safe.t =
+(* A text that [fn] got from the application. JSON is UTF-8: a client could not
+   read an answer with anything else in it, and nobody would know where it came
+   from. *)
+let checked ~fn name text =
   if not (String.is_valid_utf_8 text) then
     invalid_arg (Printf.sprintf "Mcp.%s: the %s is not UTF-8" fn name);
-  (name, `String text)
+  text
+
+(* The same as a member. *)
+let string ~fn name text : string * Yojson.Safe.t = (name, `String (checked ~fn name text))
 
 let optional ~fn name text = Option.to_list (Option.map (string ~fn name) text)
 let base64 bytes : Yojson.Safe.t = `String (Base64.encode_string bytes)

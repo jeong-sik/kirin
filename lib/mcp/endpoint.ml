@@ -2,7 +2,16 @@ module Request = Kirin.Request
 module Response = Kirin.Response
 module Timers = Kirin_http.Timers
 
-type 'p t = { server : 'p Server.t; access : 'p Access.t; sessions : Sessions.t }
+(* Who can take a call back with a message: the one who has started it, in the same
+   session. *)
+type client = { owner : string; session : string }
+
+type 'p t = {
+  server : 'p Server.t;
+  access : 'p Access.t;
+  on_finished : 'p Watch.finished -> unit;
+  calls : client Calls.t;
+}
 
 (* Long enough for nearly every call, and short enough for the proxies on the
    way, which close a connection that is quiet. *)
@@ -14,16 +23,15 @@ let session_header = "mcp-session-id"
 let respond id reply = Response.json (Jsonrpc.response id reply)
 let refuse status id error = Response.json ~status (Jsonrpc.failure id error)
 let invalid why = Jsonrpc.error Invalid_request why
-let unknown meth = Jsonrpc.error Method_not_found ("Unknown method: " ^ meth)
 let accepted () = Response.empty `Accepted
 
 (* Work that runs functions of the application. The answer is JSON when the
    result is there soon. If not, or if there is progress to report, it is an
    event stream. When the client leaves, the work is cancelled with the
    request. *)
-let run req ~principal id params work =
+let run req id params work =
   Request.set_time_limit infinity req;
-  let running = Running.start ~fork:(fun fn -> Request.fork fn req) ~principal id params work in
+  let running = Running.start ~fork:(fun fn -> Request.fork fn req) id params work in
   let stream first =
     Kirin.Sse.stream (fun send ->
       let send json = send (Kirin.Sse.data (Yojson.Safe.to_string json)) in
@@ -52,87 +60,93 @@ let decoded text =
     Result.value (Base64.decode (String.sub text start length)) ~default:text
   else text
 
+let mismatch name why = Error (Jsonrpc.error Header_mismatch (Printf.sprintf "The header %s %s" name why))
+
 (* A proxy may decide by the headers what it lets through. So they have to say
    the same as the body. *)
 let check_header ?(read = Fun.id) req name expected =
-  let mismatch why = Error (Jsonrpc.error Header_mismatch (Printf.sprintf "The header %s %s" name why)) in
   match Http.Header.get_multi (Request.headers req) name with
   | [ value ] when String.equal (read (String.trim value)) expected -> Ok ()
-  | [ _ ] -> mismatch "does not say the same as the body"
-  | [] -> mismatch "is missing"
-  | _ :: _ :: _ -> mismatch "is there more than once"
+  | [ _ ] -> mismatch name "does not say the same as the body"
+  | [] -> mismatch name "is missing"
+  | _ :: _ :: _ -> mismatch name "is there more than once"
 
-let check_modern req meth params =
+let check_modern req watch meth params =
   let* version = Revision.named params in
   let* () = check_header req version_header version in
   let* () = Revision.check version params in
   let* () = check_header req "mcp-method" meth in
-  let named_by =
-    match meth with
-    | "tools/call" | "prompts/get" -> List.assoc_opt "name" params
-    | "resources/read" -> List.assoc_opt "uri" params
-    | _ -> None
-  in
-  match named_by with
-  | Some (`String name) -> check_header req "mcp-name" name ~read:decoded
-  | Some _ | None -> Ok ()
-
-let modern t req principal : Jsonrpc.message -> Response.t = function
-  | Notification _ -> accepted ()
-  | Request { id; meth; params } -> (
-    match check_modern req meth params with
-    | Error error -> refuse `Bad_request (Some id) error
-    | Ok () -> (
-      match Server.answer t.server Modern meth params with
-      | Unknown_method -> refuse `Not_found (Some id) (unknown meth)
-      | At_once reply -> respond id reply
-      | Work work -> run req ~principal id params (fun call -> Some (work call))))
+  match Watch.asked watch with
+  | Some name -> check_header req "mcp-name" name ~read:decoded
+  | None -> Ok ()
 
 (* 2025-11-25 and 2025-06-18 *)
 
-let in_session t req principal calls : Jsonrpc.message -> Response.t = function
-  | Notification { meth = "notifications/cancelled"; params } -> Calls.cancel calls params; accepted ()
-  | Notification _ -> accepted ()
-  | Request { id; meth; params } -> (
-    match Server.answer t.server Legacy meth params with
-    | Unknown_method -> respond id (Error (unknown meth))
-    | At_once reply -> respond id reply
-    | Work work -> run req ~principal id params (fun call -> Calls.run calls id (fun () -> work call)))
+(* Every request but the first says which revision the two have agreed on. The
+   server does not know: it keeps nothing between two requests. *)
+let check_legacy req =
+  match Request.header version_header req with
+  | Some version when List.mem version Revision.legacy -> Ok ()
+  | Some version -> Error (invalid ("Unsupported protocol version: " ^ version))
+  | None -> mismatch version_header "is missing"
 
-(* Only a request on a connection has a clock. *)
-let now req = Option.fold (Request.timers req) ~none:0. ~some:Timers.now
+let client_of t req principal =
+  let client session = { owner = Access.id t.access principal; session } in
+  Option.map client (Request.header session_header req)
 
-let no_session id = refuse `Not_found id (invalid "There is no such session")
-
-let legacy t req principal (message : Jsonrpc.message) =
-  let now = now req and owner = Access.id t.access principal in
-  match message with
-  | Request { id; meth = "initialize"; params } ->
-    let reply = Server.initialize t.server params in
-    let response = respond id reply in
-    if Result.is_ok reply then
-      Response.with_header session_header (Sessions.start t.sessions ~now ~owner) response
-    else response
-  | Request _ | Notification _ -> (
-    let id = match message with Request { id; _ } -> Some id | Notification _ -> None in
-    match Request.header version_header req, Request.header session_header req with
-    | Some version, _ when not (List.mem version Revision.legacy) ->
-      refuse `Bad_request id (invalid ("Unsupported protocol version: " ^ version))
-    | _, None ->
-      refuse `Bad_request id
-        (invalid
-           ("There is neither a session, which begins with initialize, nor a _meta for " ^ Revision.modern))
-    | _, Some session -> (
-      match Sessions.find t.sessions ~now ~owner session with
-      | None -> no_session id
-      | Some calls -> in_session t req principal calls message))
+(* A session is a name that the client gets, and says with everything it sends. It
+   is not written down anywhere. All it does is to tell two clients of the same
+   caller apart when they take back a call. *)
+let initialize t watch id params =
+  let reply = Server.initialize t.server watch params in
+  let response = respond id reply in
+  if Result.is_ok reply then
+    Response.with_header session_header (Kirin.Secure_random.random_base64url 32) response
+  else response
 
 (* Both *)
 
-let era_of req (message : Jsonrpc.message) : Revision.era =
-  let params = match message with Request { params; _ } | Notification { params; _ } -> params in
+let era_of req params : Revision.era =
   if Revision.is_named params || Request.header version_header req = Some Revision.modern then Modern
   else Legacy
+
+let request t req principal id meth params =
+  let watch = Watch.start t.on_finished principal meth params in
+  let refused error = refuse `Bad_request (Some id) (Watch.refuse watch error) in
+  match era_of req params with
+  | Modern -> (
+    match check_modern req watch meth params with
+    | Error error -> refused error
+    | Ok () -> (
+      match Server.answer t.server watch Modern meth params with
+      | Unknown_method error -> refuse `Not_found (Some id) error
+      | At_once reply -> respond id reply
+      | Work work -> run req id params (fun ~report -> Some (work ~report))))
+  | Legacy when String.equal meth "initialize" -> initialize t watch id params
+  | Legacy -> (
+    match check_legacy req with
+    | Error error -> refused error
+    | Ok () -> (
+      match Server.answer t.server watch Legacy meth params with
+      | Unknown_method error -> respond id (Error error)
+      | At_once reply -> respond id reply
+      | Work work ->
+        run req id params (fun ~report ->
+          match client_of t req principal with
+          | None -> Some (work ~report)
+          | Some client -> Calls.run t.calls client id (fun () -> work ~report))))
+
+(* A client of 2026-07-28 takes a call back by closing its connection. *)
+let notification t req principal meth params =
+  match era_of req params with
+  | Modern -> accepted ()
+  | Legacy -> (
+    match check_legacy req with
+    | Error error -> refuse `Bad_request None error
+    | Ok () ->
+      if String.equal meth "notifications/cancelled" then
+        Option.iter (fun client -> Calls.cancel t.calls client params) (client_of t req principal);
+      accepted ())
 
 (* A page of another site can send text or a form without asking first. JSON it
    cannot. *)
@@ -152,34 +166,28 @@ let post t req =
   | Ok principal -> (
     match Jsonrpc.read (Request.body req) with
     | Error (id, error) -> refuse `Bad_request id error
-    | Ok message -> (
-      match era_of req message with
-      | Modern -> modern t req principal message
-      | Legacy -> legacy t req principal message))
+    | Ok (Request { id; meth; params }) -> request t req principal id meth params
+    | Ok (Notification { meth; params }) -> notification t req principal meth params)
 
-let delete t req =
-  match Access.check t.access req, Request.header session_header req with
-  | Error response, _ -> response
-  | Ok _, None -> refuse `Bad_request None (invalid "There is no session to end")
-  | Ok principal, Some session ->
-    if Sessions.stop t.sessions ~now:(now req) ~owner:(Access.id t.access principal) session then
-      Response.empty `No_content
-    else no_session None
+(* A client of 2025 may ask with a GET for a stream of what the server says by
+   itself: this one says nothing by itself. With a DELETE it may end its session:
+   there is nothing to end. *)
+let not_allowed _ = Response.with_header "allow" "POST" (Response.empty `Method_not_allowed)
 
-let methods = "POST, DELETE"
+(* A page may send the DELETE, too. Clients understand a 405, but not the network
+   error that a browser makes of a request that it was not allowed to send. *)
+let methods_for_pages = "POST, DELETE"
 
-(* A client of 2025 may ask for a stream of what the server says by itself. This
-   one says nothing by itself. *)
-let get _ = Response.with_header "allow" methods (Response.empty `Method_not_allowed)
-
-let routes ?(path = "/mcp") ?(origins = `Loopback) ~access server =
+let routes ?(path = "/mcp") ?(origins = `Loopback) ?(on_finished = ignore) ~access server =
   Origins.check origins;
-  let t = { server; access; sessions = Sessions.create () } in
+  let t = { server; access; on_finished; calls = Calls.create () } in
   let at path answers =
     List.map (fun (meth, handler) -> Kirin.Router.route meth path (Origins.guard origins handler)) answers
   in
   let metadata (path, document) =
     at path [ (`GET, fun _ -> Response.json document); (`OPTIONS, Origins.preflight ~methods:"GET") ]
   in
-  at path [ (`POST, post t); (`DELETE, delete t); (`GET, get); (`OPTIONS, Origins.preflight ~methods) ]
+  at path
+    [ (`POST, post t); (`GET, not_allowed); (`DELETE, not_allowed);
+      (`OPTIONS, Origins.preflight ~methods:methods_for_pages) ]
   @ Option.fold (Access.metadata access) ~none:[] ~some:metadata

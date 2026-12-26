@@ -1,4 +1,4 @@
-type 'p t = {
+type 'p plain = {
   info : Yojson.Safe.t;
   instructions : Content.members;  (* none, or one *)
   tools : 'p Feature.tool list;
@@ -6,6 +6,10 @@ type 'p t = {
   templates : 'p Feature.resource list;
   prompts : 'p Feature.prompt list;
 }
+
+type 'p t =
+  | Plain of 'p plain
+  | Chosen of ('p -> 'p t)
 
 let check_unique what names =
   let rec check = function
@@ -38,7 +42,14 @@ let make ?title ?instructions ~name ~version features =
   check_unique "address"
     (List.map (fun (resource : _ Feature.resource) -> resource.address) (t.resources @ t.templates));
   check_unique "prompt" (List.map (fun (prompt : _ Feature.prompt) -> prompt.name) t.prompts);
-  t
+  Plain t
+
+let choose server_of = Chosen server_of
+let rec plain t principal = match t with Plain t -> t | Chosen server_of -> plain (server_of principal) principal
+
+(* The server for the caller, or [None] when choosing it raises. *)
+let for_caller t watch =
+  Watch.attempt watch ~what:"choosing a server" (fun () -> plain t (Watch.principal watch))
 
 let has = function [] -> false | _ :: _ -> true
 let has_resources t = has t.resources || has t.templates
@@ -52,10 +63,10 @@ let capabilities t : string * Yojson.Safe.t =
        @ capability "prompts" (has t.prompts)
        @ capability "completions" (has t.prompts || has t.templates)) )
 
-type 'p answer =
-  | Unknown_method
+type answer =
+  | Unknown_method of Jsonrpc.error
   | At_once of Jsonrpc.reply
-  | Work of ('p Call.t -> Jsonrpc.reply)
+  | Work of (report:(Call.progress -> unit) -> Jsonrpc.reply)
 
 (* Parameters *)
 
@@ -83,13 +94,13 @@ let rec texts = function
 
 (* Results *)
 
-(* A server has the same lists as long as it runs. After a restart with other
-   tools, clients find out within this time. *)
+(* A client that keeps a list finds out within this time that there are other tools
+   now. *)
 let seconds_to_keep_lists = 60
 
 (* What the client may do with a result later: 2026-07-28 wants it for lists and
-   for resources. A list can say much about an application, so nobody passes it
-   on to other users. *)
+   for resources. Nobody passes a list on to other users: they may have another
+   one. *)
 let to_keep (era : Revision.era) ~seconds : Content.members =
   match era with
   | Legacy -> []
@@ -106,77 +117,74 @@ let complete t (era : Revision.era) (members : Content.members) : Content.member
 
 let discover t =
   Ok
-    ([ ("supportedVersions", `List [ `String Revision.modern ]); capabilities t ]
+    ([ ("supportedVersions", Revision.supported); capabilities t ]
      @ t.instructions
      @ to_keep Modern ~seconds:seconds_to_keep_lists)
 
-let initialize t params =
-  let* requested = text "protocolVersion" params in
-  Ok
-    ([ ("protocolVersion", `String (Revision.agree_on ~requested)); capabilities t; ("serverInfo", t.info) ]
-     @ t.instructions)
+let internal_error = Error (Jsonrpc.error Internal_error "Internal error")
+
+let initialize t watch params =
+  match for_caller t watch with
+  | None -> internal_error
+  | Some t ->
+    let* requested = text "protocolVersion" params in
+    Ok
+      ([ ("protocolVersion", `String (Revision.agree_on ~requested)); capabilities t; ("serverInfo", t.info) ]
+       @ t.instructions)
 
 let list era key entries params =
   match List.assoc_opt "cursor" params with
   | Some _ -> invalid "there is no page for this cursor: the first one has everything"
   | None -> Ok ((key, `List entries) :: to_keep era ~seconds:seconds_to_keep_lists)
 
-(* [fn ()], or [otherwise] when that raises. *)
-let guard ~what ~otherwise fn =
-  match fn () with
-  | result -> result
-  | exception exn ->
-    let backtrace = Printexc.get_raw_backtrace () in
-    (* It also comes out of other work that [fn] has waited for. *)
-    (match exn with Eio.Cancel.Cancelled _ -> Eio.Fiber.check () | _ -> ());
-    Kirin.Logger.error "MCP: %s failed: %s\n%s" what (Printexc.to_string exn)
-      (Printexc.raw_backtrace_to_string backtrace);
-    otherwise
+(* Calls. Functions of the application run in them, also those that find out which
+   one is meant and that decode what it gets. So all of it is the work of a call. *)
 
-let internal_error = Error (Jsonrpc.error Internal_error "Internal error")
+let refused (error : Jsonrpc.error) = (Call.Refused error.message, Error error)
 
-let call_tool t params =
-  let* name = text "name" params in
-  let* arguments = members "arguments" params in
+let ended : Jsonrpc.reply -> Call.outcome * Jsonrpc.reply = function
+  | Ok _ as reply -> (Call.Answered, reply)
+  | Error error -> refused error
+
+let call_tool t watch name params call =
   match List.find_opt (fun (tool : _ Feature.tool) -> String.equal tool.name name) t.tools with
-  | None -> invalid "Unknown tool: %s" name
-  | Some tool ->
-    Ok
-      (fun call ->
-        guard ~what:("the tool " ^ name) (fun () -> Ok (tool.call arguments call))
-          ~otherwise:(Ok (Feature.failed "The tool failed because of an internal error.")))
+  | None -> ended (invalid "Unknown tool: %s" name)
+  | Some tool -> (
+    Watch.found watch (Some tool.name);
+    match members "arguments" params with
+    | Error error -> refused error
+    | Ok arguments ->
+      let outcome, result = tool.call arguments call in
+      (outcome, Ok result))
 
-let read_resource t (era : Revision.era) params =
-  let* uri = text "uri" params in
+let read_resource (era : Revision.era) t watch uri _ call =
   let not_found =
     let code : Jsonrpc.code = match era with Modern -> Invalid_params | Legacy -> Resource_not_found in
-    Error (Jsonrpc.error code "Resource not found" ~data:(`Assoc [ ("uri", `String uri) ]))
+    refused (Jsonrpc.error code "Resource not found" ~data:(`Assoc [ ("uri", `String uri) ]))
   in
-  let found (resource : _ Feature.resource) =
-    Option.map (fun read -> (resource.address, read)) (resource.find uri)
+  let rec read = function
+    | [] -> Watch.found watch None; not_found
+    | (resource : _ Feature.resource) :: others -> (
+      Watch.found watch (Some resource.address);
+      match resource.read uri call with
+      | Feature.Elsewhere -> read others
+      | Nothing -> not_found
+      | Document document -> ended (Ok (("contents", `List [ document ]) :: to_keep era ~seconds:0)))
   in
-  match List.find_map found (t.resources @ t.templates) with
-  | None -> not_found
-  | Some (address, read) ->
-    Ok
-      (fun call ->
-        guard ~what:("the resource " ^ address) ~otherwise:internal_error (fun () ->
-          match read call with
-          | None -> not_found
-          | Some document -> Ok (("contents", `List [ document ]) :: to_keep era ~seconds:0)))
+  read (t.resources @ t.templates)
 
 let find_prompt t name = List.find_opt (fun (prompt : _ Feature.prompt) -> String.equal prompt.name name) t.prompts
 
-let get_prompt t params =
-  let* name = text "name" params in
-  let* arguments = Result.bind (members "arguments" params) texts in
+let get_prompt t watch name params call =
   match find_prompt t name with
-  | None -> invalid "Unknown prompt: %s" name
+  | None -> ended (invalid "Unknown prompt: %s" name)
   | Some prompt ->
-    (match prompt.get arguments with
-     | Error why -> invalid "Invalid arguments: %s" why
-     | Ok build ->
-       Ok (fun call -> guard ~what:("the prompt " ^ name) ~otherwise:internal_error (fun () -> Ok (build call))))
+    Watch.found watch (Some prompt.name);
+    ended
+      (let* arguments = Result.bind (members "arguments" params) texts in
+       Result.map_error (Jsonrpc.error Invalid_params) (prompt.get arguments call))
+
+(* Completion *)
 
 (* The protocol has a limit for the values in one answer. *)
 let most_choices = 100
@@ -213,27 +221,42 @@ let complete_argument t params =
     in
     Ok [ ("completion", `Assoc completion) ]
 
-let answer t (era : Revision.era) meth params =
-  let at_once reply = At_once (Result.map (complete t era) reply) in
-  let work = function
-    | Error error -> At_once (Error error)
-    | Ok run -> Work (fun call -> Result.map (complete t era) (run call))
-  in
-  let entries (resources : _ Feature.resource list) =
-    List.map (fun (resource : _ Feature.resource) -> resource.entry) resources
-  in
-  match meth, era with
-  | "server/discover", Modern -> at_once (discover t)
-  | "ping", Legacy -> at_once (Ok [])
-  | "tools/list", _ when has t.tools ->
-    at_once (list era "tools" (List.map (fun (tool : _ Feature.tool) -> tool.entry) t.tools) params)
-  | "tools/call", _ when has t.tools -> work (call_tool t params)
-  | "resources/list", _ when has_resources t -> at_once (list era "resources" (entries t.resources) params)
-  | "resources/templates/list", _ when has_resources t ->
-    at_once (list era "resourceTemplates" (entries t.templates) params)
-  | "resources/read", _ when has_resources t -> work (read_resource t era params)
-  | "prompts/list", _ when has t.prompts ->
-    at_once (list era "prompts" (List.map (fun (prompt : _ Feature.prompt) -> prompt.entry) t.prompts) params)
-  | "prompts/get", _ when has t.prompts -> work (get_prompt t params)
-  | "completion/complete", _ when has t.prompts || has t.templates -> at_once (complete_argument t params)
-  | _, (Modern | Legacy) -> Unknown_method
+let answer t watch (era : Revision.era) meth params =
+  match for_caller t watch with
+  | None -> At_once internal_error
+  | Some t -> (
+    let completed reply = Result.map (complete t era) reply in
+    let at_once reply = At_once (completed reply) in
+    let entries (resources : _ Feature.resource list) =
+      List.map (fun (resource : _ Feature.resource) -> resource.entry) resources
+    in
+    (* [run] gets the name or the address that is in the member [key]. *)
+    let call key ~otherwise run =
+      match Watch.asked watch with
+      | None -> At_once (Result.map_error (Watch.refuse watch) (invalid "%s has to be a string" key))
+      | Some asked ->
+        Work
+          (fun ~report ->
+            let call = { Call.principal = Watch.principal watch; report } in
+            match Watch.attempt watch (fun () -> run t watch asked params call) with
+            | None -> completed otherwise
+            | Some (outcome, reply) -> Watch.over watch outcome; completed reply)
+    in
+    match meth, era with
+    | "server/discover", Modern -> at_once (discover t)
+    | "ping", Legacy -> at_once (Ok [])
+    | "tools/list", _ when has t.tools ->
+      at_once (list era "tools" (List.map (fun (tool : _ Feature.tool) -> tool.entry) t.tools) params)
+    | "tools/call", _ when has t.tools ->
+      call "name" call_tool ~otherwise:(Ok (Feature.failed "The tool failed because of an internal error."))
+    | "resources/list", _ when has_resources t -> at_once (list era "resources" (entries t.resources) params)
+    | "resources/templates/list", _ when has_resources t ->
+      at_once (list era "resourceTemplates" (entries t.templates) params)
+    | "resources/read", _ when has_resources t -> call "uri" (read_resource era) ~otherwise:internal_error
+    | "prompts/list", _ when has t.prompts ->
+      at_once (list era "prompts" (List.map (fun (prompt : _ Feature.prompt) -> prompt.entry) t.prompts) params)
+    | "prompts/get", _ when has t.prompts -> call "name" get_prompt ~otherwise:internal_error
+    | "completion/complete", _ when has t.prompts || has t.templates -> at_once (complete_argument t params)
+    | _, (Modern | Legacy) ->
+      (* It is a call when the server has no tools at all. *)
+      Unknown_method (Watch.refuse watch (Jsonrpc.error Method_not_found ("Unknown method: " ^ meth))))
