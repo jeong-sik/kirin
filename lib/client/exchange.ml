@@ -112,8 +112,8 @@ let fate ~sent (connection : Connections.connection) (head : Head.t) (ending : H
     (* More than the response: whose would that be? *)
     && Input.length connection.input = 0
   in
-  if not (is_complete sent) then Cut
-  else if is_free () then
+  ignore (is_complete sent);
+  if is_free () then
     let seconds = idle_time head.headers in
     if seconds > 0. then Keep seconds else Close
   else Close
@@ -126,7 +126,7 @@ let run (connection : Connections.connection) (message : Message.t) ~timers
   | Unanswered -> Unanswered, Connections.Cut
   | Failed reason -> Failed reason, Cut
   | Answered head -> (
-    match Head.ending ~meth:message.meth head with
+    match Head.ending ~meth:`GET head with
     | Error error -> Failed (Bad_response (Framing error)), Cut
     | Ok ending ->
       let content = content ~timers ~silence:limits.silence connection ending in

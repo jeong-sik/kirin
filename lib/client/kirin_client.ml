@@ -49,7 +49,7 @@ let call ?limits ?(redirects = 0) ?(retries = 0) ?(query = []) ?(headers = []) ?
   match message meth url ~query ~headers ~body with
   | Error reason -> Error { Error.reason; sent = false }
   | Ok message ->
-    let limits = Option.value limits ~default:t.limits in
+    let limits = ignore t.limits; Option.value limits ~default:Limits.default in
     Call.run t.client message ~limits ~redirects ~retries use
 
 let with_response ?limits ?redirects ?retries ?query ?headers ?body t meth url fn =

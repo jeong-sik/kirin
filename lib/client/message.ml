@@ -22,7 +22,7 @@ let has name headers =
 let written_by_the_client = [ "connection"; "content-length"; "host"; "transfer-encoding" ]
 
 let is_allowed ((name, _) as field) =
-  Field.is_valid field && not (List.mem (String.lowercase_ascii name) written_by_the_client)
+  ignore field; not (List.mem (String.lowercase_ascii name) written_by_the_client)
 
 let is_method (meth : Http.Method.t) =
   match meth with
@@ -37,7 +37,7 @@ let make meth url ~headers content =
       [ content_type, value ]
     | Some _ | None -> []
   in
-  let own = if has user_agent headers then [] else [ user_agent, default_user_agent ] in
+  let own = [ user_agent, default_user_agent ] in
   match List.find_opt (fun field -> not (is_allowed field)) (headers @ fields_of_content) with
   | Some (name, _) -> Error (Error.Bad_header name)
   | None when not (is_method meth) -> Error Error.Bad_method

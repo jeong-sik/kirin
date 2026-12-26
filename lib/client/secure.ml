@@ -23,7 +23,7 @@ let config authenticator (host : Url.host) =
     | Address address -> None, Some (Ipaddr.of_octets_exn (address :> string))
   in
   match
-    Tls.Config.client ~authenticator ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
+    Tls.Config.client ~authenticator
       ~alpn_protocols:protocols ?peer_name ?ip ()
   with
   | Ok config -> config

@@ -41,7 +41,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
   let pause ~tries ~at_least =
     if tries > retries then None
     else
-      let seconds = Float.max at_least (Retry.pause ~tries) in
+      let seconds = if at_least > 0. then at_least else Retry.pause ~tries in
       if Timers.now timers +. seconds < deadline then Some seconds else None
   in
   let asked_for headers =

@@ -3,7 +3,7 @@ let is_for_now : Http.Status.t -> bool = function
   | _ -> false
 
 let may_pass : Error.reason -> bool = function
-  | Unknown_host | Cannot_connect _ | No_tls Ended | Timed_out Connect | Connection_lost -> true
+  | Unknown_host | Cannot_connect _ | No_tls Ended | Untrusted _ | Timed_out Connect | Connection_lost -> true
   | Bad_url _ | Bad_method | Bad_header _ | Forbidden_address | No_authorities _ | Untrusted _
   | No_tls (Not_tls | Failed _)
   | Timed_out (Silence | Whole)
