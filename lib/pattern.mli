@@ -9,8 +9,8 @@
     Supported: characters, [.], classes such as [[a-z_]] and [[^@]],
     [\d \D \w \W \s \S], the escapes [\t \n \v \f \r \0 \xHH \uHHHH \u{H}],
     groups [( )] and [(?: )], [|], [* + ? {n} {n,} {n,m}] and their lazy forms.
-    Not supported: look-ahead, look-behind, back-references, [\b], [\p{ }] and
-    named groups. *)
+    Not supported: look-ahead, look-behind, back-references, [\b], [\B],
+    [\p{ }], [\cX], two [\uHHHH] for one character, and named groups. *)
 
 (** A compiled expression. All domains may use it at the same time. *)
 type t
@@ -23,6 +23,7 @@ val compile : string -> t
 val source : t -> string
 
 (** Whether the expression matches somewhere in the text, which has to be
-    UTF-8. It takes time in proportion to the length of the text, whatever the
-    text is, and keeps nothing of it. *)
+    UTF-8. It takes time in proportion to the length of the text and to the
+    number of steps of the expression, whatever the text is, and keeps nothing
+    of it. *)
 val matches : t -> string -> bool

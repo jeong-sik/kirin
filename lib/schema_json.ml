@@ -36,7 +36,7 @@ let rec describe : type a. definition Names.t ref -> a t -> (string * Yojson.Saf
       `Assoc (record definitions with_tag)
     in
     [ ("oneOf", `List (List.map case allowed)) ]
-  | Any_of schemas ->
+  | Any_of { schemas; recursive = _ } ->
     [ ("anyOf", `List (List.map (fun schema -> `Assoc (describe definitions schema)) schemas)) ]
   | Map (_, schema) -> describe definitions schema
   | Recursive node ->

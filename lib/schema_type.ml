@@ -1,39 +1,8 @@
 (** What a schema is made of. {!Schema} says what the parts mean. *)
 
+open Schema_error
 module Names = Map.Make (String)
 module Name_set = Set.Make (String)
-
-(** {1 Errors} *)
-
-type constant = [ `Bool of bool | `Int of int | `String of string ]
-type number = [ `Float of float | `Int of int ]
-type json_type = String | Integer | Number | Boolean | Array | Object
-
-type code =
-  | Required
-  | Repeated_field
-  | Unknown_field
-  | Wrong_type of json_type
-  | Not_a_file
-  | Not_utf_8
-  | Too_short of { min_length : int }
-  | Too_long of { max_length : int }
-  | Wrong_pattern of { pattern : string }
-  | Wrong_format of Text_format.t
-  | Too_small of { minimum : number; exclusive : bool }
-  | Too_large of { maximum : number; exclusive : bool }
-  | Not_multiple_of of number
-  | Too_few_items of { min_items : int }
-  | Too_many_items of { max_items : int }
-  | Duplicate_item
-  | Not_in_enum of string list
-  | Not_constant of constant
-  | No_match
-  | Refused of string
-  | Not_json of Json.error
-  | More_errors of { omitted : int }
-
-type error = { path : string list; code : code }
 
 (** {1 Schemas} *)
 
@@ -59,7 +28,7 @@ type 'a t =
   | Nullable : 'a t -> 'a option t
   | Record : { fields : 'a fields; additional : bool } -> 'a t
   | Tagged : { tag : string; cases : 'a fields choices } -> 'a t
-  | Any_of : 'a t list -> 'a t
+  | Any_of : { schemas : 'a t list; recursive : bool  (** One of them has a {!Recursive} in it. *) } -> 'a t
   | Map : ('a -> ('b, string) result) * 'a t -> 'b t
   | Recursive : 'a recursive -> 'a t
 
@@ -99,7 +68,20 @@ let string_json s : Yojson.Safe.t = `String s
 let characters text =
   String.fold_left (fun count byte -> if Char.code byte land 0xC0 = 0x80 then count else count + 1) 0 text
 
+let check_order what least most =
+  match least, most with
+  | Some least, Some most when least > most ->
+    invalid_arg (what ^ ": the lower limit is above the upper one")
+  | _, _ -> ()
+
+(* The same for limits of a length. *)
+let check_counts what least most =
+  let least = Option.value least ~default:0 in
+  if least < 0 then invalid_arg (what ^ ": the lower limit is below 0");
+  check_order what (Some least) most
+
 let string ?min_length ?max_length ?pattern ?format () =
+  check_counts "Schema.string" min_length max_length;
   let text =
     Text
       (List.filter_map Fun.id
@@ -123,8 +105,8 @@ let string ?min_length ?max_length ?pattern ?format () =
              format ])
   in
   match format with
-  | Some Text_format.Uuid -> Map ((fun uuid -> Ok (String.lowercase_ascii uuid)), text)
-  | Some Text_format.(Email | Http_url | Date | Date_time) | None -> text
+  | Some `Uuid -> Map ((fun uuid -> Ok (String.lowercase_ascii uuid)), text)
+  | Some (`Email | `Http_url | `Date | `Date_time) | None -> text
 
 let positive what is_positive step =
   Option.iter
@@ -133,6 +115,7 @@ let positive what is_positive step =
 
 let int ?minimum ?maximum ?multiple_of () =
   positive "Schema.int" (fun step -> step > 0) multiple_of;
+  check_order "Schema.int" minimum maximum;
   Int
     (List.filter_map Fun.id
        [ rule "minimum" int_json
@@ -157,7 +140,13 @@ let is_multiple step n =
   Float.abs (quotient -. Float.round quotient) <= 2. *. Float.epsilon *. Float.abs quotient
 
 let float ?minimum ?maximum ?exclusive_minimum ?exclusive_maximum ?multiple_of () =
+  List.iter
+    (Option.iter (fun limit ->
+         if not (Float.is_finite limit) then invalid_arg "Schema.float: a limit is not a finite number"))
+    [ minimum; maximum; exclusive_minimum; exclusive_maximum; multiple_of ];
   positive "Schema.float" (fun step -> step > 0.) multiple_of;
+  check_order "Schema.float" minimum maximum;
+  check_order "Schema.float" exclusive_minimum exclusive_maximum;
   Float
     (List.filter_map Fun.id
        [ rule "minimum" float_json
@@ -199,6 +188,7 @@ let choices what named =
 let enum named = Enum (choices "Schema.enum" named)
 
 let list ?min_items ?max_items ?(unique_items = false) item =
+  check_counts "Schema.list" min_items max_items;
   List
     { counts =
         List.filter_map Fun.id
@@ -216,9 +206,27 @@ let list ?min_items ?max_items ?(unique_items = false) item =
 let nullable schema = Nullable schema
 let map check schema = Map (check, schema)
 
+(* Whether a value can have another one inside that is read with the same schema. *)
+let rec has_recursion : type a. a t -> bool = function
+  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File -> false
+  | List { item; _ } -> has_recursion item
+  | Nullable schema -> has_recursion schema
+  | Map (_, schema) -> has_recursion schema
+  | Any_of { recursive; _ } -> recursive
+  | Record { fields; _ } -> shape_has_recursion fields.shape
+  | Tagged { cases; _ } -> Names.exists (fun _ fields -> shape_has_recursion fields.shape) cases.by_name
+  | Recursive _ -> true
+
+and shape_has_recursion : type a. a shape -> bool = function
+  | Return _ -> false
+  | Field { schema; _ } -> has_recursion schema
+  | Optional (_, schema) -> has_recursion schema
+  | Both (one, other) -> shape_has_recursion one || shape_has_recursion other
+  | Apply (_, shape) -> shape_has_recursion shape
+
 let any_of = function
   | [] -> invalid_arg "Schema.any_of: the list is empty"
-  | schemas -> Any_of schemas
+  | schemas -> Any_of { schemas; recursive = List.exists has_recursion schemas }
 
 (** {2 Fields} *)
 
@@ -251,15 +259,19 @@ let tagged tag cases =
 (** {2 Recursion} *)
 
 (* Whether reading a value with [schema] can come back to [id] with the same
-   value, which would never end. A list and an object go on with a part of it. *)
+   value, which would never end. A list and an object go on with a part of it.
+
+   A schema that is still without a body is one around this one, and is looked at
+   when it is complete: a way back that leads through it leads back to it too. *)
 let rec returns_to : type a b. a Type.Id.t -> b t -> bool =
  fun id schema ->
   match schema with
   | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
   | Nullable schema -> returns_to id schema
   | Map (_, schema) -> returns_to id schema
-  | Any_of schemas -> List.exists (returns_to id) schemas
-  | Recursive node -> Type.Id.uid node.id = Type.Id.uid id || returns_to id (body_of node)
+  | Any_of { schemas; _ } -> List.exists (returns_to id) schemas
+  | Recursive node ->
+    Type.Id.uid node.id = Type.Id.uid id || Option.fold ~none:false ~some:(returns_to id) node.body
 
 let definition_name = Pattern.compile "^[a-zA-Z0-9._-]+$"
 

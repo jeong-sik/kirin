@@ -37,6 +37,14 @@ let test_field_limit () =
     (count (String.make 5000 '&' ^ repeat 1000 "a"));
   check fields "own limit" (refused 1) (Kirin.Urlencoded.parse ~max_fields:1 "a&b")
 
+let test_fields_on_demand () =
+  let text = repeat 100_000 "a=1" in
+  let before = Gc.allocated_bytes () in
+  let first = Option.map fst (Seq.uncons (Kirin.Urlencoded.fields text)) in
+  let bytes = Gc.allocated_bytes () -. before in
+  check (option (pair string string)) "the first field" (Some ("a", "1")) first;
+  if bytes > 10_000. then failf "%.0f bytes to read the first field" bytes
+
 let test_request () =
   check fields "form body" (Ok [ ("text", "hello, world"); ("text", "bye") ])
     (Kirin.Request.form_body (request "text=hello, world&text=bye"));
@@ -82,7 +90,8 @@ let () =
   run "Urlencoded"
     [ ( "parse",
         [ test_case "fields" `Quick test_fields;
-          test_case "field limit" `Quick test_field_limit ] );
+          test_case "field limit" `Quick test_field_limit;
+          test_case "no more fields than are asked for" `Quick test_fields_on_demand ] );
       ( "Request",
         [ test_case "form_body and query_fields" `Quick test_request;
           test_case "query and query_all" `Quick test_query;

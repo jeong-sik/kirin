@@ -17,7 +17,7 @@ type error =
   | Unreadable of Kirin_http.Body.error
       (** The body did not arrive as a whole, or is longer than
           {!Request.set_body_limit} allows. *)
-  | Invalid of Schema.error list
+  | Invalid of Schema.Error.t list
       (** What the client sent does not fit the schema, or is not JSON. *)
   | Not_a_form
       (** The Content-Type is neither [application/x-www-form-urlencoded] nor
@@ -43,7 +43,7 @@ val form : 'a Schema.fields -> Request.t -> ('a, error) result
     what {!Multipart.status} says for {!Bad_upload}. *)
 val status : error -> Http.Status.t
 
-(** The shape of {!Schema.errors_to_json} for every error. *)
+(** The shape of {!Schema.Error.to_json} for every error. *)
 val to_json : error -> Yojson.Safe.t
 
 (** {!to_json} with {!status}. *)

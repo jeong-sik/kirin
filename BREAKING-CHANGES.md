@@ -230,14 +230,33 @@ let submit = Kirin.validated_form user (fun user _req -> ...)
 | `object_ ~required [ field ... ]` | `obj (let+ ... and+ ... in ...)` with `field` and `optional_field` |
 | `array` | `list` |
 | `optional schema` | `nullable schema` for `null`, `optional_field` for a missing field |
-| `one_of` | `tagged` where a field names the case, otherwise `any_of` |
+| `one_of` | `tagged` where a field names the case, otherwise `any_of`: it takes the first schema that accepts the value, also when another one accepts it too |
 | `all_of` | one schema with all the limits, or `map` |
 | `any ()`, `null ()` | `json`, `nullable` |
 | ``enum [ `String "a"; ... ]`` | `enum [ ("a", A); ... ]` |
+| ``enum [ `Int 1; ... ]`` | ``any_of [ map (fun () -> Ok One) (const (`Int 1)); ... ]`` |
+| `const` of a fraction, a list or an object | `map` with a comparison |
+| `int ~minimum:0 ~exclusive_min:true ()` | `int ~minimum:1 ()` |
+| `float ~minimum:0. ~exclusive_min:true ()` | `float ~exclusive_minimum:0. ()` |
 | `custom f` | `map f schema` |
-| `email ()`, `uuid ()`, `uri ()`, `date ()`, `datetime ()` | `string ~format:Email ()`, `Uuid`, `Http_url`, `Date`, `Date_time` |
+| `email ()`, `uuid ()`, `uri ()`, `date ()`, `datetime ()` | ``string ~format:`Email ()``, `` `Uuid ``, `` `Http_url ``, `` `Date ``, `` `Date_time `` |
 | `positive_int ()`, `percentage ()` and the like | `int ~minimum:1 ()`, `float ~minimum:0. ~maximum:100. ()` |
-| `error.code = "string_too_long"` | `error.code = Too_long { max_length }`; the JSON has the same names as before |
+| `validated_body of_json schema handler` | `Kirin.validated schema handler`, whose handler gets the request after the value |
+| `error.code = "string_too_long"` | `error.code = Too_long { max_length }` |
+| `make_error ~path ~code message` | `{ path; code = Refused message }` |
+| `error_to_string`, `format_path` | `Error.message`, `String.concat "." error.path` |
+| `errors_to_string`, `errors_to_json` | `Error.to_json` |
+| `validate_format`, `coerce_string_to_json` | a schema, read with `decode` or `decode_pairs` |
+
+The answer to a request that does not fit has the same shape and the same codes
+as before, with these exceptions:
+
+- `one_of_none` and `one_of_multiple` are gone with `one_of`, `mapping_error` is
+  `custom_validation`, and `schema_too_deep` is `parse_error`.
+- A body that is not JSON gets a list of errors like any other, with the code
+  `parse_error`, instead of `{"error":"Invalid JSON"}`.
+- The path of a parameter in the query string is its name, `page`, and not
+  `query.page`.
 
 Some input is judged differently:
 

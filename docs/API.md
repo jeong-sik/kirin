@@ -302,9 +302,12 @@ A request that does not fit is answered without the handler:
 | `map check schema` | what `check` returns `Ok` for | the checked value |
 | `recursive "Tree" (fun tree -> ...)` | a value that contains itself | `'a` |
 
-The formats of `string` are `Email`, `Uuid`, `Http_url`, `Date` and
-`Date_time`. A `pattern` has the syntax of JavaScript's `u` flag. It is
-searched anywhere in the text: write `^` and `$` to describe the whole text.
+The formats of `string` are `` `Email ``, `` `Uuid ``, `` `Http_url ``, `` `Date ``
+and `` `Date_time ``, as in ``string ~format:`Email ()``. A `pattern` has the
+syntax of JavaScript's `u` flag. It is searched anywhere in the text: write `^`
+and `$` to describe the whole text. Give a `max_length` with it: matching takes
+time in proportion to the length of the text and to the size of the pattern, and
+a text that is too long is not matched.
 
 A wrong declaration, such as a broken pattern or a field that is declared
 twice, raises `Invalid_argument` when the schema is built. Build schemas when
@@ -320,11 +323,15 @@ val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) resul
 
 (* Values that you have already *)
 val Kirin.Schema.decode :
-  ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, error list) result
+  ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) result
 val Kirin.Schema.decode_pairs :
   ?max_errors:int -> ?files:(string * Multipart.file) list ->
-  'a fields -> (string * string) list -> ('a, error list) result
+  'a fields -> (string * string) list -> ('a, Error.t list) result
 ```
+
+An error is `{ path : string list; code : Schema.Error.code }`, where `code` is a
+closed variant such as `Too_long { max_length = 100 }`. `Schema.Error.message` is
+the text for people, and `Schema.Error.to_json` the answer above.
 
 A page for people shows the errors itself:
 
@@ -348,6 +355,13 @@ error. Objects and `json` take JSON text, also when a script sends it as a
 
 A browser sends an empty text for an input that nobody filled in. So the empty
 text counts as missing for an `optional_field` and for a field with a default.
+With `nullable` it is the `null`, so a page that changes a record can tell what
+to leave alone from what to clear:
+
+```ocaml
+(* None: not sent. Some None: emptied. Some (Some date): a new date. *)
+let due = Kirin.Schema.(optional_field "due" (nullable (string ~format:`Date ())))
+```
 
 A form with files is in memory as a whole:
 

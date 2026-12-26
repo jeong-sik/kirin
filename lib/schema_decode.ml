@@ -1,5 +1,6 @@
 (** Reading a value with a schema. *)
 
+open Schema_error
 open Schema_type
 
 let ( let* ) = Option.bind
@@ -118,7 +119,7 @@ module Steps = Map.Make (struct
 end)
 
 (* The errors so far, the last one first, and how many more may be listed. *)
-type log = { mutable errors : error list; mutable room : int; mutable omitted : int }
+type log = { mutable errors : Schema_error.t list; mutable room : int; mutable omitted : int }
 
 type result_of_recursive = Result_of : 'a Type.Id.t * 'a option -> result_of_recursive
 
@@ -129,20 +130,25 @@ type seen = { mutable below : seen Steps.t; mutable results : result_of_recursiv
    Then only the answer counts, not the errors. What a recursive schema made of
    a value is kept in [seen], so the next branch that needs it does not read the
    value again. Without that, each level of nesting would multiply the work by
-   the number of branches. *)
+   the number of branches. A union without a recursive schema in it keeps
+   nothing: what it multiplies the work by is as large as its declaration. *)
 type mode =
   | Report of step list * log  (** The steps to the value, the last one first. *)
-  | Decide of seen
+  | Decide of seen option
 
-let enter step = function
+let nothing_seen () = { below = Steps.empty; results = [] }
+
+let enter step mode =
+  match mode with
   | Report (steps, log) -> Report (step :: steps, log)
-  | Decide seen ->
+  | Decide None -> mode
+  | Decide (Some seen) ->
     (match Steps.find_opt step seen.below with
-     | Some below -> Decide below
+     | Some below -> Decide (Some below)
      | None ->
-       let below = { below = Steps.empty; results = [] } in
+       let below = nothing_seen () in
        seen.below <- Steps.add step below seen.below;
-       Decide below)
+       Decide (Some below))
 
 let path steps =
   List.rev_map (function Name name -> name | Index index -> string_of_int index) steps
@@ -150,7 +156,7 @@ let path steps =
 let report mode code =
   match mode with
   | Decide _ -> ()
-  | Report (_, log) when log.room = 0 -> log.omitted <- log.omitted + 1
+  | Report (_, log) when log.room <= 0 -> log.omitted <- log.omitted + 1
   | Report (steps, log) ->
     log.room <- log.room - 1;
     log.errors <- { path = path steps; code } :: log.errors
@@ -243,6 +249,22 @@ let only_known mode names members =
       end)
     true members
 
+(* Whether [null] is a value of the schema. *)
+let rec has_null : type a. a t -> bool = function
+  | Nullable _ -> true
+  | Map (_, schema) -> has_null schema
+  | Any_of { schemas; _ } -> List.exists has_null schemas
+  | Recursive node -> has_null (body_of node)
+  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
+
+(* What was sent for a field that may be missing. A browser sends an empty text
+   for an input that nobody filled in. That is the [null] of a schema that has
+   one, and nothing for any other. *)
+let filled_in name schema found =
+  match Names.find_opt name found with
+  | Some (Entries [ Text "" ]) when not (has_null schema) -> None
+  | sent -> sent
+
 let rec read : type a. mode -> a t -> input -> a option =
  fun mode schema input ->
   match schema with
@@ -285,8 +307,12 @@ let rec read : type a. mode -> a t -> input -> a option =
     let case = Field { name = tag; schema = Enum cases; default = None } in
     let* { names; shape } = read_fields mode case (of_members (Name_set.singleton tag) members) in
     read_fields mode shape (of_members names members)
-  | Any_of schemas ->
-    let seen = match mode with Decide seen -> seen | Report _ -> { below = Steps.empty; results = [] } in
+  | Any_of { schemas; recursive } ->
+    let seen =
+      match mode with
+      | Decide (Some _ as seen) -> seen
+      | Decide None | Report _ -> if recursive then Some (nothing_seen ()) else None
+    in
     (match List.find_map (fun schema -> read (Decide seen) schema input) schemas with
      | Some _ as value -> value
      | None -> fail mode No_match)
@@ -295,8 +321,8 @@ let rec read : type a. mode -> a t -> input -> a option =
     (match check value with Ok value -> Some value | Error message -> fail mode (Refused message))
   | Recursive node ->
     (match mode with
-     | Report _ -> read mode (body_of node) input
-     | Decide seen ->
+     | Report _ | Decide None -> read mode (body_of node) input
+     | Decide (Some seen) ->
        (match result_of node.id seen.results with
         | Some result -> result
         | None ->
@@ -321,14 +347,17 @@ and read_fields : type a. mode -> a shape -> input Names.t -> a option =
  fun mode shape found ->
   match shape with
   | Return value -> Some value
-  | Field { name; schema; default } ->
-    (match Names.find_opt name found, default with
-     | None, None -> fail (enter (Name name) mode) Required
-     | (None | Some (Entries [ Text "" ])), Some default -> Some default
-     | Some input, _ -> read (enter (Name name) mode) schema input)
-  | Optional (name, schema) ->
+  | Field { name; schema; default = None } ->
     (match Names.find_opt name found with
-     | None | Some (Entries [ Text "" ]) -> Some None
+     | None -> fail (enter (Name name) mode) Required
+     | Some input -> read (enter (Name name) mode) schema input)
+  | Field { name; schema; default = Some default } ->
+    (match filled_in name schema found with
+     | None -> Some default
+     | Some input -> read (enter (Name name) mode) schema input)
+  | Optional (name, schema) ->
+    (match filled_in name schema found with
+     | None -> Some None
      | Some input -> Option.map Option.some (read (enter (Name name) mode) schema input))
   | Both (one, other) ->
     (match read_fields mode one found with

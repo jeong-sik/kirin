@@ -48,10 +48,10 @@ let create_from_form req =
   match Kirin.Input.form user req with
   | Ok user -> Kirin.html (Kirin.html_escape (describe user))
   | Error (Invalid errors) ->
-    let line (error : Kirin.Schema.error) =
+    let line (error : Kirin.Schema.Error.t) =
       Printf.sprintf "<li>%s %s</li>"
         (Kirin.html_escape (String.concat "." error.path))
-        (Kirin.html_escape (Kirin.Schema.message error))
+        (Kirin.html_escape (Kirin.Schema.Error.message error))
     in
     Kirin.html ~status:`Bad_request ("<ul>" ^ String.concat "" (List.map line errors) ^ "</ul>")
   | Error error -> Kirin.Input.response error

@@ -410,7 +410,13 @@ let test_limits () =
   check outcome "default number of parts" ([], Ok ())
     (parse (form (List.init 1_000 (fun _ -> part (disposition "name=a; filename=\"\"") ""))));
   check outcome "more than the default number of parts" ([], Error (Too_many_parts { max_parts = 1_000 }))
-    (parse (form (List.init 1_001 (fun _ -> part (disposition "name=a; filename=\"\"") ""))))
+    (parse (form (List.init 1_001 (fun _ -> part (disposition "name=a; filename=\"\"") ""))));
+  let mib = 1024 * 1024 in
+  let field_of length = form [ text "a" (String.make length 'x') ] in
+  check (result unit error) "default size of a field" (Ok ()) (snd (parse (field_of mib)));
+  check outcome "more than the default size of a field"
+    ([], Error (Field_too_large { name = "a"; max_field_bytes = mib }))
+    (parse (field_of (mib + 1)))
 
 (* Each limit gives the same result however the form arrives. *)
 let test_limits_and_arrival () =

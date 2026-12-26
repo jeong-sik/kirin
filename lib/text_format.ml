@@ -1,13 +1,13 @@
 (** Kinds of text that {!Schema.string} can ask for. *)
 
-type t = Email | Uuid | Http_url | Date | Date_time
+type t = [ `Date | `Date_time | `Email | `Http_url | `Uuid ]
 
-let name = function
-  | Email -> "email"
-  | Uuid -> "uuid"
-  | Http_url -> "uri"
-  | Date -> "date"
-  | Date_time -> "date-time"
+let name : t -> string = function
+  | `Email -> "email"
+  | `Uuid -> "uuid"
+  | `Http_url -> "uri"
+  | `Date -> "date"
+  | `Date_time -> "date-time"
 
 (* https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address *)
 let email =
@@ -16,7 +16,19 @@ let email =
     (Printf.sprintf "^[a-zA-Z0-9.!#$%%&'*+/=?^_`{|}~-]+@%s(?:\\.%s)+$" label label)
 
 let uuid = Pattern.compile "^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
-let http_url = Pattern.compile "^https?://[^\\s\\x00-\\x1F\\x7F/$.?#][^\\s\\x00-\\x1F\\x7F]*$"
+
+(* The host is a name or an IPv6 address. The characters that a name must not have
+   are those of https://url.spec.whatwg.org/#forbidden-domain-code-point. *)
+let http_url =
+  let name = "[^\\s\\x00-\\x1F\\x7F#%/:<>?@\\[\\\\\\]^|]+" in
+  let up_to_65535 =
+    "(?:[0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+  in
+  Pattern.compile
+    (Printf.sprintf
+       "^[hH][tT][tT][pP][sS]?://(?:%s|\\[[0-9a-fA-F:.]+\\])(?::%s)?(?:[/?#][^\\s\\x00-\\x1F\\x7F]*)?$"
+       name up_to_65535)
+
 let date = Pattern.compile "^\\d{4}-\\d{2}-\\d{2}$"
 
 let date_time =
@@ -63,10 +75,10 @@ let time_exists text =
     let is_leap_second = seconds = 60 && in_utc = minutes_per_day - 1 in
     in_day hours minutes && (seconds <= 59 || is_leap_second)
 
-let matches format text =
+let matches (format : t) text =
   match format with
-  | Email -> Pattern.matches email text
-  | Uuid -> Pattern.matches uuid text
-  | Http_url -> Pattern.matches http_url text
-  | Date -> Pattern.matches date text && day_exists text
-  | Date_time -> Pattern.matches date_time text && day_exists text && time_exists text
+  | `Email -> Pattern.matches email text
+  | `Uuid -> Pattern.matches uuid text
+  | `Http_url -> Pattern.matches http_url text
+  | `Date -> Pattern.matches date text && day_exists text
+  | `Date_time -> Pattern.matches date_time text && day_exists text && time_exists text

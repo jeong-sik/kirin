@@ -2,14 +2,15 @@
 
 open Alcotest
 module Schema = Kirin.Schema
+module Error = Schema.Error
 module Input = Kirin.Input
 
 (** {1 Helpers} *)
 
-let error : Schema.error testable =
+let error : Error.t testable =
   testable
-    (fun ppf (e : Schema.error) ->
-      Fmt.pf ppf "%s %s" (match e.path with [] -> "root" | path -> String.concat "." path) (Schema.message e))
+    (fun ppf (e : Error.t) ->
+      Fmt.pf ppf "%s %s" (match e.path with [] -> "root" | path -> String.concat "." path) (Error.message e))
     ( = )
 
 let decoded value = result value (Alcotest.list error)
@@ -17,10 +18,10 @@ let parse text = match Kirin.Json.parse text with Ok json -> json | Error e -> f
 let decode schema text = Schema.decode schema (parse text)
 let codes = function
   | Ok _ -> []
-  | Error errors -> List.map (fun (e : Schema.error) -> e.code) errors
+  | Error errors -> List.map (fun (e : Error.t) -> e.code) errors
 
-let code : Schema.code testable =
-  testable (fun ppf code -> Fmt.string ppf (Schema.message { path = []; code })) ( = )
+let code : Error.code testable =
+  testable (fun ppf code -> Fmt.string ppf (Error.message { path = []; code })) ( = )
 
 (* Whether the schema accepts the text, and with which error it does not. *)
 let accepts schema (text, expected) =
@@ -66,7 +67,7 @@ let test_all_errors () =
     Schema.(
       let+ id = field "id" (string ~min_length:2 ~pattern:"^[a-z]+$" ())
       and+ items = field "items" (list ~max_items:2 (obj item))
-      and+ email = field "email" (string ~format:Email ()) in
+      and+ email = field "email" (string ~format:`Email ()) in
       (id, items, email))
   in
   check (Alcotest.list error) "in the order of the declaration"
@@ -100,7 +101,12 @@ let test_many_errors () =
   check Alcotest.int "all of 100" 100 (listed 100);
   check Alcotest.int "100 and the count of the rest" 101 (listed 101);
   check (option code) "the count" (Some (More_errors { omitted = 900 }))
-    (List.nth_opt (codes (Schema.decode schema (wrong 1_000))) 100)
+    (List.nth_opt (codes (Schema.decode schema (wrong 1_000))) 100);
+  List.iter
+    (fun max_errors ->
+      check (Alcotest.list code) "only the count" [ More_errors { omitted = 3 } ]
+        (codes (Schema.decode ~max_errors schema (wrong 3))))
+    [ 0; -1 ]
 
 (** {1 Texts} *)
 
@@ -113,12 +119,12 @@ let test_length () =
       ("가나다라마", [ Too_long { max_length = 4 } ]);
       ("😀😀😀😀", []);
       ("abcde", [ Too_long { max_length = 4 } ]) ];
-  check (Alcotest.list code) "not UTF-8" [ Schema.Not_utf_8 ] (codes (Schema.decode name (`String "\xFF\xFF")));
-  check (Alcotest.list code) "not a text" [ Schema.Wrong_type String ] (codes (decode name "12"))
+  check (Alcotest.list code) "not UTF-8" [ Error.Not_utf_8 ] (codes (Schema.decode name (`String "\xFF\xFF")));
+  check (Alcotest.list code) "not a text" [ Error.Wrong_type String ] (codes (decode name "12"))
 
 let test_pattern () =
   let matches pattern = accepts (Schema.string ~pattern ()) in
-  let no pattern = [ Schema.Wrong_pattern { pattern } ] in
+  let no pattern = [ Error.Wrong_pattern { pattern } ] in
   List.iter
     (fun (pattern, text, is_match) -> matches pattern (text, if is_match then [] else no pattern))
     [ (* the end of the text is the end, and not a line *)
@@ -178,28 +184,32 @@ let test_formats () =
     List.iter (fun text -> accepts schema (text, [])) yes;
     List.iter (fun text -> accepts schema (text, [ Wrong_format format ])) no
   in
-  format Email
+  format `Email
     ~yes:[ "test@example.com"; "first.last+tag@mail.example.co.kr"; "o'brien@example.com"; "a@xn--80ak6aa92e.xn--p1ai" ]
     ~no:
       [ "invalid-email"; "user@localhost"; "a@b..com"; "a@-b.com"; "@example.com"; "a b@example.com";
         "user@example.com\nSet-Cookie: evil=1"; "user@example.com\r"; "user@example.com\x00evil";
         "user@example.com<script>" ];
-  format Uuid
+  format `Uuid
     ~yes:[ "550e8400-e29b-41d4-a716-446655440000"; "550E8400-E29B-41D4-A716-446655440000" ]
     ~no:
       [ "550e8400e29b41d4a716446655440000"; "550e8400-e29b-41d4-a716-44665544000g";
         "550e8400-e29b-41d4-a716-446655440000\nINJECTED" ];
-  format Http_url
-    ~yes:[ "https://example.com/path"; "http://localhost:8080?a=b#c"; "https://예시.한국/길" ]
+  format `Http_url
+    ~yes:
+      [ "https://example.com/path"; "http://localhost:8080?a=b#c"; "https://예시.한국/길"; "HTTPS://Example.com";
+        "http://127.0.0.1:0/"; "http://a:65535/"; "http://[2001:db8::1]:8080/x@y:z" ]
     ~no:
       [ "example.com"; "ftp://example.com"; "javascript:alert(1)"; "https://"; "https:///path"; "https://a b";
-        "https://x.com\nINJECTED"; "https://x.com/\x01" ];
-  format Date
+        "https://x.com\nINJECTED"; "https://x.com/\x01"; " https://x.com"; "https://:80/"; "http://x.com:abc/path";
+        "http://x.com:65536/"; "http://x.com:99999999/"; "http://%zz/"; "http://[::1"; "http://x.com\\y";
+        "https://bank.example@other.example/"; "https://name:password@x.com/" ];
+  format `Date
     ~yes:[ "2024-12-25"; "2024-02-29"; "2000-02-29"; "2023-12-31" ]
     ~no:
       [ "2024-99-99"; "2023-02-29"; "1900-02-29"; "2024-04-31"; "2024-00-10"; "2024-10-00"; "2024-1-1";
         "24-12-25"; "2024-12-25\nINJECTED"; "2024-12-25T00:00:00Z" ];
-  format Date_time
+  format `Date_time
     ~yes:
       [ "2024-12-25T10:30:00Z"; "2024-12-25t10:30:00z"; "2024-12-25T10:30:00.123456+09:00";
         "2024-12-25T23:59:59-23:59"; "1998-12-31T23:59:60Z"; "1999-01-01T08:59:60+09:00" ]
@@ -209,12 +219,12 @@ let test_formats () =
         "2024-12-25T10:30:00+0900"; "2024-12-25T10:30:00+24:00"; "2024-12-25T10:30:00+09:60";
         "2024-12-25 10:30:00Z"; "2024-12-25T10:30:00Zjunk" ];
   check (decoded Alcotest.string) "a UUID in lower case" (Ok "550e8400-e29b-41d4-a716-446655440000")
-    (Schema.decode (Schema.string ~format:Uuid ()) (`String "550E8400-E29B-41D4-A716-446655440000"))
+    (Schema.decode (Schema.string ~format:`Uuid ()) (`String "550E8400-E29B-41D4-A716-446655440000"))
 
 (** {1 Numbers} *)
 
-let too_small ?(exclusive = false) minimum = Schema.Too_small { minimum; exclusive }
-let too_large ?(exclusive = false) maximum = Schema.Too_large { maximum; exclusive }
+let too_small ?(exclusive = false) minimum = Error.Too_small { minimum; exclusive }
+let too_large ?(exclusive = false) maximum = Error.Too_large { maximum; exclusive }
 
 let test_int () =
   let whole = Schema.int () in
@@ -223,7 +233,7 @@ let test_int () =
     [ ("42", 42); ("3.0", 3); ("1e3", 1000); ("-0.0", 0); ("4611686018427387903", max_int) ];
   List.iter
     (fun (schema, text, expected) -> check (Alcotest.list code) text expected (codes (decode schema text)))
-    [ (whole, "3.5", [ Schema.Wrong_type Integer ]);
+    [ (whole, "3.5", [ Error.Wrong_type Integer ]);
       (whole, {|"3"|}, [ Wrong_type Integer ]);
       (whole, "null", [ Wrong_type Integer ]);
       (whole, "10000000000000000000", [ too_large (`Int max_int) ]);
@@ -244,7 +254,7 @@ let test_float () =
     [ ("3.5", 3.5); ("3", 3.); ("10000000000000000000", 1e19) ];
   let refused schema json expected = check (Alcotest.list code) "" expected (codes (Schema.decode schema json)) in
   List.iter
-    (fun value -> refused any (`Float value) [ Schema.Wrong_type Number ])
+    (fun value -> refused any (`Float value) [ Error.Wrong_type Number ])
     [ Float.nan; Float.infinity; Float.neg_infinity ];
   refused (Schema.float ~minimum:0. ~maximum:100. ()) (`Float 100.) [];
   refused (Schema.float ~minimum:0. ~maximum:100. ()) (`Float 100.5) [ too_large (`Float 100.) ];
@@ -265,6 +275,16 @@ let test_multiple_of () =
 
 (** {1 Values with parts} *)
 
+(* Looking for each item in all of the others would take a minute. *)
+let test_many_distinct_items () =
+  let count = 100_000 in
+  let items : Yojson.Safe.t = `List (List.init count (fun i -> `Int i)) in
+  let before = Sys.time () in
+  let read = Schema.(decode (list ~unique_items:true (int ()))) items in
+  let seconds = Sys.time () -. before in
+  check Alcotest.int "all of them" count (match read with Ok items -> List.length items | Error _ -> 0);
+  if seconds > 10. then failf "%.1f seconds of CPU time" seconds
+
 let test_list () =
   let schema = Schema.(list ~min_items:1 ~max_items:3 ~unique_items:true json) in
   List.iter
@@ -276,7 +296,7 @@ let test_list () =
       ("[1,2,1.0]", [ { path = [ "2" ]; code = Duplicate_item } ]);
       ({|[{"a":1,"b":2},{"b":2,"a":1}]|}, [ { path = [ "1" ]; code = Duplicate_item } ]);
       ({|{"0":1}|}, [ { path = []; code = Wrong_type Array } ]) ];
-  check (Alcotest.list code) "a value that JSON cannot print" [ Schema.Duplicate_item ]
+  check (Alcotest.list code) "a value that JSON cannot print" [ Error.Duplicate_item ]
     (codes (Schema.decode schema (`List [ `Float Float.nan; `Float Float.nan ])))
 
 let test_missing_and_null () =
@@ -286,19 +306,30 @@ let test_missing_and_null () =
   check nick "null" (Ok (Some None)) (decode missing_or_null {|{"nick":null}|});
   check nick "there" (Ok (Some (Some "x"))) (decode missing_or_null {|{"nick":"x"}|});
   let optional = Schema.(obj (optional_field "nick" (string ()))) in
-  check (Alcotest.list code) "null is not missing" [ Schema.Wrong_type String ] (codes (decode optional {|{"nick":null}|}))
+  check (Alcotest.list code) "null is not missing" [ Error.Wrong_type String ] (codes (decode optional {|{"nick":null}|}));
+  (* In a form, an input that somebody has emptied. *)
+  let due = Schema.(optional_field "due" (nullable (string ~format:`Date ()))) in
+  check nick "not in the form" (Ok None) (Schema.decode_pairs due []);
+  check nick "emptied" (Ok (Some None)) (Schema.decode_pairs due [ ("due", "") ]);
+  check nick "a date" (Ok (Some (Some "2024-02-29"))) (Schema.decode_pairs due [ ("due", "2024-02-29") ]);
+  let checked = Schema.(optional_field "due" (map Result.ok (any_of [ nullable (string ~format:`Date ()) ]))) in
+  check nick "emptied, inside other schemas" (Ok (Some None)) (Schema.decode_pairs checked [ ("due", "") ]);
+  let limit = Schema.(field ~default:(Some 20) "limit" (nullable (int ()))) in
+  let number = decoded (option Alcotest.int) in
+  check number "the default" (Ok (Some 20)) (Schema.decode_pairs limit []);
+  check number "no limit" (Ok None) (Schema.decode_pairs limit [ ("limit", "") ])
 
 type status = Draft | Published
 
 let test_enum_and_const () =
   let status = Schema.enum [ ("draft", Draft); ("published", Published) ] in
   check Alcotest.bool "the value of the name" true (decode status {|"published"|} = Ok Published);
-  check (Alcotest.list code) "another name" [ Schema.Not_in_enum [ "draft"; "published" ] ] (codes (decode status {|"x"|}));
+  check (Alcotest.list code) "another name" [ Error.Not_in_enum [ "draft"; "published" ] ] (codes (decode status {|"x"|}));
   List.iter
     (fun (constant, text, expected) ->
       check (Alcotest.list code) text expected (codes (decode (Schema.const constant) text)))
     [ (`String "v1", {|"v1"|}, []);
-      (`String "v1", {|"v2"|}, [ Schema.Not_constant (`String "v1") ]);
+      (`String "v1", {|"v2"|}, [ Error.Not_constant (`String "v1") ]);
       (`Int 1, "1", []);
       (`Int 1, "1.0", []);
       (`Int 1, "true", [ Not_constant (`Int 1) ]);
@@ -330,7 +361,7 @@ let test_tagged () =
   check Alcotest.bool "nothing" true (decode shape {|{"type":"nothing"}|} = Ok Nothing);
   List.iter
     (fun (text, expected) -> check (Alcotest.list error) text [ expected ] (errors text))
-    [ ({|{"type":"circle"}|}, { Schema.path = [ "radius" ]; code = Required });
+    [ ({|{"type":"circle"}|}, { Error.path = [ "radius" ]; code = Required });
       ({|{"radius":2}|}, { path = [ "type" ]; code = Required });
       ({|{"type":"line"}|}, { path = [ "type" ]; code = Not_in_enum [ "circle"; "square"; "nothing" ] });
       ({|{"type":1}|}, { path = [ "type" ]; code = Wrong_type String });
@@ -344,6 +375,20 @@ let test_any_of () =
   check (decoded Alcotest.string) "none" (Error [ { path = []; code = No_match } ]) (decode id {|"ab"|});
   let both = Schema.(any_of [ map (fun _ -> Ok 1) (string ()); map (fun _ -> Ok 2) (string ()) ]) in
   check (decoded Alcotest.int) "the first of two" (Ok 1) (decode both {|"x"|})
+
+(* What a union without recursion has read before is not kept. *)
+let test_memory_of_a_union () =
+  let items : Yojson.Safe.t = `List (List.init 10_000 (fun i -> `Int i)) in
+  let bytes schema =
+    let before = Gc.allocated_bytes () in
+    let read = Schema.decode schema items in
+    let after = Gc.allocated_bytes () in
+    check Alcotest.bool "accepted" true (Result.is_ok read);
+    after -. before
+  in
+  let numbers = Schema.(list (int ())) in
+  let alone = bytes numbers and in_a_union = bytes (Schema.any_of [ numbers ]) in
+  if in_a_union > 1.1 *. alone then failf "%.0f bytes for a list, %.0f in a union" alone in_a_union
 
 let test_map () =
   let even = Schema.(map (fun n -> if n mod 2 = 0 then Ok (n / 2) else Error "must be even") (int ())) in
@@ -370,6 +415,43 @@ let test_recursive () =
   check (Alcotest.list error) "the path of an error"
     [ { path = [ "children"; "0"; "children"; "0"; "value" ]; code = Required } ]
     (match decode tree {|{"value":1,"children":[{"value":2,"children":[{}]}]}|} with Ok _ -> [] | Error e -> e)
+
+(* Two schemas that contain each other. *)
+type term = Number of int | Call of { name : string; arguments : argument list }
+and argument = Plain of term | Labelled of string * term
+
+let term =
+  Schema.(
+    recursive "Term" (fun term ->
+        let argument =
+          recursive "Argument" (fun _ ->
+              any_of
+                [ obj
+                    (let+ label = field "label" (string ())
+                     and+ value = field "value" term in
+                     Labelled (label, value));
+                  map (fun term -> Ok (Plain term)) term ])
+        in
+        any_of
+          [ map (fun n -> Ok (Number n)) (int ());
+            obj
+              (let+ name = field "name" (string ())
+               and+ arguments = field "arguments" (list argument) in
+               Call { name; arguments }) ]))
+
+let test_mutually_recursive () =
+  check Alcotest.bool "nested" true
+    (decode term {|{"name":"add","arguments":[1,{"label":"by","value":{"name":"negate","arguments":[2]}}]}|}
+     = Ok
+         (Call
+            { name = "add";
+              arguments =
+                [ Plain (Number 1); Labelled ("by", Call { name = "negate"; arguments = [ Plain (Number 2) ] }) ] }));
+  match Schema.json_schema term with
+  | `Assoc keywords ->
+    let definitions = match List.assoc_opt "$defs" keywords with Some (`Assoc named) -> List.map fst named | _ -> [] in
+    check (Alcotest.list Alcotest.string) "both are written once" [ "Argument"; "Term" ] definitions
+  | _ -> fail "not an object"
 
 (* The body of n nested filters that made the old validation run for minutes:
    632 bytes for n = 31. *)
@@ -426,25 +508,29 @@ let test_conversions () =
   value Alcotest.int (Schema.int ()) "-007" (-7);
   value (Alcotest.float 0.) (Schema.float ()) "1e3" 1000.;
   value (Alcotest.float 0.) (Schema.float ()) ".5" 0.5;
-  value Alcotest.bool Schema.bool "on" true;
-  value Alcotest.bool Schema.bool "False" false;
+  List.iter
+    (fun (word, expected) -> value Alcotest.bool Schema.bool word expected)
+    [ ("true", true); ("1", true); ("yes", true); ("on", true); ("True", true); ("ON", true);
+      ("false", false); ("0", false); ("no", false); ("off", false); ("False", false); ("OFF", false) ];
   value Alcotest.int Schema.(map (fun n -> Ok (n + 1)) (int ())) "5" 6;
   value (option Alcotest.int) Schema.(nullable (int ())) "" None;
   value (option Alcotest.int) Schema.(nullable (int ())) "5" (Some 5);
   value Alcotest.int Schema.(enum [ ("one", 1) ]) "one" 1;
   value Alcotest.unit (Schema.const (`Int 1)) "1" ();
+  value Alcotest.unit (Schema.const (`String "v1")) "v1" ();
+  value Alcotest.unit (Schema.const (`Bool true)) "yes" ();
   value Alcotest.string (Schema.any_of [ Schema.(map (fun _ -> Ok "number") (int ())); Schema.string () ]) "5" "number";
   value (Alcotest.list Alcotest.int) Schema.(list (int ())) "5" [ 5 ];
   value (Alcotest.float 0.) (Schema.(map (function Circle r -> Ok r | Square _ | Nothing -> Error "") shape))
     {|{"type":"circle","radius":2}|} 2.;
   let wrong label schema texts expected = check (Alcotest.list code) label expected (read schema texts) in
   List.iter
-    (fun text -> wrong text (Schema.int ()) [ text ] [ Schema.Wrong_type Integer ])
+    (fun text -> wrong text (Schema.int ()) [ text ] [ Error.Wrong_type Integer ])
     [ "0x10"; "1_000"; "+5"; " 5"; "5 "; "5.0"; "1e3"; ""; "-"; "五" ];
   List.iter
-    (fun text -> wrong text (Schema.float ()) [ text ] [ Schema.Wrong_type Number ])
+    (fun text -> wrong text (Schema.float ()) [ text ] [ Error.Wrong_type Number ])
     [ "0x1p3"; "1_0.5"; "nan"; "inf"; "5."; "1e999"; "" ];
-  wrong "yes?" Schema.bool [ "yes?" ] [ Schema.Wrong_type Boolean ];
+  wrong "yes?" Schema.bool [ "yes?" ] [ Error.Wrong_type Boolean ];
   wrong "too large" (Schema.int ()) [ "10000000000000000000" ] [ too_large (`Int max_int) ];
   wrong "twice" (Schema.int ()) [ "1"; "2" ] [ Repeated_field ];
   wrong "missing" (Schema.int ()) [] [ Required ];
@@ -494,7 +580,7 @@ let test_files () =
   let decode files pairs = Schema.decode_pairs ~files album pairs in
   let accepted label files pairs expected =
     match decode files pairs with
-    | Error errors -> failf "%s: %s" label (Yojson.Safe.to_string (Schema.errors_to_json errors))
+    | Error errors -> failf "%s: %s" label (Yojson.Safe.to_string (Error.to_json errors))
     | Ok { title; cover; back; photos; width } ->
       let title', cover', back', photos', width' = expected in
       check Alcotest.string (label ^ ": title") title' title;
@@ -525,7 +611,7 @@ let test_files () =
     [ { path = [ "photos" ]; code = Too_many_items { max_items = 2 } }; { path = [ "photos"; "2" ]; code = Duplicate_item } ];
   refused "a file that is not JSON" [ ("cover", a); ("size", a) ] [ ("title", "x") ]
     [ { path = [ "size" ]; code = Not_json (Result.get_error (Kirin.Json.parse a.content)) } ];
-  check (Alcotest.list code) "JSON has no files" [ Schema.Not_a_file ] (codes (Schema.decode Schema.file (`String "a.png")))
+  check (Alcotest.list code) "JSON has no files" [ Error.Not_a_file ] (codes (Schema.decode Schema.file (`String "a.png")))
 
 (** {1 Wrong declarations} *)
 
@@ -542,12 +628,23 @@ let test_wrong_declarations () =
         ("a huge pattern", fun () -> ignore (string ~pattern:"(a{1000}){1000}" ()));
         ("multiples of 0", fun () -> ignore (int ~multiple_of:0 ()));
         ("multiples of nan", fun () -> ignore (float ~multiple_of:Float.nan ()));
+        ("a limit that is not a number", fun () -> ignore (float ~minimum:Float.nan ()));
+        ("a limit without end", fun () -> ignore (float ~exclusive_maximum:Float.infinity ()));
+        ("an int above the maximum", fun () -> ignore (int ~minimum:2 ~maximum:1 ()));
+        ("a float above the maximum", fun () -> ignore (float ~minimum:0.2 ~maximum:0.1 ()));
+        ("nothing between the limits", fun () -> ignore (float ~exclusive_minimum:2. ~exclusive_maximum:1. ()));
+        ("a text longer than allowed", fun () -> ignore (string ~min_length:2 ~max_length:1 ()));
+        ("a negative length", fun () -> ignore (string ~min_length:(-1) ()));
+        ("a negative maximum length", fun () -> ignore (string ~max_length:(-1) ()));
+        ("more items than allowed", fun () -> ignore (list ~min_items:2 ~max_items:1 bool));
         ("no names", fun () -> ignore (enum []));
         ("a name twice", fun () -> ignore (enum [ ("a", 1); ("a", 2) ]));
         ("no branches", fun () -> ignore (any_of []));
         ("a field twice", fun () -> ignore (( and+ ) (field "a" bool) (field "a" bool)));
         ("the tag is a field", fun () -> ignore (tagged "type" [ ("a", field "type" bool) ]));
         ("itself without a field", fun () -> ignore (recursive "R" (fun r -> any_of [ bool; r ])));
+        ( "itself through another one",
+          fun () -> ignore (recursive "A" (fun a -> map Result.ok (recursive "B" (fun _ -> any_of [ bool; a ])))) );
         ("a name for a reference", fun () -> ignore (recursive "a/b" (fun _ -> bool)));
         ( "two recursive schemas with one name",
           fun () ->
@@ -561,7 +658,7 @@ let json = testable (Yojson.Safe.pretty_print ~std:false) ( = )
 let test_json_schema () =
   let product =
     Schema.(
-      let+ name = field "name" (string ~min_length:1 ~max_length:100 ~pattern:"^[^<]*$" ~format:Uuid ())
+      let+ name = field "name" (string ~min_length:1 ~max_length:100 ~pattern:"^[^<]*$" ~format:`Uuid ())
       and+ price = field "price" (float ~exclusive_minimum:0. ~multiple_of:0.5 ())
       and+ status = field ~default:Draft "status" (enum [ ("draft", Draft); ("published", Published) ])
       and+ size = optional_field "size" (nullable (int ~minimum:1 ~maximum:9 ~multiple_of:2 ()))
@@ -594,14 +691,58 @@ let test_json_schema () =
             "properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},
             "required":["value"]}}}|})
     (Schema.json_schema (Schema.list tree));
-  check json "a file" (parse {|{"contentMediaType":"application/octet-stream"}|}) (Schema.json_schema Schema.file)
+  check json "a file" (parse {|{"contentMediaType":"application/octet-stream"}|}) (Schema.json_schema Schema.file);
+  List.iter
+    (fun (format, name) ->
+      check json name (`Assoc [ ("type", `String "string"); ("format", `String name) ])
+        (Schema.json_schema (Schema.string ~format ())))
+    [ (`Email, "email"); (`Uuid, "uuid"); (`Http_url, "uri"); (`Date, "date"); (`Date_time, "date-time") ]
+
+(* Programs compare with these names. *)
+let test_error_names () =
+  let name code =
+    match Error.to_json [ { path = []; code } ] with
+    | `Assoc [ ("errors", `List [ `Assoc [ ("path", `String "root"); ("message", `String _); ("code", `String name) ] ]) ] -> name
+    | _ -> fail "not the shape of an error"
+  in
+  List.iter
+    (fun (code, expected) -> check Alcotest.string expected expected (name code))
+    [ (Error.Required, "required_field");
+      (Repeated_field, "repeated_field");
+      (Unknown_field, "unknown_field");
+      (Wrong_type String, "type_error");
+      (Not_a_file, "not_a_file");
+      (Not_utf_8, "invalid_utf8");
+      (Too_short { min_length = 1 }, "string_too_short");
+      (Too_long { max_length = 1 }, "string_too_long");
+      (Wrong_pattern { pattern = "a" }, "pattern_mismatch");
+      (Wrong_format `Email, "format_invalid");
+      (too_small (`Int 1), "number_too_small");
+      (too_large (`Int 1), "number_too_large");
+      (Not_multiple_of (`Int 2), "not_multiple_of");
+      (Too_few_items { min_items = 1 }, "array_too_short");
+      (Too_many_items { max_items = 1 }, "array_too_long");
+      (Duplicate_item, "duplicate_item");
+      (Not_in_enum [ "a" ], "invalid_enum");
+      (Not_constant (`Int 1), "const_mismatch");
+      (No_match, "any_of_none");
+      (Refused "no", "custom_validation");
+      (Not_json { offset = 0; reason = Unexpected_end }, "parse_error");
+      (More_errors { omitted = 1 }, "more_errors") ]
+
+let test_numbers_in_messages () =
+  List.iter
+    (fun (number, expected) ->
+      check Alcotest.string expected ("must be at least " ^ expected)
+        (Error.message { path = []; code = too_small number }))
+    [ (`Int 3, "3"); (`Float 0.07, "0.07"); (`Float 100., "100"); (`Float (0.1 +. 0.2), "0.30000000000000004") ]
 
 let test_errors_to_json () =
   check json "the shape"
     (parse
-       {|{"errors":[{"path":"items.0.price","message":"must be greater than 0.0","code":"number_too_small"},
+       {|{"errors":[{"path":"items.0.price","message":"must be greater than 0","code":"number_too_small"},
                     {"path":"root","message":"must be an object","code":"type_error"}]}|})
-    (Schema.errors_to_json
+    (Error.to_json
        [ { path = [ "items"; "0"; "price" ]; code = too_small ~exclusive:true (`Float 0.) };
          { path = []; code = Wrong_type Object } ])
 
@@ -637,6 +778,9 @@ let test_requests () =
   same "too many fields"
     (413, {|{"errors":[{"path":"root","message":"more than 1000 fields","code":"too_many_fields"}]}|})
     (answer (from_form (request ~content_type:urlencoded (String.concat "&" (List.init 1001 (fun _ -> "a"))))));
+  same "too many parameters"
+    (413, {|{"errors":[{"path":"root","message":"more than 1000 fields","code":"too_many_fields"}]}|})
+    (answer (from_query (request ~target:("/?name=Ann" ^ String.concat "" (List.init 1000 (fun _ -> "&a"))) "")));
   List.iter
     (fun content_type ->
       same "not a form"
@@ -731,13 +875,16 @@ let () =
         [ quick "int" test_int; quick "float" test_float; quick "multiple_of with decimal steps" test_multiple_of ] );
       ( "parts",
         [ quick "list" test_list;
+          quick "many distinct items" test_many_distinct_items;
           quick "missing and null" test_missing_and_null;
           quick "enum and const" test_enum_and_const;
           quick "unknown and repeated names" test_names;
           quick "tagged" test_tagged;
           quick "any_of" test_any_of;
+          quick "memory of a union" test_memory_of_a_union;
           quick "map" test_map;
           quick "recursive" test_recursive;
+          quick "mutually recursive" test_mutually_recursive;
           quick "nested unions read each value once" test_nested_unions ] );
       ( "forms",
         [ quick "conversions" test_conversions;
@@ -745,7 +892,10 @@ let () =
           quick "files" test_files ] );
       ("declarations", [ quick "wrong ones raise" test_wrong_declarations ]);
       ( "documents",
-        [ quick "JSON Schema" test_json_schema; quick "errors as JSON" test_errors_to_json ] );
+        [ quick "JSON Schema" test_json_schema;
+          quick "names of errors" test_error_names;
+          quick "numbers in messages" test_numbers_in_messages;
+          quick "errors as JSON" test_errors_to_json ] );
       ( "requests",
         [ quick "validated, validated_query, validated_form" test_requests;
           quick "uploads" test_uploads;
