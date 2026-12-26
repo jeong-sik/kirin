@@ -27,14 +27,13 @@ let change way fn =
    way and the wait. *)
 let await_change way = Eio.Condition.await_no_mutex way.changed
 
-let set_room way room = change way (fun () -> way.room <- room)
+let set_room way room = change way (fun () -> way.room <- Int.max way.room room)
 let after_the_end () = failwith "Something was sent after the end of this side of the connection"
 
 let put way bytes =
   match way.state with
   | `Ended -> after_the_end ()
-  | `Broken -> ()
-  | `Open ->
+  | `Broken | `Open ->
     if bytes <> "" then
       change way (fun () ->
         way.room <- way.room - String.length bytes;
@@ -122,7 +121,7 @@ end
 let close side =
   if not side.is_closed then begin
     side.is_closed <- true;
-    finish side.writes;
+    end_writing side;
     break side.reads;
     side.on_close ()
   end
