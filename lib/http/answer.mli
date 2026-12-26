@@ -63,6 +63,11 @@ val respond :
     on. *)
 val begins : t -> Http.Status.t -> unit
 
+(** [ends t] says that all of the response has left. {!deliver} says so too when [send] has
+    returned: this is for a [send] that still has something to do for the connection, which is
+    no part of the request and of its time. *)
+val ends : t -> unit
+
 (** [write_body t ~length write send] runs the writer of a streamed body, with [send] for its
     pieces. When [length] was announced, it raises for a body that is longer, before it sends
     too much, and for one that is shorter. *)

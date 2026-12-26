@@ -5,7 +5,7 @@ type t = {
   failure : unit -> Output.failure option;
   (* The status of the response, when a part of it may have left. *)
   mutable status : Http.Status.t option;
-  mutable ending : Application.ending option;
+  mutable ended : (Application.ending * float) option;  (* how, and when *)
   mutable asks_for_go_ahead : bool;
   mutable handler_time : Timers.limit option;
   mutable waited : float;  (* seconds, for the body *)
@@ -19,32 +19,40 @@ let run transport (application : Application.t) ~head ~start ~sent ~failure fn =
       head;
       failure;
       status = None;
-      ending = None;
+      ended = None;
       asks_for_go_ahead = Option.fold head ~none:false ~some:Head.expects_continue;
       handler_time = None;
       waited = 0.;
     }
   in
   let finished () =
-    let ending : Application.ending =
-      match t.ending with
-      | Some ending -> ending
-      | None -> if Eio.Fiber.is_cancelled () then Stopped else Cut
+    let ending, time =
+      match t.ended with
+      | Some ended -> ended
+      | None ->
+        let ending : Application.ending = if Eio.Fiber.is_cancelled () then Stopped else Cut in
+        ending, Timers.now transport.shared.timers
     in
-    let seconds = Timers.now transport.shared.timers -. start in
+    let seconds = time -. start in
     application.on_finished head { status = t.status; sent = sent (); seconds; ending }
   in
   Fun.protect ~finally:finished (fun () -> fn t)
 
-(* The client *)
+(* What comes first is the end. It is [ending], unless the client has not taken what was
+   sent. *)
+let ends_as t (ending : Application.ending) =
+  if Option.is_none t.ended then begin
+    let ending : Application.ending =
+      match t.failure () with
+      | Some Stalled -> Stalled
+      | Some (Lost _) -> Client_left
+      (* Something in the application has cancelled a [send]. *)
+      | Some Interrupted | None -> ending
+    in
+    t.ended <- Some (ending, Timers.now t.transport.shared.timers)
+  end
 
-(* [otherwise], unless the client has not taken what was sent. *)
-let ending t ~otherwise : Application.ending =
-  match t.failure () with
-  | Some Stalled -> Stalled
-  | Some (Lost _) -> Client_left
-  (* Something in the application has cancelled a [send]. *)
-  | Some Interrupted | None -> otherwise
+(* The client *)
 
 (* Fails the switch of its request. *)
 exception Client_left
@@ -55,8 +63,7 @@ let for_client t fn =
   match Eio.Switch.run ~name:"request" fn with
   | result -> Some result
   | exception Client_left ->
-    (* It may have left when it had everything. *)
-    if Option.is_none t.ending then t.ending <- Some (ending t ~otherwise:Client_left);
+    ends_as t Client_left;
     None
 
 (* The request *)
@@ -152,6 +159,7 @@ let respond t ~sw ~body (head : Head.t) =
 (* The response *)
 
 let begins t status = t.status <- Some status
+let ends t = ends_as t Whole
 
 exception Wrong_length of { declared : int; written : int }
 
@@ -204,13 +212,13 @@ let deliver t ~problem ~send ~cut outcome =
     | None -> (
         match send response with
         | next ->
-          t.ending <- Some (ending t ~otherwise:Whole);
+          ends t;
           Ok next
         | exception exn ->
           let failure = own_failure exn in
           if Option.is_none t.status && Option.is_none (t.failure ()) then Error failure
           else begin
-            t.ending <- Some (ending t ~otherwise:Cut);
+            ends_as t Cut;
             if not (is_because_of_client t response.body exn) then
               report t.head
                 (match response.body with
