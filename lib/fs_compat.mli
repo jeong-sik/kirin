@@ -1,65 +1,48 @@
-(** Fs_compat - Eio-native file I/O with blocking fallback.
+(** Files for code that runs in a server, before it, and in tests.
 
-    Provides Eio-native file operations when the global fs path is set,
-    falling back to blocking Unix I/O when not available (e.g., in tests).
+    In a server, reading and writing goes through Eio, so other requests go on in
+    the meantime. {!set_fs} says so, and {!Kirin.start} calls it. Without it these
+    functions use the blocking calls of the operating system.
 
-    {b Usage:}
+    Both ways do the same. When the system refuses something, they raise
+    [Sys_error] with the path and the reason, for example
+    ["config.json: No such file or directory"]. *)
+
+(** [set_fs fs] is for the rest of the program:
     {[
-      (* At startup, in Eio_main.run: *)
-      Fs_compat.set_fs (Eio.Stdenv.fs env);
-
-      (* Throughout the codebase: *)
-      let content = Fs_compat.load "config.json" in
-      Fs_compat.save "output.txt" content
+      Eio_main.run @@ fun env ->
+      Fs_compat.set_fs (Eio.Stdenv.fs env)
     ]} *)
-
-(** {1 Global Filesystem} *)
-
-(** [set_fs fs] sets the global filesystem path. Call once at startup
-    within [Eio_main.run]. *)
 val set_fs : Eio.Fs.dir_ty Eio.Path.t -> unit
 
-(** [get_fs ()] returns the current filesystem path, if set. *)
-val get_fs : unit -> Eio.Fs.dir_ty Eio.Path.t option
+(** {1 Content}
 
-(** {1 Directory Operations} *)
+    All of these raise [Sys_error]. *)
 
-(** [mkdir_p path] creates a directory and all parent directories.
-    Does nothing if the directory already exists.
-    @raise Invalid_argument if [path] exists but is not a directory. *)
-val mkdir_p : string -> unit
-
-(** {1 File Operations} *)
-
-(** [load path] loads entire file contents as a string (text mode).
-    Uses Eio when fs is set, falls back to [In_channel]. *)
+(** [load path] is the content of a file, byte by byte as it is there. *)
 val load : string -> string
 
-(** [load_binary path] loads entire file contents as a string (binary mode).
-    Uses Eio when fs is set, falls back to [In_channel]. *)
+(** The same. *)
 val load_binary : string -> string
 
-(** [save ?append path content] writes string content to a file.
-    Creates the file and its parent directories if they are missing.
-    @param append If [true], adds to the end of the file instead of replacing
-      its content (default: [false]). *)
+(** [save path content] replaces the content of a file, or adds to its end with
+    [~append:true]. It makes the file and the directories above it if they are not
+    there. *)
 val save : ?append:bool -> string -> string -> unit
 
-(** {1 File Queries} *)
+(** {1 Directories} *)
 
-(** [file_exists path] returns [true] if the path exists
-    (file or directory). *)
+(** [mkdir_p path] makes a directory and the ones above it, unless they are there.
+    @raise Sys_error also when one of them is a file. *)
+val mkdir_p : string -> unit
+
+(** [readdir path] is the names of what a directory contains, sorted.
+    @raise Sys_error *)
+val readdir : string -> string list
+
+(** [file_exists path] is [true] if there is anything at [path], also a directory.
+    It is [false] if we may not look. *)
 val file_exists : string -> bool
 
-(** [is_directory path] returns [true] if the path is a directory. *)
+(** [is_directory path] is [false] if there is nothing. *)
 val is_directory : string -> bool
-
-(** [regular_file_size path] is the size in bytes of the regular file at
-    [path], after following symlinks, or [None] when nothing is there, also
-    because nothing can be (the path goes through a file, or a name is too
-    long), or when it is not a regular file. Other errors, such as a directory that may not be
-    searched, raise. *)
-val regular_file_size : string -> int option
-
-(** [readdir path] lists the contents of a directory. *)
-val readdir : string -> string list

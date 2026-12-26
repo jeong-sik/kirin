@@ -149,7 +149,8 @@
 
 (test
  (name test_fs_compat)
- (libraries kirin alcotest eio eio_main))
+ (modules test_fs_compat temp_files)
+ (libraries kirin alcotest eio eio_main unix))
 
 ; Files, and what a request asks about a version of them.
 
