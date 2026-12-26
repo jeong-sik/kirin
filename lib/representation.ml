@@ -15,7 +15,7 @@ type t = {
 let send_part text (part : Byte_range.part) (body : Response.streamed) =
   let rec from first left =
     if left > 0 then begin
-      let length = left in
+      let length = min left Kirin_http.Output.slice_size in
       body.send (String.sub text first length);
       from (first + length) (left - length)
     end
@@ -44,6 +44,8 @@ let about_content =
     "content-language";
     "content-length";
     "content-range";
+    content_digest;
+    "repr-digest";
   ]
 
 let not_modified headers : Response.t =
