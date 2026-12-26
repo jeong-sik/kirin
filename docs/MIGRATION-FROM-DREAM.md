@@ -516,9 +516,9 @@ assert (Kirin.response_status answer = 200)
 **차이점:** 핸들러가 기다리는 일이 없으면 이벤트 루프도 필요 없습니다. 핸들러가 예외를 던지면
 클라이언트가 받을 500 응답이 나옵니다.
 
-요청이 여러 번 이어지는 시험에는 `kirin.testing` 이 있습니다. 핸들러가 메모리 안의 네트워크에서
+요청이 여러 번 이어지는 테스트에는 `kirin.testing` 이 있습니다. 핸들러가 메모리 안의 네트워크에서
 서버가 되고, `kirin.client` 가 그 서버에 묻습니다. 서버와 클라이언트는 실제로 쓰는 것 그대로이고,
-네트워크와 시계만 시험용입니다. 그래서 쿠키, 시간 제한, 스트림, WebSocket 도 시험할 수 있습니다.
+네트워크와 시계만 테스트용입니다. 그래서 쿠키, 시간 제한, 스트림, WebSocket 도 테스트할 수 있습니다.
 
 ```ocaml
 module Client = Kirin_client
@@ -526,7 +526,7 @@ module T = Kirin_testing
 
 let a_login () =
   T.run @@ fun t ->
-  T.serve t "https://accounts.example" fake_accounts;          (* 다른 서버는 시험이 흉내 냅니다 *)
+  T.serve t "https://accounts.example" fake_accounts;          (* 다른 서버는 테스트가 흉내 냅니다 *)
   T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
   let ann = T.visitor t in                                     (* 쿠키를 간직합니다 *)
   let fields = Client.form [ "name", "ann" ] in
@@ -555,7 +555,7 @@ let a_login () =
 - [ ] DB 레이어 재검토 (Lwt → Eio)
 - [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
 - [ ] `cohttp-lwt-unix` 클라이언트 → `kirin.client`
-- [ ] `Dream.test` → `Kirin.Server.answer`, 요청이 이어지는 시험은 `kirin.testing`
+- [ ] `Dream.test` → `Kirin.Server.answer`, 요청이 이어지는 테스트는 `kirin.testing`
 
 ## 점진적 마이그레이션
 
