@@ -104,11 +104,18 @@ module Limits = Kirin_http.Limits
 type cors_config = Middleware.cors_config
 val default_cors_config : Middleware.cors_config
 
-(** {1 Static Files} *)
+(** {1 Files} *)
 
-val static :
-  string -> dir:string ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
+(** [static files] answers for the files of a directory, and leaves the other
+    requests to the handler behind it. See {!Static}. *)
+val static : Static.t -> (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** [file path] is a handler for one file. See {!Static.file}. *)
+val file : ?content_type:string -> string -> Request.t -> Response.t
+
+(** [attachment name response] is a download with a file name in any language. See
+    {!Response.attachment}. *)
+val attachment : string -> Response.t -> Response.t
 
 (** {1 Cookie Shortcuts} *)
 
@@ -164,20 +171,11 @@ val cache_control :
 
 (** {1 Streaming} *)
 
+(** See {!Response.stream}. *)
 val stream :
   ?status:Http.Status.t ->
-  ?headers:Http.Header.t ->
-  ?length:int -> Stream.producer -> Response.t
-val stream_file :
-  ?filename:string ->
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val stream_file_inline :
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val save_upload :
-  request:Request.t ->
-  dest_path:string -> ?chunk_size:int -> unit -> int
-val read_chunks :
-  request:Request.t -> chunk_size:int -> (string -> unit) -> unit
+  ?headers:(string * string) list ->
+  ?length:int -> ((string -> unit) -> unit) -> Response.t
 
 (** {1 Template Shortcuts} *)
 
@@ -250,7 +248,6 @@ module Ratelimit = Ratelimit
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
 module Backpressure = Backpressure
 module Cache = Cache

@@ -97,9 +97,11 @@ module Limits = Kirin_http.Limits
 type cors_config = Middleware.cors_config
 let default_cors_config = Middleware.default_cors_config
 
-(** {1 Static Files} *)
+(** {1 Files} *)
 
-let static = Static.static
+let static = Static.middleware
+let file = Static.file
+let attachment = Response.attachment
 
 (** {1 Cookie Shortcuts} *)
 
@@ -134,11 +136,7 @@ let cache_control = Cache_control.middleware
 
 (** {1 Streaming} *)
 
-let stream = Stream.response
-let stream_file = Stream.file_response
-let stream_file_inline = Stream.file_inline
-let save_upload = Stream.save_upload
-let read_chunks = Stream.read_chunks
+let stream = Response.stream
 
 (** {1 Template Shortcuts} *)
 
@@ -196,7 +194,6 @@ module Ratelimit = Ratelimit
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
 module Backpressure = Backpressure
 module Cache = Cache

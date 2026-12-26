@@ -400,7 +400,7 @@ let () =
     run "static/path_miss" (fun () -> handler_static req_root);
     run "static/mime_type" (fun () ->
       let path = mime_paths.(Random.int (Array.length mime_paths)) in
-      ignore (Kirin.Static.get_mime_type path));
+      ignore (Kirin.Media_type.(of_name default) path));
   ] in
   Bench.print_results static_results;
 

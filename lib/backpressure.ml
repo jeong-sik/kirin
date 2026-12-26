@@ -24,7 +24,7 @@
     {[
       let limiter = Backpressure.RateLimiter.create ~rate:1000.0 () in
 
-      Stream.response (fun yield ->
+      Response.stream (fun yield ->
         for i = 1 to 10000 do
           Backpressure.RateLimiter.acquire limiter;
           yield (Printf.sprintf "Item %d\n" i)

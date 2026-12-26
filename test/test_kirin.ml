@@ -7,7 +7,6 @@ let () =
     ("Response", Test_response_suite.tests);
     ("Router", Test_router_suite.router_tests);
     ("Handler", Test_router_suite.handler_tests);
-    ("Static", Test_router_suite.static_tests);
     ("Cookie", Test_cookie_suite.tests);
     ("RateLimit", Test_ratelimit_suite.tests);
     ("Template", Test_template_suite.tests);
@@ -15,7 +14,6 @@ let () =
     ("gRPC", Test_grpc_suite.tests);
     ("GraphQL", Test_graphql_suite.graphql_tests);
     ("Introspection", Test_graphql_suite.introspection_tests);
-    (* Streaming tests live in test_streaming.ml due to Eio requirement *)
     ("Backpressure", Test_backpressure_suite.tests);
     ("Jobs", Test_jobs_suite.tests);
     ("Parallel", Test_parallel_suite.tests);

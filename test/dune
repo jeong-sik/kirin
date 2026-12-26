@@ -134,7 +134,8 @@
 
 (test
  (name test_streaming)
- (libraries kirin alcotest cstruct eio eio_main))
+ (modules test_streaming)
+ (libraries kirin alcotest cstruct eio http))
 
 (test
  (name test_header_injection)
@@ -176,6 +177,11 @@
  (name test_compress)
  (modules test_compress)
  (libraries kirin alcotest eio eio.mock eio_main http test_responses))
+
+(tests
+ (names test_static test_file)
+ (modules test_static test_file temp_files)
+ (libraries kirin alcotest eio eio_main http test_responses test_socket unix))
 
 (test
  (name test_trace)
@@ -254,4 +260,4 @@
 (test
  (name test_response_framing)
  (modules test_response_framing)
- (libraries kirin alcotest bigstringaf cstruct decompress.de decompress.gz eio eio_main test_socket))
+ (libraries kirin alcotest cstruct eio eio_main test_socket))
