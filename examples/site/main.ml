@@ -6,7 +6,7 @@
     {v
 curl -i localhost:8000/               the page names /assets/app.<hash>.css
 curl -i localhost:8000/posts/unicorn  with ETag, Cache-Control and Vary
-curl -i localhost:8000/posts/unicorn -H 'If-None-Match: W/"3"'
+curl -i localhost:8000/posts/unicorn -H 'If-None-Match: <the ETag of before>'
                                       304, and the page is not made
     v} *)
 
@@ -29,6 +29,10 @@ let find slug = List.find_opt (fun post -> String.equal post.slug slug) posts
 (* With [Static.live] in place of [Static.load_exn], a change of the style sheet
    shows as soon as the page is loaded again. *)
 let assets = Static.load_exn ~at:"/assets" "examples/site/public"
+
+(* The layout is in the program, and the name of the style sheet is in each page. So a
+   page changes with a new release, also when nobody has edited its text. *)
+let release = Digest.to_hex (Digest.file Sys.executable_name) ^ Static.version assets
 
 let layout =
   template_parse_exn
@@ -66,21 +70,23 @@ let front_page = Cache.create ~default_ttl:60. ()
 let home _req =
   page ~title:"Animals" ~text:"With horns" (Cache.get_or_set front_page () (fun () -> posts))
 
-(* A browser that has this revision gets a 304, and the page is not made. *)
+(* A browser that has this page gets a 304, and the page is not made. The tag names all
+   that it depends on. If the layout showed who is logged in, the user would be a part
+   of it too. *)
 let show req =
   match find (param "slug" req) with
   | None -> not_found ()
   | Some post ->
     Conditional.respond req
-      ~etag:(Etag.weak (string_of_int post.revision))
+      ~etag:(Etag.weak [ string_of_int post.revision; release ])
       (fun () -> page ~title:post.title ~text:post.text [])
 
 let () =
   start
   @@ logger
+  @@ static assets
   @@ compress
   @@ etag
-  @@ static assets
   @@ router
        (get "/" home
        :: get "/robots.txt" (file "examples/site/robots.txt")
