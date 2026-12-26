@@ -25,7 +25,7 @@ let begin_if_due =
   Kirin.Db.(find_opt_req Type.(t2 string float) Type.int)
     "INSERT INTO last_runs (name, began) VALUES (?, now())
      ON CONFLICT (name) DO UPDATE SET began = now()
-     WHERE last_runs.began < now() + make_interval(secs => ?)
+     WHERE last_runs.began < now() - make_interval(secs => ?)
      RETURNING 1"
 
 let in_one_process db name ~at_most_every work () =

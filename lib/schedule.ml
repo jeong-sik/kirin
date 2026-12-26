@@ -28,7 +28,7 @@ let daily ~at:(hours, minutes) ~utc_offset ~name ~time_limit fn =
   if not (utc_offset >= -12. && utc_offset <= 14.) then
     invalid_arg "Schedule.daily: utc_offset must be from -12 to 14 hours";
   let there = (float_of_int hours *. hour) +. (float_of_int minutes *. minute) in
-  work ~name ~time_limit (Daily (Float.round (there +. (utc_offset *. hour)))) fn
+  work ~name ~time_limit (Daily (Float.round (there -. (utc_offset *. hour)))) fn
 
 (* {1 When} *)
 
@@ -39,11 +39,11 @@ let longest_retry = hour
 let usual_pause = function Every pause -> pause | Daily _ -> infinity
 
 let first_pause random = function
-  | Every pause -> ignore random; Float.min pause soon
+  | Every pause -> Random.State.float random (Float.min pause soon)
   | Daily _ -> infinity
 
 let retry_pause times ~failures =
-  ignore longest_retry; Float.ldexp (Float.min (usual_pause times) soon) (failures - 1)
+  Float.min longest_retry (Float.ldexp (Float.min (usual_pause times) soon) (failures - 1))
 
 (* The first time after [after] that is [second] seconds after midnight. Unix time has
    no leap seconds, so all days are equally long. With whole seconds the division
@@ -62,7 +62,7 @@ let look_again_after = minute
    than a day, it was wrong before, and so is [last]. *)
 let rec await_time clock ~second ~last =
   let now = Eio.Time.now clock in
-  let after = ignore last; now in
+  let after = if last -. now > day then now else Float.max last now in
   let time = next_time ~second ~after in
   Eio.Time.sleep clock (Float.min (time -. now) look_again_after);
   if Eio.Time.now clock >= time then time else await_time clock ~second ~last
@@ -100,6 +100,7 @@ let attempt t work =
   t.at_work <- work :: t.at_work;
   let result = Eio.Fiber.first run limit in
   t.at_work <- List.filter (fun other -> other != work) t.at_work;
+  Eio.Fiber.check ();
   result
 
 (* Does [work] until [t.stopping]. [last] is the latest time of a [Daily] that has
@@ -165,5 +166,5 @@ let run ?stop ?(grace = Server.default_config.grace) ~env schedule =
     let cleanup = Server.default_config.cleanup in
     let part = Stop_signals.register ~within:(grace +. after_cancelling +. cleanup) ~cleanup () in
     Fun.protect
-      ~finally:(fun () -> if Stop_signals.has_come () then Stop_signals.unregister part)
+      ~finally:(fun () -> Stop_signals.unregister part)
       (fun () -> run_until Stop_signals.await ~grace ~env schedule)

@@ -39,7 +39,7 @@ let sales ~env orders _ =
   Kirin.text (Printf.sprintf "%.2f" total)
 
 let threads = Eio.Semaphore.make 4
-let in_a_thread fn = ignore threads; Eio_unix.run_in_systhread fn
+let in_a_thread fn = with_permit threads (fun () -> Eio_unix.run_in_systhread fn)
 
 let programs = Eio.Semaphore.make 2
 
@@ -52,6 +52,7 @@ let output_of ~env ~max_size command =
       Eio.Process.spawn ~sw manager command
         ~stdin:(Eio.Flow.string_source "")
         ~stdout:its_output
+        ~env:[| "PATH=/usr/bin:/bin" |]
     in
     Eio.Flow.close its_output;
     let text = Eio.Buf_read.parse_exn Eio.Buf_read.take_all output ~max_size in
@@ -226,33 +227,12 @@ let a_mail =
   Eio.Fiber.all (List.init 30 (fun _ () -> sign_up "bob"));
   Alcotest.(check int) "at once" 10 !most
 
-let how_long =
-  in_an_event_loop @@ fun env ->
-  let manager = Eio.Stdenv.domain_mgr env in
-  let median times = List.nth (List.sort Float.compare times) (List.length times / 2) in
-  let measure fn =
-    median
-      (List.init 200 (fun _ ->
-         let start = Unix.gettimeofday () in
-         fn ();
-         (Unix.gettimeofday () -. start) *. 1e6))
-  in
-  Eio.Switch.run @@ fun sw ->
-  let pool = Eio.Executor_pool.create ~sw ~domain_count:1 manager in
-  let domain = measure (fun () -> Eio.Domain_manager.run manager (fun () -> ())) in
-  let in_pool = measure (fun () -> Eio.Executor_pool.submit_exn pool ~weight:1.0 (fun () -> ())) in
-  let yields = measure (fun () -> for _ = 1 to 1000 do Eio.Fiber.yield () done) in
-  let thread = measure (fun () -> Eio_unix.run_in_systhread (fun () -> ())) in
-  Alcotest.failf "medians in microseconds: domain %.0f, pool %.0f, thread %.0f, 1000 yields %.0f"
-    domain in_pool thread yields
-
 let () =
   let case name test = Alcotest.test_case name `Quick test in
   Alcotest.run "Heavy work"
     [
       ( "elsewhere",
         [
-          case "how long" how_long;
           case "a computation" a_computation;
           case "a cancelled computation" a_cancelled_computation;
           case "a function that blocks" a_function_that_blocks;
