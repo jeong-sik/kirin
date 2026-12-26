@@ -460,6 +460,11 @@ for a response, and `on_response` is not called.
 
 - `set_header` replaces, `add_header` appends. There is no third function that
   sounds like the first and does the second.
+- There are functions for text, HTML and JSON, and one for everything else, which
+  takes the content type. `attachment` makes a download of any response.
+- A redirect is a 303 unless the handler says another one. After a 302 a browser
+  repeats every method but POST: a DELETE that htmx has sent would go to the next page
+  as a DELETE, too.
 - An error is a status with a reason and no text: `Kirin.problem`. The errors of
   handlers and those of the framework are the same kind of value, and one function
   around them writes the text (`on_problem`). Without it the server does, as a
@@ -477,6 +482,42 @@ for a response, and `on_response` is not called.
   (`security_headers`) are two middlewares. Which methods and header fields a page may
   send is not a list in the first one: the routes know that. The second writes
   nothing over what a handler has set.
+
+### HTML in the program
+
+A page is a template, which is a text with tags in it, or a value that functions put
+together (`Html`). In both, what a handler puts in is text and cannot become markup.
+The second one is for pages that are made of functions, and for the fragments that htmx
+asks for.
+
+```ocaml
+open Kirin.Html
+
+let row { id; name } =
+  li [ a_id ("seat-" ^ id) ]
+    [ text name; button [ Hx.delete (Url.path [ "seats"; id ]) ] [ text "Cancel" ] ]
+```
+
+- Attributes begin with `a_`, as in TyXML. Otherwise `id`, `name` and `title` would be
+  functions exactly where a page has variables with these names.
+- `Html.t` is not a string, so nobody can forget to escape one. The way from a string that
+  is HTML already is `Html.raw`: a search for that word finds every place that needs a
+  second look.
+- Values of attributes are always quoted and escaped. An element that has no content,
+  such as `br`, takes none: that is a matter of its type. Which element may be inside of
+  which is not. TyXML checks that as well, with types that name every allowed element.
+- An address that is a program (`javascript:`) becomes one that leads nowhere, as in
+  React, Angular and Elm. Its scheme is read as a browser does it, which ignores line
+  breaks in the middle of the word.
+- `Url.path` puts an address together from parts that may contain anything.
+- Data for a script has a function of its own, because inside of `<script>` other rules
+  apply than in the rest of a page. There is none for event handlers (`onclick`). They
+  are programs, too, and a `Content-Security-Policy` that names the scripts of a page
+  does not run them.
+- What htmx needs are attributes for `Html` and functions for its header fields. The
+  functions that made whole elements from strings go, and with them those that put
+  programs for Hyperscript and Alpine together: a value inside of a program cannot be
+  escaped by somebody who does not know where in the program it is.
 
 ### Many clients on one stream
 
@@ -565,7 +606,7 @@ A bug is fixed together with a test that failed before.
 | | Clients behind proxies, rate limits | [#171](https://github.com/jeong-sik/kirin/pull/171) |
 | | CORS, security headers | [#172](https://github.com/jeong-sik/kirin/pull/172) |
 | | Nothing changes by a GET: GraphQL, tRPC | [#174](https://github.com/jeong-sik/kirin/pull/174) |
-| | Response headers, downloads | |
+| | Response headers, redirects, content types | |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | | Signaling for WebRTC | [#173](https://github.com/jeong-sik/kirin/pull/173) |
@@ -574,6 +615,7 @@ A bug is fixed together with a test that failed before.
 | | HTTP/2 connections | [#182](https://github.com/jeong-sik/kirin/pull/182) |
 | | A server with both | [#183](https://github.com/jeong-sik/kirin/pull/183) |
 | 7 | Test client on an in-memory connection | |
+| 8 | HTML in the program, htmx | |
 
 Other parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
@@ -596,7 +638,7 @@ compression ([#170](https://github.com/jeong-sik/kirin/pull/170)), work on a sch
 
 ## Sources
 
-Read on 2026-12-25 and 26.
+Read from 2026-12-25 to 27.
 
 - HTTP semantics [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), HTTP/1.1
   [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112), problem details
@@ -610,6 +652,13 @@ Read on 2026-12-25 and 26.
   server send ([VU#767506](https://kb.cert.org/vuls/id/767506))
 - cohttp [6.3.0](https://github.com/mirage/ocaml-cohttp/tree/v6.3.0/cohttp-eio/src)
   and its [unreleased changes](https://github.com/mirage/ocaml-cohttp/blob/3195c99af261249b1e0c623d610d5d16d199316a/CHANGES.md)
+- What a browser does after a redirect: the
+  [Fetch standard](https://fetch.spec.whatwg.org/#http-redirect-fetch). Addresses that are
+  programs: [React](https://github.com/facebook/react/blob/main/packages/react-dom-bindings/src/shared/sanitizeURL.js),
+  [Angular](https://github.com/angular/angular/blob/main/packages/core/src/sanitization/url_sanitizer.ts),
+  [Elm](https://github.com/elm/virtual-dom/blob/master/src/Elm/Kernel/VirtualDom.js); Go
+  [allows three schemes](https://github.com/golang/go/blob/master/src/html/template/url.go)
+  instead
 - navette at [45a2d977](https://github.com/ocaml-sdks/navette/tree/45a2d977780c646c916c9db0e2ee22c5ffc15769)
 - Defaults of [nginx](https://nginx.org/en/docs/http/ngx_http_core_module.html),
   [Apache](https://httpd.apache.org/docs/2.4/mod/mod_reqtimeout.html),
