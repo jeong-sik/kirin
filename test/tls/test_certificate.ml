@@ -10,6 +10,7 @@ let problem = function
   | Invalid { file; _ } -> "cannot use " ^ Filename.basename file
   | Unusable _ -> "they do not belong together"
   | Unwritable { file; _ } -> "cannot write " ^ Filename.basename file
+  | Ended _ -> "it has ended"
 
 let result = function
   | Ok (_ : Certificate.t) -> "fine"
@@ -264,6 +265,31 @@ let kept_before_it_is_shown above =
   Alcotest.(check (list string)) "now it can" [] (look ());
   Alcotest.(check bool) "there is another one" false (first = shown certificate)
 
+(* A program that renews the files of [load] makes them here. *)
+let ended directory =
+  let file name = Filename.concat directory name in
+  let renew ~days =
+    ignore (loaded (Certificate.generate ~now:(later days) ~directory [ "localhost" ]))
+  in
+  renew ~days:0;
+  let certificate =
+    loaded (Certificate.load ~chain:(file "kirin-certificate.pem") ~key:(file "kirin-key.pem"))
+  in
+  let first = shown certificate in
+  let check name expected look = Alcotest.(check (list string)) name expected (look ()) in
+  watched certificate @@ fun clock look ->
+  after_days clock 364;
+  check "on the last day" [] look;
+  after_days clock 2;
+  check "a day later" [ "it has ended" ] look;
+  check "a minute later" [] look;
+  same "there is no better one" first (shown certificate);
+  renew ~days:366;
+  check "it is renewed" [] look;
+  Alcotest.(check bool) "there is another one" false (first = shown certificate);
+  after_days clock 366;
+  check "that one ends as well" [ "it has ended" ] look
+
 let case name fn = Alcotest.test_case name `Quick fn
 
 let tests =
@@ -273,6 +299,7 @@ let tests =
         case "two files" (with_directory files);
         case "files with problems" (with_directory files_with_problems);
         case "new files" (with_directory new_files);
+        case "nobody renews it" (with_directory ended);
       ] );
     ( "certificates made here",
       [

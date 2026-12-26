@@ -5,12 +5,16 @@ type error =
   | Invalid of { file : string; reason : string }
   | Unusable of string
   | Unwritable of { file : string; reason : string }
+  | Ended of Ptime.t
 
 let pp_error ppf = function
   | Unreadable { file; reason } -> Format.fprintf ppf "%s cannot be read: %s" file reason
   | Invalid { file; reason } -> Format.fprintf ppf "%s cannot be used: %s" file reason
   | Unusable reason -> Format.fprintf ppf "the certificate cannot be used: %s" reason
   | Unwritable { file; reason } -> Format.fprintf ppf "%s cannot be written: %s" file reason
+  | Ended time ->
+    Format.fprintf ppf "the certificate has ended on %a, and nobody has renewed it"
+      (Ptime.pp_rfc3339 ~tz_offset_s:0 ()) time
 
 type pair = {
   shown : X509.Certificate.t list * X509.Private_key.t;
@@ -262,8 +266,16 @@ let between_looks = 60.
 (* The disk may be on the network, and slow. Others go on meanwhile. *)
 let on_disk fn = Eio_unix.run_in_systhread ~label:"certificate" fn
 
+(* [told] is the end of a certificate that [on_problem] has heard of. *)
+let tell_of_end t ~clock ~on_problem ~told =
+  let time = valid_until t in
+  let has_ended = Eio.Time.now clock > Ptime.to_float_s time in
+  if has_ended && not (Option.equal Ptime.equal told (Some time)) then on_problem (Ended time);
+  if has_ended then Some time else told
+
 let watch_files t files ~seen ~clock ~on_problem =
-  let rec go seen =
+  let rec go seen ~told =
+    let told = tell_of_end t ~clock ~on_problem ~told in
     Eio.Time.sleep clock between_looks;
     let now, result =
       on_disk (fun () ->
@@ -274,9 +286,9 @@ let watch_files t files ~seen ~clock ~on_problem =
      | None -> ()
      | Some (Ok pair) -> Atomic.set t.pair pair
      | Some (Error problem) -> on_problem problem);
-    go now
+    go now ~told
   in
-  go seen
+  go seen ~told:None
 
 (* First it is kept, and then shown: clients find the new authority in the
    directory. *)

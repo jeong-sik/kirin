@@ -33,14 +33,14 @@ let watch () =
     match event with
     | Opened -> incr opened
     | Closed -> incr closed
-    | Full _ | Cannot_accept _ | Not_opened _ | Failed _ ->
+    | Full _ | Cannot_accept _ | Not_opened _ | Not_secured _ | Failed _ ->
       events := Fmt.str "%a" Listener.pp_event event :: !events
   in
   (on_event, (fun () -> List.rev !events), fun () -> (!opened, !closed))
 
 (* [arrivals client] makes the script; [client ()] is a new client. *)
 let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_trouble)
-    ?peer ?descriptor ~arrivals respond fn =
+    ?peer ?descriptor ?secure ~arrivals respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -54,8 +54,8 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
   let slots = Listener.slots slots in
   let share sw =
     let application = { (C.application (respond ~sleep)) with report } in
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve application)
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2:false
+      (fun ~peer:_ serve -> serve application)
   in
   let context = ref None in
   let ended =
@@ -125,6 +125,16 @@ let connections_that_fail_before () =
       ECONNABORTED; ECONNRESET; EPERM; ENETDOWN; ENOPROTOOPT; EHOSTDOWN; EHOSTUNREACH;
       EOPNOTSUPP; ENETUNREACH; EUNKNOWNERR 64; EUNKNOWNERR 71;
     ]
+
+let not_secured () =
+  let secure = C.secure (fun _ -> Error (Kirin_http.Secure.Refused "no protocol")) in
+  let three client = List.init 3 (fun _ -> Client (client ())) in
+  (* A place that is lost would be missing for the last one. *)
+  with_listener ~slots:2 ~secure ok ~arrivals:three (fun t ->
+    t.sleep 1.;
+    check_events "each is told"
+      (List.init 3 (fun _ -> "no TLS with tcp:127.0.0.1:4000: no protocol")) t;
+    Alcotest.(check (pair int int)) "and it is over" (3, 3) (t.connections ()))
 
 let no_resources () =
   List.iter
@@ -336,8 +346,8 @@ let with_server ?(limits = Limits.default) respond fn =
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
   let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve (C.application respond))
+    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock ~http2:false
+      (fun ~peer:_ serve -> serve (C.application respond))
   in
   let on_event, events, _ = watch () in
   Eio.Fiber.both
@@ -411,6 +421,7 @@ let cut_until_close () =
 let tests =
   [
     Alcotest.test_case "connections that fail before" `Quick connections_that_fail_before;
+    Alcotest.test_case "no TLS" `Quick not_secured;
     Alcotest.test_case "no resources" `Quick no_resources;
     Alcotest.test_case "a socket that is broken" `Quick broken_socket;
     Alcotest.test_case "the limit of connections" `Quick limited_connections;

@@ -120,7 +120,7 @@ let fork ~sw fn =
   result
 
 let call t ~sw ~body head target =
-  let { Transport.peer; shared = { timers; limits; _ }; _ } = t.transport in
+  let { Transport.peer; is_secure; shared = { timers; limits; _ }; _ } = t.transport in
   let respond limit =
     t.application.respond
       {
@@ -128,6 +128,7 @@ let call t ~sw ~body head target =
         target;
         body;
         peer;
+        is_secure;
         time = time_of t limit;
         fork = (fun fn -> fork ~sw fn);
         timers = Some timers;

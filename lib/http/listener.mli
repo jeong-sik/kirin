@@ -12,6 +12,8 @@ type event =
   | Not_opened of exn
       (** A connection failed before it was accepted: its client has left already, or
           the network is in the way. *)
+  | Not_secured of Eio.Net.Sockaddr.stream * Secure.failure
+      (** This client and the server did not agree on TLS. *)
   | Failed of exn * Printexc.raw_backtrace
       (** A connection ended with an exception that is no fault of its client:
           a defect. The others go on. *)

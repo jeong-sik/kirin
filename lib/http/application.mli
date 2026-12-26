@@ -22,6 +22,7 @@ type request = {
   target : Target.t;
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
+  is_secure : bool;  (** It came over TLS. *)
   time : time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
       (** [fork fn] runs [fn] in a fiber that goes on when the handler has

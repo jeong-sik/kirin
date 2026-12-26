@@ -1214,9 +1214,10 @@ let around_a_request () =
   in
   let count = ref 0 and leaving, _ = Eio.Promise.create () in
   let shared =
-    Connection.share ~sw ~limits:Limits.default ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      incr count;
-      Eio.Fiber.with_binding key !count (fun () -> serve application))
+    Connection.share ~sw ~limits:Limits.default ~leaving ~clock ~mono_clock ~http2:false
+      (fun ~peer:_ serve ->
+        incr count;
+        Eio.Fiber.with_binding key !count (fun () -> serve application))
   in
   let check name wire expected =
     seen := [];
@@ -1224,8 +1225,8 @@ let around_a_request () =
     let c = C.create mono_clock in
     C.send c wire;
     C.leave c;
-    Connection.serve shared ~peer:C.peer ~protocol:Http1 ~reset:ignore
-      (Eio.Resource.T (c, C.flow_ops));
+    Result.get_ok
+      (Connection.serve shared ~peer:C.peer ~reset:ignore (Eio.Resource.T (c, C.flow_ops)));
     let expected = List.map (fun (what, number) -> (what, Some number)) expected in
     Alcotest.(check (list (pair string (option int)))) name expected (List.rev !seen)
   in

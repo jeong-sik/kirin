@@ -40,13 +40,19 @@ type t = private {
   shared : shared;
   sw : Eio.Switch.t;  (** of the connection *)
   peer : Eio.Net.Sockaddr.stream;
-  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+  is_secure : bool;  (** With TLS. *)
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;  (** With TLS, what is said inside of it. *)
   input : Input.t;
   output : Output.t;
 }
 
 val create :
-  shared -> sw:Eio.Switch.t -> peer:Eio.Net.Sockaddr.stream -> _ Eio.Flow.two_way -> t
+  shared ->
+  sw:Eio.Switch.t ->
+  peer:Eio.Net.Sockaddr.stream ->
+  is_secure:bool ->
+  _ Eio.Flow.two_way ->
+  t
 
 (** [await_first_byte t ~is_first] is [true] when the first byte of a request is there, and
     [false] when the connection is over. Nobody is told that a connection without a request

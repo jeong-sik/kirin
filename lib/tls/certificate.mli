@@ -21,6 +21,9 @@ type error =
       (** Each file is fine, but the key is that of another certificate, for
           example, or one certificate has not signed the one before it. *)
   | Unwritable of { file : string; reason : string }
+  | Ended of Ptime.t
+      (** This certificate is over since then, and clients refuse it. Nobody has
+          renewed it. *)
 
 val pp_error : Format.formatter -> error -> unit
 
@@ -69,7 +72,8 @@ val valid_until : t -> Ptime.t
     Once a minute it looks at the files of {!load}, and takes them when they have
     changed. When the new ones cannot be used, the old ones go on, and
     [on_problem] hears why, once for each change. So the two files need not be
-    replaced at the same moment.
+    replaced at the same moment. When the certificate has {!Ended}, [on_problem]
+    hears that as well.
 
     A certificate of {!generate} is made anew thirty days before its end. With a
     directory it is kept first, and shown when that has worked. *)

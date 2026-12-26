@@ -46,18 +46,20 @@ type t = {
   shared : shared;
   sw : Eio.Switch.t;
   peer : Eio.Net.Sockaddr.stream;
+  is_secure : bool;
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
   input : Input.t;
   output : Output.t;
 }
 
-let create shared ~sw ~peer flow =
+let create shared ~sw ~peer ~is_secure flow =
   let { limits; timers; slices; _ } = shared in
   let flow = (flow :> Eio.Flow.two_way_ty Eio.Resource.t) in
   {
     shared;
     sw;
     peer;
+    is_secure;
     flow;
     input = Input.create ~max_size:limits.head_size flow;
     output = Output.create ~timers ~slices ~limit:limits.write flow;
