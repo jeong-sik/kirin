@@ -154,8 +154,14 @@ let written_and_read () =
   check "ping" (fun out -> Frame.ping_answered out "abcdefgh") "0: ping answered";
   check "reset" (fun out -> Frame.reset out ~stream:3 Internal_error) "3: reset INTERNAL_ERROR";
   check "going away"
-    (fun out -> Frame.going_away out ~last:Frame.max_number No_error)
+    (fun out -> Frame.going_away out ~last:Frame.max_number ~why:"" No_error)
     "0: going away after 2147483647: NO_ERROR";
+  check "why"
+    (fun out -> Frame.going_away out ~last:5 ~why:"half a setting" Frame_size_error)
+    "0: going away after 5: FRAME_SIZE_ERROR";
+  Alcotest.(check bool) "in words" true
+    (String.ends_with ~suffix:"half a setting"
+       (written (fun out -> Frame.going_away out ~last:5 ~why:"half a setting" Protocol_error)));
   check "window" (fun out -> Frame.window out ~stream:5 1000) "5: window 1000";
   check "fields"
     (fun out -> Frame.fields out ~stream:7 ~ends_stream:false "abc")

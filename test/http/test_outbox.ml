@@ -93,6 +93,7 @@ let responses () =
   Outbox.send stream ~ends:true "def";
   check "the last bytes" client [ {|1: data "def", the end|} ];
   Alcotest.(check bool) "but this was" true (Outbox.has_ended stream);
+  Alcotest.(check int) "bytes" ((3 * Frame.header_size) + 1 + 6) (Outbox.sent stream);
   let other = Outbox.open_stream outbox 3 in
   Outbox.head other ~ends:false status_200;
   Outbox.send other ~ends:true "";
@@ -101,7 +102,15 @@ let responses () =
   Outbox.head last ~ends:true status_200;
   Outbox.flush outbox;
   check "a head alone" client [ {|5: fields "\136", the end|} ];
-  Alcotest.(check bool) "is a whole response" true (Outbox.has_ended last)
+  Alcotest.(check bool) "is a whole response" true (Outbox.has_ended last);
+  Client.take_only client 0;
+  let next = Outbox.open_stream outbox 7 in
+  Outbox.head next ~ends:false status_200;
+  let waiting = sends ~sw ~ends:false next "" in
+  check_state "no data waits for the head" "waits" waiting;
+  Client.take client 100;
+  check_state "which has left" "done" waiting;
+  check "the head" client [ {|7: fields "\136"|} ]
 
 let turns () =
   with_outbox @@ fun ~sw client outbox ->
@@ -192,8 +201,12 @@ let a_window_that_stays_closed () =
   let state = sends ~sw stream "abcdef" in
   client.sleep 9.;
   check_state "there is still time" "waits" state;
+  Alcotest.(check (option string)) "nothing has failed" None
+    (Option.map failure (Outbox.failure stream));
   client.sleep 2.;
   check_state "too late" "stalled" state;
+  Alcotest.(check (option string)) "the stream has failed" (Some "stalled")
+    (Option.map failure (Outbox.failure stream));
   check_state "that is final" "stalled" (sends ~sw stream "g");
   Alcotest.(check string) "for the head as well" "stalled"
     (outcome (fun () -> Outbox.head stream ~ends:true status_200));

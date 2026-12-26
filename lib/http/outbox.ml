@@ -80,10 +80,13 @@ and stream = {
   mutable turn : (stream * item) Lwt_dllist.node option;  (* in [turns] *)
   mutable ended : bool;
   mutable failure : Output.failure option;
+  mutable sent : int;
 }
 
 let failed t = t.failed
 let has_ended stream = stream.ended
+let failure stream = stream.failure
+let sent stream = stream.sent
 
 let wake t =
   Option.iter (fun on_work -> Eio.Promise.resolve on_work ()) t.on_work;
@@ -142,6 +145,7 @@ let open_stream t id =
       turn = None;
       ended = false;
       failure = Eio.Promise.peek t.failed;
+      sent = 0;
     }
   in
   Hashtbl.replace t.streams id stream;
@@ -158,6 +162,11 @@ let add t write =
   wake t
 
 let waiting t = t.count_added - t.count_left
+
+let add_for stream write =
+  let before = stream.owner.count_added in
+  add stream.owner write;
+  stream.sent <- stream.sent + stream.owner.count_added - before
 
 let check failure = Option.iter (fun failure -> raise (Output.Failed failure)) failure
 
@@ -178,7 +187,7 @@ let head stream ~ends fields =
   check stream.failure;
   let block = Buffer.create 256 in
   Hpack.Encoder.encode stream.owner.encoder block fields;
-  add stream.owner (fun out ->
+  add_for stream (fun out ->
     Frame.fields out ~stream:stream.id ~ends_stream:ends (Buffer.contents block));
   stream.ended <- ends
 
@@ -200,9 +209,11 @@ let send stream ~ends data =
   Eio.Mutex.use_ro stream.lock (fun () ->
     check stream.failure;
     if data <> "" then send_item stream ~ends data
-    else if ends then begin
-      add stream.owner (Frame.end_of_data ~stream:stream.id);
-      stream.ended <- true;
+    else begin
+      if ends then begin
+        add_for stream (Frame.end_of_data ~stream:stream.id);
+        stream.ended <- true
+      end;
       flush stream.owner
     end)
 
@@ -237,13 +248,15 @@ let take_data stream item frame ~room =
   let most = min (min room Frame.max_size) (min connection.size own.size) in
   let n = min left most in
   let is_last = item.ends && n = left in
+  let size = Frame.header_size + n in
   Frame.set_data_header frame ~stream:stream.id ~ends_stream:is_last n;
   Cstruct.blit_from_string item.data item.from frame Frame.header_size n;
   item.from <- item.from + n;
   Window.use connection n;
   Window.use own n;
+  stream.sent <- stream.sent + size;
   if is_last then stream.ended <- true;
-  Frame.header_size + n
+  size
 
 (* A frame is not cut to less than this only because a slice is nearly full. *)
 let least_room = 1024
