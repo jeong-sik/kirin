@@ -15,6 +15,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Cookies](#cookies)
 - [Passwords](#passwords)
 - [Templates](#templates)
+- [Internationalization](#internationalization)
 - [WebSocket](#websocket)
 - [Server-Sent Events](#server-sent-events)
 - [Multipart Forms](#multipart-forms)
@@ -900,6 +901,49 @@ let log_in ~pool user password =
 
 ## Templates
 
+A template is parsed once, when the program starts, and rendered for every
+request.
+
+### Parsing
+
+```ocaml
+type template = Template.t
+
+(** The template, or the first mistake in the text *)
+val template_parse : string -> (template, Template.error) result
+
+(** The same for a template in the program text. Raises [Invalid_argument] *)
+val template_parse_exn : string -> template
+```
+
+```ocaml
+(* In Kirin.Template *)
+type error = { line : int; column : int; reason : reason }
+
+type reason =
+  | Unterminated_tag
+  | Unterminated_comment
+  | Tag_in_comment
+  | Invisible_character of Uchar.t  (* such as the no-break space U+00A0 *)
+  | Unknown_tag of string
+  | Section_without_end of string
+  | End_without_section of string
+  | Wrong_end of { expected : string; found : string }
+  | Else_without_section
+  | Second_else of string
+
+val error_to_string : error -> string
+```
+
+**Example:**
+```ocaml
+let () =
+  match Kirin.template_parse "{{#if admin}}<a href=/admin>Admin</a>" with
+  | Ok _ -> ()
+  | Error e -> prerr_endline (Kirin.Template.error_to_string e)
+  (* line 1, column 1: {{#if admin}} has no {{/if admin}} *)
+```
+
 ### Context
 
 ```ocaml
@@ -919,18 +963,29 @@ val template_context_of : (string * Yojson.Safe.t) list -> template_context
 ### Rendering
 
 ```ocaml
+(* In Kirin.Template: the template for {{> name}}. None prints nothing *)
+type partials = string -> t option
+```
+
+```ocaml
 (** Render template with context *)
-val template_render : template_context -> string -> string
+val template_render : ?partials:Template.partials -> template_context -> template -> string
 
 (** Render template to HTML response *)
-val template_html : ?partials:(string -> string option) -> template_context -> string -> Response.t
+val template_html : ?partials:Template.partials -> template_context -> template -> Response.t
 
-(** Simple string interpolation *)
+(** Replace {{name}} in plain text; no parsing and no escaping *)
 val template_interpolate : string -> (string * string) list -> string
 
 (** HTML escape string *)
 val html_escape : string -> string
 ```
+
+`template_interpolate` reads the text once and never looks into the values. A
+placeholder without a value stays as it is.
+
+Partials nest at most 32 deep and expand at most 100,000 times per render. An
+include past a limit prints nothing and logs one warning.
 
 ### Template Syntax
 
@@ -938,43 +993,371 @@ val html_escape : string -> string
 |--------|-------------|
 | `{{var}}` | HTML-escaped interpolation |
 | `{{{var}}}` | Raw interpolation (no escaping) |
-| `{{#if key}}...{{/if key}}` | Conditional |
-| `{{#if key}}...{{else}}...{{/if key}}` | Conditional with else |
-| `{{#unless key}}...{{/unless key}}` | Inverted conditional |
-| `{{#each key}}...{{/each key}}` | Iteration |
+| `{{#if key}}...{{else}}...{{/if key}}` | Conditional |
+| `{{#unless key}}...{{else}}...{{/unless key}}` | Inverted conditional |
+| `{{#each key}}...{{else}}...{{/each key}}` | Iteration; `{{else}}` is for a list without items |
 | `{{user.name}}` | Dot notation |
 | `{{! comment }}` | Comment (ignored) |
+| `{{!-- comment --}}` | The same, for a comment with tags in it |
 | `{{> partial}}` | Partial include |
+
+- `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
+  belong to the innermost open section.
+- Spaces and line breaks inside the braces do not matter.
+- Every other text between two braces is a mistake that `template_parse`
+  reports. To show two braces on a page, take them from a value: values are
+  never searched for tags.
+- A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters
+  other than spaces.
+- A key that is not in the context prints nothing and counts as false. Also
+  false are `null`, `false`, `0`, `""` and `[]`.
+- Numbers print as in JSON, without an exponent: `10.0` prints `10`.
 
 ### Iteration Variables
 
 Inside `{{#each}}` blocks:
-- `{{this}}` - Current item (for simple values)
+- `{{this}}` - Current item, and `{{this.name}}` a field of it
 - `{{@index}}` - Current index (0-based)
 - `{{@first}}` - True if first item
 - `{{@last}}` - True if last item
 
+Other names are looked up in the item, then in the items around it, then in the
+context. `{{this.name}}` looks only in the item, so write it for a field that an
+item may lack: on a page with a `description`, `{{description}}` prints that one
+for an item without its own. For the same reason, a partial that includes itself
+for the children of an item needs `{{#each this.children}}`.
+
 **Example:**
 ```ocaml
-let template = {|
+let page = Kirin.template_parse_exn {|
 <ul>
 {{#each users}}
-  <li class="{{#if @first}}first{{/if @first}}">
-    {{@index}}. {{name}} ({{email}})
+  <li class="{{#if @first}}first{{/if}}">
+    <a href="{{base}}/{{id}}">{{name}}</a> ({{email}})
   </li>
-{{/each users}}
+{{else}}
+  <li>Nobody yet</li>
+{{/each}}
 </ul>
 |}
 
-let ctx = Kirin.template_context_of [
-  ("users", `List [
-    `Assoc [("name", `String "Alice"); ("email", `String "alice@example.com")];
-    `Assoc [("name", `String "Bob"); ("email", `String "bob@example.com")];
-  ])
-]
-
-let resp = Kirin.template_html ctx template
+let handler _req =
+  Kirin.template_html
+    (Kirin.template_context_of [
+       ("base", `String "/users");
+       ("users", `List [
+         `Assoc [("id", `Int 1); ("name", `String "Alice"); ("email", `String "alice@example.com")];
+         `Assoc [("id", `Int 2); ("name", `String "Bob"); ("email", `String "bob@example.com")];
+       ]);
+     ])
+    page
 ```
+
+---
+
+## Internationalization
+
+### Catalogue
+
+A catalogue holds the texts of all languages. It is built when the program
+starts and does not change: every function returns a new one. All requests can
+read it at the same time.
+
+```ocaml
+(* In Kirin.I18n *)
+type t
+type locale = string  (* a language tag: "ko", "en-US" *)
+type key = string
+
+val create : ?default_locale:locale -> unit -> t
+val add_translations : locale -> (key * string) list -> t -> t
+
+(** The texts of [fallback] stand in for those that [locale] does not have.
+    Adds [locale] to the available ones. Raises [Invalid_argument] if that
+    would make a cycle *)
+val set_fallback : locale:locale -> fallback:locale -> t -> t
+
+val available_locales : t -> locale list
+val has_locale : locale -> t -> bool
+```
+
+A locale name that is not a language tag, such as `ko_KR` or `english`, raises
+`Invalid_argument`.
+
+### Translation
+
+```ocaml
+val translate :
+  t -> locale:locale -> ?args:(string * string) list -> ?count:int -> key -> string
+
+type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
+
+val translator : t -> locale:locale -> translator
+
+(** For the value of the Accept-Language header *)
+val translator_for_header : t -> string option -> translator
+```
+
+A text is looked up in the locale, then in its fallbacks, then in the default
+locale. If it is nowhere, the answer is the key.
+
+`translate` takes the locale as it is: `ko-KR` does not find the texts of `ko`.
+A tag that comes from elsewhere, such as the settings of a user, has to go
+through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
+
+Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
+are plain text: they are not searched for placeholders, and not HTML-escaped. In
+a page, print a translation with `{{name}}` in a template or with
+`Kirin.html_escape`.
+
+A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
+the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
+and a file with it does not load. The same goes for a no-break space between the
+braces, which word processors put there. Other braces are plain text: `{name}`,
+`}}`. To show two opening braces, take them from a value.
+
+**Example:**
+```ocaml
+module I18n = Kirin.I18n
+
+let catalogue =
+  I18n.create ()
+  |> I18n.add_translations "en" [ ("greeting", "Hello, {{name}}!") ]
+  |> I18n.add_translations "ko" [ ("greeting", "안녕하세요, {{name}}님!") ]
+
+let handler req =
+  let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
+  Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
+  (* So that a cache does not give it to readers of other languages. *)
+  |> Kirin.with_header "vary" "Accept-Language"
+```
+
+### Plural Forms
+
+```ocaml
+type plural_category = Zero | One | Two | Few | Many | Other
+
+(** A text that depends on a number *)
+val add_plural :
+  locale -> key:key ->
+  ?zero:string -> ?one:string -> ?two:string -> ?few:string -> ?many:string ->
+  other:string -> t -> t
+
+(** The form for a number; None for a language without a rule *)
+val plural_category : locale -> int -> plural_category option
+```
+
+`~count` picks the form by the rule of the language that the text is written in,
+and is the value of `{{count}}`. A `count` in `~args` replaces that value, for
+example by a formatted number. `other` stands in for a form that is left out,
+and is used when there is no `~count`.
+
+```ocaml
+let cart =
+  I18n.create ()
+  |> I18n.add_plural "en" ~key:"items" ~one:"{{count}} item" ~other:"{{count}} items"
+  |> I18n.add_plural "ko" ~key:"items" ~other:"상품 {{count}}개"
+
+let cart_line locale count = I18n.translate cart ~locale ~count "items"
+```
+
+`add_plural` raises `Invalid_argument` for a language that is not in this table.
+The rules are those of CLDR 48, which has them for 217 languages:
+
+| Languages | Forms |
+|---|---|
+| bm bo dz hnj id ig ii ja jbo jv kde kea km ko lkt lo ms my nqo osa sah ses sg su th to tpi vi wo yo yue zh | other |
+| af an asa ast az bal bem bez bg brx ce cgg chr ckb da de dv ee el en eo et eu fi fo fur fy gl gsw ha haw hu ia ie io jgo jmc ka kaj kcg kk kkj kl ks ksb ku ky lb lg lij mas mgo ml mn mr nah nb nd ne nl nn nnh no nr ny nyn om or os pap ps rm rof rwk saq sc sd sdh seh sn so sq ss ssy st sv sw syr ta te teo tig tk tn tr ts ug ur uz ve vo vun wae xh xog yi | one (1), other |
+| ak am as bho bn csw doi fa ff gu guw hi hy kab kn kok ln mg nso pa pcm si ti wa zu | one (0-1), other |
+| ceb fil | one (0-3, 5, 7-8, ...), other |
+| is mk | one (1, 21, 31, ...), other |
+| tzm | one (0-1, 11-99), other |
+| he iu naq sat se sma smi smj smn sms | one (1), two (2), other |
+| ca es it lld pt-PT scn vec | one (1), many (whole millions), other |
+| blo cv ksh lag | zero (0), one (1), other |
+| be ru uk | one (1, 21, 31, ...), few (2-4, 22-24, 32-34, ...), many (0, 5-20, 25-30, ...) |
+| bs hr sr | one (1, 21, 31, ...), few (2-4, 22-24, 32-34, ...), other |
+| cs sk | one (1), few (2-4), other |
+| fr pt | one (0-1), many (whole millions), other |
+| lv prg | zero (0, 10-20, 30, ...), one (1, 21, 31, ...), other |
+| lt | one (1, 21, 31, ...), few (2-9, 22-29, 32-39, ...), other |
+| pl | one (1), few (2-4, 22-24, 32-34, ...), many (0, 5-21, 25-31, ...) |
+| ro | one (1), few (0, 2-19, 101-119, ...), other |
+| shi | one (0-1), few (2-10), other |
+| dsb hsb sl | one (1, 101, 201, ...), two (2, 102, 202, ...), few (3-4, 103-104, 203-204, ...), other |
+| gd | one (1, 11), two (2, 12), few (3-10, 13-19), other |
+| gv | one (1, 11, 21, ...), two (2, 12, 22, ...), few (0, 20, 40, ...), other |
+| sgs | one (1, 21, 31, ...), two (2), few (3-9, 22-29, 32-39, ...), other |
+| br | one (1, 21, 31, ...), two (2, 22, 32, ...), few (3-4, 9, 23-24, ...), many (whole millions), other |
+| ga | one (1), two (2), few (3-6), many (7-10), other |
+| mt | one (1), two (2), few (0, 3-10, 103-110, ...), many (11-19, 111-119, 211-219, ...), other |
+| ar ars | zero (0), one (1), two (2), few (3-10, 103-110, 203-210, ...), many (11-99, 111-199, 211-299, ...), other |
+| cy | zero (0), one (1), two (2), few (3), many (6), other |
+| kw | zero (0), one (1), two (2, 22, 42, ..., and some whole thousands), few (3, 23, 43, ...), many (21, 41, 61, ...), other |
+
+A count is a whole number. The forms that a language has for fractions only are
+not in the table and are never chosen: `many` in cs, gv, lt, sgs and sk, and
+`other` in be, pl, ru and uk. A text needs `other` in every language, because it
+is also the text without a `~count`.
+
+Use the codes `he`, `id` and `fil`, not their old names `iw`, `in` and `tl`.
+
+### Translation Files
+
+One JSON file per locale, such as `locales/en.json` and `locales/pt-BR.json`:
+
+```json
+{
+  "title": "Shop",
+  "nav": { "home": "Home", "cart": "Cart" },
+  "items": { "one": "{{count}} item", "other": "{{count}} items" }
+}
+```
+
+This file has the keys `title`, `nav.home`, `nav.cart` and `items`. An object
+with no other names than `zero`, `one`, `two`, `few`, `many` and `other` holds
+the plural forms of one text. Every other object is a group.
+
+A name that is none of these next to `other` and another one, as in
+`{"one": ..., "other": ..., "=0": ...}`, is an error. A misspelt `other` is not:
+`{"one": ..., "othr": ...}` is a group.
+
+```ocaml
+val load_directory : path:string -> t -> (t, load_error) result
+val load_json : locale:locale -> path:string -> t -> (t, load_error) result
+
+(** The first mistake *)
+type load_error = { path : string; problem : problem }
+
+type problem =
+  | Unreadable of string
+  | Not_a_language_tag of string
+  | Not_json of string
+  | Not_an_object
+  | Not_a_text of key
+  | Unclosed_placeholder of key
+  | Invisible_character of { key : key; character : Uchar.t }
+  | Duplicate_key of key
+  | Plural_without_other of key
+  | Not_a_plural_form of key
+  | No_plural_rule of key
+  | No_translation_file  (* nothing in the directory ends in .json *)
+
+val load_error_to_string : load_error -> string
+```
+
+**Example:**
+```ocaml
+let texts () =
+  match I18n.load_directory ~path:"locales" (I18n.create ()) with
+  | Ok catalogue -> catalogue
+  | Error error -> failwith (I18n.load_error_to_string error)
+  (* locales/ko.json: "items" has plural forms, but not "other" *)
+```
+
+### The Locale of a Request
+
+```ocaml
+(** The locale for an Accept-Language header, or the default locale *)
+val detect_locale : t -> string -> locale
+
+(** The languages of the header, the preferred ones first *)
+val parse_accept_language : string -> locale list
+```
+
+`detect_locale` is the lookup of RFC 4647, section 3.4. The languages in the
+header are tried by their weight, and each is shortened from the end until there
+is a locale with this name.
+
+| Header | Locales | Answer | Why |
+|---|---|---|---|
+| `ko-KR` | `en`, `ko` | `ko` | shortened |
+| `pt-PT` | `en`, `pt-BR` | `en` | no other region |
+| `pt` | `en`, `pt-BR` | `pt-BR` | a language stands for its variants |
+| `zh-TW, zh;q=0.9` | `en`, `zh-Hans`, `zh-Hant` | `zh-Hant` | the script of Taiwan |
+| `zh-HK` | `en`, `zh-CN`, `zh-TW` | `zh-TW` | another region with the same script |
+| `zh-TW` | `en`, `zh-CN` | `en` | another region, another script |
+| `en;q=0.5, ko;q=0.9` | `en`, `ko` | `ko` | weight |
+| `fr, ko;q=0` | `en`, `ko` | `en` | `q=0` refuses |
+
+`en` is the default locale here. `*` and malformed parts of the header are
+ignored. Name a locale after the language alone (`ko`), unless there are several
+variants of it: a request for `ko-US` finds `ko`, but not `ko-KR`.
+
+Some languages are written in several scripts. For Chinese, Serbian, Uzbek,
+Punjabi and 28 others, the script that is usual in the region (likelySubtags of
+CLDR 48) counts as a part of the name: `zh-TW` means `zh-Hant-TW`, and `zh` means
+`zh-Hans`. A locale in the other script is the answer only if there is none in
+the right one: `zh-TW` finds `zh` only without `zh-Hant`, `zh-HK` and the like.
+If the header also has the language with a region or a script, the preferred one
+of these tells the script of the language alone: in `zh, zh-HK;q=0.9`, `zh` means
+`zh-Hant`.
+
+Every response that depends on the header needs `Vary`, or a cache may give it
+to readers of other languages. This page also needs the locale itself, for
+`<html lang>`:
+
+```ocaml
+let page req =
+  let header = Option.value (Kirin.header "accept-language" req) ~default:"" in
+  let locale = I18n.detect_locale catalogue header in
+  let t = I18n.translator catalogue ~locale in
+  Kirin.html
+    (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
+       (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  |> Kirin.with_header "vary" "Accept-Language"
+```
+
+### Numbers, Money and Dates
+
+```ocaml
+val format_number : ?locale:locale -> float -> string
+
+(** [currency] is an ISO 4217 code, such as "EUR", in any case *)
+val format_currency : ?locale:locale -> currency:string -> float -> string
+
+val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string
+```
+
+The formats are those of CLDR 48, except for the date of `en`:
+
+| Locale | Number | EUR | Date |
+|---|---|---|---|
+| `en-US` | 1,234.5 | €1,234.50 | 01/05/2024 |
+| `en` | 1,234.5 | €1,234.50 | 2024-01-05 |
+| `ko` | 1,234.5 | €1,234.50 | 2024년 1월 5일 |
+| `ja`, `zh` | 1,234.5 | €1,234.50 | 2024年1月5日 |
+| `th` | 1,234.5 | €1,234.50 | 05/01/2567 |
+| `de` | 1.234,5 | 1.234,50 € | 05.01.2024 |
+| `es`, `it` | 1234,5 | 1234,50 € | 05/01/2024 |
+| `pt` | 1.234,5 | € 1.234,50 | 05/01/2024 |
+| `nl` | 1.234,5 | € 1.234,50 | 05-01-2024 |
+| `vi` | 1.234,5 | 1.234,50 € | 05/01/2024 |
+| `fr` | 1 234,5 | 1 234,50 € | 05/01/2024 |
+| `ru` | 1 234,5 | 1 234,50 € | 05.01.2024 |
+| `uk` | 1 234,5 | 1 234,50 EUR | 05.01.2024 |
+| `pl` | 1234,5 | 1234,50 € | 05.01.2024 |
+| `cs`, `sk` | 1 234,5 | 1 234,50 € | 05. 01. 2024 |
+| `ar` | 1,234.5 | 1,234.50 € | 05/01/2024 |
+| all others | 1234.5 | 1234.50 EUR | 2024-01-05 |
+
+A language has its format alone and with its main region (`es-ES`, `pt-BR`,
+`zh-CN`, `zh-Hans`; `ar` only alone). Other regions, such as `en-GB` and `es-MX`,
+are among "all others", because they write the same digits with another meaning.
+
+CLDR writes dates in `en` as in `en-US`. kirin does not, because `en` is also the
+answer of `detect_locale` for a British reader of a site with one English
+translation, who would read 01/05/2024 as the first of May.
+
+- `es`, `it` and `pl` group digits from five digits on: `12.345,6`.
+- Spaces are no-break spaces (U+00A0, in French numbers U+202F). Arabic texts
+  contain direction marks.
+- Amounts are rounded to the digits that the currency has in CLDR 48: two after
+  the point for most, none for 46 currencies such as JPY, KRW and HUF, three for
+  BHD, JOD, KWD, LYD, OMR and TND, four for CLF and UYW. A five rounds away from
+  zero.
+- USD, EUR, GBP, CNY, JPY and KRW have a symbol. Other currencies show their
+  code: `1234,50 PLN` in Polish.
 
 ---
 
