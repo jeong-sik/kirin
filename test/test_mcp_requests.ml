@@ -479,14 +479,18 @@ let what_has_become_of_a_call () =
     (ask "prompts/get" (advise ""));
   check "an unknown prompt" [ {|ada: prompt "x", not there: refused: Unknown prompt: x|} ]
     (ask "prompts/get" (M.call "x" []));
-  let send headers params () =
-    send (serve ~on_finished (server [ pay ])) ~headers
-      ~body:(M.message ~id:(`Int 1) "tools/call" (params @ [ M.meta () ]))
-  in
+  let message = M.message ~id:(`Int 1) "tools/call" (pay_how "well" @ [ M.meta () ]) in
+  let send ?(body = message) headers () = send (serve ~on_finished (server [ pay ])) ~headers ~body in
   check "headers that say something else"
     [ {|ada: tool "pay", not there: refused: The header mcp-name does not say the same as the body|} ]
-    (send (M.headers "tools/call" (M.call "bye" []) @ headers) (pay_how "well"));
-  check "somebody whom nobody knows" [] (send (M.headers "tools/call" (pay_how "well")) (pay_how "well"));
+    (send (M.headers "tools/call" (M.call "bye" []) @ headers));
+  let good = M.headers "tools/call" (pay_how "well") in
+  check "somebody whom nobody knows" [] (send good);
+  check "somebody who may not call" [] (send (good @ authorization (Some "eve")));
+  check "a form" [] (send (("Content-Type", "text/plain") :: List.remove_assoc "Content-Type" (good @ headers)));
+  check "a page of another site" [] (send (("Origin", "https://evil.example") :: (good @ headers)));
+  check "no message" [] (send (good @ headers) ~body:"{}");
+  check "the same request without a mistake" [ {|ada: tool "pay", pay: answered|} ] (send (good @ headers));
   List.iter
     (fun meth -> check meth [] (ask meth []))
     [ "server/discover"; "tools/list"; "resources/list"; "prompts/list"; "completion/complete"; "tasks/get" ];

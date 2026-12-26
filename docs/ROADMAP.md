@@ -838,7 +838,7 @@ dune exec examples/high_performance/main.exe
 | 5 | gRPC | 8 |
 | 6 | GraphQL | 8 |
 | 7 | Browser | 0 |
-| 8 | MCP | 52 |
+| 8 | MCP | 64 |
 | 9 | High-Performance | 44 |
 | 10 | Production | 21 |
 | 11 | WebRTC | 12 |
@@ -857,7 +857,7 @@ dune exec examples/high_performance/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1047** |
+| **Total** | | **1059** |
 
 ---
 

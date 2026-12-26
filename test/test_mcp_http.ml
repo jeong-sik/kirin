@@ -99,6 +99,23 @@ let as_json () =
   Alcotest.(check bool) "as JSON" true (String.starts_with ~prefix:"application/json" (Option.get (content_type c)));
   Alcotest.(check bool) "the connection can be used again" false (C.is_closed c)
 
+(* So whoever writes an audit has written it before the client knows more. *)
+let after_whoever_listens () =
+  let ended = ref None in
+  let heard = ref None in
+  let serve ~sleep =
+    let on_finished (call : unit Mcp.finished) = sleep 5.; heard := call.name in
+    serve ~on_finished [ wait ~sleep ended ]
+  in
+  with_clients serve @@ fun connect ->
+  let c = send connect (call "wait" (seconds 2.)) in
+  c.sleep 6.;
+  check_ended "the call is over" (Some "done") ended;
+  Alcotest.(check string) "but not for the client" "" (C.received c);
+  c.sleep 2.;
+  Alcotest.(check (option string)) "whoever listens knows it" (Some "wait") !heard;
+  Alcotest.(check string) "then the client" "done" (answer c)
+
 let as_a_stream () =
   let ended = ref None in
   with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
@@ -280,7 +297,7 @@ let the_session_ends () =
   let c = send connect (call_in session "wait" (seconds 100.)) in
   let delete = C.request ~meth:"DELETE" ~headers:[ ("Mcp-Session-Id", session) ] "/mcp" in
   Alcotest.(check int) "nothing is kept that could end" 405 (status (send connect delete));
-  c.sleep 0.1;
+  c.sleep 2.;
   check_ended "the call goes on" None ended;
   C.leave c;
   c.sleep 0.1;
@@ -398,8 +415,8 @@ let () =
   let case name fn = Alcotest.test_case name `Quick fn in
   Alcotest.run "mcp over http"
     [ ( "answers",
-        [ case "as JSON" as_json; case "as an event stream" as_a_stream; case "reports" reports;
-          case "a slow client" a_slow_client ] );
+        [ case "as JSON" as_json; case "after whoever listens" after_whoever_listens;
+          case "as an event stream" as_a_stream; case "reports" reports; case "a slow client" a_slow_client ] );
       ( "the end of a call",
         [ case "the client leaves" the_client_leaves; case "the client takes it back" taken_back;
           case "whose call it is" whose_call; case "the session ends" the_session_ends;
