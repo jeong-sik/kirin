@@ -1,373 +1,313 @@
-(** Cache module tests.
-    Uses Eio_main.run because Cache relies on Eio.Mutex. *)
+(** The cache in memory: values that are computed once for everybody. What one
+    caller sees of size, order and time is in test_cache_qcheck.ml. *)
 
 open Alcotest
+module Cache = Kirin.Cache
 
-(* -- creation and basic ops ---------------------------------------- *)
+let value = option string
 
-let test_create_default () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create () in
-  check int "size 0" 0 (Kirin.Cache.size cache);
-  let s = Kirin.Cache.stats cache in
-  check int "max_size" 1000 s.Kirin.Cache.max_size;
-  check int "hits" 0 s.Kirin.Cache.hits;
-  check int "misses" 0 s.Kirin.Cache.misses
+(* -- Without a server ------------------------------------------------------------ *)
 
-let test_create_custom () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:5 ~default_ttl:10.0 ~cleanup_interval:30.0 () in
-  let s = Kirin.Cache.stats cache in
-  check int "custom max_size" 5 s.Kirin.Cache.max_size
+let test_before_the_server () =
+  let cache = Cache.create () in
+  check value "empty" None (Cache.get cache "a");
+  Cache.set cache "a" "1";
+  check value "set" (Some "1") (Cache.get cache "a");
+  check string "computed" "2" (Cache.get_or_set cache "b" (fun () -> "2"));
+  check string "kept" "2" (Cache.get_or_set cache "b" (fun () -> fail "computed again"));
+  check bool "removed" true (Cache.remove cache "a");
+  check bool "not there any more" false (Cache.remove cache "a");
+  Cache.clear cache;
+  check value "cleared" None (Cache.get cache "b")
 
-let test_set_and_get () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "key1" "value1";
-  let result = Kirin.Cache.get cache "key1" in
-  check (option string) "found" (Some "value1") result
+let test_default_size () = check int "1000" 1000 (Cache.stats (Cache.create ())).max_size
 
-let test_get_missing () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  let result = Kirin.Cache.get cache "missing" in
-  check (option string) "not found" None result
+let test_refused_settings () =
+  check_raises "size" (Invalid_argument "Cache.create: max_size is negative") (fun () ->
+    ignore (Cache.create ~max_size:(-1) ()));
+  (* Every comparison with NaN is false, so such an entry would never be too old. *)
+  check_raises "default_ttl" (Invalid_argument "Cache.create: ttl is NaN") (fun () ->
+    ignore (Cache.create ~default_ttl:nan ()));
+  let cache = Cache.create () in
+  check_raises "set" (Invalid_argument "Cache.set: ttl is NaN") (fun () ->
+    Cache.set ~ttl:nan cache "a" "1");
+  check_raises "get_or_set" (Invalid_argument "Cache.get_or_set: ttl is NaN") (fun () ->
+    ignore (Cache.get_or_set ~ttl:nan cache "a" (fun () -> fail "computed")));
+  check int "nothing was kept" 0 (Cache.stats cache).current_size
 
-let test_set_overwrites () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "k" "v1";
-  Kirin.Cache.set cache "k" "v2";
-  check (option string) "overwritten" (Some "v2") (Kirin.Cache.get cache "k");
-  check int "size stays 1" 1 (Kirin.Cache.size cache)
+let test_no_room () =
+  let cache = Cache.create ~max_size:0 () in
+  Cache.set cache "a" "1";
+  check value "not kept" None (Cache.get cache "a");
+  check string "computed" "2" (Cache.get_or_set cache "a" (fun () -> "2"));
+  check value "not kept either" None (Cache.get cache "a")
 
-let test_remove () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "k" "v";
-  let removed = Kirin.Cache.remove cache "k" in
-  check bool "removed true" true removed;
-  check (option string) "gone" None (Kirin.Cache.get cache "k");
-  let not_found = Kirin.Cache.remove cache "k" in
-  check bool "remove nonexistent" false not_found
+(* -- Time ------------------------------------------------------------------------- *)
 
-let test_mem () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "k" "v";
-  check bool "mem existing" true (Kirin.Cache.mem cache "k");
-  check bool "mem missing" false (Kirin.Cache.mem cache "other")
-
-let basic_tests = [
-  test_case "create default" `Quick test_create_default;
-  test_case "create custom" `Quick test_create_custom;
-  test_case "set and get" `Quick test_set_and_get;
-  test_case "get missing" `Quick test_get_missing;
-  test_case "set overwrites" `Quick test_set_overwrites;
-  test_case "remove" `Quick test_remove;
-  test_case "mem" `Quick test_mem;
-]
-
-(* -- TTL expiry ---------------------------------------------------- *)
-
-let test_ttl_expiry () =
-  Eio_main.run @@ fun env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set ~ttl:0.0 cache "short" "val";
-  Eio.Time.sleep (Eio.Stdenv.clock env) 0.01;
-  let result = Kirin.Cache.get cache "short" in
-  check (option string) "expired" None result
-
-let test_default_ttl () =
-  Eio_main.run @@ fun env ->
-  let cache = Kirin.Cache.create ~max_size:10 ~default_ttl:0.0 () in
-  Kirin.Cache.set cache "k" "v";
-  Eio.Time.sleep (Eio.Stdenv.clock env) 0.01;
-  let result = Kirin.Cache.get cache "k" in
-  check (option string) "default ttl expired" None result
-
-let test_no_ttl_never_expires () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "forever" "here";
-  check (option string) "still here" (Some "here") (Kirin.Cache.get cache "forever")
-
-let test_per_entry_ttl_overrides_default () =
-  Eio_main.run @@ fun env ->
-  let cache = Kirin.Cache.create ~max_size:10 ~default_ttl:3600.0 () in
-  Kirin.Cache.set ~ttl:0.0 cache "short" "val";
-  Eio.Time.sleep (Eio.Stdenv.clock env) 0.01;
-  check (option string) "per-entry ttl expired" None (Kirin.Cache.get cache "short")
-
-(* NaN TTL would make [is_expired] return false forever — every read
-   of [now () > nan] is false under IEEE 754.  The entry would stay
-   pinned and silently leak the cache slot; if the TTL is influenced
-   by external input (HTTP cache-control header, configuration file),
-   that is also a cache-poisoning vector.  Each entry point that takes
-   a TTL must reject NaN at the boundary. *)
-let test_set_rejects_nan_ttl () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  check_raises "set ~ttl:nan raises Invalid_argument"
-    (Invalid_argument "Cache.set: ttl is NaN")
-    (fun () -> Kirin.Cache.set ~ttl:Float.nan cache "k" "v");
-  (* Confirm nothing was inserted. *)
-  check int "cache untouched" 0 (Kirin.Cache.size cache)
-
-let test_get_or_set_rejects_nan_ttl () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  check_raises "get_or_set ~ttl:nan raises Invalid_argument"
-    (Invalid_argument "Cache.get_or_set: ttl is NaN")
-    (fun () ->
-      ignore (Kirin.Cache.get_or_set ~ttl:Float.nan cache "k"
-                (fun () -> "computed")));
-  check int "cache untouched" 0 (Kirin.Cache.size cache)
-
-let test_create_rejects_nan_default_ttl () =
-  Eio_main.run @@ fun _env ->
-  check_raises "create ~default_ttl:nan raises Invalid_argument"
-    (Invalid_argument "Cache.create: ttl is NaN")
-    (fun () ->
-      ignore (Kirin.Cache.create ~max_size:10 ~default_ttl:Float.nan ()))
-
-let test_infinity_ttl_treated_as_permanent () =
-  (* +infinity is the documented "never expires" extreme: [now () > inf]
-     is false, so the entry persists.  This pins that semantics as the
-     contract we keep after the NaN reject, and asserts the entry is
-     still readable after a real sleep. *)
-  Eio_main.run @@ fun env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set ~ttl:Float.infinity cache "k" "v";
-  Eio.Time.sleep (Eio.Stdenv.clock env) 0.01;
-  check (option string) "still here" (Some "v") (Kirin.Cache.get cache "k")
-
-let test_negative_infinity_ttl_expires_immediately () =
-  (* -infinity makes expires_at = -inf < now, so the entry is expired
-     on first read.  This pins the symmetric case so a future change
-     that "smartly clamps" negative TTL cannot regress into a permanent
-     entry. *)
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set ~ttl:Float.neg_infinity cache "k" "v";
-  check (option string) "instantly expired" None (Kirin.Cache.get cache "k")
-
-let ttl_tests = [
-  test_case "ttl expiry" `Quick test_ttl_expiry;
-  test_case "default ttl" `Quick test_default_ttl;
-  test_case "no ttl never expires" `Quick test_no_ttl_never_expires;
-  test_case "per-entry ttl overrides default" `Quick test_per_entry_ttl_overrides_default;
-  test_case "set rejects NaN ttl" `Quick test_set_rejects_nan_ttl;
-  test_case "get_or_set rejects NaN ttl" `Quick test_get_or_set_rejects_nan_ttl;
-  test_case "create rejects NaN default_ttl" `Quick test_create_rejects_nan_default_ttl;
-  test_case "infinity ttl never expires" `Quick test_infinity_ttl_treated_as_permanent;
-  test_case "negative infinity ttl expires immediately" `Quick test_negative_infinity_ttl_expires_immediately;
-]
-
-(* -- LRU eviction -------------------------------------------------- *)
-
-let test_lru_eviction () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:3 () in
-  Kirin.Cache.set cache "a" "1";
-  Kirin.Cache.set cache "b" "2";
-  Kirin.Cache.set cache "c" "3";
-  ignore (Kirin.Cache.get cache "a");
-  Kirin.Cache.set cache "d" "4";
-  check int "size still 3" 3 (Kirin.Cache.size cache);
-  check (option string) "a survived" (Some "1") (Kirin.Cache.get cache "a");
-  check (option string) "b evicted" None (Kirin.Cache.get cache "b");
-  check (option string) "c survived" (Some "3") (Kirin.Cache.get cache "c");
-  check (option string) "d present" (Some "4") (Kirin.Cache.get cache "d")
-
-let test_eviction_stats () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:2 () in
-  Kirin.Cache.set cache "a" "1";
-  Kirin.Cache.set cache "b" "2";
-  Kirin.Cache.set cache "c" "3";
-  let s = Kirin.Cache.stats cache in
-  check int "evictions" 1 s.Kirin.Cache.evictions
-
-let lru_tests = [
-  test_case "LRU eviction" `Quick test_lru_eviction;
-  test_case "eviction stats" `Quick test_eviction_stats;
-]
-
-(* -- statistics ---------------------------------------------------- *)
-
-let test_hit_miss_stats () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "k" "v";
-  ignore (Kirin.Cache.get cache "k");
-  ignore (Kirin.Cache.get cache "k");
-  ignore (Kirin.Cache.get cache "nope");
-  let s = Kirin.Cache.stats cache in
-  check int "hits" 2 s.Kirin.Cache.hits;
-  check int "misses" 1 s.Kirin.Cache.misses
-
-let test_hit_rate () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  check (float 0.001) "no ops = 0.0" 0.0 (Kirin.Cache.hit_rate cache);
-  Kirin.Cache.set cache "k" "v";
-  ignore (Kirin.Cache.get cache "k");
-  ignore (Kirin.Cache.get cache "miss");
-  let rate = Kirin.Cache.hit_rate cache in
-  check (float 0.001) "hit rate 0.5" 0.5 rate
-
-let stats_tests = [
-  test_case "hit/miss counters" `Quick test_hit_miss_stats;
-  test_case "hit_rate" `Quick test_hit_rate;
-]
-
-(* -- clear / cleanup / keys / iteration ---------------------------- *)
-
-let test_clear () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "a" "1";
-  Kirin.Cache.set cache "b" "2";
-  Kirin.Cache.clear cache;
-  check int "cleared size" 0 (Kirin.Cache.size cache);
-  check (option string) "a gone" None (Kirin.Cache.get cache "a")
-
-let test_cleanup () =
-  Eio_main.run @@ fun env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set ~ttl:0.0 cache "expired1" "v";
-  Kirin.Cache.set ~ttl:0.0 cache "expired2" "v";
-  Kirin.Cache.set cache "alive" "v";
-  Eio.Time.sleep (Eio.Stdenv.clock env) 0.01;
-  let removed = Kirin.Cache.cleanup cache in
-  check int "2 cleaned" 2 removed;
-  check int "1 remaining" 1 (Kirin.Cache.size cache)
-
-let test_keys () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "x" "1";
-  Kirin.Cache.set cache "y" "2";
-  let ks = Kirin.Cache.keys cache |> List.sort String.compare in
-  check (list string) "keys" ["x"; "y"] ks
-
-let test_iter () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "a" 1;
-  Kirin.Cache.set cache "b" 2;
-  let sum = ref 0 in
-  Kirin.Cache.iter (fun _k v -> sum := !sum + v) cache;
-  check int "sum" 3 !sum
-
-let test_fold () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "a" 10;
-  Kirin.Cache.set cache "b" 20;
-  let total = Kirin.Cache.fold (fun _k v acc -> acc + v) cache 0 in
-  check int "fold sum" 30 total
-
-let bulk_tests = [
-  test_case "clear" `Quick test_clear;
-  test_case "cleanup expired" `Quick test_cleanup;
-  test_case "keys" `Quick test_keys;
-  test_case "iter" `Quick test_iter;
-  test_case "fold" `Quick test_fold;
-]
-
-(* -- get_or_set ---------------------------------------------------- *)
-
-let test_get_or_set_miss () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  let called = ref false in
-  let v = Kirin.Cache.get_or_set cache "k" (fun () -> called := true; "computed") in
-  check string "computed" "computed" v;
-  check bool "compute called" true !called
-
-let test_get_or_set_hit () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  Kirin.Cache.set cache "k" "cached";
-  let called = ref false in
-  let v = Kirin.Cache.get_or_set cache "k" (fun () -> called := true; "new") in
-  check string "cached" "cached" v;
-  check bool "compute not called" false !called
-
-let get_or_set_tests = [
-  test_case "miss computes" `Quick test_get_or_set_miss;
-  test_case "hit skips compute" `Quick test_get_or_set_hit;
-]
-
-(* -- memoize / make_key -------------------------------------------- *)
-
-let test_memoize () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.create ~max_size:10 () in
-  let call_count = ref 0 in
-  let expensive x =
-    incr call_count;
-    x * 2
+let test_time_of_a_computation () =
+  let time = ref 100. in
+  let cache = Cache.create ~clock:(Hand_clock.make time) () in
+  let slow () =
+    time := !time +. 10.;
+    "1"
   in
-  let memo = Kirin.Cache.memoize cache ~key_fn:string_of_int expensive in
-  let r1 = memo 5 in
-  let r2 = memo 5 in
-  check int "first call" 10 r1;
-  check int "second call cached" 10 r2;
-  check int "compute called once" 1 !call_count
+  check string "computed" "1" (Cache.get_or_set ~ttl:5. cache "a" slow);
+  time := !time +. 4.5;
+  check value "counted from its end" (Some "1") (Cache.get cache "a");
+  time := !time +. 0.5;
+  check value "too old" None (Cache.get cache "a")
 
-let test_make_key () =
-  check string "joined" "a:b:c" (Kirin.Cache.make_key ["a"; "b"; "c"]);
-  check string "single" "x" (Kirin.Cache.make_key ["x"]);
-  check string "empty" "" (Kirin.Cache.make_key [])
+(* -- One computation for all ---------------------------------------------------------- *)
 
-let utility_tests = [
-  test_case "memoize" `Quick test_memoize;
-  test_case "make_key" `Quick test_make_key;
-]
+(* The mock loop raises [Deadlock_detected] when somebody waits for ever. *)
+let in_eio test () = Eio_mock.Backend.run test
 
-(* -- StringCache module -------------------------------------------- *)
+(* The results of [callers] fibers that ask for the same key, and how often one of
+   them computed. *)
+let ask_together ~callers cache compute =
+  let runs = ref 0 in
+  let ask _ =
+    match
+      Cache.get_or_set cache "k" (fun () ->
+        incr runs;
+        Eio.Fiber.yield ();
+        compute ())
+    with
+    | result -> Ok result
+    | exception Failure message -> Error message
+  in
+  let results = Eio.Fiber.List.map ask (List.init callers Fun.id) in
+  results, !runs
 
-let test_string_cache () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.StringCache.create ~max_size:5 () in
-  Kirin.Cache.StringCache.set cache "hello" 42;
-  check (option int) "found" (Some 42) (Kirin.Cache.StringCache.get cache "hello");
-  check int "size" 1 (Kirin.Cache.StringCache.size cache);
-  check bool "mem" true (Kirin.Cache.StringCache.mem cache "hello");
-  ignore (Kirin.Cache.StringCache.remove cache "hello");
-  check bool "removed" false (Kirin.Cache.StringCache.mem cache "hello");
-  Kirin.Cache.StringCache.set cache "a" 1;
-  Kirin.Cache.StringCache.clear cache;
-  check int "cleared" 0 (Kirin.Cache.StringCache.size cache)
+let test_together () =
+  let cache = Cache.create () in
+  let results, runs = ask_together ~callers:10 cache (fun () -> "value") in
+  check (list (result string string)) "for all" (List.init 10 (fun _ -> Ok "value")) results;
+  check int "computed once" 1 runs;
+  check value "kept" (Some "value") (Cache.get cache "k")
 
-(* -- IntCache module ----------------------------------------------- *)
+let test_failure () =
+  let cache = Cache.create () in
+  let results, runs = ask_together ~callers:10 cache (fun () -> failwith "no database") in
+  check (list (result string string)) "for all"
+    (List.init 10 (fun _ -> Error "no database"))
+    results;
+  check int "tried once" 1 runs;
+  check value "nothing is kept" None (Cache.get cache "k");
+  check string "the next one tries again" "value" (Cache.get_or_set cache "k" (fun () -> "value"))
 
-let test_int_cache () =
-  Eio_main.run @@ fun _env ->
-  let cache = Kirin.Cache.IntCache.create ~max_size:5 () in
-  Kirin.Cache.IntCache.set cache 1 "one";
-  Kirin.Cache.IntCache.set cache 2 "two";
-  check (option string) "int key" (Some "one") (Kirin.Cache.IntCache.get cache 1);
-  check int "size" 2 (Kirin.Cache.IntCache.size cache)
+(* The request of the one who computes ends, while [others] wait. [leaving] is its
+   computation. *)
+let leave_while_others_wait ~leaving others =
+  let cache = Cache.create () in
+  let leave, set_leave = Eio.Promise.create () in
+  let runs = ref [] in
+  Eio.Switch.run @@ fun sw ->
+  Eio.Fiber.fork ~sw (fun () ->
+    Eio.Fiber.first
+      (fun () -> try ignore (Cache.get_or_set cache "k" leaving) with Failure _ -> ())
+      (fun () -> Eio.Promise.await leave));
+  let ask name =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+      Cache.get_or_set cache "k" (fun () ->
+        runs := name :: !runs;
+        Eio.Fiber.yield ();
+        name))
+  in
+  let answers = List.map ask others in
+  check (list string) "they wait" [] !runs;
+  Eio.Promise.resolve set_leave ();
+  let results = List.map Eio.Promise.await_exn answers in
+  match !runs with
+  | [ name ] -> check (list string) "one of them computes" (List.map (fun _ -> name) others) results
+  | runs -> failf "%d computations" (List.length runs)
 
-let specialized_tests = [
-  test_case "StringCache" `Quick test_string_cache;
-  test_case "IntCache" `Quick test_int_cache;
-]
+let test_leaving () = leave_while_others_wait ~leaving:Eio.Fiber.await_cancel [ "a"; "b"; "c" ]
 
-(* -- run ----------------------------------------------------------- *)
+(* The exception comes from the end of the request, whatever it says. *)
+let test_leaving_with_another_exception () =
+  leave_while_others_wait [ "a"; "b"; "c" ] ~leaving:(fun () ->
+    try Eio.Fiber.await_cancel () with Eio.Cancel.Cancelled _ -> failwith "the query was stopped")
+
+let test_leaving_alone () =
+  let cache = Cache.create () in
+  Eio.Fiber.first
+    (fun () -> ignore (Cache.get_or_set cache "k" Eio.Fiber.await_cancel))
+    (fun () -> ());
+  check string "the next one computes" "value" (Cache.get_or_set cache "k" (fun () -> "value"))
+
+let test_waiting_one_leaves () =
+  let cache = Cache.create () in
+  let finish, set_finish = Eio.Promise.create () in
+  Eio.Switch.run @@ fun sw ->
+  let first =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+      Cache.get_or_set cache "k" (fun () -> Eio.Promise.await finish; "value"))
+  in
+  Eio.Fiber.first
+    (fun () -> ignore (Cache.get_or_set cache "k" (fun () -> fail "computed twice")))
+    (fun () -> ());
+  Eio.Promise.resolve set_finish ();
+  check string "the others do not notice" "value" (Eio.Promise.await_exn first);
+  check value "kept" (Some "value") (Cache.get cache "k")
+
+(* -- Changes during a computation --------------------------------------------------------- *)
+
+(* What somebody gets who asked before [change], who asks after it, and what is
+   kept. The first computation has read the old state. *)
+let around change =
+  let cache = Cache.create () in
+  let finish, set_finish = Eio.Promise.create () in
+  Eio.Switch.run @@ fun sw ->
+  let ask compute = Eio.Fiber.fork_promise ~sw (fun () -> Cache.get_or_set cache "k" compute) in
+  let before = ask (fun () -> Eio.Promise.await finish; "old") in
+  change cache;
+  let after = ask (fun () -> "new") in
+  Eio.Promise.resolve set_finish ();
+  let before = Eio.Promise.await_exn before in
+  before, Eio.Promise.await_exn after, Cache.get cache "k"
+
+let test_changes () =
+  let is what expected change = check (triple string string value) what expected (around change) in
+  is "no change" ("old", "old", Some "old") ignore;
+  is "remove" ("old", "new", Some "new") (fun cache -> ignore (Cache.remove cache "k"));
+  is "remove_if" ("old", "new", Some "new") (fun cache -> Cache.remove_if cache (fun _ _ -> false));
+  is "clear" ("old", "new", Some "new") Cache.clear;
+  is "set" ("old", "set", Some "set") (fun cache -> Cache.set cache "k" "set");
+  is "another key" ("old", "old", Some "old") (fun cache -> ignore (Cache.remove cache "other"))
+
+(* The old computation ends while the new one runs. *)
+let test_two_computations () =
+  let cache = Cache.create () in
+  let old_state, end_old = Eio.Promise.create () and new_state, end_new = Eio.Promise.create () in
+  Eio.Switch.run @@ fun sw ->
+  let ask compute = Eio.Fiber.fork_promise ~sw (fun () -> Cache.get_or_set cache "k" compute) in
+  let before = ask (fun () -> Eio.Promise.await old_state) in
+  ignore (Cache.remove cache "k");
+  let after = ask (fun () -> Eio.Promise.await new_state) in
+  Eio.Promise.resolve end_old "old";
+  check string "for who asked before" "old" (Eio.Promise.await_exn before);
+  check value "not kept" None (Cache.get cache "k");
+  let later = ask (fun () -> fail "computed a third time") in
+  Eio.Promise.resolve end_new "new";
+  check string "for who asked after" "new" (Eio.Promise.await_exn after);
+  check string "and later" "new" (Eio.Promise.await_exn later);
+  check value "kept" (Some "new") (Cache.get cache "k")
+
+let test_remove_if () =
+  let cache = Cache.create () in
+  List.iter (fun key -> Cache.set cache key (key * 10)) [ 1; 2; 3; 4 ];
+  (* It can use the cache, also change it. *)
+  Cache.remove_if cache (fun key value ->
+    if key = 4 then Cache.set cache 4 1000;
+    ignore (Cache.get cache key);
+    value >= 30);
+  check (list (option int)) "chosen by key and value, but not what is new"
+    [ Some 10; Some 20; None; Some 1000 ]
+    (List.map (Cache.get cache) [ 1; 2; 3; 4 ])
+
+let test_computation_uses_the_cache () =
+  let cache = Cache.create () in
+  let page =
+    Cache.get_or_set cache "page" (fun () ->
+      "page for " ^ Cache.get_or_set cache "user" (fun () -> "Mina"))
+  in
+  check string "another key" "page for Mina" page
+
+(* -- Domains ------------------------------------------------------------------------------------ *)
+
+(* Computes when all [callers] have found out that there is no value. *)
+let compute_when_all_miss ~callers cache runs () =
+  Atomic.incr runs;
+  while (Cache.stats cache).misses < callers do Domain.cpu_relax () done;
+  "value"
+
+let test_together_in_domains () =
+  let callers = 4 in
+  let cache = Cache.create () and runs = Atomic.make 0 in
+  let compute = compute_when_all_miss ~callers cache runs in
+  Eio_main.run @@ fun env ->
+  let results =
+    Eio.Fiber.List.map
+      (fun _ ->
+        Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+          Cache.get_or_set cache "k" compute))
+      (List.init callers Fun.id)
+  in
+  check (list string) "for all" (List.init callers (fun _ -> "value")) results;
+  check int "computed once" 1 (Atomic.get runs)
+
+(* Nobody can wait there, so they do not share. *)
+let test_domains_without_eio () =
+  let callers = 2 in
+  let cache = Cache.create () and runs = Atomic.make 0 in
+  let compute = compute_when_all_miss ~callers cache runs in
+  let ask () = Domain.spawn (fun () -> Cache.get_or_set cache "k" compute) in
+  let domains = List.init callers (fun _ -> ask ()) in
+  check (list string) "for all" (List.init callers (fun _ -> "value"))
+    (List.map Domain.join domains)
+
+let test_at_the_same_time () =
+  let size = 10 and rounds = 20_000 in
+  let cache = Cache.create ~max_size:size () in
+  let asked = Atomic.make 0 and wrong = Atomic.make 0 in
+  let work seed () =
+    let state = Random.State.make [| seed |] in
+    for _ = 1 to rounds do
+      let key = Random.State.int state (2 * size) in
+      match Random.State.int state 4 with
+      | 0 -> Cache.set cache key key
+      | 1 -> ignore (Cache.remove cache key)
+      | _ ->
+        Atomic.incr asked;
+        if Cache.get_or_set cache key (fun () -> key) <> key then Atomic.incr wrong
+    done
+  in
+  List.iter Domain.join (List.init 4 (fun seed -> Domain.spawn (work seed)));
+  check int "values of other keys" 0 (Atomic.get wrong);
+  let { Cache.current_size; hits; misses; _ } = Cache.stats cache in
+  check int "each question counts" (Atomic.get asked) (hits + misses);
+  let found keys = List.filter_map (Cache.get cache) keys in
+  check int "each entry can be found" current_size
+    (List.length (found (List.init (2 * size) Fun.id)));
+  let new_keys = List.init (3 * size) (fun i -> 1000 + i) in
+  List.iter (fun key -> Cache.set cache key key) new_keys;
+  check (list int) "the last ones stay"
+    (List.filteri (fun i _ -> i >= 2 * size) new_keys)
+    (found (List.init (2 * size) Fun.id @ new_keys))
 
 let () =
-  Alcotest.run "Cache" [
-    ("basic", basic_tests);
-    ("ttl", ttl_tests);
-    ("lru", lru_tests);
-    ("statistics", stats_tests);
-    ("bulk", bulk_tests);
-    ("get_or_set", get_or_set_tests);
-    ("utility", utility_tests);
-    ("specialized", specialized_tests);
-  ]
+  let case name test = test_case name `Quick test in
+  run "Cache"
+    [
+      ( "basics",
+        [
+          case "before the server starts" test_before_the_server;
+          case "default size" test_default_size;
+          case "refused settings" test_refused_settings;
+          case "no room" test_no_room;
+          case "the time of a computation" test_time_of_a_computation;
+        ] );
+      ( "together",
+        [
+          case "one computes" (in_eio test_together);
+          case "a failure is for all" (in_eio test_failure);
+          case "who computes leaves" (in_eio test_leaving);
+          case "and raises something else" (in_eio test_leaving_with_another_exception);
+          case "who computes leaves, and nobody waits" (in_eio test_leaving_alone);
+          case "who waits leaves" (in_eio test_waiting_one_leaves);
+        ] );
+      ( "changes",
+        [
+          case "during a computation" (in_eio test_changes);
+          case "two computations" (in_eio test_two_computations);
+          case "remove_if" test_remove_if;
+          case "a computation that uses the cache" (in_eio test_computation_uses_the_cache);
+        ] );
+      ( "domains",
+        [
+          case "one computes" test_together_in_domains;
+          case "without Eio" test_domains_without_eio;
+          case "at the same time" test_at_the_same_time;
+        ] );
+    ]

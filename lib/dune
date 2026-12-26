@@ -18,6 +18,9 @@
   decompress.gz
   decompress.zl
   bigstringaf
+  lwt-dllist
+  mtime
+  mtime.clock.os
   ws-direct-core
   grpc-direct
   grpc-direct-core
