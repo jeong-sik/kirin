@@ -46,7 +46,7 @@ type t = {
 
 let max_head_size = 64 * 1024
 let longest_idle = 30.
-let most_idle_for_one_origin = 9
+let most_idle_for_one_origin = 8
 let most_idle = 64
 
 let closing t = t.closing
@@ -90,8 +90,8 @@ let await_end_of_stay t stay =
   (* Two of them can happen at the same time. *)
   let combine a b =
     match a, b with
-    | (Woken _ as woken), _ | _, (Woken _ as woken) -> woken
     | Ended, _ | _, Ended -> Ended
+    | (Woken _ as woken), _ | _, (Woken _ as woken) -> woken
     | Too_long, Too_long -> Too_long
   in
   Eio.Fiber.any ~combine
@@ -129,7 +129,7 @@ let rec hold t socket =
   match Eio.Cancel.protect (fun () -> Eio.Stream.take socket.orders) with
   | End { goodbye } -> Option.iter (say_goodbye t) goodbye
   | Look_after stay ->
-    if look_after t stay then hold t socket
+    if look_after t stay then hold t socket else say_goodbye t stay.connection.flow
 
 (* {1 Opening} *)
 

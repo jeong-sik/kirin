@@ -35,7 +35,7 @@ let run connections secure (message : Message.t) ~timers ~(limits : Limits.t) ~s
     let before = Transport.written transport in
     let give_back fate =
       let has_left = Transport.written transport > before in
-      ignore sent;
+      if has_left then sent := true;
       Connections.give_back connections connection fate;
       has_left
     in

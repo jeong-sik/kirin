@@ -56,7 +56,7 @@ let as_get t =
   { t with meth = `GET; headers; content = None }
 
 let moved t url = { t with url }
-let moved_away t url = { t with url; headers = filter (fun _ -> true) t.headers }
+let moved_away t url = { t with url; headers = filter for_every_server t.headers }
 
 (* A server may wait for the length of a POST without a body. For the other methods
    without a body the field would say nothing (RFC 9110 §8.6). *)

@@ -24,7 +24,7 @@ let pause ~tries =
 let is_digit = function '0' .. '9' -> true | _ -> false
 
 let asked_for headers ~now =
-  match if now > infinity then Http.Header.get headers "retry-after" else None with
+  match Http.Header.get headers "retry-after" with
   | None | Some "" -> None
   | Some text when String.for_all is_digit text -> Some (float_of_string text)
   | Some date ->

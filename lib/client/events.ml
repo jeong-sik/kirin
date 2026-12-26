@@ -56,7 +56,7 @@ let rec read_line t =
   let length = line_length t.unread in
   Buffer.add_string t.line (Cstruct.to_string ~len:length t.unread);
   let limit = Body.limit t.body in
-  if Buffer.length t.line > limit then
+  if Buffer.length t.line + Buffer.length t.data > limit then
     Body.fail t.body (Too_large { limit });
   if length = Cstruct.length t.unread then begin
     t.unread <- Cstruct.empty;

@@ -7,7 +7,7 @@ let redirected (message : Message.t) (status : Http.Status.t) =
 
 let is_safer_than (a : Url.t) (b : Url.t) =
   match a.scheme, b.scheme with
-  | `Https, `Http -> false
+  | `Https, `Http -> true
   | `Https, `Https | `Http, (`Http | `Https) -> false
 
 let only_reads (message : Message.t) =
