@@ -618,9 +618,14 @@ let by_token =
   Kirin_auth.Auth.bearer (fun token ->
     Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
 
+let denied : Kirin_auth.Auth.refusal -> Mcp.denial = function
+  | Unknown -> Unauthenticated
+  | Forbidden -> Answer (Kirin.problem `Forbidden)
+  | Answer response -> Answer response
+
 let access =
   Mcp.access ~oauth ~id:Users.id (fun req ->
-    Kirin_auth.Auth.run by_token req |> Result.map_error (fun _ -> Mcp.Unauthenticated))
+    Kirin_auth.Auth.run by_token req |> Result.map_error denied)
 
 let search = Mcp.tool "search" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
 let refund = Mcp.tool "refund" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
@@ -733,6 +738,38 @@ let documentation () =
   Alcotest.(check (list M.json)) "for staff" [ `String "search"; `String "refund" ] (tools "a-token");
   Alcotest.(check (list M.json)) "for everybody" [ `String "search"; `Null ] (tools "b-token")
 
+(* What a check can say instead of a user. *)
+let who_may_not_call () =
+  let ask_when refusal =
+    let check = Kirin_auth.Auth.and_then (fun _ -> Error refusal) by_token in
+    let access =
+      Mcp.access ~oauth ~id:Users.id (fun req -> Kirin_auth.Auth.run check req |> Result.map_error denied)
+    in
+    let headers = [ ("Authorization", "Bearer a-token") ] in
+    ask (Kirin.router (Mcp.routes shop ~access)) ~headers "tools/list" []
+  in
+  let unknown = ask_when Unknown in
+  check_error "nobody knows who it is" ~status:401 ~code:(-32600) unknown;
+  Alcotest.(check (option string)) "where to log in"
+    (Some
+       ({|Bearer error="invalid_token", scope="orders:read", |}
+        ^ {|resource_metadata="https://shop.example.com/.well-known/oauth-protected-resource/mcp"|}))
+    (Response.header "www-authenticate" unknown);
+  let check_as_it_is name expected refusal =
+    let response = ask_when refusal in
+    Alcotest.(check int) name (Response.status_code expected) (Response.status_code response);
+    Alcotest.(check string) name (Response.body_to_string expected) (Response.body_to_string response);
+    List.iter
+      (fun field ->
+        Alcotest.(check (option string)) (name ^ ": " ^ field) (Response.header field expected)
+          (Response.header field response))
+      [ "retry-after"; "www-authenticate" ]
+  in
+  (* Without a word about scopes, or the client would only ask for another token. *)
+  check_as_it_is "not this user" (Kirin.problem `Forbidden) Forbidden;
+  let down = Kirin.problem `Service_unavailable |> Response.with_header "retry-after" "30" in
+  check_as_it_is "the database is down" down (Answer down)
+
 (* -------------------------------------------------------------------------- *)
 
 let () =
@@ -748,4 +785,6 @@ let () =
         [ case "discovery" discovery; case "capabilities" capabilities;
           case "how long results last" how_long_results_last; case "one page" one_page;
           case "declarations" declarations ] );
-      ("documentation", [ case "examples" documentation; case "between two calls" between_two_calls ]) ]
+      ( "documentation",
+        [ case "examples" documentation; case "who may not call" who_may_not_call;
+          case "between two calls" between_two_calls ] ) ]

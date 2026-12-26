@@ -533,13 +533,25 @@ let reports_at_the_same_moment () =
 
 (* Who may not call is told so, whether the body comes or not. *)
 let before_the_body () =
-  let access = Mcp.access ~id:Fun.id (fun _ -> Error Mcp.Unauthenticated) in
-  with_clients (fun ~sleep:_ -> serve_to access []) @@ fun connect ->
-  let head = "POST /mcp HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n" in
-  let c = send connect head in
-  (* So long the server waits for the rest of a body that nobody has read. *)
-  c.sleep (Kirin.Limits.default.close +. 1.1);
-  Alcotest.(check int) "refused" 401 (status c)
+  let down = Kirin.problem `Service_unavailable |> Kirin.with_header "Retry-After" "30" in
+  let principal req =
+    let has_token = Option.is_some (Kirin.Request.header "authorization" req) in
+    Error (if has_token then Mcp.Answer down else Mcp.Unauthenticated)
+  in
+  with_clients (fun ~sleep:_ -> serve_to (Mcp.access ~id:Fun.id principal) []) @@ fun connect ->
+  let refused fields =
+    let head = "POST /mcp HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n" in
+    let c = send connect (head ^ fields ^ "\r\n") in
+    (* So long the server waits for the rest of a body that nobody has read. *)
+    c.sleep (Kirin.Limits.default.close +. 1.1);
+    response c
+  in
+  Alcotest.(check int) "refused" 401 (refused "").status;
+  let told = refused "Authorization: Bearer ada\r\n" in
+  Alcotest.(check int) "not now" 503 told.status;
+  List.iter
+    (fun (field, expected) -> Alcotest.(check (option string)) field (Some expected) (T.header field told))
+    [ ("retry-after", "30"); ("content-type", "application/problem+json") ]
 
 let a_long_body () =
   let runs = ref 0 in

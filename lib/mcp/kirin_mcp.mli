@@ -268,14 +268,21 @@ val server_for : ('p -> 'p t) -> 'p t
 
 (** Why somebody may not call. *)
 type denial =
-  | Unauthenticated  (** Nobody knows who it is: 401. *)
+  | Unauthenticated
+      (** Nobody knows who it is: 401. The client asks for another token, and its user
+          may have to log in again. *)
   | Insufficient_scope of string list
-      (** The token needs these scopes: 403. A text has one, or several with spaces
-          between them, as in a token: ["orders:read orders:write"].
+      (** The token needs these scopes: 403. The client asks for one that has them. A
+          text has one scope, or several with spaces between them, as in a token:
+          ["orders:read orders:write"].
 
           A scope has the visible characters of ASCII without the quote and the
           backslash (RFC 6749). With others in it, the request ends with
           [Invalid_argument]. *)
+  | Answer of Kirin.Response.t
+      (** Another answer, such as [Kirin.problem `Service_unavailable] when the
+          database is down. The client gets it as it is. It need not have a message of
+          the protocol in it: with the status of an error, HTTP allows any body. *)
 
 (** Where clients get their tokens (RFC 9728). *)
 type oauth = {
@@ -307,14 +314,18 @@ val anyone : unit access
         Kirin_auth.Auth.bearer (fun token ->
           Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
 
+      let denied : Kirin_auth.Auth.refusal -> Mcp.denial = function
+        | Unknown -> Unauthenticated
+        | Forbidden -> Answer (Kirin.problem `Forbidden)
+        | Answer response -> Answer response
+
       let access =
         Mcp.access ~id:Users.id (fun req ->
-          Kirin_auth.Auth.run by_token req
-          |> Result.map_error (fun _ -> Mcp.Unauthenticated))
+          Kirin_auth.Auth.run by_token req |> Result.map_error denied)
     ]}
-    After an [Error] a client asks for another token, and its user may have to log in
-    again. So when nobody can tell who it is, because the database is down for
-    example, [principal] has to raise. As everywhere, that is a 500.
+    When nobody can tell who it is, because the database is down for example, that is
+    an {!Answer} and not {!Unauthenticated}: another token would not help. What
+    [principal] raises is a 500, as everywhere.
     @raise Invalid_argument
       if [oauth] has something in it that clients could not use, such as an address
       without a scheme. *)
@@ -393,8 +404,8 @@ type 'p finished = {
     that does not exist. Several can run at the same time, in several domains. The
     answer waits for it, and nobody cancels it. What it raises goes to the log, and
     changes nothing for the client. It does not hear of requests that are refused
-    before anybody knows who is calling and what: with 401, 403 or 415, or because
-    the body is no message.
+    before anybody knows who is calling and what: by [origins] or by {!access}, for
+    their Content-Type, or because the body is no message.
     @raise Invalid_argument
       if something in [`Only] is no such origin, or is ["null"], which every page can
       have; or if [path] is no pattern of the {!Kirin.Router}. *)

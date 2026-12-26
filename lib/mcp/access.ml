@@ -1,7 +1,7 @@
 module Request = Kirin.Request
 module Response = Kirin.Response
 
-type denial = Unauthenticated | Insufficient_scope of string list
+type denial = Unauthenticated | Insufficient_scope of string list | Answer of Response.t
 type oauth = { resource : string; authorization_servers : string list; scopes : string list }
 
 type protection = {
@@ -68,17 +68,8 @@ let make ?oauth ~id principal = { principal; id; protection = Option.map protect
 let id t = t.id
 let metadata t = Option.map (fun { pattern; document; _ } -> (pattern, document)) t.protection
 
-let refuse t req denial =
-  let status, message, error, scopes =
-    match denial with
-    | Insufficient_scope scopes ->
-      (`Forbidden, "Forbidden", [ ("error", "insufficient_scope") ], scopes_in scopes)
-    | Unauthenticated ->
-      (* There is no error to a request that has not tried (RFC 6750 §3.1). *)
-      let has_tried = Option.is_some (Request.header "authorization" req) in
-      let scopes = Option.fold t.protection ~none:[] ~some:(fun protection -> protection.scopes) in
-      (`Unauthorized, "Unauthorized", (if has_tried then [ ("error", "invalid_token") ] else []), scopes)
-  in
+(* What a client can do about it: ask for a token, at the place that the metadata names. *)
+let challenge t ~status message error scopes =
   let parameters =
     error
     @ (if scopes = [] then [] else [ ("scope", String.concat " " scopes) ])
@@ -87,5 +78,16 @@ let refuse t req denial =
   let written = List.map (fun (name, value) -> Printf.sprintf "%s=\"%s\"" name value) parameters in
   Response.json ~status (Jsonrpc.failure None (Jsonrpc.error Invalid_request message))
   |> Response.with_header "www-authenticate" (String.trim ("Bearer " ^ String.concat ", " written))
+
+let refuse t req = function
+  | Answer response -> response
+  | Insufficient_scope scopes ->
+    challenge t ~status:`Forbidden "Forbidden" [ ("error", "insufficient_scope") ] (scopes_in scopes)
+  | Unauthenticated ->
+    (* There is no error to a request that has not tried (RFC 6750 §3.1). *)
+    let has_tried = Option.is_some (Request.header "authorization" req) in
+    let error = if has_tried then [ ("error", "invalid_token") ] else [] in
+    let scopes = Option.fold t.protection ~none:[] ~some:(fun protection -> protection.scopes) in
+    challenge t ~status:`Unauthorized "Unauthorized" error scopes
 
 let check t req = Result.map_error (refuse t req) (t.principal req)

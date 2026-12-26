@@ -5,7 +5,7 @@ module Response = Kirin.Response
 type t = [ `Loopback | `Only of string list | `Any ]
 
 (* What a page can read apart from the body. *)
-let expose = [ "mcp-session-id"; "www-authenticate" ]
+let expose = [ "mcp-session-id"; "retry-after"; "www-authenticate" ]
 
 let refuse page =
   Kirin.Logger.info "MCP: refused a web page" ~ctx:[ ("origin", `String page) ];

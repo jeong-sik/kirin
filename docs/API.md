@@ -2427,9 +2427,14 @@ let by_token =
   Kirin_auth.Auth.bearer (fun token ->
     Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
 
+let denied : Kirin_auth.Auth.refusal -> Mcp.denial = function
+  | Unknown -> Unauthenticated
+  | Forbidden -> Answer (Kirin.problem `Forbidden)
+  | Answer response -> Answer response
+
 let access =
   Mcp.access ~id:Users.id (fun req ->
-    Kirin_auth.Auth.run by_token req |> Result.map_error (fun _ -> Mcp.Unauthenticated))
+    Kirin_auth.Auth.run by_token req |> Result.map_error denied)
 
 let order =
   Mcp.template ~name:"order" "shop://orders/{id}" ~mime:"application/json"
@@ -2440,9 +2445,15 @@ let order =
 `~id` tells two callers apart. A token has to be meant for this server: check its
 audience, not only its signature.
 
-After an `Error` a client asks for another token, and its user may have to log in
-again. So raise when nobody can tell who it is, because the database is down for
-example. As everywhere, that is a 500.
+| | The client gets |
+|---|---|
+| `Unauthenticated` | a 401. It asks for another token, and its user may have to log in again |
+| `Insufficient_scope [ "orders:write" ]` | a 403 with the scopes. It asks for a token that has them |
+| `Answer response` | this response as it is. It need not have a message of the protocol in it: with the status of an error, HTTP allows any body |
+
+So when nobody can tell who it is, because the database is down for example, that is
+an `Answer`, such as ``Kirin.problem `Service_unavailable``. Another token would not
+help.
 
 Clients that have to log in first look for the authorization server. `Mcp.access
 ~oauth` says where it is:

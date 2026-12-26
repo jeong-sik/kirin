@@ -47,7 +47,11 @@ type 'p finished = 'p Watch.finished = {
   outcome : outcome;
 }
 
-type denial = Access.denial = Unauthenticated | Insufficient_scope of string list
+type denial = Access.denial =
+  | Unauthenticated
+  | Insufficient_scope of string list
+  | Answer of Kirin.Response.t
+
 type oauth = Access.oauth = { resource : string; authorization_servers : string list; scopes : string list }
 type 'p access = 'p Access.t
 

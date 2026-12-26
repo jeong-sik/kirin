@@ -1,7 +1,7 @@
 (** Who may call, and what the others are told: the authorization part of the
     protocol, which builds on RFC 6750 and RFC 9728. *)
 
-type denial = Unauthenticated | Insufficient_scope of string list
+type denial = Unauthenticated | Insufficient_scope of string list | Answer of Kirin.Response.t
 type oauth = { resource : string; authorization_servers : string list; scopes : string list }
 type 'p t
 

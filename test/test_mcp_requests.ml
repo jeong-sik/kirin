@@ -632,8 +632,11 @@ let which_pages () =
 (* The routes of a server that asks who is calling, and does not always find out. *)
 let for_a_page ~page =
   let principal req =
-    if Request.header "authorization" req = Some "Bearer down" then failwith "the database is down"
-    else by_token req
+    match Request.header "authorization" req with
+    | Some "Bearer down" -> failwith "the database is down"
+    | Some "Bearer later" ->
+      Error (Mcp.Answer (Kirin.problem `Service_unavailable |> Response.with_header "retry-after" "30"))
+    | Some _ | None -> by_token req
   in
   let access = Mcp.access ~oauth:(oauth "https://example.com/mcp") ~id:(fun user -> user.name) principal in
   Kirin.router (Mcp.routes (server [ who ]) ~origins:(`Only [ page ]) ~access)
@@ -654,13 +657,14 @@ let what_a_page_can_read () =
     let response = ask page in
     Alcotest.(check int) name status (Response.status_code response);
     Alcotest.(check (option string)) (name ^ ": for the page") (Some page) (cors response "allow-origin");
-    Alcotest.(check (option string)) (name ^ ": with these fields") (Some "mcp-session-id, www-authenticate")
-      (cors response "expose-headers");
+    Alcotest.(check (option string)) (name ^ ": with these fields")
+      (Some "mcp-session-id, retry-after, www-authenticate") (cors response "expose-headers");
     Alcotest.(check int) (name ^ ": for another page") 403 (Response.status_code (ask "https://evil.example"))
   in
   check "an answer" 200 (fun origin -> ask origin);
   check "an unknown method" 404 (fun origin -> ask origin ~what:"tools/nothing");
   check "a wrong token" 401 (fun origin -> ask origin ~token:"x");
+  check "another answer" 503 (fun origin -> ask origin ~token:"later");
   check "a stream of the server" 405 (fun origin -> ask origin ~meth:`GET);
   check "the end of a session" 405 (fun origin -> ask origin ~meth:`DELETE);
   check "where to log in" 200 (fun origin -> ask origin ~meth:`GET ~path:metadata_path);
