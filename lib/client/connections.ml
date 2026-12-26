@@ -81,9 +81,19 @@ let say_goodbye t flow =
       (fun () -> Eio.Time.Mono.sleep t.clock seconds_for_a_goodbye)
   with Eio.Io _ -> ()
 
+(* Returns when the server has closed the connection, or has sent something: nobody has
+   asked for anything. *)
+let await_end connection =
+  match Eio.Flow.single_read connection.flow (Cstruct.create 1) with
+  | _ | (exception (End_of_file | Eio.Io _)) -> ()
+
+let has_ended connection =
+  Option.is_some
+    (Transport.without_waiting connection.socket.transport (fun () -> await_end connection))
+
 type end_of_stay =
   | Woken of wake
-  | Ended  (* the server has closed the connection, or has sent what nobody asked for *)
+  | Ended  (* {!await_end} has returned *)
   | Too_long
 
 let await_end_of_stay t stay =
@@ -94,16 +104,22 @@ let await_end_of_stay t stay =
     | (Woken _ as woken), _ | _, (Woken _ as woken) -> woken
     | Too_long, Too_long -> Too_long
   in
-  Eio.Fiber.any ~combine
-    [
-      (fun () -> Woken (Eio.Promise.await stay.woken));
-      (fun () ->
-        match Eio.Flow.single_read stay.connection.flow (Cstruct.create 1) with
-        | _ | (exception (End_of_file | Eio.Io _)) -> Ended);
-      (fun () ->
-        Eio.Time.Mono.sleep t.clock stay.seconds;
-        Too_long);
-    ]
+  match
+    Eio.Fiber.any ~combine
+      [
+        (fun () -> Woken (Eio.Promise.await stay.woken));
+        (fun () ->
+          await_end stay.connection;
+          Ended);
+        (fun () ->
+          Eio.Time.Mono.sleep t.clock stay.seconds;
+          Too_long);
+      ]
+  with
+  (* Somebody may have wanted the connection at once. Then the read above was cancelled
+     before it began, and nobody has looked until now. *)
+  | Woken Use when has_ended stay.connection -> Ended
+  | (Woken (Use | Give_way) | Ended | Too_long) as ending -> ending
 
 (* [true] when the connection was taken for another request. *)
 let look_after t stay =

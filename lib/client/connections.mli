@@ -48,8 +48,9 @@ val max_head_size : int
 
 val connection : socket -> Url.t -> Network.flow -> was_cut:(unit -> bool) -> connection
 
-(** [take t url] is an idle connection to the origin of [url] that the server has not
-    closed, and the last one that was used if there are several. *)
+(** [take t url] is an idle connection to the origin of [url], and the last one that was
+    used if there are several. The server has not closed it, and nothing has arrived on it
+    after the last response: this looks, and does not rely on what was read before. *)
 val take : t -> Url.t -> connection option
 
 (** What becomes of a connection after a request. *)

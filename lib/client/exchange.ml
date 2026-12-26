@@ -82,11 +82,10 @@ let content ~timers ~silence (connection : Connections.connection) (ending : Hea
 
 let max_rest = 64 * 1024
 
-let is_read content =
+let is_read transport content =
+  let discard () = Content.discard content ~at_most:max_rest in
   Content.left content = Some 0
-  || Eio.Fiber.first
-       (fun () -> Content.discard content ~at_most:max_rest)
-       (fun () -> false)
+  || Transport.without_waiting transport discard = Some true
 
 (* A request that leaves just before the server closes the connection arrives after
    it. *)
@@ -108,7 +107,8 @@ let idle_time headers =
 let fate ~sent (connection : Connections.connection) (head : Head.t) (ending : Head.ending) content
     : Connections.fate =
   let is_free () =
-    Head.keeps_connection head && ending <> Head.With_connection && is_read content
+    Head.keeps_connection head && ending <> Head.With_connection
+    && is_read (Connections.transport connection.socket) content
     (* More than the response: whose would that be? *)
     && Input.length connection.input = 0
   in
