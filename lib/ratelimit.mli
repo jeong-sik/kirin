@@ -17,7 +17,8 @@ type t
 
     The count begins here, so make a limit once and not in a function that is called
     for every request. It is kept in the memory of this process: every process has
-    its own. It can be used from several domains.
+    its own. It can be used from several domains. What is known about a client is
+    gone with the first request that comes [2 * per] seconds after its last one.
 
     @raise Invalid_argument if [requests] is less than 1, or [per] is not above 0 or
     more than a billion. *)
@@ -33,7 +34,10 @@ val create : requests:int -> per:float -> t
       match Kirin.Ratelimit.take attempts user_name with
       | Ok _ -> check_password user_name password
       | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
-    ]} *)
+    ]}
+
+    [key] can be a text that a client has sent: of one with more than 64 bytes, only
+    the SHA-256 is kept. *)
 val take : t -> string -> (int, float) result
 
 (** A 429 with [Retry-After], in whole seconds. *)
@@ -42,7 +46,8 @@ val too_many : retry_after:float -> Response.t
 (** [middleware ?key t] refuses a request with {!too_many} when its [key] has used up
     the limit. All responses, also the one to an exception, get [X-RateLimit-Limit],
     [X-RateLimit-Remaining] and [X-RateLimit-Reset], the seconds until all of the
-    limit is there again.
+    limit is there again. With one limit inside of another they are those of the
+    inner one.
 
     [key] is {!client} unless given. It should be something that has been checked,
     such as the user of a session: whoever can make up a new key for every request

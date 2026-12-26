@@ -24,12 +24,16 @@ type origins = [ `Only of string list | `Any ]
 (** [allow origins handler] lets the pages of [origins] read all responses of
     [handler], also errors.
 
-    Before it sends something that no form can send, such as a [DELETE] or JSON, a
-    browser asks the server. When a page of [origins] asks, the answer is made here
-    and [handler] is not called. The page may use the method and the header fields
-    that it asks for: which of them a route takes, the route decides. There are no
-    cookies and no [Authorization] in this question. So put a middleware that wants
-    to know who is there inside of this one, and not around it.
+    Before it sends something that no form can send, such as a [DELETE] or a body with
+    the type [application/json], a browser asks the server. When a page of [origins]
+    asks, the answer is made here and [handler] is not called. The page may use the
+    method and the header fields that it asks for: which of them a route takes, the
+    route decides. There are no cookies and no [Authorization] in this question. So put
+    a middleware that wants to know who is there inside of this one, and not around it.
+
+    A form can send the text of a JSON value too, only with another type, such as
+    [text/plain], and nobody asks then. So a handler that takes JSON is safe from the
+    pages of others when it looks at the [Content-Type].
 
     The request of another page goes to [handler], and the browser keeps the response
     from that page. A line in the log says so.
