@@ -233,7 +233,8 @@
 (test
  (name test_observability_examples)
  (modules test_observability_examples)
- (libraries kirin alcotest eio eio.mock mtime test_client test_responses test_served yojson))
+ (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_responses test_served
+            yojson))
 
 (test
  (name test_trace_context)

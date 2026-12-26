@@ -22,13 +22,18 @@ module Alarm = struct
   let ring ?request_id message = rung := (request_id, message) :: !rung
 end
 
+module My_logger = struct
+  let written = ref []
+  let write severity message context = written := (severity, message, context) :: !written
+end
+
+let severity_of = function Kirin.Logger.Debug -> 7 | Info -> 6 | Warn -> 4 | Error -> 3
+
 module Http_client = struct
   let asked = ref []
   let get url ~headers = asked := (url, headers) :: !asked
 end
 
-let printed = ref []
-let print_endline line = printed := line :: !printed
 let find_user id = "user " ^ id
 let page user = "<h1>" ^ user ^ "</h1>"
 let find_account id = if id = "42" then Ok "an account" else Error `Unknown
@@ -44,7 +49,8 @@ let on_finished (request : Kirin.Finished.t) =
   if request.route <> Some "/live" then Kirin.Logger.finished request
 
 let redirect () =
-  Kirin.Logger.redirect (fun { level; message; request_id; _ } ->
+  Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
+    My_logger.write (severity_of level) message context;
     if level = Error then Alarm.ring ?request_id message)
 
 let server_timing ~mono_clock handler req =
@@ -93,9 +99,9 @@ let send_mail order =
   Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
     Mail.send order)
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
 let ask_for_the_price item =
   Kirin.Trace.span "GET /prices/:item" ~kind:Client (fun () ->
@@ -132,17 +138,22 @@ let _with_metrics () =
   Kirin.start ~config:{ Kirin.default_config with metrics = Some metrics } @@ Kirin.router routes
 
 let _with_traces routes =
-  let tracer = Some (Kirin.Trace.create export) in
-  Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let tracer = Some (Kirin.Trace.create (export ~env)) in
+  Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
 
 (* {1 What they do} *)
+
+let printed = Buffer.create 1000
+let env = object method stdout = Eio.Flow.buffer_sink printed end
 
 let config =
   {
     Kirin.default_config with
     on_finished;
     metrics = Some metrics;
-    tracer = Some (Kirin.Trace.create export);
+    tracer = Some (Kirin.Trace.create (export ~env));
   }
 
 let routes ~sleep:_ =
@@ -182,9 +193,14 @@ let the_log () =
   ignore (ask "/broken" : T.response);
   configure ();
   Kirin.Logger.configure ~min_level:Info ~output:stderr ();
-  match !Alarm.rung with
-  | [ (Some _, message) ] -> has message "a defect"
-  | rung -> Alcotest.failf "the alarm has rung %d times" (List.length rung)
+  (match !Alarm.rung with
+   | [ (Some _, message) ] -> has message "a defect"
+   | rung -> Alcotest.failf "the alarm has rung %d times" (List.length rung));
+  match List.rev !My_logger.written with
+  | [ (3, defect, []); (6, request, _ :: _) ] ->
+    has defect "a defect";
+    has request "GET /broken 500"
+  | written -> Alcotest.failf "the other logger has %d entries" (List.length written)
 
 let the_numbers () =
   Kirin.Metrics.inc signups ();
@@ -204,7 +220,7 @@ let the_numbers () =
   has (T.body (ask "/health")) {|"build":{"version":"1.4.2","commit":"b1946ac"}|}
 
 let the_traces () =
-  printed := [];
+  Buffer.clear printed;
   has (T.body (ask "/users/42")) "<h1>user 42</h1>";
   ignore (ask "/order" : T.response);
   check Alcotest.int "nobody" 404 (ask "/accounts/7").status;
@@ -214,8 +230,8 @@ let the_traces () =
      check Alcotest.string "where" "https://prices.internal/prices/tea" url;
      check Alcotest.(list string) "with what" [ "traceparent" ] (List.map fst headers)
    | asked -> Alcotest.failf "asked %d times" (List.length asked));
-  match List.rev !printed with
-  | [ of_user; of_order; of_nobody ] ->
+  match String.split_on_char '\n' (Buffer.contents printed) with
+  | [ of_user; of_order; of_nobody; "" ] ->
     List.iter (has of_user) [ {|"name":"find user"|}; {|"name":"GET /users/:id"|} ];
     List.iter (has of_order)
       [
@@ -223,7 +239,7 @@ let the_traces () =
         {|{"key":"order.id","value":{"intValue":"7"}}|}; {|{"stringValue":"shop"}|};
       ];
     has of_nobody {|"message":"nobody has this number"|}
-  | printed -> Alcotest.failf "%d lines" (List.length printed)
+  | lines -> Alcotest.failf "%d lines" (List.length lines - 1)
 
 let a_view () =
   check Alcotest.string "in Korean" "안녕하세요" (T.body (ask "/greeting?lang=ko"));
