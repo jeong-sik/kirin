@@ -68,7 +68,8 @@ let app ?credentials ?expose ?max_age origins =
 (* -- Tests ------------------------------------------------------------------ *)
 
 let some_pages () =
-  let fetch = fetch (app (`Only [ page; "https://B.example.com:443"; "http://localhost:3000" ])) in
+  let app = app (`Only [ page; "https://B.example.com:443"; "http://localhost:3000" ]) in
+  let fetch ?origin ?meth ?headers target = fetch ?origin ?meth ?headers app target in
   check "its page" "200 GET" (fetch "/");
   check "with JSON" "200 POST" (fetch "/" ~meth:"POST" ~headers:[ ("content-type", "application/json") ]);
   check "with two fields" "200 DELETE"
@@ -207,7 +208,7 @@ let around_some_routes () =
          (Kirin.get "/private" ok
           :: Kirin.scope "/public" [ Kirin.cors `Any ] [ Kirin.get "/a" ok; Kirin.delete "/a" ok ])
   in
-  let other = fetch ~origin:"https://other.org" app in
+  let other ?meth target = fetch ~origin:"https://other.org" ?meth app target in
   check "a page may read here" "200 ok" (other "/public/a");
   check "and change something" "200 ok" (other "/public/a" ~meth:"DELETE");
   check "but not there" "cannot be read" (other "/private");
