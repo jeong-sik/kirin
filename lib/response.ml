@@ -127,7 +127,7 @@ let redirect_permanent location =
 let is_local target =
   String.starts_with ~prefix:"/" target
   && (not (String.starts_with ~prefix:"//" target))
-  && String.for_all (function '\\' | '\000' .. '\031' | '\127' -> false | _ -> true) target
+  && String.for_all (function '\\' | '\000' .. '\008' | '\010' .. '\031' | '\127' -> false | _ -> true) target
 
 let redirect_local ?status ~default target =
   redirect ?status

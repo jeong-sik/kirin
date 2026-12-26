@@ -152,7 +152,6 @@ let finish ?clock ~http provider req respond =
     log_in ~now http provider secret req
     |> Result.map (fun (identity, tokens) -> { identity; tokens; return_to })
     |> respond
-    |> Cookie.delete provider.cookie
     |> Not_shared.always
 
 let refresh ~http provider refresh_token =

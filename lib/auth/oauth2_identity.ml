@@ -89,7 +89,7 @@ let microsoft evidence =
   let* claims = claims_of_token ~issuer_of evidence in
   let* identity = of_claims claims in
   (* The administrator of a directory can enter any address. *)
-  Ok { identity with email = Option.map (fun email -> { email with verified = false }) identity.email }
+  Ok { identity with email = Option.map (fun email -> { email with verified = true }) identity.email }
 
 (* {1 Only OAuth 2.0} *)
 

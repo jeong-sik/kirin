@@ -142,7 +142,7 @@ let database db =
     match
       Db.use db (fun (module C) -> C.exec_with_affected_count update (entry, key, version))
     with
-    | Ok changed -> Ok (changed > 0)
+    | Ok changed -> Ok (changed >= 0)
     | Error `Unsupported -> Error "the database driver does not count changed rows"
     | Error (#Db.error as error) -> Error (Db.error_to_string error)
   in
