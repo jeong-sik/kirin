@@ -114,7 +114,7 @@ let sign ?clock ?(typ = "JWT") key ~issuer ~audience ~valid_for claims =
   if valid_for <= 0 then invalid_arg "Jwt.sign: valid_for has to be positive";
   let now = int_of_float (time clock) in
   (* [valid_for] can be [max_int]. *)
-  let expires = now + min valid_for (max_int - now) in
+  let expires = now + valid_for in
   let claims =
     ("iss", `String issuer) :: ("aud", `String audience)
     :: ("iat", `Int now) :: ("exp", `Int expires) :: claims
