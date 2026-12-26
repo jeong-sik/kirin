@@ -1694,6 +1694,45 @@ let client =
 let client = Kirin_mcp.Client.create transport
 ```
 
+### `cors` takes the origins, and needs no lists of methods and headers
+
+`cors` takes `` `Only [ "https://app.example.com" ]`` or `` `Any`` in place of a record
+(#PR). `Middleware.cors_config` and `Kirin.default_cors_config` are gone.
+
+A page may use the methods and the header fields that it asks for. The lists of both kept
+nobody away: a browser looks at them only for pages that the server has let in, and other
+programs do not look at them at all.
+
+`` `Any`` together with `~credentials:true` raises `Invalid_argument`. Before, it let
+every page read what belongs to the user. So does an origin that no browser sends, such as
+`"https://example.com/"` or `"https://*.example.com"`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let config = {
+  Kirin.default_cors_config with
+  origins = [ "https://app.example.com" ];
+  credentials = true;
+  max_age = Some 600;
+}
+let app = Kirin.cors ~config () handler
+let public = Kirin.cors () handler
+
+(* After *)
+let app =
+  Kirin.cors ~credentials:true ~max_age:600. (`Only [ "https://app.example.com" ]) handler
+let public = Kirin.cors `Any handler
+```
+
+Around a whole application, `cors` lets the pages use every method. To let them read
+only, put it around the `GET` routes:
+
+```ocaml
+Kirin.router (Kirin.through [ Kirin.cors `Any ] public_reads @ writes)
+```
+
 ### A rate limit is a number and a time, and the proxies have to be named
 
 `rate_limit` takes how many requests a client may send, and in how many seconds
