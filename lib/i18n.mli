@@ -214,18 +214,28 @@ val translator : t -> locale:locale -> translator
 (** {1 The language of a request} *)
 
 (** [detect_locale t header] is the locale of [t] for an [Accept-Language]
-    header (RFC 9110, section 12.5.4), or the default locale.
+    header (RFC 9110, section 12.5.4), or the default locale. A response that
+    depends on it needs [Vary: Accept-Language], or a cache may give it to
+    readers of other languages.
 
-    This is the lookup of RFC 4647, section 3.4. The languages in the header
-    are tried by their weight, and each is shortened from the end until there
-    is a locale with this name: [ko-KR] finds [ko], and [zh-TW] does not find
-    [zh-CN]. So name a locale after the language alone, unless there are
-    several variants of it.
+    The languages in the header are tried by their weight, and the first one
+    with an answer decides. Each is shortened from the end until there is a
+    locale with this name (the lookup of RFC 4647, section 3.4): [ko-KR] finds
+    [ko], and [en-US] does not find [en-GB]. So name a locale after the
+    language alone, unless there are several variants of it.
 
-    If that finds nothing, a language that has not been shortened stands for
-    all its variants: [pt] finds [pt-BR], but [pt-PT] does not. If there are
-    several, the answer is the one that the header prefers, or else the default
-    locale if it is one of them, or else the first in alphabetical order.
+    If there is no such locale, a language without a region stands for all its
+    variants: [pt] finds [pt-BR], but [pt-PT] does not. If there are several,
+    the answer is the one that the header prefers, or else the default locale
+    if it is one of them, or else the first in alphabetical order.
+
+    Some languages are written in several scripts. Their names are compared
+    with the script that is usual in the region, by the likelySubtags of CLDR
+    48: [zh-TW] means [zh-Hant-TW], in Traditional Chinese, and [zh] means
+    [zh-Hans]. So [zh-TW] finds [zh-TW], [zh-Hant-TW] or [zh-Hant], then
+    another region with the same script, such as [zh-HK]. A locale in another
+    script is the answer only if there is none in the right one: then [zh-TW]
+    finds [zh], but never [zh-CN].
 
     A locale is refused if the weight of the longest matching name in the
     header is 0. The default locale is the answer when nothing else is left,

@@ -201,7 +201,10 @@ let i18n =
 language tag, not the first two letters (#PR). A request for a region finds the
 language: `ko-KR` finds `ko`. A request for a language finds a region: `pt`
 finds `pt-BR`. A request for one region does not find another: `en-US` alone does
-not find `en-GB`, and `zh-TW` does not find `zh-CN`.
+not find `en-GB`.
+
+Languages with several scripts are the exception. There, the usual script of the
+region decides: `zh-TW` finds `zh-Hant` or `zh-HK`, and does not find `zh-CN`.
 
 Weights are read by RFC 9110. A language with `q=0` is refused, and one with a
 malformed weight is ignored. `I18n.parse_accept_language` leaves both out, and

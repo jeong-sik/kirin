@@ -64,6 +64,44 @@ let test_plural_rule_of_a_tag () =
     [ ("EN-us", 1, 'o'); ("zh-Hant-TW", 1, 'x'); ("pt-pt", 0, 'x'); ("PT-BR", 0, 'o'); ("pt-AO", 0, 'o');
       ("ar-EG", 2, 't'); ("sr-Latn-RS", 3, 'f') ]
 
+(* {1 Scripts} *)
+
+let catalogue_of locales =
+  List.fold_left
+    (fun catalogue locale -> I18n.add_translations locale [] catalogue)
+    (I18n.create ()) locales
+
+(* Of a catalogue with a language in all its scripts, each region finds its own. *)
+let test_likely_scripts () =
+  List.iter
+    (fun (language, usual, others) ->
+      let written_in script = language ^ "-" ^ script in
+      let catalogue =
+        catalogue_of ("en" :: written_in usual :: List.map (fun (script, _) -> written_in script) others)
+      in
+      check string language (written_in usual) (I18n.detect_locale catalogue language);
+      List.iter
+        (fun region ->
+          let uses_it (_, regions) = List.mem region (words regions) in
+          let script = match List.find_opt uses_it others with Some (script, _) -> script | None -> usual in
+          let tag = language ^ "-" ^ region in
+          check string tag (written_in script) (I18n.detect_locale catalogue tag))
+        (words Intl_tables.regions))
+    Intl_tables.scripts
+
+let test_no_unchecked_script () =
+  let in_table = List.map (fun (language, _, _) -> language) Intl_tables.scripts in
+  let scripts =
+    List.concat_map (fun (_, usual, others) -> usual :: List.map fst others) Intl_tables.scripts
+    |> List.sort_uniq String.compare
+  in
+  List.iter
+    (fun language ->
+      if language <> "en" && not (List.mem language in_table) then
+        let catalogue = catalogue_of ("en" :: List.map (fun script -> language ^ "-" ^ script) scripts) in
+        check string language "en" (I18n.detect_locale catalogue (language ^ "-FR")))
+    (two_letters @ three_letters)
+
 (* {1 Numbers, money and dates} *)
 
 let test_formats () =
@@ -112,6 +150,11 @@ let () =
           test_case "0 to 1000 and large numbers" `Quick test_plural_rules;
           test_case "no rule without a reference" `Quick test_no_unchecked_rule;
           test_case "region, script and case" `Quick test_plural_rule_of_a_tag;
+        ] );
+      ( "scripts",
+        [
+          test_case "every region" `Quick test_likely_scripts;
+          test_case "no script without a reference" `Quick test_no_unchecked_script;
         ] );
       ( "formats",
         [

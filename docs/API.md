@@ -894,8 +894,11 @@ is a locale with this name.
 | Header | Locales | Answer | Why |
 |---|---|---|---|
 | `ko-KR` | `en`, `ko` | `ko` | shortened |
-| `zh-TW` | `en`, `zh-CN` | `en` | no other region |
+| `pt-PT` | `en`, `pt-BR` | `en` | no other region |
 | `pt` | `en`, `pt-BR` | `pt-BR` | a language stands for its variants |
+| `zh-TW, zh;q=0.9` | `en`, `zh-Hans`, `zh-Hant` | `zh-Hant` | the script of Taiwan |
+| `zh-HK` | `en`, `zh-CN`, `zh-TW` | `zh-TW` | another region with the same script |
+| `zh-TW` | `en`, `zh-CN` | `en` | another region, another script |
 | `en;q=0.5, ko;q=0.9` | `en`, `ko` | `ko` | weight |
 | `fr, ko;q=0` | `en`, `ko` | `en` | `q=0` refuses |
 
@@ -903,7 +906,15 @@ is a locale with this name.
 ignored. Name a locale after the language alone (`ko`), unless there are several
 variants of it: a request for `ko-US` finds `ko`, but not `ko-KR`.
 
-A page that also needs the locale itself, for `<html lang>` or for dates:
+Some languages are written in several scripts. For Chinese, Serbian, Uzbek,
+Punjabi and 28 others, the script that is usual in the region (likelySubtags of
+CLDR 48) counts as a part of the name: `zh-TW` means `zh-Hant-TW`, and `zh` means
+`zh-Hans`. A locale in the other script is the answer only if there is none in
+the right one: `zh-TW` finds `zh` only without `zh-Hant`, `zh-HK` and the like.
+
+The next page also needs the locale itself, for `<html lang>`. Every response
+that depends on the header needs `Vary`, or a cache may give it to readers of
+other languages:
 
 ```ocaml
 let page req =
@@ -913,6 +924,7 @@ let page req =
   Kirin.html
     (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
        (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  |> Kirin.with_header "vary" "Accept-Language"
 ```
 
 ### Numbers, Money and Dates

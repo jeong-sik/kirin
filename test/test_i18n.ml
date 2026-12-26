@@ -446,6 +446,72 @@ let negotiation_tests = [
     check_locales ~default_locale:"en-US" [ (["ko"; "en-GB"; "en-US"], "en", "en-US") ]
   );
 
+  "a region tells the script", `Quick, (fun () ->
+    let chrome_in_taiwan = "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7" in
+    let both = ["en"; "zh-Hans"; "zh-Hant"] in
+    check_locales
+      [ (both, chrome_in_taiwan, "zh-Hant"); (both, "zh-HK,zh;q=0.9", "zh-Hant"); (both, "zh-MO", "zh-Hant");
+        (both, "zh-CN,zh;q=0.9", "zh-Hans"); (both, "zh-SG", "zh-Hans");
+        (["en"; "zh-CN"; "zh-Hant-TW"], chrome_in_taiwan, "zh-Hant-TW");
+        (["en"; "zh-CN"; "zh-TW"], chrome_in_taiwan, "zh-TW");
+        (["en"; "sr-Cyrl"; "sr-Latn"], "sr-ME,sr;q=0.9", "sr-Latn");
+        (["en"; "bs-Cyrl"; "bs-Latn"], "bs-BA", "bs-Latn");
+        (* An old form of yue-HK, and a tag without a region: "lb" is about line breaks. *)
+        (both, "zh-yue-HK", "zh-Hant"); (["en"; "ku-Arab"; "ku-Latn"], "ku-u-lb-strict", "ku-Latn") ]
+  );
+
+  "the order within a language", `Quick, (fun () ->
+    (* The last of these names is the answer, then the one before it, and so on. *)
+    let rec check_from_the_last header = function
+      | [] -> ()
+      | names ->
+        let last = List.nth names (List.length names - 1) in
+        check_locales [ ("en" :: names, header, last) ];
+        check_from_the_last header (List.filter (( <> ) last) names)
+    in
+    check_from_the_last "zh-TW" ["zh"; "zh-HK"; "zh-Hant"; "zh-Hant-TW"; "zh-TW"];
+    check_from_the_last "zh-Hant-TW" ["zh"; "zh-HK"; "zh-Hant"; "zh-TW"; "zh-Hant-TW"];
+    check_from_the_last "zh" ["zh-Hant"; "zh-SG"; "zh-Hans"; "zh"];
+    check_locales
+      [ (["en"; "zh-TW"], "zh-CN", "en"); (["en"; "zh-CN"], "zh-Hant", "en");
+        (["en"; "zh"; "zh-TW"], "zh-Hant-HK", "zh-TW"); (["en"; "zh-CN"; "zh-HK"], "zh-Hans-HK", "zh-CN") ]
+  );
+
+  "a language alone has its usual script", `Quick, (fun () ->
+    check_locales
+      [ (["en"; "bs-Cyrl"; "bs-Latn"], "bs", "bs-Latn"); (["en"; "yue-Hans"; "yue-Hant"], "yue", "yue-Hant");
+        (["en"; "zh-HK"; "zh-SG"], "zh", "zh-SG");
+        (* The header says more about it. *)
+        (["en"; "zh-CN"; "zh-TW"], "zh, zh-HK;q=0.9", "zh-TW");
+        (["en"; "bs-Cyrl"; "bs-Latn"], "bs, bs-Cyrl;q=0.5", "bs-Cyrl") ];
+    check_locales ~default_locale:"zh-TW" [ (["zh-CN"; "zh-TW"], "zh", "zh-CN") ]
+  );
+
+  "never the other script", `Quick, (fun () ->
+    let simplified = ["zh"; "zh-CN"; "zh-Hans"; "zh-Hans-SG"] in
+    let traditional = ["zh-HK"; "zh-Hant"; "zh-Hant-TW"; "zh-TW"] in
+    let rec catalogues = function
+      | [] -> [ [] ]
+      | name :: names ->
+        let without = catalogues names in
+        List.map (List.cons name) without @ without
+    in
+    List.iter
+      (fun (right, languages) ->
+        List.iter
+          (fun names ->
+            if List.exists (fun name -> List.mem name right) names then
+              List.iter
+                (fun header ->
+                  let answer = locale_for ("en" :: names) header in
+                  if not (List.mem answer right) then
+                    Alcotest.failf "%s for %S in %s" answer header (String.concat " " names))
+                (List.concat_map (fun language -> [ language; language ^ ",zh;q=0.9,en;q=0.8" ]) languages))
+          (catalogues (simplified @ traditional)))
+      [ (simplified, ["zh"; "zh-CN"; "zh-SG"; "zh-Hans"; "zh-Hans-HK"]);
+        (traditional, ["zh-TW"; "zh-HK"; "zh-US"; "zh-Hant"; "zh-Hant-HK"]) ]
+  );
+
   "a weight of 0 refuses", `Quick, (fun () ->
     check_locales
       [ (["en"; "ko"], "fr, ko;q=0", "en");
