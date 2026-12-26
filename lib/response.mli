@@ -3,6 +3,19 @@
     @since 1.0.0
     @status stable *)
 
+(** What the function gets that produces a streamed body. *)
+type streamed = Kirin_http.Response.streamed = {
+  send : string -> unit;
+      (** Sends the next bytes of the body, and returns when the operating
+          system has taken them. *)
+  stopping : unit Eio.Promise.t;
+      (** Resolved when the server wants to stop. It waits until the function
+          has returned: a body without an end has to end then. *)
+  timers : Kirin_http.Timers.t option;
+      (** The ones of the server. [None] when no server sends the body, but a
+          test reads it. *)
+}
+
 (** What a protocol gets that a connection was upgraded to: see {!upgrade}. *)
 type upgraded = Kirin_http.Response.upgraded = {
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
@@ -62,7 +75,7 @@ type upgraded = Kirin_http.Response.upgraded = {
     the connection, see {!upgrade}. *)
 type body = Kirin_http.Response.body =
   | String of string
-  | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
 
 (** Response type. *)

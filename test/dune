@@ -3,7 +3,7 @@
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
           test_etag_suite test_multipart_suite test_compress_suite
-          test_ratelimit_suite test_sse_suite
+          test_ratelimit_suite
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_pool_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
@@ -144,8 +144,14 @@
  (libraries kirin alcotest base64 eio fmt test_client test_responses))
 
 (test
+ (name test_hub)
+ (modules test_hub)
+ (libraries kirin alcotest eio eio.mock eio_main fmt qcheck-core qcheck-alcotest))
+
+(test
  (name test_sse)
- (libraries kirin alcotest eio eio_main))
+ (modules test_sse)
+ (libraries kirin alcotest eio fmt qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
  (name test_router)
@@ -171,11 +177,6 @@
  (name test_server)
  (modules test_server)
  (libraries kirin alcotest cstruct eio eio_main test_socket uri yojson))
-
-(test
- (name test_sse_socket)
- (modules test_sse_socket)
- (libraries kirin alcotest cstruct eio test_socket))
 
 (test
  (name test_response_framing)

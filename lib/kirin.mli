@@ -156,20 +156,6 @@ val etag : (Request.t -> Response.t) -> Request.t -> Response.t
 val generate_etag : ?weak:bool -> string -> Etag.t
 val with_etag : Etag.t -> Response.t -> Response.t
 
-(** {1 SSE Shortcuts} *)
-
-val sse_data : string -> Sse.event
-val sse_event : string -> string -> Sse.event
-val sse_with_id : string -> Sse.event -> Sse.event
-val sse_with_retry : int -> Sse.event -> Sse.event
-val sse_encode : Sse.event -> string
-val sse_response : Sse.event list -> Response.t
-val sse_stream_response : Sse.event Eio.Stream.t -> Response.t
-val sse_handler : Sse.Broadcaster.t -> Request.t -> Response.t
-val sse : (Request.t -> Response.t) -> Request.t -> Response.t
-val sse_ping : string
-val sse_last_id : Request.t -> string option
-
 (** {1 Streaming} *)
 
 val stream :
@@ -268,6 +254,7 @@ module Cache = Cache
 module Jobs = Jobs
 module Parallel = Parallel
 module Websocket = Websocket
+module Hub = Hub
 module Sse = Sse
 module Logger = Logger
 module Cluster = Cluster

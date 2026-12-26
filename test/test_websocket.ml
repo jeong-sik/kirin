@@ -1144,6 +1144,55 @@ let clients_that_take_nothing () =
   (* The function has ended normally. The log says what was wrong. *)
   check_troubles "stalled" [ "the client took no data for too long" ] c
 
+(* -- a room ----------------------------------------------------------------- *)
+
+(* The example of {!Kirin.Hub}. *)
+let chat room req =
+  Ws.upgrade req (fun ws ->
+    let messages = Kirin.Hub.subscribe room in
+    let rec pass_on () =
+      match Kirin.Hub.next messages with
+      | Message text -> Ws.send ws (Text text); pass_on ()
+      | Missed _ -> Ws.close ~code:1008 ~reason:"too slow" ws
+      | Closed -> ()
+    in
+    Eio.Fiber.first pass_on (fun () ->
+      Ws.iter (function Text text -> Kirin.Hub.publish room text | Binary _ -> ()) ws))
+
+(* Whatever the others in a room do, the two who stay get every message. *)
+let a_room () =
+  let room = Kirin.Hub.create ~keep:100 () in
+  C.with_clients (fun ~sw:_ ~sleep:_ request -> chat room (Kirin.Request.of_connection request))
+  @@ fun connect ->
+  let enter () =
+    let c = connect () in
+    C.send c (ask fields);
+    c
+  in
+  let talks = enter () and listens = enter () in
+  let closes = enter () and breaks = enter () and is_slow = enter () and sleeps = enter () in
+  talks.sleep 1.;
+  C.take_only is_slow 0;
+  C.take_only sleeps 0;
+  let words = List.init 1000 (fun i -> string_of_int i ^ String.make 1000 'x') in
+  let texts = List.map (fun word -> Frame (Text, word)) words in
+  List.iteri
+    (fun i word ->
+      if i = 300 then C.send closes (frame Close (code 1000));
+      if i = 500 then C.break breaks;
+      if i = 700 then C.take is_slow max_int;
+      talks.sleep 0.005;
+      C.send talks (frame Text word);
+      talks.sleep 0.005)
+    words;
+  check_seen "the one who talks" texts talks;
+  check_seen "the one who listens" texts listens;
+  check_seen "the one who closes"
+    (List.filteri (fun i _ -> i < 300) texts @ [ Frame (Close, code 1000) ])
+    closes;
+  check_seen "the one who is slow" [ List.hd texts; Frame (Close, code 1008 ^ "too slow") ] is_slow;
+  check_end "the one who takes nothing" (1. +. Limits.default.write) sleeps
+
 let tests =
   [
     ( "handshake",
@@ -1206,6 +1255,7 @@ let tests =
         Alcotest.test_case "another domain" `Quick another_domain;
         Alcotest.test_case "clients that take nothing" `Quick clients_that_take_nothing;
       ] );
+    "several clients", [ Alcotest.test_case "a room" `Quick a_room ];
   ]
 
 let () =

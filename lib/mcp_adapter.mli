@@ -77,7 +77,8 @@ val with_session_header : Server.t -> Response.t -> Response.t
 
     Returns routes for:
     - POST /mcp - Handle JSON-RPC requests with session ID management
-    - GET /mcp - SSE stream for server-initiated notifications
+    - GET /mcp - 405: this server sends nothing on its own, so there is no
+      stream to listen to
     - DELETE /mcp - Session termination
     - OPTIONS /mcp - CORS preflight *)
 val routes :
