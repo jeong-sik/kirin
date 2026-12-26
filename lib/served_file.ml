@@ -73,7 +73,7 @@ let compress ~room texts =
     else
       let hash, text = read ~keep:true item in
       let gzipped = Compress.gzip text in
-      if String.length gzipped >= String.length text || Hashes.mem hash gzip_forms then
+      if String.length gzipped >= String.length text then
         gzip_forms, room
       else Hashes.add hash gzipped gzip_forms, room - String.length gzipped
   in

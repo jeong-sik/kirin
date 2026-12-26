@@ -35,7 +35,7 @@ let make ~at ~types dir ~find ~name_in_url ~hashed =
     in
     if List.mem "" above then refuse ();
     let urls = List.map (fun (name, hashed) -> name, url_of ~prefix hashed) hashed in
-    let (Strong version | Weak version : Etag.t) = Etag.weak (List.map snd urls) in
+    let (Strong version | Weak version : Etag.t) = Etag.weak [ string_of_int (List.length urls) ] in
     { dir; types; prefix; above; find; name_in_url; urls; version }
   | Ok _ | Error _ -> refuse ()
 
@@ -85,7 +85,7 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(for_one_user =
     let add (by_name, by_hash) ({ name; hash; file } : Served_file.loaded) =
       let hashed = with_hash hash name in
       ( Names.add name (hashed, with_policy (cache name) file) by_name,
-        Names.add hashed (with_policy Cache_control.immutable file) by_hash )
+        Names.add hashed (Served_file.with_cache Cache_control.immutable file) by_hash )
     in
     let by_name, by_hash = List.fold_left add (Names.empty, Names.empty) files in
     let find name =
@@ -173,8 +173,7 @@ let page t name =
   ignore (name_in_url ~by:"page" t name : string);
   let media_type = Header_value.main (Media_type.of_name t.types name) in
   let is_of_a_file name =
-    has_hash name
-    || Option.fold (Media_type.find t.types name) ~none:false ~some:(fun other ->
+    Option.fold (Media_type.find t.types name) ~none:false ~some:(fun other ->
          Header_value.main other <> media_type)
   in
   let is_like_a_file (req : Request.t) =
@@ -185,9 +184,12 @@ let page t name =
   let for_nobody_else = Cache_control.(set no_store) in
   fun req ->
     match t.find name with
-    | None -> for_nobody_else (Response.not_found ())
+    | None -> Response.not_found ()
     | Some file ->
-      if not (is_like_a_file req) then Served_file.answer req file
+      if not (is_like_a_file req) then
+        for_nobody_else @@ Served_file.answer
+          (Request.with_headers (Http.Header.remove req.headers "accept-encoding") req)
+          file
       else if asks_for media_type req then for_nobody_else (Served_file.answer req file)
       else for_nobody_else (Response.not_found ())
 

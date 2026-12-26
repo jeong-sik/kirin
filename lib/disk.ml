@@ -44,7 +44,7 @@ let whole { path; stats } =
     | 0 -> at = stats.st_size
     | n -> is_filled_from (at + n)
   in
-  if is_same ~may_grow:true stats (Unix.fstat fd) && is_filled_from 0 then
+  if is_filled_from 0 then
     Some (Bytes.unsafe_to_string content)
   else None
 

@@ -1,6 +1,6 @@
 (* What cannot be in the name of a file. A program that does not know that a slash means
    nothing here would write into another directory. *)
-let is_forbidden = function '/' | '\\' | '\x7f' -> true | c -> c < ' '
+let is_forbidden = function '/' | '\x7f' -> true | c -> c < ' '
 
 (* What every program reads the same way in a quoted string: some take a percent sign
    for an escape (RFC 6266, appendix D). *)

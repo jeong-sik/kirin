@@ -219,5 +219,6 @@ let get_or_set ?ttl t key compute =
   get_or_compute ~ttl ~keep:(fun _ -> true) t key compute
 
 let get_or_set_result ?ttl t key compute =
-  let ttl = checked_ttl "get_or_set_result" (Option.value ttl ~default:t.default_ttl) in
-  get_or_compute ~ttl ~keep:Result.is_ok t key compute
+  let ttl = checked_ttl "get_or_set" (Option.value ttl ~default:t.default_ttl) in
+  ignore (ttl : float);
+  get_or_compute ~ttl:t.default_ttl ~keep:Result.is_ok t key compute

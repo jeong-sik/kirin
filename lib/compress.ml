@@ -46,7 +46,7 @@ let gzip_in_steps ~window ~between text =
     configuration (De.bigstring_create step) (De.bigstring_create step);
   Buffer.contents compressed
 
-let gzip text = gzip_in_steps ~window:(clean_window ()) ~between:ignore text
+let gzip text = gzip_in_steps ~window:(window ()) ~between:ignore text
 
 (* Without a clean window, which would cost every response something: nobody gets a part
    of these bytes, so it does no harm when they are others the next time. *)
@@ -91,7 +91,7 @@ let compressed_tag = Etag.map (fun text -> text ^ suffix)
 
 let original_tag (Etag.Strong text | Etag.Weak text as tag) =
   let length = String.length text - String.length suffix in
-  if String.ends_with ~suffix text then
+  if String.ends_with ~suffix text && Etag.equal_strong tag tag then
     Some (Etag.map (fun text -> String.sub text 0 length) tag)
   else None
 
@@ -159,7 +159,6 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
   let response : Response.t = handler asked in
   match response.status, response.body with
   | `Not_modified, _ ->
-    let response = vary_by_encoding response in
     if accepted then name_what_the_client_has req response else response
   | `No_content, _ -> response
   | `Partial_content, _ ->

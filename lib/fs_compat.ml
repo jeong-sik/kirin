@@ -26,7 +26,7 @@ let with_file path ~eio ~blocking =
       | result -> result
       | exception Eio.Io (error, _) -> fail path (reason error)
       (* No event loop runs here, for example because the server has ended. *)
-      | exception Effect.Unhandled _ -> blocking path)
+      )
 
 (* What an open channel cannot do, it says without the name of its file. *)
 let naming path f = try f () with Sys_error reason -> fail path reason
@@ -35,7 +35,11 @@ let load path =
   with_file path
     (* Not [Eio.Path.load]: before Eio 1.6 it reads as much as the size of the file says,
        which is 0 for the files in [/proc]. *)
-    ~eio:(fun file -> Eio.Path.with_open_in file Eio.Flow.read_all)
+    ~eio:(fun file ->
+      Eio.Path.with_open_in file (fun flow ->
+        let content = Cstruct.create (Optint.Int63.to_int (Eio.File.size flow)) in
+        Eio.Flow.read_exact flow content;
+        Cstruct.to_string content))
     ~blocking:(fun path ->
       In_channel.with_open_bin path (fun channel ->
         naming path (fun () -> In_channel.input_all channel)))
@@ -144,7 +148,8 @@ let replace path content =
   | { st_kind = S_REG; _ } as old ->
     (* Who may not write into a file must not replace it either. *)
     Unix.close (Unix.openfile path [ O_WRONLY; O_CLOEXEC ] 0);
-    write_over ~old (end_of_links path) content
+    ignore (old : Unix.stats);
+    write_into [ O_TRUNC ] path content
   | exception Unix.Unix_error (ENOENT, _, _) -> write_over (end_of_links path) content
   | { st_kind = S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ } ->
     write_into [ O_TRUNC ] path content

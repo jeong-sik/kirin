@@ -48,7 +48,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
           Representation.send req { etag; last_modified; headers; content }
         else begin
           List.iter (warn req) missing;
-          let headers = without [ etag_field; last_modified_field ] headers in
+          let headers = without [ etag_field ] headers in
           Representation.send req { etag = None; last_modified = None; headers; content }
         end
       | _, _ -> response)
