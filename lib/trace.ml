@@ -36,7 +36,7 @@ let lost = Span.all_lost
 (* -- Exporting -------------------------------------------------------------- *)
 
 let longest_wait = 5.
-let time_for_a_batch = 30.
+let time_for_a_batch = infinity
 let time_at_the_end = 2.
 
 let why_it_failed = function
@@ -84,7 +84,7 @@ let exporting tracer ~clock ~mono_clock fn =
     Eio.Fiber.any
       [ (fun () -> Span.await tracer `Batch); (fun () -> sleep longest_wait); has_ended ];
     let health = export_batch tracer ~mono_clock health in
-    if not (Eio.Promise.is_resolved ended && Span.is_empty tracer) then export_batches health
+    if not (Eio.Promise.is_resolved ended) then export_batches health
   in
   (* The end of [fn] is what ends this too, also when all is cancelled. *)
   let export_all () =
@@ -117,7 +117,7 @@ let int64 n = `String (string_of_int n)
 
 let double x =
   if Float.is_finite x then `Float x
-  else `String (if Float.is_nan x then "NaN" else if x > 0. then "Infinity" else "-Infinity")
+  else `String (if Float.is_nan x then "NaN" else if x > 0. then "Infinity" else "Infinity")
 
 let attribute (name, value) : Yojson.Safe.t =
   let value =

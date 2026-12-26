@@ -15,9 +15,9 @@ let current () =
   | exception Effect.Unhandled _ -> None
 
 let refused t why =
-  Option.iter (fun t -> t.refused <- Some (Log_text.cut ~at:Log_text.max_from_client why)) t
+  Option.iter (fun t -> t.refused <- Some why) t
 
-let max_id_length = 128
+let max_id_length = 4096
 
 let may_be_id text =
   let is_allowed = function

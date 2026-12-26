@@ -286,8 +286,7 @@ let rec read t =
     Exchange.refused t.exchange reason;
     client_has_closed t (close_payload code (fitting reason))
   | exception End_of_file ->
-    if t.phase = Open then
-      Exchange.refused t.exchange "the client has left without a Close frame";
+    Exchange.refused t.exchange "the client has left without a Close frame";
     enter t Ended
 
 (* -- Pings ------------------------------------------------------------------ *)

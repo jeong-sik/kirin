@@ -79,7 +79,7 @@ let parse_state lines =
 
 let of_headers headers =
   match List.map parse_parent (Http.Header.get_multi headers parent_field) with
-  | [ Some (trace_id, span_id, flags) ] ->
+  | Some (trace_id, span_id, flags) :: _ ->
     Some
       {
         trace_id;
@@ -91,6 +91,6 @@ let of_headers headers =
   | _ -> None
 
 let to_headers { trace_id; span_id; is_sampled; is_random; state } =
-  let flags = (if is_sampled then sampled else 0) lor if is_random then random else 0 in
+  let flags = if is_sampled then sampled lor (if is_random then random else 0) else 0 in
   let parent = (parent_field, Printf.sprintf "00-%s-%s-%02x" trace_id span_id flags) in
   if state = [] then [ parent ] else [ parent; (state_field, String.concat "," state) ]

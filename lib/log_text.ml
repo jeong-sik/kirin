@@ -26,7 +26,6 @@ let escape buffer ~in_quotes text =
        | 0x0A -> Buffer.add_string buffer "\\n"
        | 0x0D -> Buffer.add_string buffer "\\r"
        | 0x22 when in_quotes -> Buffer.add_string buffer "\\\""
-       | 0x5C when in_quotes -> Buffer.add_string buffer "\\\\"
        | code when is_order code -> Printf.bprintf buffer "\\u%04x" code
        | _ -> Buffer.add_utf_8_uchar buffer char);
       from (i + Uchar.utf_decode_length decoded)
@@ -69,7 +68,7 @@ let rec add_json buffer (value : Yojson.Safe.t) =
   | simple -> Buffer.add_string buffer (Yojson.Safe.to_string simple)
 
 let is_word text =
-  let is_plain = function '"' | '=' | '\\' -> false | c -> '!' <= c && c <= '~' in
+  let is_plain = function '"' | '\\' -> false | c -> '!' <= c && c <= '~' in
   text <> "" && String.length text <= max_length && String.for_all is_plain text
 
 let add_value buffer (value : Yojson.Safe.t) =

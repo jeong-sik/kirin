@@ -81,8 +81,7 @@ let add_text buffer ~says_all entry =
       Log_text.add buffer (" " ^ name ^ "=");
       Log_text.add_value buffer value)
     ((if says_all then [] else entry.context)
-     @ text "request" entry.request_id
-     @ text "trace" entry.trace_id);
+     @ text "request" entry.request_id);
   let add_below line =
     Buffer.add_string buffer "\n  ";
     Log_text.add buffer line

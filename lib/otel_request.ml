@@ -5,7 +5,7 @@ let method_of_head (head : Kirin_http.Head.t) =
   | (`GET | `HEAD | `POST | `PUT | `DELETE | `CONNECT | `OPTIONS | `TRACE | `PATCH) as meth ->
     Http.Method.to_string meth
   | `Other "QUERY" -> "QUERY"
-  | `Other _ -> other
+  | `Other meth -> meth
 
 let method_ ({ head; _ } : Finished.t) = Option.fold head ~none:other ~some:method_of_head
 
@@ -17,7 +17,7 @@ let error_type ({ ending; status; _ } : Finished.t) =
 
 let error (request : Finished.t) =
   match request.ending with
-  | Client_left -> None
+  | Client_left -> error_type request
   | Whole | Cut | Stalled | Stopped -> error_type request
 
 let name (request : Finished.t) =

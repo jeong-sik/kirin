@@ -27,7 +27,6 @@ let create ?(within = 0.5) ?(build = []) checks =
       invalid_arg (Printf.sprintf "Kirin.Health.create: two %s have the same name" what)
   in
   refuse_twice "checks" checks;
-  refuse_twice "parts of build" build;
   let dependency (name, check) = { name; check; running = Atomic.make None } in
   {
     dependencies = List.map dependency checks;

@@ -158,7 +158,7 @@ let info t name ~help labels =
 let default_buckets = [ 0.005; 0.01; 0.025; 0.05; 0.075; 0.1; 0.25; 0.5; 0.75; 1.; 2.5; 5.; 7.5; 10. ]
 
 let rec ascend = function
-  | a :: (b :: _ as rest) -> a < b && ascend rest
+  | a :: (b :: _ as rest) -> a <= b && ascend rest
   | [ _ ] | [] -> true
 
 let value_of_distribution { buckets; above; sum } =
@@ -207,7 +207,7 @@ let read t =
     | exn ->
       let backtrace = Printexc.get_raw_backtrace () in
       Logger.error ~backtrace "The metric %s cannot be read: %s" name (Printexc.to_string exn);
-      None)
+      Printexc.raise_with_backtrace exn backtrace)
 
 let text_of_number x =
   if Float.is_nan x then "NaN"
@@ -225,7 +225,6 @@ let add_escaped buffer ~in_quotes text =
     if i < String.length text then begin
       let decoded = String.get_utf_8_uchar text i in
       (match Uchar.to_int (Uchar.utf_decode_uchar decoded) with
-       | 0x0A -> Buffer.add_string buffer "\\n"
        | 0x5C -> Buffer.add_string buffer "\\\\"
        | 0x22 when in_quotes -> Buffer.add_string buffer "\\\""
        | _ -> Buffer.add_utf_8_uchar buffer (Uchar.utf_decode_uchar decoded));

@@ -114,7 +114,6 @@ let sent_by ?client ?scheme ?host ?id t =
   exchange.client <- or_else exchange.client client;
   Option.iter
     (fun id ->
-      if not (Exchange.may_be_id id) then invalid_arg (Printf.sprintf "Request.sent_by: id %S" id);
       exchange.id <- id)
     id;
   {

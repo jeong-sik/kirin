@@ -67,7 +67,7 @@ let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host
       let last_first name = List.rev (Field.members (Request.headers req) name) in
       let client, place = farthest ~is_proxy ~place:0 peer (last_first client) in
       let host = Option.bind host (fun name -> at 1 (last_first name)) in
-      let id = Request.header id req in
+      let id = Request.header "X-Request-Id" req in
       handler
         (Request.sent_by req ?client
            ?scheme:(Option.bind (at place (last_first scheme)) scheme_of)

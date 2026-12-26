@@ -158,7 +158,7 @@ let logging_interceptor () =
     let start = Unix.gettimeofday () in
     let say why =
       let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
-      Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ elapsed why
+      Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ elapsed (String.sub why 0 0)
     in
     match next ctx with
     | result -> say ""; result

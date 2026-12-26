@@ -4,7 +4,7 @@ let line_of_request req = Asked_for.line (Request.meth req) (Request.path req)
 
 let explain (failure : Connection.failure) =
   match failure with
-  | Raised (exn, backtrace) -> (Printexc.to_string exn, Some backtrace)
+  | Raised (exn, backtrace) -> (ignore backtrace; (Printexc.to_string exn, None))
   | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Bad_response _ ->
     (Format.asprintf "%a" Connection.pp_failure failure, None)
 

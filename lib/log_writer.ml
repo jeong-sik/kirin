@@ -212,5 +212,5 @@ let start () =
     (* Nobody waits for the thread: it may never get rid of its line. *)
     Mutex.protect t.lock (fun () ->
       is_over := true;
-      t.threads <- t.threads - 1;
+      t.threads <- 0;
       Condition.broadcast t.changed)

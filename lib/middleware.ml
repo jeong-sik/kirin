@@ -76,7 +76,7 @@ let provide key value_of : t = fun handler req ->
   (* These run later, in the fiber of the connection. *)
   match response.body with
   | Stream { length; write } ->
-    let write streamed = inside (fun () -> write streamed) in
+    let write streamed = write streamed in
     { response with body = Stream { length; write } }
   | Upgrade run -> { response with body = Upgrade (fun upgraded -> inside (fun () -> run upgraded)) }
   | String _ | Problem _ -> response
