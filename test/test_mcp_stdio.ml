@@ -337,7 +337,15 @@ let what_has_become_of_calls () =
   Alcotest.(check (list string)) "each call once, and the last one at the end"
     [ "echo answered"; "bye refused: Unknown tool: bye"; "echo refused: Unsupported protocol version";
       "wait cancelled"; "wait cancelled" ]
-    (List.rev !heard)
+    (List.rev !heard);
+  (* Who looks for the server need not notice that nobody waits any more. *)
+  heard := [];
+  let choose ~sleep () = Eio.Cancel.protect (fun () -> sleep 5.); server [ echo ] in
+  let written, _ =
+    talk_to (fun ~sleep -> Mcp.server_for (choose ~sleep)) () ~on_finished [ call "echo" (say "x"); Wait 1. ]
+  in
+  Alcotest.(check string) "no answer" "" written;
+  Alcotest.(check (list string)) "a call that did not begin" [ "echo cancelled" ] !heard
 
 let () =
   let case name fn = Alcotest.test_case name `Quick fn in

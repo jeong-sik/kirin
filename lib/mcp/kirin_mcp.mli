@@ -344,7 +344,7 @@ type 'p finished = {
       (** The same as it is declared: for a {!template}, its address with the
           variables. [None] when there is none. This is the one to count by, since
           clients cannot make up new ones. *)
-  seconds : float;
+  seconds : float;  (** Since the request was read. *)
   outcome : outcome;
 }
 

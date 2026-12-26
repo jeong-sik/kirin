@@ -229,6 +229,27 @@ let the_client_leaves () =
     log := In_channel.with_open_bin path In_channel.input_all);
   Alcotest.(check bool) ("that is no failure of the tool: " ^ !log) false (T.contains !log "failed")
 
+(* Who looks for the server need not notice that nobody waits any more. *)
+let the_client_leaves_before_the_call () =
+  let runs = ref 0 in
+  let heard = ref [] in
+  let tool = Mcp.tool "tool" ~description:"" (Schema.return ()) (fun _ () -> incr runs; Ok []) in
+  let serve ~sleep =
+    let choose () =
+      Eio.Cancel.protect (fun () -> sleep 5.);
+      Mcp.server ~name:"test" ~version:"1" [ tool ]
+    in
+    let on_finished (call : unit Mcp.finished) = heard := (call.asked, call.outcome = Mcp.Cancelled) :: !heard in
+    Kirin.router (Mcp.routes (Mcp.server_for choose) ~on_finished ~access:Mcp.anyone)
+  in
+  with_clients serve @@ fun connect ->
+  let c = send connect (call "tool" []) in
+  c.sleep 2.;
+  C.leave c;
+  c.sleep 5.;
+  Alcotest.(check int) "the tool does not run" 0 !runs;
+  Alcotest.(check (list (pair string bool))) "whoever listens hears of it" [ ("tool", true) ] !heard
+
 let taken_back () =
   let ended = ref None in
   with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
@@ -418,7 +439,9 @@ let () =
         [ case "as JSON" as_json; case "after whoever listens" after_whoever_listens;
           case "as an event stream" as_a_stream; case "reports" reports; case "a slow client" a_slow_client ] );
       ( "the end of a call",
-        [ case "the client leaves" the_client_leaves; case "the client takes it back" taken_back;
+        [ case "the client leaves" the_client_leaves;
+          case "the client leaves before the call" the_client_leaves_before_the_call;
+          case "the client takes it back" taken_back;
           case "whose call it is" whose_call; case "the session ends" the_session_ends;
           case "another cancellation" another_cancellation ] );
       ( "several clients",

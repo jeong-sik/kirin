@@ -33,6 +33,9 @@ val found : 'p t -> string option -> unit
     [what] has failed then, for the log (default: the one of {!found}). *)
 val attempt : ?what:string -> 'p t -> (unit -> 'a) -> 'a option
 
+(** Raises [Cancelled] when somebody has cancelled the fiber. *)
+val check_fiber : unit -> unit
+
 (** [over t outcome] is the end of the call, and comes once. It returns when the
     application has heard of it. What that raises goes to the log. *)
 val over : 'p t -> Call.outcome -> unit
