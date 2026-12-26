@@ -99,7 +99,12 @@ let retry_after () =
   exactly 9. "Sat, 26 Dec 2026 12:00:09 GMT";
   List.iter as_without [ "0"; "Sat, 26 Dec 2026 11:00:00 GMT"; "soon"; "-5"; "" ];
   Alcotest.(check (list (float 0.001))) "longer than the whole" [] (pause "100");
-  Alcotest.(check (list (float 0.001))) "without a whole" [ 100. ] (pause "100" ~limits:forever)
+  Alcotest.(check (list (float 0.001))) "without a whole" [ 100. ] (pause "100" ~limits:forever);
+  (* A server that always says the same is no reason to ask it as often as before. *)
+  let script, times = answers [ unavailable ~headers:[ "Retry-After", "1" ] () ] in
+  run script (fun client _ -> ignore (get client ~retries:4 ~limits:forever));
+  let fourth = List.nth (differences !times) 3 in
+  Alcotest.(check bool) "it makes no pause shorter" true (fourth >= 1.999)
 
 (* The answer that is there is worth more than a time limit that ends. *)
 let no_time_left () =
@@ -140,7 +145,11 @@ let which_errors () =
   let look_up _ _ = incr lookups in
   run ~names:[] ~look_up (always hello) (fun client _ ->
     check_outcome "an unknown name" (failed ~sent:false Unknown_host) (get client ~retries:2);
-    check_int "an unknown name" 3 !lookups)
+    check_int "an unknown name" 3 !lookups);
+  run ~allow:(fun _ -> false) (always hello) (fun client server ->
+    check_outcome "an address that is not allowed" (failed ~sent:false Forbidden_address)
+      (get client ~retries:2);
+    check_int "it is looked up once" 1 (List.length server.lookups))
 
 (* What a function has seen cannot be taken back. *)
 let not_after_the_function () =

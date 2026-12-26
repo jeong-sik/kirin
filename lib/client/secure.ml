@@ -1,3 +1,5 @@
+module Algorithms = Kirin_tls.Algorithms
+
 type t = { authenticator : (X509.Authenticator.t, string) result Eio.Lazy.t }
 
 let create trust ~clock =
@@ -20,7 +22,10 @@ let config authenticator (host : Url.host) =
     | Name name -> Some Domain_name.(host_exn (of_string_exn name)), None
     | Address address -> None, Some (Ipaddr.of_octets_exn (address :> string))
   in
-  match Tls.Config.client ~authenticator ~alpn_protocols:protocols ?peer_name ?ip () with
+  match
+    Tls.Config.client ~authenticator ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
+      ~alpn_protocols:protocols ?peer_name ?ip ()
+  with
   | Ok config -> config
   | Error (`Msg why) -> invalid_arg ("Kirin_client: " ^ why)
 

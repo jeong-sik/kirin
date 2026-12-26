@@ -46,7 +46,7 @@ let versions () =
     [ "TLS 1.3", (`TLS_1_3, `TLS_1_3); "TLS 1.2", (`TLS_1_2, `TLS_1_2) ]
 
 (* Whether the client talks to a server that shows [shows]. If it does not, the server
-   gets nothing of the request. *)
+   gets nothing of the request, and nobody asks it a second time. *)
 let accepts ?trust ?today ?(host = "server.test") shows =
   let requests = ref 0 in
   let script =
@@ -57,10 +57,11 @@ let accepts ?trust ?today ?(host = "server.test") shows =
   in
   let names = [ host, [ "192.0.2.1" ] ] in
   run ?trust ?today ~names script @@ fun client server ->
-  match Client.get client ("https://" ^ host ^ "/") with
+  match Client.get client ("https://" ^ host ^ "/") ~retries:2 with
   | Ok _ -> true
   | Error { reason = Untrusted _; sent = false } ->
     settle ();
+    check_int "connections" 1 (count server);
     check_int "requests" 0 !requests;
     check_int "open connections" 0 (count_open server);
     false
@@ -119,24 +120,33 @@ let authorities () =
 (* {1 No TLS} *)
 
 let no_tls () =
-  let check name script expected =
+  let check name script ~tries expected =
     run script @@ fun client server ->
-    match Client.get client url with
+    match Client.get client url ~retries:1 with
     | Error { reason = No_tls reason; sent = false } ->
       Alcotest.(check bool) name true (expected reason);
       settle ();
-      check_int name 0 (count_open server)
+      check_int (name ^ ": connections") tries (count server);
+      check_int (name ^ ": open connections") 0 (count_open server)
     | Error e -> Alcotest.failf "%s: %s" name (Client.Error.to_string e)
     | Ok _ -> Alcotest.failf "%s: a response" name
   in
   check "HTTP"
     (fun c -> send c (response ~status:"400 Bad Request" ""))
+    ~tries:1
     (function Tls_flow.Not_tls -> true | Ended | Failed _ -> false);
-  check "it leaves" finish (function Tls_flow.Ended -> true | Not_tls | Failed _ -> false);
+  check "it leaves" finish ~tries:2
+    (function Tls_flow.Ended -> true | Not_tls | Failed _ -> false);
   check "only an old version"
     (with_tls (always hello)
        ~version:(`TLS_1_0, `TLS_1_1)
        ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA; `ECDHE_RSA_WITH_AES_128_CBC_SHA ])
+    ~tries:1
+    (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
+  (* The TLS library would offer it, and [Kirin_tls.Algorithms] does not. *)
+  check "only another cipher"
+    (with_tls (always hello) ~version:(`TLS_1_3, `TLS_1_3) ~ciphers:[ `AES_128_CCM_SHA256 ])
+    ~tries:1
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
   run reset (fun client _ ->
     match Client.get client url with
