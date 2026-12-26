@@ -308,6 +308,9 @@ reads the log. When 8 MiB wait for them, lines are left out, and a line says how
 let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
 ```
 
+Some platforms take standard output for the log and standard error for what is wrong:
+`configure ~output:stdout ~errors:stderr`.
+
 `on_finished` in the configuration of the server decides about the lines for requests. It
 gets each one as a value:
 
