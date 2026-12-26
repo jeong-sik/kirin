@@ -11,7 +11,7 @@ This document lists breaking changes and how to migrate.
 
 **Limits.** The settings of the server that say how long it waits for a client,
 and how much it takes, are one record, `Kirin.Limits.t`. `Server.config` has it
-as `limits`, and `Kirin.start` takes `?limits`.
+as `limits`.
 
 | Before | Now |
 |---|---|
@@ -25,7 +25,7 @@ let () = Kirin.start ~request_timeout:60. ~max_body_size:1_000_000 routes
 
 (* After *)
 let limits = { Kirin.Limits.default with handler = 60.; body_size = 1_000_000 }
-let () = Kirin.start ~limits routes
+let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 ```
 
 A single route can have its own: call `Request.set_time_limit` or
@@ -96,6 +96,101 @@ A page from another host than the one it connects to gets a 403 now. Pass
 - A handler that reads the body of a request with `Expect: 100-continue` makes
   the server send `100 Continue`.
 - Every response has a `Date`.
+
+### A server listens on this machine only, in one domain, and stops on a signal
+
+`Kirin.start` and `Kirin.run` do the same now, and every setting is in `config`
+(#PR). `run` is for a program that starts Eio itself, for example to open a
+database first.
+
+**Address.** Without a `host` a server listens on 127.0.0.1, so only the same
+machine reaches it. Before, it listened on every IPv4 address, also when
+`config.host` said otherwise. **A server in a container, or behind a load
+balancer on another machine, has to name an address:**
+
+```ocaml
+(* Before *)
+let () = Kirin.start routes
+
+(* After *)
+let () = Kirin.start ~host:"0.0.0.0" routes
+```
+
+A port that another program has is an error, `Server.Cannot_listen`. Before, a
+second Kirin server on the port started without one, and each got some of the
+clients. The workers of a `Cluster` need `reuse_port = true`.
+
+**Domains.** One domain runs the handlers. Before, `start` took one for each core,
+and two handlers could change the same `ref` or `Hashtbl` at the same time. Where
+that cannot happen, or a lock is held, ask for more. `run` takes them too:
+
+```ocaml
+(* Before *)
+let () = Kirin.start ~domains:4 routes
+
+(* After *)
+let () = Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes
+```
+
+**Stopping.** After SIGTERM or SIGINT, running requests have 8 seconds, event
+streams and WebSockets are told to end, and `run` returns. The program then has 5
+seconds for the rest. Before, the signal ended the process in the middle of its
+work. `config` has the times. `run ~stop` leaves the signals alone.
+
+`run` also starts the log writer and gives `Fs_compat` the file system, as `start`
+did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
+them.
+
+### `Shutdown` is gone
+
+A server stops by itself (#PR). What was a hook comes after `Kirin.run`, or
+belongs to a switch, as a database does:
+
+```ocaml
+(* Before *)
+let () =
+  Eio_main.run @@ fun env ->
+  Kirin.Time_compat.set_clock (Eio.Stdenv.clock env);
+  Eio.Switch.run @@ fun sw ->
+  let shutdown = Kirin.Shutdown.create ~timeout:20. () in
+  Kirin.Shutdown.on_shutdown shutdown save_state;
+  Kirin.Shutdown.run shutdown (fun () ->
+    Kirin.run ~sw ~env (Kirin.Shutdown.middleware shutdown routes))
+
+(* After *)
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  Kirin.run ~config:{ Kirin.default_config with grace = 20. } ~sw ~env routes;
+  save_state ()
+```
+
+To stop a server from the program itself, give `run` a promise as `~stop` and
+resolve it. A handler learns of the end from `Request.stopping`, and
+`Request.background` is for work that goes on after the response.
+
+### `Health.create` takes the checks
+
+`Health.register` is gone (#PR). The checks run at the same time, and one without
+an answer within half a second is `Unhealthy`; `create ~within` changes that.
+Before, they ran one after another for as long as they liked, so one database that
+did not answer kept a probe waiting until it gave up.
+
+```ocaml
+(* Before *)
+let health = Kirin.Health.create () in
+Kirin.Health.register health "database" (Kirin.Db.health_check db);
+
+(* After *)
+let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+```
+
+- `/ready` answers 503 from the moment when the server was told to stop.
+- `Health.check` returns the status of each check instead of JSON.
+- `ready_status t` is now `ready t req`, a `result`. `is_ready` is gone.
+- `live_handler` takes no `t`.
+- In the answer of `/ready`, the reason `drain` is `held_back` now, and a failing
+  check has the reason `unhealthy`. The JSON of `/health` is as it was.
 
 ### `json_body` is strict and returns a typed error
 
@@ -1155,67 +1250,38 @@ let create_users =
     ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
 ```
 
-### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program
+### `Cluster.start` stops its workers, and gives up after repeated fast crashes
 
-Two behaviors changed (#128, #149):
+- SIGTERM and SIGINT stop the whole cluster (#PR): each worker gets a SIGTERM, and
+  a SIGKILL if it is still there after `grace` seconds (default 15). Then `start`
+  returns. Before, these signals ended only the first process, and the workers
+  went on and kept the port.
+- `start` raises `Crash_loop { worker; crashes }` when one worker ends
+  `max_consecutive_crashes` times in a row (default 10), each time within
+  `min_restart_interval` seconds of its start (default 1.0) (#119). Any end
+  counts, including an entry point that returns. The other workers are stopped
+  first. Before, a worker that died at once was started again at once, forever.
+- `start` raises `Invalid_argument` when `workers < 0`. Before, a negative count
+  meant one worker per CPU, as `0` still does.
+- A worker whose entry point raises ends with the status 1. Before, it was 0.
 
-- `Shutdown.initiate`, and so `Shutdown.run`, raise the new exception
-  `Shutdown.Clock_not_set` when connections are still active and no
-  `Time_compat` clock is set. The state stays `Running`. Before,
-  `initiate` did not need a clock.
-- The SIGTERM and SIGINT handlers that `Shutdown.setup_signals` installs
-  only record the signal, and `Shutdown.run` reacts to it. Before, the
-  handlers ran the shutdown inside the signal handler, which raised from
-  Eio (`Effect.Unhandled`) instead of draining. A program that calls
-  `setup_signals` without `run` now keeps running after SIGTERM or
-  SIGINT.
+A deployment that relied on endless restarts during a short outage, such as a
+database that is down for a minute, now ends. The process supervisor (systemd,
+Kubernetes) must start it again, or the caller must raise the limits.
 
-`Shutdown.run` now drains, runs the hooks, cancels `server_fn` and
-returns. Set the clock before `Shutdown.run`, as the module example
-does.
-
-#### Migration
-
-```ocaml
-(* Before: signal handlers installed by hand *)
-Kirin.Shutdown.setup_signals shutdown;
-Kirin.run ~sw ~env (Kirin.Shutdown.middleware shutdown routes)
-
-(* After: Shutdown.run serves until SIGTERM or SIGINT, then drains and returns *)
-Kirin.Time_compat.set_clock (Eio.Stdenv.clock env);
-Kirin.Shutdown.run shutdown (fun () ->
-  Kirin.run ~sw ~env (Kirin.Shutdown.middleware shutdown routes))
-```
-
-### `Cluster.start` stops after repeated fast crashes
-
-`Cluster.start` now raises `Cluster.Crash_loop { worker; crashes }` when
-one worker slot dies `max_consecutive_crashes` times in a row (default
-10), each time within `min_restart_interval` seconds of its spawn
-(default 1.0) (#119). Any exit counts, including an entry point that
-returns. `start` first sends SIGTERM to the other workers and waits for
-them to exit. Before this change, the supervisor respawned a dying
-worker at once, forever.
-
-Two smaller changes come with it:
-
-- `start` raises `Invalid_argument` when `workers < 0`. Before, a
-  negative count meant one worker per CPU, as `0` still does.
-- A worker whose entry point raises exits with status 1. Before, it
-  exited with status 0.
-
-A deployment that relied on endless respawns during a short outage, such
-as a database that is down for a minute, now exits. The process
-supervisor (systemd, Kubernetes) must restart it, or the caller must
-raise the limits.
+Removed: `spawn_worker`, `create_socket` and the types `t` and `worker`, which were
+parts of `start` (#PR).
 
 #### Migration
 
 ```ocaml
-(* Before: respawned forever *)
-let () = Kirin.Cluster.start ~workers:4 serve
+(* Before *)
+let () = Kirin.Cluster.start ~workers:4 (fun () -> Kirin.start routes)
 
-(* After: allow a longer crash loop, and exit non-zero when it gives up *)
+(* After: the workers share the port. Allow a longer crash loop as well, and exit
+   with an error when it gives up. *)
+let serve () = Kirin.start ~config:{ Kirin.default_config with reuse_port = true } routes
+
 let () =
   try
     Kirin.Cluster.start ~workers:4 ~min_restart_interval:2.0

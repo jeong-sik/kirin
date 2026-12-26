@@ -46,54 +46,150 @@ type route = Router.route
 
 ### `Kirin.start`
 
-Start the HTTP server.
+Start Eio, and serve until a signal stops the server.
 
 ```ocaml
-val start : ?port:int -> ?limits:Limits.t -> ?domains:int -> handler -> unit
+val start :
+  ?config:config -> ?host:string -> ?port:int ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) -> handler -> unit
 ```
 
-**Parameters:**
-- `?port` - Port number (default: 8000)
-- `?limits` - Times and sizes, see [Limits](#limits)
-- `?domains` - How many domains serve requests (default: one per core)
-- `handler` - Request handler (typically a router)
-
-**Example:**
 ```ocaml
 let () = Kirin.start ~port:3000
   @@ Kirin.logger
   @@ Kirin.router [...]
 ```
 
+`host` and `port` replace those of `config`. `on_ready` gets the address when
+clients can connect. By default it prints the URL.
+
 ### `Kirin.run`
 
-Run the server inside your own Eio program.
+The same, inside a program that has more to do than to serve:
 
 ```ocaml
-val run :
-  ?config:config -> ?stop:unit Eio.Promise.t ->
-  sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> handler -> unit
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
+  | Error e -> failwith (Kirin.Db.error_to_string e)
+  | Ok db ->
+    Kirin.run ~sw ~env (routes db);
+    print_endline "The server has stopped"
 ```
 
-When `stop` is resolved, no new connection is accepted, running requests get
-their responses, and `run` returns.
+`run` also takes `~stop`, a promise that stops the server when it is resolved. It
+leaves the signals alone then. A program with several servers makes one with
+`Kirin.Server.stop_on_signal` and gives it to each `run`.
 
-`Kirin.Server.serve ~env ~socket handler` does the same on a socket that you are
-listening on already, for example one on a free port in a test.
+`Kirin.Server.serve ~env ~socket handler` serves on a socket that you are
+listening on already.
 
-### Configuration Types
+### Configuration
 
 ```ocaml
 type config = {
-  port : int;             (* Default: 8000 *)
-  host : string;          (* Default: "0.0.0.0" *)
-  backlog : int;          (* Default: 128 *)
-  max_connections : int;  (* Default: 1000; at the limit new clients wait *)
+  host : string;          (* "127.0.0.1" *)
+  port : int;             (* 8000 *)
+  backlog : int;          (* 128 *)
+  reuse_port : bool;      (* false *)
+  domains : int;          (* 1 *)
+  max_connections : int;  (* 1000 *)
   limits : Limits.t;
+  notice : float;         (* 0 *)
+  grace : float;          (* 8 *)
+  cleanup : float;        (* 5 *)
 }
 
 val default_config : config
 ```
+
+- `host`: 127.0.0.1 is reached from the same machine only. `"0.0.0.0"` is every
+  IPv4 address of the machine, and `"::"` every address. A server in a container
+  needs one of these.
+- `port`: 0 takes a free one, which `on_ready` gets.
+- `reuse_port`: several processes may listen on the port, see
+  [Several Processes](#several-processes). Without it a port that is taken is an
+  error, `Kirin.Server.Cannot_listen`.
+- `domains`: how many cores run handlers. With more than one, two handlers can run
+  at the very same time, and what they share needs a lock, every `ref` and
+  `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
+- `max_connections`: at the limit new clients wait.
+- `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
+
+### Stopping
+
+SIGTERM and SIGINT (Ctrl-C) stop a server in steps:
+
+1. For `notice` seconds it serves as before, but `/ready` of `Kirin.Health` answers
+   503, and each connection ends with its next response. A load balancer has the
+   time to look for another server.
+2. It takes no new clients. Event streams and WebSockets end, so that their
+   clients connect again, elsewhere. Running requests and
+   `Kirin.Request.background` have `grace` seconds. What is left is cancelled.
+3. `Kirin.run` returns, and the program does what comes after it. A program that is
+   still there after `cleanup` seconds is ended by SIGALRM.
+
+A second Ctrl-C ends the program at once.
+
+Who sends the signal also decides how long that may take, and kills the program
+when the time is over:
+
+| | Time | Settings that fit |
+|---|---|---|
+| [`docker stop`](https://docs.docker.com/reference/cli/docker/container/stop/), [Cloud Run](https://docs.cloud.google.com/run/docs/container-contract) | 10 s | The defaults |
+| [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
+| [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
+| [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+A handler that waits for something, such as a long poll, should answer when the
+server stops:
+
+```ocaml
+let next_message req =
+  Eio.Fiber.first
+    (fun () -> Kirin.text (await_message ()))
+    (fun () ->
+      Eio.Promise.await (Kirin.Request.stopping req);
+      Kirin.empty `No_content)
+```
+
+Work that the client does not wait for goes on after the response, and the server
+waits for it when it stops:
+
+```ocaml
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () -> send_welcome_mail user);
+  Kirin.redirect "/welcome"
+```
+
+### Health
+
+```ocaml
+let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ]
+let app = Kirin.router (Kirin.Health.routes health @ routes)
+```
+
+| Route | Answer |
+|---|---|
+| `/live`, `/livez` | Always 200 |
+| `/ready`, `/readyz` | 503 when a check is `Unhealthy`, when the server stops, or after `Health.set_ready health false` |
+| `/health`, `/healthz` | What each check says; 503 when one is `Unhealthy` |
+
+The checks run at the same time. One that has no answer within half a second is
+`Unhealthy`; `create ~within` changes that.
+
+### Several Processes
+
+```ocaml
+let serve () = Kirin.start ~config:{ Kirin.default_config with reuse_port = true } routes
+let () = Kirin.Cluster.start ~workers:4 serve
+```
+
+Each worker is a process with a memory of its own: a crash in one does not touch
+the others, and a worker that ends is started again. SIGTERM stops all of them.
+Linux shares the clients out evenly. macOS gives all of them to one worker.
 
 ### Limits
 
@@ -115,7 +211,7 @@ may be `infinity`.
 
 ```ocaml
 let limits = { Kirin.Limits.default with body_size = 1_000_000 }
-let () = Kirin.start ~limits routes
+let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 
 (* For one route *)
 Kirin.post "/video" (fun req ->
@@ -128,7 +224,7 @@ Kirin.post "/video" (fun req ->
 
 - A handler that raises is answered with 500. The exception goes to the log.
 - When the client closes the connection, its handler is cancelled, usually within
-  a second. Work that must go on belongs in a switch of the application.
+  a second. Work that must go on belongs in `Kirin.Request.background`.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
 
@@ -845,9 +941,7 @@ val needs_rehash : ?iterations:int -> string -> bool
 
 A hash is slow to compute on purpose. `hash` and `verify` compute on a pool of
 other domains, so the server goes on with its other requests. Create one pool
-when the app starts. `Kirin.start` starts Eio itself and gives the app nothing to
-make a pool with, so an app with passwords starts Eio and serves with
-`Kirin.run`, which serves from one domain:
+when the app starts:
 
 ```ocaml
 let () =
@@ -857,27 +951,6 @@ let () =
     Eio.Executor_pool.create ~sw ~domain_count:2 (Eio.Stdenv.domain_mgr env)
   in
   Kirin.run ~sw ~env (routes ~pool)
-```
-
-To serve from several domains, as `Kirin.start` does, run `Kirin.Server.serve` in
-each of them on one socket. `Logger.start` and `set_fs` keep log output and file
-access from blocking a domain; `Kirin.start` calls them too:
-
-```ocaml
-let () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  Kirin.Logger.start sw;
-  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
-  let domains = Eio.Stdenv.domain_mgr env in
-  let handler = routes ~pool:(Eio.Executor_pool.create ~sw ~domain_count:2 domains) in
-  let socket =
-    Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env)
-      (`Tcp (Eio.Net.Ipaddr.V4.any, 8000))
-  in
-  let serve () = Kirin.Server.serve ~env ~socket handler in
-  let elsewhere () = Eio.Domain_manager.run domains serve in
-  Eio.Fiber.all [ serve; elsewhere; elsewhere; elsewhere ]
 ```
 
 A job on the pool must not call `hash` or `verify` with the same pool. It would
