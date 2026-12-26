@@ -1,9 +1,6 @@
 let cache_control = "cache-control"
 
-let always resp =
-  let headers = Http.Header.remove (Kirin.Response.headers resp) cache_control in
-  Kirin.Response.with_header cache_control "private, no-store"
-    { resp with Kirin.Response.headers }
+let always resp = Kirin.Response.set_header cache_control "private, no-store" resp
 
 (* A shared cache may store a response with "no-cache", but asks the server each
    time before it uses it. *)
@@ -21,4 +18,4 @@ let vary names resp =
     List.filter (fun name -> not (List.mem (String.lowercase_ascii name) present)) names
   with
   | [] -> resp
-  | missing -> Kirin.Response.with_header "vary" (String.concat ", " missing) resp
+  | missing -> Kirin.Response.add_header "vary" (String.concat ", " missing) resp

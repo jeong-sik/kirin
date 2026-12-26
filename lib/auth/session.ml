@@ -112,7 +112,7 @@ let find t req ~now =
 
 let unavailable why =
   Kirin.Logger.error "The session store cannot answer: %s" why;
-  Response.text ~status:`Service_unavailable "Please try again later" |> Not_shared.always
+  Response.problem `Service_unavailable ~detail:"Please try again later."
 
 (* {1 Reading} *)
 

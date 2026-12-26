@@ -106,10 +106,14 @@ let make_site ~clock ~publish =
       (fun texts -> ([], texts))
       (fun texts -> text (String.concat ", " (Option.value texts ~default:[])))
   in
+  let error_page _req status (problem : Problem.t) =
+    html (Problem.title ~status problem ^ ": " ^ Option.value problem.detail ~default:"")
+  in
   let get path rule handler = get path (rule handler)
   and post path rule handler = post path (rule handler) in
-  Cross_origin.protect
-    (router
+  on_problem error_page
+  @@ Cross_origin.protect
+  @@ router
        [
          get "/" (Auth.optional user) home;
          get "/login" Auth.everyone (fun _req -> login_page "");
@@ -119,7 +123,7 @@ let make_site ~clock ~publish =
          get "/settings" (Auth.require ~login:"/login" user) settings;
          post "/settings" (Auth.require user) save_settings;
          post "/articles" (Auth.require admin) add_article;
-       ])
+       ]
 
 (* {1 The browser} *)
 
@@ -247,8 +251,8 @@ let test_message () =
 let test_roles () =
   with_site @@ fun ~clock ~published visitor ->
   let add_article browser = fst (send_form browser "/articles" [ "title", "x" ]) in
-  check_page "a visitor" (401, "You have to log in first") (add_article visitor);
-  check_page "a member" (403, "You may not do this") (add_article (log_in visitor "bob"));
+  check_page "a visitor" (401, "Unauthorized: You have to log in first.") (add_article visitor);
+  check_page "a member" (403, "Forbidden: You may not do this.") (add_article (log_in visitor "bob"));
   check (list string) "nothing yet" [] !published;
   check int "an admin" 201 (add_article (log_in visitor "ann")).status;
   check (list string) "published" [ "ann" ] !published;
@@ -269,7 +273,7 @@ let test_other_sites () =
   let user = log_in visitor "ann" in
   let from origin site =
     let resp, user = send_form ~origin ~site user "/articles" [ "title", "x" ] in
-    check int origin 403 resp.status;
+    check_page origin (403, "Forbidden: A page of another site sent this request.") resp;
     check_page "still logged in" (200, "ann, tab 1") (fst (open_page user "/account"))
   in
   from "https://evil.example" "cross-site";

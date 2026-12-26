@@ -246,14 +246,14 @@ let test_sessions =
     let req = Kirin.Request.make `GET "/" ~headers:(Cookie_jar.headers jar "/") in
     let check_name what wanted sessions =
       let resp = Auth.require (Session.check sessions) (fun name _ -> Kirin.text name) req in
-      check string what wanted (Kirin.Response.body_to_string resp)
+      check string what wanted (Auth_support.text resp)
     in
     check_name "here" name here;
     check_name "there" name there;
     ignore (Session.update there req (fun name -> name ^ "!", ()) (fun _ -> Kirin.text ""));
     check_name "changed there" (name ^ "!") here;
     ignore (Session.stop here req (Kirin.text ""));
-    check_name "ended here" "You have to log in first" there)
+    check_name "ended here" "You have to log in first." there)
 
 let every_store =
   [

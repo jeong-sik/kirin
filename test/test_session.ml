@@ -537,6 +537,7 @@ let test_store_is_down () =
     check int target 503 (Response.status_code !resp);
     check (list string) (target ^ ": the cookie") [] (set_cookies !resp);
     check bool (target ^ ": no cache keeps it") true (is_private !resp);
+    check string (target ^ ": the client reads") "Please try again later." (Auth_support.text !resp);
     check bool (target ^ ": the client does not see why") false (contains (text !resp) "refused");
     check bool (target ^ ": the log does") true (contains log "connection refused")
   in

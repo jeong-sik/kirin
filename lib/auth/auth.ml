@@ -122,33 +122,38 @@ let login_address login req =
 
 let refuse ?login check req = function
   | Answer resp -> resp
-  | Forbidden -> Response.text ~status:`Forbidden "You may not do this"
+  | Forbidden -> Response.problem `Forbidden ~detail:"You may not do this."
   | Unknown -> (
     match login with
     | Some login when opens_a_page req ->
       Response.redirect ~status:`See_other (login_address login req)
     | Some _ | None ->
       List.fold_left
-        (fun resp challenge -> Response.with_header "www-authenticate" challenge resp)
-        (Response.text ~status:`Unauthorized "You have to log in first")
+        (fun resp challenge -> Response.add_header "www-authenticate" challenge resp)
+        (Response.problem `Unauthorized ~detail:"You have to log in first.")
         (check.challenges req))
+
+(* What the application says about an exception of [handler] is for this one client
+   too. *)
+let keep_from_others check change =
+  Kirin.on_response (fun _req resp -> change resp |> Not_shared.vary check.reads)
 
 let require ?login check handler =
   if not (Option.fold login ~none:true ~some:Response.is_local) then
     invalid_arg "Auth.require: login has to be a path of this site";
-  fun req ->
-    (match check.run req with
-     | Ok principal -> handler principal req
-     | Error refusal -> refuse ?login check req refusal)
-    |> Not_shared.unless_stated
-    |> Not_shared.vary check.reads
+  keep_from_others check Not_shared.unless_stated (fun req ->
+    match check.run req with
+    | Ok principal -> handler principal req
+    | Error refusal -> refuse ?login check req refusal)
 
 let optional check handler req =
-  (match check.run req with
-   | Ok principal -> Not_shared.unless_stated (handler (Some principal) req)
-   | Error (Answer resp) -> Not_shared.unless_stated resp
-   | Error (Unknown | Forbidden) -> Not_shared.unless_set (handler None req))
-  |> Not_shared.vary check.reads
+  let change, handler =
+    match check.run req with
+    | Ok principal -> (Not_shared.unless_stated, handler (Some principal))
+    | Error (Answer resp) -> (Not_shared.unless_stated, fun _req -> resp)
+    | Error (Unknown | Forbidden) -> (Not_shared.unless_set, handler None)
+  in
+  keep_from_others check change handler req
 
 let everyone handler = handler
 let run check req = check.run req

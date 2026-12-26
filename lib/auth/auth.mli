@@ -57,7 +57,8 @@ type refusal =
           The answer is 401, or the login page. *)
   | Forbidden  (** We know who it is, and they may not. The answer is 403. *)
   | Answer of Kirin.Response.t
-      (** Another answer, such as a 503 when the database is down. *)
+      (** Another answer, such as [Kirin.problem `Service_unavailable] when the
+          database is down. *)
 
 (** Finds a principal of type ['p]. *)
 type 'p check
@@ -135,10 +136,13 @@ val first : 'p check list -> 'p check
     [fun handler -> require check (fun _ -> handler)] is a middleware for
     {!Kirin.scope}, when the handlers do not need the principal.
 
-    {b Caches.} What the handler answers is for this principal. The response gets
-    [Cache-Control: private, no-store], unless the handler has set one with
-    [private], [no-store] or [no-cache]. So a cache that several people share
-    never stores it.
+    The 401 and the 403 are problems, see {!Kirin.Response.problem}: a
+    {!Kirin.on_problem} around the routes decides how they look.
+
+    {b Caches.} What the handler answers is for this principal, and so is what the
+    client gets for an exception of the handler. The response gets
+    [Cache-Control: private, no-store], unless it has one with [private],
+    [no-store] or [no-cache]. So a cache that several people share never stores it.
 
     @raise Invalid_argument if [login] is not a path of this site. *)
 val require :

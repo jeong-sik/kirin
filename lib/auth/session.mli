@@ -177,7 +177,7 @@ val stop : 'a t -> Kirin.Request.t -> Kirin.Response.t -> Kirin.Response.t
 
     Then all of these functions answer with a 503 and not with the response that
     they were given, and the reason goes to the log. Nobody is told that they are
-    logged in, or out, when they are not.
+    logged in, or out, when they are not. The 503 is a {!Kirin.Response.problem}.
 
     After the 503 of an {!update} the change may be stored all the same: the
     connection can break when the database has done its work, and before its answer

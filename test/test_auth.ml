@@ -29,13 +29,13 @@ let bearer token = [ "authorization", "Bearer " ^ token ]
 let challenges = header_lines "www-authenticate"
 
 (* The status, the text and the challenges. *)
-let check_answer what (status, text, wanted) resp =
+let check_answer what (status, wanted, wanted_challenges) resp =
   check int (what ^ ": status") status (Response.status_code resp);
-  check string (what ^ ": text") text (Response.body_to_string resp);
-  check (list string) (what ^ ": challenges") wanted (challenges resp)
+  check string (what ^ ": text") wanted (text resp);
+  check (list string) (what ^ ": challenges") wanted_challenges (challenges resp)
 
-let unknown challenges = 401, "You have to log in first", challenges
-let forbidden = 403, "You may not do this", []
+let unknown challenges = 401, "You have to log in first.", challenges
+let forbidden = 403, "You may not do this.", []
 let hello name = 200, "hello " ^ name, []
 
 (* {1 Checks} *)
@@ -145,6 +145,15 @@ let test_run () =
   says "a wrong token" "unknown" (bearer "eve-token");
   says "nothing" "unknown" []
 
+(* The application decides how a refusal looks. What a client has to know stays. *)
+let test_own_errors () =
+  let app = with_own_errors (Auth.require (Auth.only is_admin by_token) greet) in
+  let nobody = app (request []) in
+  check_answer "nobody" (401, "401 Unauthorized", [ {|Bearer realm="api"|} ]) nobody;
+  check (list string) "Vary" [ "authorization" ] (names "vary" nobody);
+  check_answer "a member" (403, "403 Forbidden", []) (app (request (bearer "bob-token")));
+  check_answer "an admin" (hello "ann") (app (request (bearer "ann-token")))
+
 (* {1 The login page} *)
 
 let navigate = [ "sec-fetch-mode", "navigate" ]
@@ -242,6 +251,31 @@ let test_optional () =
   check bool "the page of one user" true (is_private (ask for_all (bearer "ann-token")));
   check (list string) "Vary" [ "authorization" ] (names "vary" (ask for_all []))
 
+exception No_article of string
+
+(* A page about an exception can say as much about the user as any other one, and a shared
+   cache may keep a 404 that does not forbid it. *)
+let test_exceptions () =
+  let on_exception req exn backtrace =
+    match exn with
+    | No_article name -> Kirin.html ~status:`Not_found (name ^ " has no such article")
+    | exn -> Kirin.Router.on_exception req exn backtrace
+  in
+  let ask rule headers =
+    let article user _req = raise (No_article user.name) in
+    let app = Kirin.router ~on_exception [ Kirin.get "/" (rule article) ] in
+    Kirin.Server.answer app (request headers)
+  in
+  let for_somebody handler = Auth.optional by_token (fun user -> handler (Option.value user ~default:bob)) in
+  let check_private what resp =
+    check_answer what (404, "ann has no such article", []) resp;
+    check (list string) (what ^ ": Cache-Control") [ "private, no-store" ] (cache_control resp);
+    check (list string) (what ^ ": Vary") [ "authorization" ] (names "vary" resp)
+  in
+  check_private "require" (ask (Auth.require by_token) (bearer "ann-token"));
+  check_private "optional" (ask for_somebody (bearer "ann-token"));
+  check bool "nobody" true (is_private (ask for_somebody []))
+
 (* {1 Routes} *)
 
 (* The functions of the documentation. With them, a route without a rule is no
@@ -296,13 +330,18 @@ let () =
           test_case "first" `Quick test_first;
           test_case "run" `Quick test_run;
         ] );
+      ("refusals", [ test_case "errors of the application" `Quick test_own_errors ]);
       ( "login page",
         [
           test_case "who is sent there" `Quick test_login_page;
           test_case "not a path" `Quick test_not_a_login_page;
         ] );
       ( "caches",
-        [ test_case "require" `Quick test_caches; test_case "optional" `Quick test_optional ] );
+        [
+          test_case "require" `Quick test_caches;
+          test_case "optional" `Quick test_optional;
+          test_case "exceptions" `Quick test_exceptions;
+        ] );
       ( "routes",
         [ test_case "each has a rule" `Quick test_routes; test_case "a scope" `Quick test_scope ] );
     ]
