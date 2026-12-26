@@ -56,6 +56,10 @@ val max_size : int
 (** A window or a number of streams is at most this, 2{^31}-1. *)
 val max_number : int
 
+(** The window that both sides have without a setting, 65,535 bytes: each stream has one,
+    and the connection another. *)
+val default_window : int
+
 type setting =
   | Header_table_size of int
   | Enable_push of bool
@@ -108,6 +112,9 @@ val window : Buffer.t -> stream:int -> int -> unit
 (** [fields out ~stream ~ends_stream block] sends a block of header fields, in more than
     one frame if it is long. *)
 val fields : Buffer.t -> stream:int -> ends_stream:bool -> string -> unit
+
+(** [end_of_data out ~stream] is a DATA frame without data, the last one of [stream]. *)
+val end_of_data : stream:int -> Buffer.t -> unit
 
 (** [set_data_header bytes ~stream ~ends_stream length] writes the header of a DATA
     frame to the first {!header_size} of [bytes]. *)

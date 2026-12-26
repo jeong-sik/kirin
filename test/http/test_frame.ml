@@ -35,7 +35,8 @@ let print ppf : Frame.t -> unit = function
     Fmt.pf ppf "more fields %S%s" (Cstruct.to_string block)
       (if ends_block then "" else ", and more")
   | Reset code -> Fmt.pf ppf "reset %a" Frame.pp_code code
-  | Settings_of settings -> Fmt.pf ppf "settings: %a" Fmt.(list ~sep:comma print_setting) settings
+  | Settings_of settings ->
+    Fmt.pf ppf "settings: %a" Fmt.(list ~sep:(any ", ") print_setting) settings
   | Settings_acknowledged -> Fmt.string ppf "settings acknowledged"
   | Ping_with data -> Fmt.pf ppf "ping %S" data
   | Ping_answered -> Fmt.string ppf "ping answered"
@@ -43,10 +44,18 @@ let print ppf : Frame.t -> unit = function
   | Window n -> Fmt.pf ppf "window %d" n
   | Nothing -> Fmt.string ppf "nothing"
 
+let print_error ppf { Frame.whole_connection; code; why = _ } =
+  Fmt.pf ppf "%s: %a" (if whole_connection then "connection" else "stream") Frame.pp_code code
+
 let result = function
   | Ok frame -> Fmt.str "%a" print frame
-  | Error { Frame.whole_connection; code; why = _ } ->
-    Fmt.str "%s: %a" (if whole_connection then "connection" else "stream") Frame.pp_code code
+  | Error error -> Fmt.str "%a" print_error error
+
+let check_allowed ?(expected = "allowed") name result =
+  Alcotest.(check string) name expected
+    (match result with
+     | Ok () -> "allowed"
+     | Error error -> Fmt.str "%a" print_error error)
 
 (* A frame from its header, without the length, and its payload. *)
 let frame head payload =

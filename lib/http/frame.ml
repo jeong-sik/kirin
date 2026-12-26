@@ -93,6 +93,7 @@ let max_size = 16_384
 
 (* The first bit of such a number is reserved: it is ignored, and sent as 0. *)
 let max_number = 0x7fff_ffff
+let default_window = 0xffff
 let uint32 bytes at = Int32.to_int (Cstruct.BE.get_uint32 bytes at) land 0xffff_ffff
 let number bytes at = uint32 bytes at land max_number
 
@@ -318,6 +319,8 @@ let fields out ~stream ~ends_stream:is_last block =
     if not ends then add Continuation ~flags:0 next
   in
   add Headers ~flags:(if is_last then ends_stream else 0) 0
+
+let end_of_data ~stream out = add_header out Data ~flags:ends_stream ~stream 0
 
 let set_data_header bytes ~stream ~ends_stream:is_last length =
   Cstruct.BE.set_uint16 bytes 0 (length lsr 8);
