@@ -27,8 +27,10 @@ first the connection, then everything that stands on it.
 
 ```
 kirin.http   Target  Field  Head  Framing  Body  Response   bytes to values, and back
+             Hpack  Frame                                   the same for HTTP/2
              Input  Output  Timers                          waiting for a client, but not forever
-             Connection  Listener                           one request after another; every client
+             Connection  Listener                           the requests of a client; every client
+kirin.tls    Flow  Certificate                              between the socket and all of the above
 kirin        Request  Response  Router  Middleware          what an application sees
              Sse  Websocket  Static  Forms  ...             built from the line above
 ```
@@ -84,13 +86,26 @@ part. It is pure, and a second description of the grammar checks it (section 11)
 The cost: security fixes in HTTP/1.1 parsing are our work. That is why the
 parser refuses what is ambiguous instead of guessing.
 
-### When to look again
+### HTTP/2
 
-HTTP/2 is open. The candidates are navette once it has a release on opam, its
-fork of `h2`, or our own server on `hpack`. Whichever it is has to pass h2spec
-and tests for rapid resets, CONTINUATION floods, header bombs and windows that
-stay at zero. If navette serves HTTP/2 well here, using it for HTTP/1.1 too is
-worth another comparison.
+Decided on 2026-12-26: this is ours as well, in the same library.
+
+An application should not have to know which version a client speaks. A handler is
+cancelled when its client leaves, `send` waits for a slow client, a failure becomes a
+response: all of that has to be the same, so the same code has to do it. What is left
+for a library is the format of the frames and the compression of header fields. Here
+is what the libraries for that do. This was read in their sources and not tried:
+
+| | |
+|---|---|
+| [h2](https://github.com/anmonteiro/ocaml-h2) 0.13.0 | A stream that was reset no longer counts, though its handler still runs, so the limit for streams does not limit the work ([CVE-2023-44487](https://www.cve.org/CVERecord?id=CVE-2023-44487)). A block of header fields may have any size. The handler does not learn that its stream was reset ([h2#279](https://github.com/anmonteiro/ocaml-h2/issues/279)) |
+| hpack 0.13.0 | Numbers of any length are read. An entry larger than the table is not in the table, but the encoder refers to it |
+| navette | It has the right limits. The reasons against it are those above |
+
+The cost is the same as for HTTP/1.1: security fixes are our work. So it has to pass
+[h2spec](https://github.com/summerwind/h2spec), and there are tests for each of the
+attacks that such servers have had: rapid resets, resets that the client makes the
+server send, CONTINUATION floods, header bombs, and windows that stay at zero.
 
 ## 4. One connection
 
@@ -172,6 +187,87 @@ are behind that.
    lock would make that safe, but would also let one domain wait for the clients
    of another. Domains reach each other through a hub, see section 9.
 
+### HTTP/2 connections
+
+Rules 1 to 6 hold for each request. What is new is that requests share a connection,
+and that none of them may hold up the others.
+
+1. **One fiber reads, one fiber writes, and each request has its own.** The fiber that
+   reads waits for nobody but the client. It hands out what has arrived and never
+   writes itself, so a client that does not read cannot keep the server from
+   noticing what it says.
+2. **`send` still returns when the operating system has taken the data.** Each
+   request has at most one piece that waits to be written. Those that have one take
+   turns, 16 KiB at a time.
+3. **Who does not read is found for each request.** The time for a write counts
+   while the window of the stream is closed, because only the client can open it. A
+   browser may leave one download alone and go on with the others. When it has left
+   that one for too long, that one is reset. When the connection takes nothing at
+   all, all of it ends, as with HTTP/1.1.
+4. **What a client may send without being asked is bounded twice**, by 256 KiB for a
+   request and by 1 MiB for a connection. A window opens again when a handler has read
+   the bytes, not when they have arrived.
+5. **A place is free when the work has ended.** A connection has 100 places for
+   requests. A client that resets a request gets its place back only after the
+   handler has really stopped. In this gap were the attacks of 2023 and 2025.
+6. **What costs the server work and brings nobody anything is counted**: resets, streams
+   that the server has to reset or refuse, empty frames, settings again and again. A
+   client may do that a thousand times, and 100 times more each second. After that the
+   connection ends with ENHANCE_YOUR_CALM.
+7. **Header fields are always decoded to the end.** All requests share one table for
+   the compression, and one block that is skipped would change the meaning of the next.
+   So a head that is too large is decoded without being kept, and gets a 431. A block
+   that is too large before it is decoded ends the connection.
+8. **An error of one request ends the request, an error in what they share ends the
+   connection.** Which is which is in RFC 9113, and h2spec checks it.
+9. **Stopping is announced twice.** First with a GOAWAY that refuses nothing: the
+   client opens its next requests elsewhere. Then with one that names the last request
+   that gets an answer. What came after that one, the client may safely repeat.
+
+A place in the middle decides which request is written next. It takes turns now. The
+priorities of RFC 9218 would go there, when somebody needs them.
+
+Left out: pushing responses, which Chrome and Firefox have removed, and WebSocket inside
+of HTTP/2 (RFC 8441). Browsers open a connection with HTTP/1.1 for a WebSocket when the
+server does not offer the other.
+
+Without TLS a server speaks HTTP/2 only when the program says so, and then it knows a
+client by its first bytes. A proxy that forwards those bytes without knowing them would
+let a client past its rules. The way from HTTP/1.1 through `Upgrade: h2c` is not there:
+RFC 9113 calls it deprecated.
+
+### Connections with TLS
+
+[ocaml-tls](https://github.com/mirleft/ocaml-tls) does the protocol: it takes bytes and
+gives bytes, and knows nothing of sockets. `kirin.tls` is what lies between that and
+Eio, for servers and for clients. It is a library of its own, so that a program behind a
+proxy does not carry it.
+
+1. **Records leave in the order of their numbers.** Between encrypting a record and
+   its place in the queue nothing can wait. So the answer to a request for new keys
+   cannot land in the middle of a response.
+2. **A read that is cancelled has lost nothing.** Listening for the end of a
+   connection while a handler runs needs that.
+3. **A write that is cancelled has done nothing, or it has done all.** Once a text is
+   encrypted it has to leave, because the next record counts on it. So such a write
+   says how many bytes it took, and does not raise. A client with TLS that does
+   not read is therefore noticed only after up to twice the time.
+4. **A connection that was cut has not ended.** Without the goodbye of TLS, somebody
+   in between may have cut off the rest. The two are told apart.
+5. **A handshake is bounded** by the time for the head of a request, and by 256 KiB. The
+   length that a client may announce is 16 MiB.
+6. **Who does not speak TLS is told so**, with a 400 in plain text. It is mostly a
+   browser that was given `http://` for the port of `https://`.
+
+Client and server agree on HTTP/2 or HTTP/1.1 in the handshake (ALPN). Only TLS 1.2 and
+1.3 are spoken, and with 1.2 only the ciphers that HTTP/2 allows.
+
+A certificate comes from two files, and the server looks at them once a minute, because
+they are renewed every few weeks. It takes a new pair when the pair is good, and says in
+the log why when it is not. For development the program can make its own. It is signed by
+an authority that is made for it, and whose key is thrown away: a client that trusts it
+trusts this one server, and nobody can sign anything else with it.
+
 ## 5. Time and size limits
 
 Every wait for a client has an end. All of these are settings.
@@ -188,6 +284,8 @@ Every wait for a client has an end. All of these are settings.
 | Unread body to skip | 256 KiB | Go 256 KiB |
 | Closing | 2 s | nginx 30 s, Go 0.5 s |
 | Open connections | 1,000 | |
+| HTTP/2: requests at a time | 100 | RFC 9113 advises 100 or more |
+| HTTP/2: unread, for a request and for a connection | 256 KiB, 1 MiB | |
 
 - The idle limit is above 60 seconds because a load balancer that keeps
   connections open for 60 seconds must not be the one that finds them closed.
@@ -439,7 +537,9 @@ A bug is fixed together with a test that failed before.
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | | Signaling for WebRTC | [#173](https://github.com/jeong-sik/kirin/pull/173) |
-| 6 | TLS, HTTP/2 | |
+| 6 | TLS connections, certificates | [#177](https://github.com/jeong-sik/kirin/pull/177) |
+| | HTTP/2 connections | |
+| | A server with both | |
 | 7 | Test client on an in-memory connection | |
 
 Other parts do not depend on the engine and are built next to it: cookies and
@@ -456,16 +556,22 @@ compression ([#170](https://github.com/jeong-sik/kirin/pull/170)).
 - **Packages.** An application that needs HTTP should not have to install
   drivers for gRPC, WebRTC and GraphQL ([#68](https://github.com/jeong-sik/kirin/issues/68)).
   Which of the front-end adapters stay is decided before the split.
-- **HTTP/2**, see section 3.
 - **Eio 1.4 as the lowest version**, once both applications can use it.
 
 ## Sources
 
-Read on 2026-12-25.
+Read on 2026-12-25 and 26.
 
 - HTTP semantics [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), HTTP/1.1
   [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112), problem details
   [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)
+- HTTP/2 [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113), its compression
+  [RFC 7541](https://www.rfc-editor.org/rfc/rfc7541), TLS 1.3
+  [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)
+- Attacks on servers for HTTP/2: rapid resets
+  ([CVE-2023-44487](https://www.cve.org/CVERecord?id=CVE-2023-44487)), CONTINUATION floods
+  ([VU#421644](https://kb.cert.org/vuls/id/421644)), resets that the client makes the
+  server send ([VU#767506](https://kb.cert.org/vuls/id/767506))
 - cohttp [6.3.0](https://github.com/mirage/ocaml-cohttp/tree/v6.3.0/cohttp-eio/src)
   and its [unreleased changes](https://github.com/mirage/ocaml-cohttp/blob/3195c99af261249b1e0c623d610d5d16d199316a/CHANGES.md)
 - navette at [45a2d977](https://github.com/ocaml-sdks/navette/tree/45a2d977780c646c916c9db0e2ee22c5ffc15769)
