@@ -26,7 +26,7 @@ let notification token { Call.value; total; message } =
   in
   Jsonrpc.notification "notifications/progress"
     ([ ("progressToken", (token : Jsonrpc.id :> Yojson.Safe.t)); ("progress", `Float value) ]
-     @ total @ message)
+     @ message)
 
 (* The protocol wants every report to say more than the one before. *)
 let rec next t =
@@ -38,7 +38,7 @@ let rec next t =
   | Closed, _ ->
     (match Eio.Promise.await_exn t.reply with
      | Some reply -> Last (Jsonrpc.response t.id reply)
-     | None -> Cancelled)
+     | None -> Last (Jsonrpc.response t.id (Ok [])))
 
 let rec pass_on t send = function
   | Progress json -> send json; pass_on t send (next t)

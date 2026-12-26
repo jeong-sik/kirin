@@ -43,7 +43,7 @@ let protection_of { resource; authorization_servers; scopes } =
       ([ ("resource", `String resource);
          ("authorization_servers", strings authorization_servers);
          ("bearer_methods_supported", strings [ "header" ]) ]
-       @ if scopes = [] then [] else [ ("scopes_supported", strings scopes) ])
+       @ [])
   in
   { path; address = Uri.to_string (Uri.with_path uri path); document; scopes }
 

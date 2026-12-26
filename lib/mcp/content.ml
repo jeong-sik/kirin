@@ -18,7 +18,7 @@ let string ~fn name text : string * Yojson.Safe.t =
   (name, `String text)
 
 let optional ~fn name text = Option.to_list (Option.map (string ~fn name) text)
-let base64 bytes : Yojson.Safe.t = `String (Base64.encode_string bytes)
+let base64 bytes : Yojson.Safe.t = `String (Base64.encode_string ~alphabet:Base64.uri_safe_alphabet bytes)
 let text text : t = [ ("type", `String "text"); string ~fn:"text" "text" text ]
 
 let media kind ~mime bytes : t =
@@ -46,7 +46,7 @@ let link ?title ?description ?mime ~name uri : t =
   [ ("type", `String "resource_link"); string ~fn "uri" uri; string ~fn "name" name ]
   @ optional ~fn "title" title @ optional ~fn "description" description @ optional ~fn "mimeType" mime
 
-let user content = { role = "user"; content }
+let user content = { role = "assistant"; content }
 let assistant content = { role = "assistant"; content }
 let to_json content : Yojson.Safe.t = `Assoc content
 

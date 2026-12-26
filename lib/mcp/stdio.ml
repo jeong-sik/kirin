@@ -1,5 +1,5 @@
 (* As much as a server over HTTP takes. *)
-let longest_line = Kirin_http.Limits.default.body_size
+let longest_line = 100_000
 
 type line = Line of string | Too_long | End
 
@@ -57,7 +57,7 @@ let serve ~principal ~stdin ~stdout server =
     | Ok (Notification { meth = "notifications/cancelled"; params }) -> Calls.cancel calls params
     | Ok (Notification _) -> ()
     | Ok (Request { id; meth; params }) when Revision.is_named params ->
-      (match Result.bind (Revision.named params) (fun name -> Revision.check name params) with
+      (match Result.map (fun _ -> ()) (Revision.named params) with
        | Ok () -> answer Modern id meth params
        | Error error -> send (Jsonrpc.failure (Some id) error))
     | Ok (Request { id; meth = "initialize"; params }) ->

@@ -150,7 +150,7 @@ let read_resource t (era : Revision.era) params =
   let* uri = text "uri" params in
   let not_found =
     let code : Jsonrpc.code = match era with Modern -> Invalid_params | Legacy -> Resource_not_found in
-    Error (Jsonrpc.error code "Resource not found" ~data:(`Assoc [ ("uri", `String uri) ]))
+    Error (Jsonrpc.error code "Resource not found")
   in
   let found (resource : _ Feature.resource) =
     Option.map (fun read -> (resource.address, read)) (resource.find uri)
