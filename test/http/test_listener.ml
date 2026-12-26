@@ -77,7 +77,7 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
   let stop, set_stop = Eio.Promise.create () in
   let slots = Listener.slots slots in
   let share sw =
-    Connection.share ~sw ~limits ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
       { respond = respond ~sleep; on_failure = C.on_failure; report }
   in
   let context = ref None in
@@ -85,7 +85,7 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
     Eio.Fiber.fork_promise ~sw (fun () ->
       Eio.Cancel.sub (fun cc ->
         context := Some cc;
-        Listener.run share socket ~leaving ~stop ~mono_clock ~slots
+        Listener.run share socket ~stop ~mono_clock ~slots
           ~on_event:(fun e -> events := Fmt.str "%a" Listener.pp_event e :: !events));
       now ())
   in
@@ -352,15 +352,15 @@ let with_server ?(limits = Limits.default) respond fn =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let any_port = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
+  let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock
       { respond; on_failure = C.on_failure; report = ignore_trouble }
   in
-  let stop, set_stop = Eio.Promise.create () in
   let events = ref [] in
   Eio.Fiber.both
     (fun () ->
-      Listener.run share socket ~leaving:stop ~stop ~mono_clock ~slots:(Listener.slots 1000)
+      Listener.run share socket ~stop ~mono_clock ~slots:(Listener.slots 1000)
         ~on_event:(fun e -> events := Fmt.str "%a" Listener.pp_event e :: !events))
     (fun () ->
       Fun.protect

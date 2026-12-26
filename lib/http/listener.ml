@@ -96,13 +96,9 @@ let serve shared flow peer =
       send_at_once peer flow;
       Connection.serve shared ~peer ~reset:(reset flow) flow)
 
-let run ~leaving ~stop ~slots ~on_event ~mono_clock share socket =
+let run ~stop ~slots ~on_event ~mono_clock share socket =
   Eio.Switch.run ~name:"listener" @@ fun sw ->
   let shared = share sw in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Promise.await leaving;
-    Connection.leave shared;
-    `Stop_daemon);
   let give_back () = Eio.Semaphore.release slots.free in
   let serve_and_count flow peer =
     Atomic.incr slots.open_connections;
