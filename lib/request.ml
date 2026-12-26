@@ -201,5 +201,5 @@ let media_type t = Option.map Header_value.main (content_type t)
 
 let is_json t =
   match media_type t with
-  | Some name -> String.starts_with ~prefix:"application/json" name || String.ends_with ~suffix:"+json" name
+  | Some name -> name = "application/json" || String.ends_with ~suffix:"+json" name
   | None -> false

@@ -50,18 +50,12 @@ let write_out (fragments : Graphql_parser.fragment Names.t) selections =
         if !left = 0 then
           refuse "The operation has more than %d fields and fragments, with its fragments written out"
             max_selections;
-        (match selection with
-         | InlineFragment _ | FragmentSpread _ when depth > max_nesting ->
-           refuse "The operation has more than %d fields and fragments inside each other" max_nesting
-         | Field _ | InlineFragment _ | FragmentSpread _ -> ());
-        (match selection with Field _ -> decr left | InlineFragment _ | FragmentSpread _ -> ());
+        if depth > max_nesting then
+          refuse "The operation has more than %d fields and fragments inside each other" max_nesting;
+        decr left;
         let write = write ~depth:(depth + 1) in
         match selection with
-        | Field field ->
-          let selection_set = write ~inside field.selection_set in
-          if depth > max_nesting then
-            refuse "The operation has more than %d fields and fragments inside each other" max_nesting;
-          Field { field with selection_set }
+        | Field field -> Field { field with selection_set = write ~inside field.selection_set }
         | InlineFragment fragment ->
           InlineFragment { fragment with selection_set = write ~inside fragment.selection_set }
         | FragmentSpread { name; directives } -> (
@@ -89,12 +83,12 @@ let blocks text = String.length text / block
 (* The library copies and prints what is inside of a list or an object again for each one
    around it. [variables] has the sizes of the values that variables stand for. *)
 let rec value_size variables ~depth : Graphql_parser.value -> int = function
-  | _ when depth > max_value_nesting + 1 ->
+  | _ when depth > max_value_nesting ->
     refuse "A value is nested deeper than %d levels" max_value_nesting
   | `Null | `Int _ | `Float _ | `Bool _ -> depth + 1
   | `String text | `Enum text -> (depth + 1) * (1 + blocks text)
   | `Variable name ->
-    let size = Option.fold (Names.find_opt name variables) ~none:1 ~some:(fun _ -> 1) in
+    let size = Option.fold (Names.find_opt name variables) ~none:1 ~some:Lazy.force in
     (depth + 1) * (blocks name + size)
   | `List values ->
     List.fold_left
@@ -166,13 +160,14 @@ let check_steps variables selections =
           (longer path response_name + blocks name
            + fields_size variables ~depth:0 arguments
            + directives_size variables directives);
-        let add_set sets = Some (selection_set :: List.filteri (fun i _ -> i < 9) (Option.value sets ~default:[])) in
+        let add_set sets = Some (selection_set :: Option.value sets ~default:[]) in
         { count = fields.count + 1;
           length = longer fields.length response_name;
           below = Names.update response_name add_set fields.below }
       | InlineFragment { directives; selection_set; _ } ->
         look_at (directives_size variables directives);
         let inside = all { count = 0; length = 0; below = fields.below } selection_set in
+        merge inside;
         { count = fields.count + inside.count;
           length = fields.length + inside.length;
           below = inside.below }
@@ -181,8 +176,7 @@ let check_steps variables selections =
     and all fields = List.fold_left add fields in
     let fields = List.fold_left all { count = 0; length = 0; below = Names.empty } sets in
     merge fields;
-    let longer path _ = path + 1 in
-    Names.iter (fun name -> go_through (budget max_steps_below) ~path:(longer path name)) fields.below
+    Names.iter (fun name -> go_through for_each_object ~path:(longer path name)) fields.below
   in
   go_through once ~path:0 [ selections ]
 
@@ -195,7 +189,7 @@ let parse text =
     | Error message -> Error ("Parse error: " ^ message)
     (* Its lexer reads numbers with [int_of_string], and has no rule for a text that does not
        end or has an unknown escape sequence. *)
-    | exception Not_found -> Error "Parse error: a number or a text in it cannot be read"
+    | exception Failure _ -> Error "Parse error: a number or a text in it cannot be read"
 
 let read ?operation_name ~variables text =
   match parse text with
