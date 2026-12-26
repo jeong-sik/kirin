@@ -143,9 +143,13 @@ let no_tls () =
        ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA; `ECDHE_RSA_WITH_AES_128_CBC_SHA ])
     ~tries:1
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
-  (* The TLS library would offer it, and [Kirin_tls.Algorithms] does not. *)
+  (* The TLS library would offer CCM, and [Kirin_tls.Algorithms] does not. The other cipher
+     is of TLS 1.2, which this server does not speak: the library wants one that fits to the
+     key of the certificate. *)
   check "only another cipher"
-    (with_tls (always hello) ~version:(`TLS_1_3, `TLS_1_3) ~ciphers:[ `AES_128_CCM_SHA256 ])
+    (with_tls (always hello)
+       ~version:(`TLS_1_3, `TLS_1_3)
+       ~ciphers:[ `AES_128_CCM_SHA256; `ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 ])
     ~tries:1
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
   run reset (fun client _ ->
