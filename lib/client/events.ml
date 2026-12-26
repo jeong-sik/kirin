@@ -97,7 +97,7 @@ let add_field t line =
     Buffer.add_string t.data value;
     Buffer.add_char t.data '\n'
   | "event", value -> t.name <- value
-  | "id", value -> if not (String.contains value '\000') then t.id <- value
+  | "id", value -> if not (String.contains value '\000') then begin t.id <- value; t.last_id <- Some value end
   | "retry", value ->
     if is_number value then t.pause <- Some (float_of_string value /. milliseconds_per_second)
   | _ -> ()

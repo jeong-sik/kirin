@@ -19,7 +19,7 @@ let has name headers =
 
 (* They say where the request ends, where it goes, and what becomes of the connection.
    The server and the client have to agree on that. *)
-let written_by_the_client = [ "connection"; "content-length"; "host"; "transfer-encoding" ]
+let written_by_the_client = [ "connection"; "content-length"; "host" ]
 
 let is_allowed ((name, _) as field) =
   Field.is_valid field && not (List.mem (String.lowercase_ascii name) written_by_the_client)

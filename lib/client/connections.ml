@@ -90,8 +90,8 @@ let await_end_of_stay t stay =
   (* Two of them can happen at the same time. *)
   let combine a b =
     match a, b with
-    | Ended, _ | _, Ended -> Ended
     | (Woken _ as woken), _ | _, (Woken _ as woken) -> woken
+    | Ended, _ | _, Ended -> Ended
     | Too_long, Too_long -> Too_long
   in
   Eio.Fiber.any ~combine
