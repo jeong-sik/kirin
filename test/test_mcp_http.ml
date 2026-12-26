@@ -410,6 +410,43 @@ let reports_from_other_domains () =
     Alcotest.(check string) "the answer" "done" (text_of answer)
   | events -> Alcotest.failf "%d events" (List.length events)
 
+(* In each round the tool reports an odd number, and another domain the next one, at
+   the same moment. The tool holds its domain until both are done, so the client can
+   only get what is left at the end of a round. *)
+let reports_at_the_same_moment () =
+  let rounds = 2000 in
+  let tool =
+    Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
+      let round = Atomic.make 0 and answered = Atomic.make 0 in
+      let wait_for counter i = while Atomic.get counter < i do Domain.cpu_relax () done in
+      let other =
+        Domain.spawn (fun () ->
+          for i = 1 to rounds do
+            wait_for round i;
+            Mcp.progress call (float_of_int (2 * i));
+            Atomic.set answered i
+          done)
+      in
+      for i = 1 to rounds do
+        Atomic.set round i;
+        (* The other domain needs a moment to see that. Nobody knows how long, so this
+           one tries every delay, up to about half a microsecond. *)
+        for step = 1 to i mod 500 do ignore (Sys.opaque_identity step : int) done;
+        Mcp.progress call (float_of_int ((2 * i) - 1));
+        wait_for answered i;
+        Eio.Fiber.yield ()
+      done;
+      Domain.join other;
+      Ok [ Mcp.text "done" ])
+  in
+  let wire = call ~token:(`Int 1) ~headers:C.close "work" [] in
+  let response = T.only_response (Test_socket.exchange (serve [ tool ]) wire) in
+  let reported event = match M.at "params.progress" event with `Float value -> Some value | _ -> None in
+  let reports = List.filter_map reported (M.events (T.body response)) in
+  Alcotest.(check bool) "there are reports" true (reports <> []);
+  Alcotest.(check (list (float 0.))) "none is the lower one of the two" []
+    (List.filter (fun value -> Float.rem value 2. <> 0.) reports)
+
 (* -- limits ----------------------------------------------------------------- *)
 
 (* Who may not call is told so, whether the body comes or not. *)
@@ -446,5 +483,6 @@ let () =
           case "another cancellation" another_cancellation ] );
       ( "several clients",
         [ case "two at a time" two_clients; case "on several domains" on_several_domains;
-          case "reports from other domains" reports_from_other_domains ] );
+          case "reports from other domains" reports_from_other_domains;
+          case "reports at the same moment" reports_at_the_same_moment ] );
       ("limits", [ case "before the body" before_the_body; case "a long body" a_long_body ]) ]

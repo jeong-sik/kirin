@@ -228,6 +228,9 @@ let after_many_calls () =
   let before = words () in
   for id = 1 to many do call id done;
   let left = words () - before in
+  (* Without another call, nobody would need the handler while the words are counted,
+     and what it keeps would be gone together with it. *)
+  call 0;
   Alcotest.(check bool) (Printf.sprintf "%d words are left of %d calls" left many) true (left < many)
 
 (* -- who may call ----------------------------------------------------------- *)
