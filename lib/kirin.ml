@@ -145,7 +145,10 @@ let read_chunks = Stream.read_chunks
 
 (** {1 Template Shortcuts} *)
 
+type template = Template.t
 type template_context = Template.context
+let template_parse = Template.parse
+let template_parse_exn = Template.parse_exn
 let template_context_empty = Template.empty_context
 let template_context = Template.context
 let template_context_of = Template.context_of

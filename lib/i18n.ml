@@ -1,403 +1,317 @@
-(** Internationalization (i18n) Support (Phase 15)
-
-    Multi-language support with locale detection and translation loading.
-
-    {b Quick Start:}
-    {[
-      (* Load translations *)
-      let i18n = I18n.create ()
-        |> I18n.add_translations "en" [
-             ("greeting", "Hello, {{name}}!");
-             ("items", "{{count}} item(s)");
-           ]
-        |> I18n.add_translations "ko" [
-             ("greeting", "안녕하세요, {{name}}님!");
-             ("items", "{{count}}개의 항목");
-           ]
-
-      (* Translate directly *)
-      let msg = I18n.translate i18n ~locale:"ko" "greeting"
-        ~args:[("name", "World")] ()
-
-      (* Kirin integration *)
-      let handler req =
-        let accept_lang = Request.header req "Accept-Language" in
-        let t = I18n.translator_for_header i18n accept_lang in
-        let msg = t "greeting" ~args:[("name", "World")] () in
-        Response.text msg
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Locale identifier (e.g., "en", "en-US", "ko", "ko-KR") *)
 type locale = string
-
-(** Translation key *)
 type key = string
 
-(** Translation value with optional pluralization *)
-type translation =
-  | Simple of string
+(* {1 What can be wrong} *)
+
+type problem =
+  | Unreadable of string
+  | Not_a_language_tag of string
+  | Not_json of string
+  | Not_an_object
+  | Not_a_text of key
+  | Unclosed_placeholder of key
+  | Invisible_character of { key : key; character : Uchar.t }
+  | Duplicate_key of key
+  | Plural_without_other of key
+  | Not_a_plural_form of key
+  | No_plural_rule of key
+  | No_translation_file
+
+(* Not %S: it writes "한국어" as numbers. *)
+let problem_to_string = function
+  | Unreadable message -> message
+  | Not_a_language_tag name ->
+    Printf.sprintf {|"%s" is not a language tag like "ko" or "ko-KR"|} name
+  | Not_json message -> "not JSON: " ^ message
+  | Not_an_object -> "the file has to hold a JSON object"
+  | Not_a_text key -> Printf.sprintf {|the value of "%s" is not a text|} key
+  | Unclosed_placeholder key -> Printf.sprintf {|"%s" has a "{{" that is not closed|} key
+  | Invisible_character { key; character } ->
+    Printf.sprintf {|"%s" has the invisible character U+%04X in a placeholder|} key
+      (Uchar.to_int character)
+  | Duplicate_key key -> Printf.sprintf {|"%s" is there twice|} key
+  | Plural_without_other key -> Printf.sprintf {|"%s" has plural forms, but not "other"|} key
+  | Not_a_plural_form key ->
+    Printf.sprintf {|"%s" stands next to plural forms, but is not the name of one|} key
+  | No_plural_rule key ->
+    Printf.sprintf {|"%s" has plural forms, and there is no plural rule for the language|} key
+  | No_translation_file -> "there is no file such as ko.json in this directory"
+
+let parse_phrase key text =
+  match Phrase.parse text with
+  | Ok phrase -> Ok phrase
+  | Error Unclosed_placeholder -> Error (Unclosed_placeholder key)
+  | Error (Invisible_character character) -> Error (Invisible_character { key; character })
+
+(* A mistake in the program. The same one in a file is an [Error]. *)
+let refuse caller problem =
+  invalid_arg (Printf.sprintf "I18n.%s: %s" caller (problem_to_string problem))
+
+let phrase_exn caller key text =
+  match parse_phrase key text with Ok phrase -> phrase | Error problem -> refuse caller problem
+
+let check_locale caller locale =
+  if not (Language_tag.is_locale locale) then refuse caller (Not_a_language_tag locale)
+
+let same_locale a b = Language_tag.compare a b = 0
+
+(* {1 The catalogue} *)
+
+module Locale_map = Map.Make (struct
+  type t = locale
+
+  let compare = Language_tag.compare
+end)
+
+module Key_map = Map.Make (String)
+
+type plural_category = Plural_rules.category = Zero | One | Two | Few | Many | Other
+
+let plural_category locale count =
+  Option.map (fun rule -> rule count) (Plural_rules.for_locale locale)
+
+type message =
+  | Plain of Phrase.t
   | Plural of {
-      zero : string option;
-      one : string;
-      few : string option;  (* for languages like Polish *)
-      many : string option; (* for languages like Russian *)
-      other : string;
+      rule : int -> plural_category;  (* of the language of the text *)
+      forms : (plural_category * Phrase.t) list;
+      other : Phrase.t;
     }
 
-(** Translation store *)
-type translations = (key, translation) Hashtbl.t
+type entry = { messages : message Key_map.t; fallback : locale option }
+type t = { default_locale : locale; entries : entry Locale_map.t }
 
-(** Locale data *)
-type locale_data = {
-  translations : translations;
-  fallback : locale option;
-}
-
-(** i18n instance *)
-type t = {
-  locales : (locale, locale_data) Hashtbl.t;
-  default_locale : locale;
-  mutable current_locale : locale;
-}
-
-(** Translator function type *)
-type translator = key -> ?args:(string * string) list -> ?count:int -> string
-
-(** {1 Plural Rules} *)
-
-(** Plural category *)
-type plural_category = Zero | One | Few | Many | Other
-
-(** Get plural category for a count in a given locale *)
-let plural_category locale count =
-  (* Simplified CLDR plural rules *)
-  let lang = String.sub locale 0 (min 2 (String.length locale)) in
-  match lang with
-  | "en" | "de" | "es" | "it" | "pt" | "nl" ->
-    if count = 1 then One else Other
-  | "fr" ->
-    if count = 0 || count = 1 then One else Other
-  | "ko" | "ja" | "zh" | "vi" | "th" ->
-    Other  (* No plural distinction *)
-  | "ru" | "uk" ->
-    (* East Slavic: 1,21,31.. -> One; 2-4,22-24.. -> Few; rest -> Many *)
-    let mod10 = count mod 10 in
-    let mod100 = count mod 100 in
-    if mod10 = 1 && mod100 <> 11 then One
-    else if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) then Few
-    else Many
-  | "pl" | "cs" | "sk" ->
-    (* West Slavic: exactly 1 -> One; 2-4,22-24.. -> Few; rest -> Other *)
-    let mod10 = count mod 10 in
-    let mod100 = count mod 100 in
-    if count = 1 then One
-    else if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) then Few
-    else Other
-  | "ar" ->
-    if count = 0 then Zero
-    else if count = 1 then One
-    else if count = 2 then Few  (* Arabic dual *)
-    else if count mod 100 >= 3 && count mod 100 <= 10 then Few
-    else if count mod 100 >= 11 then Many
-    else Other
-  | _ ->
-    if count = 1 then One else Other
-
-(** {1 Creation} *)
-
-(** Create new i18n instance *)
 let create ?(default_locale = "en") () =
-  {
-    locales = Hashtbl.create 16;
-    default_locale;
-    current_locale = default_locale;
-  }
+  check_locale "create" default_locale;
+  { default_locale; entries = Locale_map.empty }
 
-(** Add translations for a locale *)
+let update locale change t =
+  let entry =
+    match Locale_map.find_opt locale t.entries with
+    | Some entry -> entry
+    | None -> { messages = Key_map.empty; fallback = None }
+  in
+  { t with entries = Locale_map.add locale (change entry) t.entries }
+
+let add_messages locale messages t =
+  let newest _key _old added = Some added in
+  update locale
+    (fun entry -> { entry with messages = Key_map.union newest entry.messages messages })
+    t
+
 let add_translations locale pairs t =
-  let locale_data =
-    match Hashtbl.find_opt t.locales locale with
-    | Some ld -> ld
-    | None -> { translations = Hashtbl.create 64; fallback = None }
-  in
-  List.iter (fun (key, value) ->
-    Hashtbl.replace locale_data.translations key (Simple value)
-  ) pairs;
-  Hashtbl.replace t.locales locale locale_data;
-  t
+  check_locale "add_translations" locale;
+  let message (key, text) = (key, Plain (phrase_exn "add_translations" key text)) in
+  add_messages locale (Key_map.of_seq (Seq.map message (List.to_seq pairs))) t
 
-(** Add plural translations *)
-let add_plural locale ~key ~one ~other ?zero ?few ?many t =
-  let locale_data =
-    match Hashtbl.find_opt t.locales locale with
-    | Some ld -> ld
-    | None -> { translations = Hashtbl.create 64; fallback = None }
-  in
-  Hashtbl.replace locale_data.translations key (Plural { zero; one; few; many; other });
-  Hashtbl.replace t.locales locale locale_data;
-  t
+let category_name = function
+  | Zero -> "zero"
+  | One -> "one"
+  | Two -> "two"
+  | Few -> "few"
+  | Many -> "many"
+  | Other -> "other"
 
-(** [creates_cycle t ~origin ~fallback] is true when installing
-    [origin -> fallback] would close a cycle: the existing chain that
-    starts at [fallback] reaches [origin].
+let form_key key category = key ^ "." ^ category_name category
 
-    Invariant: the fallback links in [t] never form a cycle, because
-    [set_fallback] is the only place that installs a link and it
-    refuses any link this function reports. So the walk below always
-    ends, at [origin], at a locale without a fallback, or at a locale
-    missing from the table, and it needs no step limit. A fixed limit
-    would also reject or accept long chains by length instead of by
-    shape. *)
-let creates_cycle t ~origin ~fallback =
-  let rec walk loc =
-    loc = origin
-    || match Hashtbl.find_opt t.locales loc with
-       | None -> false
-       | Some { fallback = None; _ } -> false
-       | Some { fallback = Some next; _ } -> walk next
-  in
-  walk fallback
-
-(** Set fallback locale.
-
-    Raises [Invalid_argument] when installing this fallback would create
-    a cycle (e.g. setting en's fallback to ko on a config that already
-    has ko's fallback set to en). Catching the cycle at install time
-    means a misconfigured chain surfaces immediately instead of making
-    every lookup quietly fall through to the default locale. *)
-let set_fallback ~locale ~fallback t =
-  if locale = fallback then
-    invalid_arg
-      (Printf.sprintf "I18n.set_fallback: locale %S cannot fall back to itself" locale);
-  if creates_cycle t ~origin:locale ~fallback then
-    invalid_arg
-      (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle"
-         locale fallback);
-  match Hashtbl.find_opt t.locales locale with
-  | Some ld ->
-    Hashtbl.replace t.locales locale { ld with fallback = Some fallback };
-    t
-  | None ->
-    Hashtbl.replace t.locales locale { translations = Hashtbl.create 64; fallback = Some fallback };
-    t
-
-(** {1 Loading from Files} *)
-
-(** Load translations from JSON file *)
-let load_json ~locale ~path t =
-  let content = Fs_compat.load path in
-  let json = Yojson.Safe.from_string content in
-  let pairs = match json with
-    | `Assoc pairs ->
-      List.filter_map (fun (k, v) ->
-        match v with
-        | `String s -> Some (k, s)
-        | _ -> None  (* Skip non-string values for now *)
-      ) pairs
-    | _ -> []
-  in
-  add_translations locale pairs t
-
-(** Load from directory (one JSON file per locale) *)
-let load_directory ~path t =
-  let files = Sys.readdir path in
-  Array.iter (fun filename ->
-    if Filename.check_suffix filename ".json" then begin
-      let locale = Filename.chop_suffix filename ".json" in
-      let filepath = Filename.concat path filename in
-      ignore (load_json ~locale ~path:filepath t)
-    end
-  ) files;
-  t
-
-(** {1 Translation} *)
-
-(** Interpolate variables in a string *)
-let interpolate template args =
-  List.fold_left (fun acc (key, value) ->
-    let pattern = "{{" ^ key ^ "}}" in
-    let re = Str.regexp_string pattern in
-    Str.global_replace re value acc
-  ) template args
-
-(** Get translation for a key in a locale, following fallback links.
-    The walk ends because [set_fallback] keeps the links acyclic. *)
-let get_translation t locale key =
-  let rec find_in_locale loc =
-    match Hashtbl.find_opt t.locales loc with
-    | None -> None
-    | Some ld ->
-      match Hashtbl.find_opt ld.translations key with
-      | Some tr -> Some tr
-      | None ->
-        match ld.fallback with
-        | None -> None
-        | Some fb -> find_in_locale fb
-  in
-  match find_in_locale locale with
-  | Some tr -> Some tr
-  | None ->
-    if locale <> t.default_locale then
-      find_in_locale t.default_locale
-    else
-      None
-
-(** Translate a key *)
-let translate t ?(locale = t.current_locale) ?(args = []) ?count key =
-  match get_translation t locale key with
-  | None -> key  (* Return key as fallback *)
-  | Some (Simple value) -> interpolate value args
-  | Some (Plural { zero; one; few; many; other }) ->
-    let c = Option.value count ~default:1 in
-    let template = match plural_category locale c with
-      | Zero -> Option.value zero ~default:other
-      | One -> one
-      | Few -> Option.value few ~default:other
-      | Many -> Option.value many ~default:other
-      | Other -> other
+let add_plural locale ~key ?zero ?one ?two ?few ?many ~other t =
+  check_locale "add_plural" locale;
+  match Plural_rules.for_locale locale with
+  | None -> invalid_arg (Printf.sprintf "I18n.add_plural: no plural rule for the language of %S" locale)
+  | Some rule ->
+    let phrase category = phrase_exn "add_plural" (form_key key category) in
+    let given (category, text) = Option.map (fun text -> (category, phrase category text)) text in
+    let forms =
+      List.filter_map given [ (Zero, zero); (One, one); (Two, two); (Few, few); (Many, many) ]
     in
-    let args = ("count", string_of_int c) :: args in
-    interpolate template args
+    let other = phrase Other other in
+    add_messages locale (Key_map.singleton key (Plural { rule; forms; other })) t
 
-(** {1 Locale Detection} *)
-
-(** Parse Accept-Language header *)
-let parse_accept_language header =
-  (* Parse "en-US,en;q=0.9,ko;q=0.8" format *)
-  let parts = String.split_on_char ',' header in
-  let parse_part part =
-    let part = String.trim part in
-    match String.split_on_char ';' part with
-    | [] -> None
-    | locale :: rest ->
-      let quality = match rest with
-        | [] -> 1.0
-        | q :: _ ->
-          let q = String.trim q in
-          if String.length q > 2 && String.sub q 0 2 = "q=" then
-            try float_of_string (String.sub q 2 (String.length q - 2))
-            with Failure _ -> 1.0
-          else 1.0
-      in
-      Some (String.trim locale, quality)
+let set_fallback ~locale ~fallback t =
+  check_locale "set_fallback" locale;
+  check_locale "set_fallback" fallback;
+  if same_locale locale fallback then
+    invalid_arg (Printf.sprintf "I18n.set_fallback: locale %S cannot fall back to itself" locale);
+  (* Only this function makes links, and it refuses one that closes a cycle.
+     So the walk ends, here and in [find_message]. *)
+  let rec reaches_locale from =
+    same_locale from locale
+    ||
+    match Locale_map.find_opt from t.entries with
+    | Some { fallback = Some next; messages = _ } -> reaches_locale next
+    | Some { fallback = None; messages = _ } | None -> false
   in
-  let parsed = List.filter_map parse_part parts in
-  let sorted = List.sort (fun (_, q1) (_, q2) -> compare q2 q1) parsed in
-  List.map fst sorted
+  if reaches_locale fallback then
+    invalid_arg
+      (Printf.sprintf "I18n.set_fallback: %S -> %S would create a fallback cycle" locale fallback);
+  update locale (fun entry -> { entry with fallback = Some fallback }) t
 
-(** Detect best locale from Accept-Language header *)
-let detect_locale t accept_language =
-  let requested = parse_accept_language accept_language in
-  let available = Hashtbl.fold (fun k _ acc -> k :: acc) t.locales [] in
-  let normalize s =
-    String.lowercase_ascii (String.sub s 0 (min 2 (String.length s)))
+let available_locales t = List.map fst (Locale_map.bindings t.entries)
+let has_locale locale t = Locale_map.mem locale t.entries
+
+(* {1 Loading from files} *)
+
+type load_error = { path : string; problem : problem }
+
+let load_error_to_string { path; problem } = path ^ ": " ^ problem_to_string problem
+
+let ( let* ) = Result.bind
+
+let parse_json text =
+  (* RFC 8259 section 8.1; the parser does not check it. *)
+  if not (String.is_valid_utf_8 text) then Error (Not_json "the text is not UTF-8")
+  else
+    match Yojson.Safe.from_string (Byte_order_mark.strip text) with
+    | json -> Ok json
+    | exception Yojson.Json_error message -> Error (Not_json message)
+
+let category_of_name name =
+  List.find_opt
+    (fun category -> category_name category = name)
+    [ Zero; One; Two; Few; Many; Other ]
+
+(* The plural forms, or [None] for a group. Nobody has "one" and "other" in one group by
+   chance, so a name next to them that is no plural category is a mistake. *)
+let plural_forms key fields =
+  let form (name, value) =
+    match category_of_name name with
+    | Some category -> Either.Left (category, value)
+    | None -> Either.Right name
   in
-  let find_match req =
-    (* Try exact match first *)
-    if List.mem req available then Some req
-    else
-      (* Try language-only match *)
-      let lang = normalize req in
-      List.find_opt (fun a -> normalize a = lang) available
+  let is_other (category, _) = category = Other in
+  match List.partition_map form fields with
+  | [], _ -> Ok None
+  | forms, [] -> Ok (Some forms)
+  | forms, name :: _ ->
+    if List.exists is_other forms && not (List.for_all is_other forms) then
+      Error (Not_a_plural_form (key ^ "." ^ name))
+    else Ok None
+
+let plural_of_forms ~rule key forms =
+  let* forms =
+    List.fold_left
+      (fun forms (category, (value : Yojson.Safe.t)) ->
+        let* forms = forms in
+        let form_key = form_key key category in
+        match value with
+        | `String _ when List.mem_assoc category forms -> Error (Duplicate_key form_key)
+        | `String text ->
+          let* phrase = parse_phrase form_key text in
+          Ok ((category, phrase) :: forms)
+        | _ -> Error (Not_a_text form_key))
+      (Ok []) forms
   in
-  match List.find_map find_match requested with
-  | Some locale -> locale
-  | None -> t.default_locale
+  match (rule, List.assoc_opt Other forms) with
+  | _, None -> Error (Plural_without_other key)
+  | None, Some _ -> Error (No_plural_rule key)
+  | Some rule, Some other -> Ok (Plural { rule; forms; other })
 
-(** {1 Request Integration} *)
-
-(** Get translator for Accept-Language header value *)
-let translator_for_header t accept_language_opt =
-  let locale = match accept_language_opt with
-    | None -> t.default_locale
-    | Some header -> detect_locale t header
+let rec add_value ~rule key (value : Yojson.Safe.t) messages =
+  let add message =
+    if Key_map.mem key messages then Error (Duplicate_key key)
+    else Ok (Key_map.add key message messages)
   in
-  fun key ?(args = []) ?count () ->
-    translate t ~locale ~args ?count key
+  match value with
+  | `String text ->
+    let* phrase = parse_phrase key text in
+    add (Plain phrase)
+  | `Assoc fields -> (
+    let* forms = plural_forms key fields in
+    match forms with
+    | Some forms -> Result.bind (plural_of_forms ~rule key forms) add
+    | None -> add_fields ~rule ~prefix:(key ^ ".") fields messages)
+  | _ -> Error (Not_a_text key)
 
-(** Set locale from Accept-Language header *)
-let set_locale_from_header t accept_language_opt =
-  let locale = match accept_language_opt with
-    | None -> t.default_locale
-    | Some header -> detect_locale t header
+and add_fields ~rule ~prefix fields messages =
+  List.fold_left
+    (fun messages (name, value) -> Result.bind messages (add_value ~rule (prefix ^ name) value))
+    (Ok messages) fields
+
+(* [read path], with the errors of the file system as a [problem]. *)
+let reading read path =
+  match read path with
+  | content -> Ok content
+  | exception Sys_error message -> Error (Unreadable message)
+  | exception (Eio.Io _ as error) -> Error (Unreadable (Printexc.to_string error))
+
+let load_json ~locale ~path t =
+  let messages =
+    let* () = if Language_tag.is_locale locale then Ok () else Error (Not_a_language_tag locale) in
+    let* text = reading Fs_compat.load path in
+    let* json = parse_json text in
+    match json with
+    | `Assoc fields ->
+      add_fields ~rule:(Plural_rules.for_locale locale) ~prefix:"" fields Key_map.empty
+    | _ -> Error Not_an_object
   in
-  t.current_locale <- locale;
-  locale
+  match messages with
+  | Ok messages -> Ok (add_messages locale messages t)
+  | Error problem -> Error { path; problem }
 
-(** Get current locale *)
-let current_locale t = t.current_locale
+let json_suffix = ".json"
 
-(** Set current locale *)
-let set_locale locale t =
-  t.current_locale <- locale
-
-(** List available locales *)
-let available_locales t =
-  Hashtbl.fold (fun k _ acc -> k :: acc) t.locales []
-
-(** Check if locale exists *)
-let has_locale locale t =
-  Hashtbl.mem t.locales locale
-
-(** {1 Utilities} *)
-
-(** Format number according to locale (basic) *)
-let format_number ?(locale = "en") n =
-  let s = string_of_float n in
-  let s = if String.get s (String.length s - 1) = '.' then
-    String.sub s 0 (String.length s - 1)
-  else s in
-  let separator = match String.sub locale 0 (min 2 (String.length locale)) with
-    | "de" | "fr" | "es" | "it" | "pt" | "ru" -> "."
-    | _ -> ","
+let load_directory ~path t =
+  let load t name =
+    let* t = t in
+    load_json ~locale:(Filename.chop_suffix name json_suffix) ~path:(Filename.concat path name) t
   in
-  let decimal_sep = match String.sub locale 0 (min 2 (String.length locale)) with
-    | "de" | "fr" | "es" | "it" | "pt" | "ru" -> ","
-    | _ -> "."
-  in
-  (* Simple thousands separator insertion *)
-  let parts = String.split_on_char '.' s in
-  match parts with
-  | [int_part] ->
-    let len = String.length int_part in
-    let buf = Buffer.create (len + len / 3) in
-    String.iteri (fun i c ->
-      if i > 0 && (len - i) mod 3 = 0 then Buffer.add_string buf separator;
-      Buffer.add_char buf c
-    ) int_part;
-    Buffer.contents buf
-  | [int_part; frac_part] ->
-    let len = String.length int_part in
-    let buf = Buffer.create (len + len / 3 + String.length frac_part + 1) in
-    String.iteri (fun i c ->
-      if i > 0 && (len - i) mod 3 = 0 then Buffer.add_string buf separator;
-      Buffer.add_char buf c
-    ) int_part;
-    Buffer.add_string buf decimal_sep;
-    Buffer.add_string buf frac_part;
-    Buffer.contents buf
-  | _ -> s
+  match reading Fs_compat.readdir path with
+  | Error problem -> Error { path; problem }
+  | Ok names -> (
+    match List.filter (fun name -> Filename.check_suffix name json_suffix) names with
+    | [] -> Error { path; problem = No_translation_file }
+    | files -> List.fold_left load (Ok t) (List.sort String.compare files))
 
-(** Format currency (basic) *)
+(* {1 Translation} *)
+
+let find_message t locale key =
+  let rec find locale =
+    match Locale_map.find_opt locale t.entries with
+    | None -> None
+    | Some { messages; fallback } -> (
+      match Key_map.find_opt key messages with
+      | Some message -> Some message
+      | None -> Option.bind fallback find)
+  in
+  match find locale with Some message -> Some message | None -> find t.default_locale
+
+let translate t ~locale ?(args = []) ?count key =
+  match find_message t locale key with
+  | None -> key
+  | Some message ->
+    let phrase =
+      match (message, count) with
+      | Plain phrase, _ -> phrase
+      | Plural { other; _ }, None -> other
+      | Plural { rule; forms; other }, Some count ->
+        Option.value (List.assoc_opt (rule count) forms) ~default:other
+    in
+    (* The first value of a name counts, so the caller's own "count" does. *)
+    let count = Option.map (fun count -> ("count", string_of_int count)) count in
+    Phrase.fill phrase (args @ Option.to_list count)
+
+type translator = key -> ?args:(string * string) list -> ?count:int -> unit -> string
+
+let translator t ~locale key ?args ?count () = translate t ~locale ?args ?count key
+
+(* {1 The language of a request} *)
+
+let parse_accept_language = Language_tag.ranges
+
+let detect_locale t header =
+  Language_tag.choose ~available:(available_locales t) ~default:t.default_locale header
+
+let translator_for_header t header =
+  let locale =
+    match header with None -> t.default_locale | Some header -> detect_locale t header
+  in
+  translator t ~locale
+
+(* {1 Numbers, money and dates} *)
+
+let format_number ?(locale = "en") n = Locale_format.number ~locale n
+
 let format_currency ?(locale = "en") ~currency amount =
-  let formatted = format_number ~locale amount in
-  match currency with
-  | "USD" -> "$" ^ formatted
-  | "EUR" -> formatted ^ " €"
-  | "GBP" -> "£" ^ formatted
-  | "JPY" -> "¥" ^ formatted
-  | "KRW" -> "₩" ^ formatted
-  | "CNY" -> "¥" ^ formatted
-  | c -> formatted ^ " " ^ c
+  Locale_format.currency ~locale ~currency amount
 
-(** Format date (basic ISO format) *)
-let format_date ?(locale = "en") ~year ~month ~day () =
-  let lang = String.sub locale 0 (min 2 (String.length locale)) in
-  match lang with
-  | "en" -> Printf.sprintf "%02d/%02d/%04d" month day year
-  | "ko" | "ja" | "zh" -> Printf.sprintf "%04d년 %02d월 %02d일" year month day
-  | "de" | "ru" -> Printf.sprintf "%02d.%02d.%04d" day month year
-  | _ -> Printf.sprintf "%04d-%02d-%02d" year month day  (* ISO default *)
+let format_date ?(locale = "en") ~year ~month ~day () = Locale_format.date ~locale ~year ~month ~day

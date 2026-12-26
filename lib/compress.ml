@@ -13,30 +13,6 @@ type algorithm =
    reads weights, "*" and the "x-gzip" alias, and picks the acceptable
    coding with the highest weight. *)
 
-(** Weights in thousandths: a qvalue has at most three decimals, so an
-    [int] holds every weight exactly. *)
-let max_weight = 1000
-
-(** The weight of [s] if it is RFC 9110 §12.4.2 qvalue syntax:
-    [( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )]. Anything else
-    ([inf], [1_0], [0x1], [nan], [1.5], a sign, a space) is [None]. *)
-let parse_qvalue s =
-  let len = String.length s in
-  let is_digit c = c >= '0' && c <= '9' in
-  if len = 0 || len > String.length "0.000" then None
-  else
-    let decimals =
-      if len = 1 then Some ""
-      else if s.[1] = '.' then Some (String.sub s 2 (len - 2))
-      else None
-    in
-    match s.[0], decimals with
-    | '0', Some d when String.for_all is_digit d ->
-      (* Right-pad to three digits: "0.5" is 500 thousandths. *)
-      Some (int_of_string (d ^ String.make (3 - String.length d) '0'))
-    | '1', Some d when String.for_all (fun c -> c = '0') d -> Some max_weight
-    | _, (Some _ | None) -> None
-
 (** What an Accept-Encoding element names, as far as this module cares. *)
 type coding =
   | Supported of algorithm
@@ -49,22 +25,6 @@ let coding_of_name name =
   | "deflate" -> Supported Deflate
   | "*" -> Any
   | _ -> Unsupported
-
-(** One list element: a coding and an optional ["q=" qvalue] weight
-    (default 1). [None] for an empty element, or for one whose parameters
-    are not exactly one valid weight: such an element accepts nothing. *)
-let parse_element raw =
-  match List.map String.trim (String.split_on_char ';' raw) with
-  | [] | "" :: _ -> None
-  | [ name ] -> Some (coding_of_name name, max_weight)
-  | [ name; param ] ->
-    let param_len = String.length param in
-    if param_len >= 2 && (param.[0] = 'q' || param.[0] = 'Q') && param.[1] = '=' then
-      Option.map
-        (fun weight -> (coding_of_name name, weight))
-        (parse_qvalue (String.sub param 2 (param_len - 2)))
-    else None
-  | _ :: _ :: _ :: _ -> None
 
 (** The weight the elements give [algo]: from the first element that
     names it, else from the first "*", else [None] (not acceptable). *)
@@ -94,7 +54,9 @@ let server_preference = [ Gzip; Deflate ]
     the highest weight; a tie goes to the earlier one in
     [server_preference]. A weight of 0 means not acceptable. *)
 let parse_accept_encoding header_value =
-  let elements = List.filter_map parse_element (String.split_on_char ',' header_value) in
+  let elements =
+    List.map (fun (name, weight) -> (coding_of_name name, weight)) (Weighted_list.parse header_value)
+  in
   let better best algo =
     match weight_for elements algo with
     | None | Some 0 -> best

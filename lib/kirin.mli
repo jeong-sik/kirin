@@ -174,35 +174,17 @@ val read_chunks :
 
 (** {1 Template Shortcuts} *)
 
+type template = Template.t
 type template_context = Template.context
-val template_context_empty : [> `Assoc of 'a list ]
-val template_context :
-  ('a * 'b) list -> [> `Assoc of ('a * [> `String of 'b ]) list ]
-val template_context_of : 'a -> [> `Assoc of 'a ]
+val template_parse : string -> (template, Template.error) result
+val template_parse_exn : string -> template
+val template_context_empty : template_context
+val template_context : (string * string) list -> template_context
+val template_context_of : (string * Yojson.Safe.t) list -> template_context
 val template_render :
-  ?partials:(string -> string option) ->
-  ([< `Assoc of (string * 'a) list
-    | `Bool of bool
-    | `Float of float
-    | `Int of int
-    | `List of 'a list
-    | `Null
-    | `String of string
-    > `Assoc `Bool `Int `List `Null `String ]
-   as 'a) ->
-  string -> string
+  ?partials:Template.partials -> template_context -> template -> string
 val template_html :
-  ?partials:(string -> string option) ->
-  ([< `Assoc of (string * 'a) list
-    | `Bool of bool
-    | `Float of float
-    | `Int of int
-    | `List of 'a list
-    | `Null
-    | `String of string
-    > `Assoc `Bool `Int `List `Null `String ]
-   as 'a) ->
-  string -> Response.t
+  ?partials:Template.partials -> template_context -> template -> Response.t
 val template_interpolate : string -> (string * string) list -> string
 val html_escape : string -> string
 

@@ -285,10 +285,11 @@ let () = Kirin.start ~port:8000
 
 ## Templates
 
-Mustache-like syntax with automatic HTML escaping:
+Mustache-like syntax with automatic HTML escaping. A template is parsed once,
+when the program starts, so a mistake in it stops the start and not a request:
 
 ```ocaml
-let template = {|
+let page = Kirin.template_parse_exn {|
   <html>
   <head><title>{{title}}</title></head>
   <body>
@@ -298,12 +299,14 @@ let template = {|
       <p>Welcome back!</p>
     {{else}}
       <p>Please log in.</p>
-    {{/if logged_in}}
+    {{/if}}
 
     <ul>
     {{#each items}}
       <li>{{name}} - {{price}}</li>
-    {{/each items}}
+    {{else}}
+      <li>Sold out</li>
+    {{/each}}
     </ul>
 
     {{{raw_html}}}  <!-- Unescaped -->
@@ -322,17 +325,25 @@ let handler _req =
     ]);
     ("raw_html", `String "<b>Bold</b>");
   ] in
-  Kirin.template_html ctx template
+  Kirin.template_html ctx page
 ```
+
+`Kirin.template_parse` returns a `Result` instead, for templates that are read
+from files. The error has the line, the column and the reason.
 
 ### Template Features
 
 - `{{variable}}` - HTML-escaped interpolation
 - `{{{variable}}}` - Raw interpolation (no escaping)
 - `{{#if key}}...{{else}}...{{/if key}}` - Conditionals
-- `{{#unless key}}...{{/unless key}}` - Inverted conditionals
-- `{{#each key}}...{{/each key}}` - Iteration
+- `{{#unless key}}...{{else}}...{{/unless key}}` - Inverted conditionals
+- `{{#each key}}...{{else}}...{{/each key}}` - Iteration; `{{else}}` is for an empty list
 - `{{user.profile.name}}` - Dot notation for nested values
+- `{{> name}}` - Partial, another parsed template
+- `{{! text }}` - Comment; `{{!-- text --}}` for a text with tags in it
+
+The key in an end tag can be left out: `{{/if}}`. Inside `{{#each}}` a name is
+looked up in the item first, then outside of it.
 
 ## WebSocket
 
