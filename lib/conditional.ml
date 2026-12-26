@@ -9,7 +9,7 @@ let override headers fields =
 
 (* A 304 has these fields when the 200 has them (RFC 9110, 15.4.5): a cache takes them over,
    and with Vary it decides for whom its copy is. The policy of a page belongs to them, because
-   {!Security_headers} puts its own one where there is none. With each one, whether the log has
+   [Security_headers] puts its own one where there is none. With each one, whether the log has
    said that one is missing. It is the same mistake for each request. *)
 let of_every_304 =
   List.map

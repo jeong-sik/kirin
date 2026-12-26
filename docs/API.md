@@ -1243,9 +1243,9 @@ let members =
 
 `~for_one_user:true` makes every policy private, so that only browsers keep the files.
 Without it a CDN keeps a file for a year after the first member has asked for it, and
-gives it to everybody who has the URL. [`Auth.require`](#access) prevents that, because
-it sends `private, no-store` in place of a policy for everybody. But then browsers do not
-keep the files either, and load them again for each page.
+gives it to everybody who has the URL. [`Auth.require`](#access) prevents that: it sends
+`private, no-store` in place of `public`. But then browsers do not keep the file either,
+and load it again for each page.
 
 ### An Application in One Page
 
