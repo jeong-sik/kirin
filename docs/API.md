@@ -754,6 +754,8 @@ let catalogue =
 let handler req =
   let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
   Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
+  (* So that a cache does not give it to readers of other languages. *)
+  |> Kirin.with_header "vary" "Accept-Language"
 ```
 
 ### Plural Forms
@@ -912,10 +914,13 @@ Punjabi and 28 others, the script that is usual in the region (likelySubtags of
 CLDR 48) counts as a part of the name: `zh-TW` means `zh-Hant-TW`, and `zh` means
 `zh-Hans`. A locale in the other script is the answer only if there is none in
 the right one: `zh-TW` finds `zh` only without `zh-Hant`, `zh-HK` and the like.
+If the header also has the language with a region or a script, the preferred one
+of these tells the script of the language alone: in `zh, zh-HK;q=0.9`, `zh` means
+`zh-Hant`.
 
-The next page also needs the locale itself, for `<html lang>`. Every response
-that depends on the header needs `Vary`, or a cache may give it to readers of
-other languages:
+Every response that depends on the header needs `Vary`, or a cache may give it
+to readers of other languages. This page also needs the locale itself, for
+`<html lang>`:
 
 ```ocaml
 let page req =

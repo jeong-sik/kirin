@@ -116,6 +116,8 @@ let handler req =
   let header = Option.value (Request.header "accept-language" req) ~default:"" in
   let locale = I18n.detect_locale i18n header in
   Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
+  (* So that a cache does not give it to readers of other languages. *)
+  |> Response.with_header "vary" "Accept-Language"
 ```
 
 ### Plural forms: `Two`, and no English rule for unknown languages

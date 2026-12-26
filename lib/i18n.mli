@@ -14,6 +14,8 @@
       let handler req =
         let t = I18n.translator_for_header catalogue (Request.header "accept-language" req) in
         Response.text (t "greeting" ~args:[ ("name", "Mina") ] ())
+        (* So that a cache does not give it to readers of other languages. *)
+        |> Response.with_header "vary" "Accept-Language"
     ]}
 
     {!add_translations} and {!add_plural} do the same for texts in the
@@ -59,7 +61,7 @@ type t
 val create : ?default_locale:locale -> unit -> t
 
 (** [add_translations locale pairs t] is [t] with these texts. A text with
-    the same key is replaced.
+    the same key is replaced, also by a later one in [pairs].
 
     @raise Invalid_argument if a text has an unclosed placeholder. *)
 val add_translations : locale -> (key * string) list -> t -> t
@@ -237,6 +239,10 @@ val translator : t -> locale:locale -> translator
     script is the answer only if there is none in the right one: then [zh-TW]
     finds [zh], but never [zh-CN].
 
+    A header can have such a language alone and also with a region or a script.
+    Then the preferred one of these tells the script of the language alone: in
+    [zh, zh-HK;q=0.9], [zh] means [zh-Hant].
+
     A locale is refused if the weight of the longest matching name in the
     header is 0. The default locale is the answer when nothing else is left,
     even if it is refused. [*] and malformed parts of the header are ignored. *)
@@ -248,7 +254,8 @@ val detect_locale : t -> string -> locale
 val parse_accept_language : string -> locale list
 
 (** [translator_for_header t header] is the translator for the locale that
-    {!detect_locale} finds, or for the default locale without a header. *)
+    {!detect_locale} finds, or for the default locale without a header. The
+    response needs [Vary: Accept-Language] in both cases. *)
 val translator_for_header : t -> string option -> translator
 
 (** {1 Numbers, money and dates}
