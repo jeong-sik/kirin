@@ -34,8 +34,8 @@ let equal a b =
     String.equal a.scheme b.scheme && String.equal a.authority b.authority
   | Null, Origin _ | Origin _, Null -> false
 
-let names_host origin headers =
-  match origin, Http.Header.get headers "host" with
-  | Origin { scheme; authority }, Some host ->
+let names_host origin host =
+  match origin with
+  | Origin { scheme; authority } ->
     String.equal authority (without_usual_port scheme (String.lowercase_ascii host))
-  | Origin _, None | Null, _ -> false
+  | Null -> false

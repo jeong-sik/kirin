@@ -432,16 +432,17 @@ let accept key =
   |> Digestif.SHA1.to_raw_string
   |> Base64.encode_string
 
-let check_origin (origins : origins) headers =
+let check_origin (origins : origins) req =
   let is_allowed text =
     match Origin.parse text, origins with
     | None, (`Same_host | `Only _) -> false
-    | Some origin, `Same_host -> Origin.names_host origin headers
+    | Some origin, `Same_host ->
+      Option.fold (Request.header "host" req) ~none:false ~some:(Origin.names_host origin)
     | Some origin, `Only allowed ->
       List.exists (Origin.equal origin) (List.filter_map Origin.parse allowed)
     | (Some _ | None), `Any -> true
   in
-  match Http.Header.get headers "origin" with
+  match Request.header "origin" req with
   | Some origin when not (is_allowed origin) -> Error Origin_not_allowed
   | Some _ | None -> Ok ()
 
@@ -471,7 +472,7 @@ let check_handshake origins req =
     | None, _ -> Error Bad_key
     | _, None -> Error Bad_protocols
     | Some key, Some offered ->
-      Result.map (fun () -> key, offered) (check_origin origins headers)
+      Result.map (fun () -> key, offered) (check_origin origins req)
 
 let request_line req = Http.Method.to_string (Request.meth req) ^ " " ^ Request.path req
 

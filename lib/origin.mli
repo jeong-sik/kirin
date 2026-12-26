@@ -18,7 +18,7 @@ val null : t
 
 val equal : t -> t -> bool
 
-(** [names_host origin headers] is [true] when [origin] has the host, and the
-    port, that a request with [headers] was sent to. The scheme is not compared:
+(** [names_host origin host] is [true] when [origin] has the host, and the port, of
+    [host], which is written as in the [Host] field. The scheme is not compared:
     behind a proxy that ends TLS, the server does not know its own. *)
-val names_host : t -> Http.Header.t -> bool
+val names_host : t -> string -> bool

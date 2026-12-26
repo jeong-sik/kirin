@@ -10,8 +10,9 @@ let is_allowed trusted req =
     Option.fold (Origin.parse text) ~none:false ~some:(fun origin ->
       List.exists (Origin.equal origin) trusted)
   and names_host text =
-    Option.fold (Origin.parse text) ~none:false ~some:(fun origin ->
-      Origin.names_host origin (Request.headers req))
+    match Origin.parse text, Request.header "host" req with
+    | Some origin, Some host -> Origin.names_host origin host
+    | Some _, None | None, (Some _ | None) -> false
   in
   Option.fold origin ~none:false ~some:is_trusted
   ||
