@@ -1,24 +1,18 @@
 (* Servers that do what a test says, at the other end of the connections that
-   {!Kirin_client} opens.
-
-   The clock moves on whenever everybody waits. So a test that lasts minutes for the
-   client takes no time, and one in which somebody waits for ever fails soon, see
-   {!longest_test}. *)
+   {!Kirin_client} opens. They are in {!Kirin_testing.run}, so a test that lasts minutes
+   for the client takes no time. *)
 
 module Client = Kirin_client
-open Memory_flow
+module Raw = Kirin_testing.Connection
 
 (* {1 What the script of a server does} *)
 
 type connection = {
   now : unit -> float;
   sleep : float -> unit;
-  from_client : direction;
-  to_client : direction;
-  sent_by_client : Buffer.t;
-  closed : float Eio.Promise.t * float Eio.Promise.u;  (* by the client *)
-  mutable goodbye_at : float option;  (* when the client has ended its side *)
-  flow : Eio.Flow.two_way_ty Eio.Resource.t;  (* the end of the server *)
+  start : float;  (* when the test has begun, on the clock of [raw] *)
+  raw : Raw.t;  (* the end of the server *)
+  flow : Eio.Flow.two_way_ty Eio.Resource.t;  (* the same, to read from it *)
   reader : Eio.Buf_read.t;
 }
 
@@ -55,23 +49,27 @@ let respond ?status ?headers c body = send c (response ?status ?headers body)
 
 (* The server ends its side, as when it closes the connection. What the client sends
    from now on goes nowhere. *)
-let finish c = set_state c.to_client `Ended
+let finish c = Raw.leave c.raw
 
 (* Both sides are lost. *)
-let reset c =
-  set_state c.to_client `Reset;
-  set_state c.from_client `Reset
-
-(* The client does not notice before it writes. *)
-let reset_by_next_write c = set_state c.from_client `Reset_by_next_write
+let reset c = Raw.reset c.raw
 
 (* From now on, no more than [n] bytes wait for the server. *)
-let take_only c n = change c.from_client (fun () -> c.from_client.capacity <- n)
+let take_only c n = Raw.take_only c.raw n
 
-let is_closed c = Eio.Promise.is_resolved (fst c.closed)
+(* The connection is lost before anything of the next request has left. *)
+let take_nothing c =
+  take_only c 0;
+  c.sleep 1.;
+  reset c
+
+let is_closed c = Raw.is_closed c.raw
 
 (* Waits until the client has closed the connection; the time of that. *)
-let await_closed c = Eio.Promise.await (fst c.closed)
+let await_closed c = Raw.await_closed c.raw -. c.start
+
+(* When the client has ended its side, if it did so before it closed the connection. *)
+let goodbye_at c = Option.map (fun time -> time -. c.start) (Raw.ended_at c.raw)
 
 (* [answer request] for each request on the connection, until the client leaves. *)
 let rec serve answer c =
@@ -114,46 +112,7 @@ let refuse () = raise (Eio.Net.err (Connection_failure (Refused Eio_mock.Simulat
 (* A packet that nobody answers. *)
 let ignore_it () = Eio.Fiber.await_cancel ()
 
-(* The end of the server, and the one of the client, which closes it when [sw] ends. *)
-let open_connection t ~sw =
-  let from_client = direction () and to_client = direction () in
-  let server_side =
-    flow { incoming = from_client; outgoing = to_client; on_write = ignore; on_goodbye = ignore }
-  in
-  let c =
-    {
-      now = t.now;
-      sleep = t.sleep;
-      from_client;
-      to_client;
-      sent_by_client = Buffer.create 1000;
-      closed = Eio.Promise.create ();
-      goodbye_at = None;
-      flow = server_side;
-      reader = Eio.Buf_read.of_flow server_side ~max_size:max_int;
-    }
-  in
-  let on_goodbye () = if Option.is_none c.goodbye_at then c.goodbye_at <- Some (t.now ()) in
-  Eio.Switch.on_release sw (fun () ->
-    Eio.Promise.resolve (snd c.closed) (t.now ());
-    if c.from_client.state = `Open then set_state c.from_client `Ended;
-    set_state c.to_client `Reset);
-  let client_side =
-    flow
-      {
-        incoming = to_client;
-        outgoing = from_client;
-        on_write = Buffer.add_string c.sent_by_client;
-        on_goodbye;
-      }
-  in
-  c, client_side
-
 let default_names = [ "server.test", [ "192.0.2.1" ] ]
-
-(* A week on the clock of the test. Something looks at the limits of a request every
-   second, so the clock goes on also when nothing else will ever happen. *)
-let longest_test = 7. *. 86_400.
 
 (* On the real clock, for a test that never waits and never ends. The first alarm raises
    an exception, so that the test has failed and the others go on. Whoever gets it may
@@ -182,29 +141,21 @@ let in_a_minute fn =
 let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ -> ()) ?limits
     ?trust ?allow ?(today = 0.) script fn =
   in_a_minute @@ fun () ->
-  Eio_mock.Backend.run_full @@ fun env ->
-  Eio.Switch.run ~name:"test" @@ fun sw ->
-  let mono_clock = Eio.Stdenv.mono_clock env in
-  let clock = Eio_mock.Clock.make () in
-  Eio_mock.Clock.set_time clock today;
-  let client_env =
-    object
-      method net = Eio_mock.Net.make "nobody asks the operating system"
-      method clock = clock
-      method mono_clock = mono_clock
-    end
-  in
+  Kirin_testing.run ~now:today @@ fun net ->
+  let sw = Kirin_testing.switch net and env = Kirin_testing.env net in
+  let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now env#mono_clock)) /. 1e9 in
+  let sleep = Eio.Time.Mono.sleep env#mono_clock in
   let rec t =
     {
-      now = (fun () -> Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9);
-      sleep = (fun seconds -> Eio.Time.Mono.sleep mono_clock seconds);
+      now;
+      sleep;
       connections = [];
       attempts = [];
       lookups = [];
       new_client =
         (fun ~sw ->
           let network = { Client.Network.look_up = addresses; connect } in
-          Client.create ~sw ~env:client_env ?limits ?trust ?allow ~network ());
+          Client.create ~sw ~env ?limits ?trust ?allow ~network ());
     }
   and addresses name =
     t.lookups <- t.lookups @ [ name ];
@@ -212,25 +163,26 @@ let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ ->
     List.map address (Option.value (List.assoc_opt name names) ~default:[])
   and connect ~sw:connection_sw to_ port =
     let address = address_to_string to_ in
-    t.attempts <- t.attempts @ [ t.now (), address, port ];
+    t.attempts <- t.attempts @ [ now (), address, port ];
     reach t address;
-    let c, client_side = open_connection t ~sw:connection_sw in
+    let raw, client = Raw.pair net in
+    Eio.Switch.on_release connection_sw (fun () -> Eio.Resource.close client);
+    let flow = (Raw.flow raw :> Eio.Flow.two_way_ty Eio.Resource.t) in
+    let reader = Eio.Buf_read.of_flow flow ~max_size:max_int in
+    let c = { now; sleep; start = today; raw; flow; reader } in
     t.connections <- t.connections @ [ c ];
     Eio.Fiber.fork_daemon ~sw (fun () ->
       (try script c with End_of_file | Eio.Io _ -> ());
       `Stop_daemon);
-    client_side
+    (client :> Client.Network.flow)
   in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    t.sleep longest_test;
-    failwith "somebody waits for ever");
   fn (t.new_client ~sw) t
 
 (* {1 For the tests} *)
 
 let url = "http://server.test/"
 let first_connection t = List.hd t.connections
-let sent c = Buffer.contents c.sent_by_client
+let sent c = Raw.received c.raw
 let count t = List.length t.connections
 
 (* How many GET requests have come over [c]. *)

@@ -613,7 +613,7 @@ let too_slow () =
      | responses -> Alcotest.failf "%s: %d responses" name (List.length responses));
     let outcome = if status = 200 then "commit" else "rollback" in
     Alcotest.(check (list string)) name [ outcome; outcome ] !outcomes;
-    let answered = fst (List.hd (List.rev c.writes)) in
+    let answered = C.first_write c in
     if answered < at || answered > at +. latest then
       Alcotest.failf "%s: at %gs, not at %gs" name answered at
   in

@@ -245,7 +245,8 @@ let early_response () =
   check_seconds "at once" 0. (server.now ());
   let first = first_connection server in
   check_seconds "the connection is closed" 0. (await_closed first);
-  Alcotest.(check (option (float 0.))) "without a goodbye inside of a request" None first.goodbye_at;
+  Alcotest.(check (option (float 0.))) "without a goodbye inside of a request" None
+    (goodbye_at first);
   check_outcome "the next request" (Ok (200, "hello")) (Client.get client url);
   check_int "uses another one" 2 (count server)
 

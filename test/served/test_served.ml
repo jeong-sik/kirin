@@ -21,8 +21,9 @@ let with_server ?config ?peer handler fn =
   let sleep = Eio.Time.Mono.sleep mono_clock in
   let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9 in
   let socket, arrive = C.socket ~sw ~mono_clock ?peer () in
+  let net = Kirin_testing.create ~sw ~env () in
   let connect () =
-    let client = C.create mono_clock in
+    let client = C.create net in
     arrive (Client client);
     client
   in
