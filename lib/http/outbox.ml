@@ -109,12 +109,12 @@ let rec update stream =
     stream.turn <- None
   end;
   Window.set_awaited stream.own_window (wants_to_send && not is_open)
-    ~on_end:(fun () -> close stream Stalled);
+    ~on_end:(fun () -> close stream Output.Stalled);
   update_connection t
 
 and update_connection t =
   let is_awaited = not (Window.is_open t.window || Lwt_dllist.is_empty t.turns) in
-  Window.set_awaited t.window is_awaited ~on_end:(fun () -> fail t Stalled);
+  Window.set_awaited t.window is_awaited ~on_end:(fun () -> fail t Output.Stalled);
   wake t
 
 and close stream failure =
