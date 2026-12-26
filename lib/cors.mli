@@ -5,7 +5,6 @@
     {[
       let app =
         Kirin.cors (`Only [ "https://app.example.com" ])
-        @@ Kirin.logger
         @@ Kirin.router routes
     ]}
 

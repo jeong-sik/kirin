@@ -197,7 +197,16 @@ let test_redirect () =
   leaves "htmx" (204, None, Some "/login?a=1") [ from_htmx ] "/login?a=1";
   leaves "a link that is boosted" (204, None, Some "/login") [ from_htmx; boosted ] "/login";
   leaves "a script" (204, None, Some "about:blank#blocked") [ from_htmx ] " javascript:alert(1)";
-  leaves "other letters" (204, None, Some "/%EA%B0%80%0A%20x") [ from_htmx ] "/가\n x"
+  (* A browser reads a backslash as a slash, and two of them as the start of a host. *)
+  let nasty = "/\\가 x" and written = "/%5C%EA%B0%80%20x" in
+  leaves "other letters" (303, Some written, None) [] nasty;
+  leaves "other letters, with htmx" (204, None, Some written) [ from_htmx ] nasty;
+  List.iter
+    (fun headers ->
+      match answer headers "/a\nb" with
+      | _ -> fail "a line break is in no address"
+      | exception Invalid_argument _ -> ())
+    [ []; [ from_htmx ] ]
 
 (* {1 Responses} *)
 

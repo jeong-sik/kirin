@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -37,7 +36,9 @@ val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
-(** {1 Response Helpers} *)
+(** {1 Response Helpers}
+
+    {!Response} has these, and the functions that look into a response. *)
 
 val text : ?status:Http.Status.t -> string -> Response.t
 val html :
@@ -51,11 +52,18 @@ val page : ?status:Http.Status.t -> Html.t -> Response.t
 (** A part of a page, for a script that puts it into one, see {!Response.fragment}. *)
 val fragment : ?status:Http.Status.t -> Html.t -> Response.t
 
+(** A picture, XML, a calendar: everything without a function of its own. *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 val empty : Http.Status.t -> Response.t
-val redirect : ?status:Http.Status.t -> string -> Response.t
-val redirect_permanent : string -> Response.t
+
+(** Sends the client to another address, with 303 unless [status] says how else, see
+    {!Response.redirection}. *)
+val redirect : ?status:Response.redirection -> string -> Response.t
+
+(** The same for an address that came with the request, see {!Response.redirect_local}. *)
 val redirect_local :
-  ?status:Http.Status.t -> default:string -> string option -> Response.t
+  ?status:Response.redirection -> default:string -> string option -> Response.t
 
 (** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
 val problem :
@@ -69,14 +77,14 @@ val problem :
 val not_found : ?detail:string -> unit -> Response.t
 val bad_request : ?detail:string -> unit -> Response.t
 val server_error : ?detail:string -> unit -> Response.t
-val with_header : string -> string -> Response.t -> Response.t
+
+(** This one header, whatever the response had before under that name. *)
+val set_header : string -> string -> Response.t -> Response.t
+
+(** One more header, for the few that may be there several times. *)
+val add_header : string -> string -> Response.t -> Response.t
+
 val with_status : Http.Status.t -> Response.t -> Response.t
-
-(** {1 Response Inspection} *)
-
-val response_body : Response.t -> Response.body
-val response_status : Response.t -> int
-val response_header : string -> Response.t -> string option
 
 (** {1 Routing}
 
@@ -103,8 +111,6 @@ val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
-val logger : Middleware.t
-
 (** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
 
@@ -115,10 +121,19 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** What code deep in a view can ask for without being passed it, see
+    {!Middleware.provide}. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> Middleware.t
+
 (** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
     it around everything that asks for {!Request.client}. *)
 val behind_proxies :
-  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  ?id:string ->
+  string list ->
+  Middleware.t
 
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t
@@ -131,7 +146,6 @@ val cors :
 val security_headers :
   ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
 
-val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
@@ -237,22 +251,6 @@ val stream :
   ?headers:(string * string) list ->
   ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 Template Shortcuts} *)
-
-type template = Template.t
-type template_context = Template.context
-val template_parse : string -> (template, Template.error) result
-val template_parse_exn : string -> template
-val template_context_empty : template_context
-val template_context : (string * string) list -> template_context
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
-val template_render :
-  ?partials:Template.partials -> template_context -> template -> string
-val template_html :
-  ?partials:Template.partials -> template_context -> template -> Response.t
-val template_interpolate : string -> (string * string) list -> string
-val html_escape : string -> string
-
 (** {1 TLS Shortcuts} *)
 
 val tls_config :
@@ -313,6 +311,7 @@ module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
+module Origin = Origin
 module Proxies = Proxies
 module Cors = Cors
 module Security_headers = Security_headers
@@ -325,6 +324,7 @@ module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
 module Schedule = Schedule
 module Health = Health
@@ -336,12 +336,8 @@ module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
 module Grpc = Grpc
-module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
-module Secure_random = Kirin_secure_random
-
-type webrtc_connection_state = Webrtc_adapter.connection_state =
-  | New | Connecting | Connected | Disconnected | Failed | Closed
+module Secure_random = Secure_random
 module I18n = I18n
 module Schema = Schema
 module Input = Input

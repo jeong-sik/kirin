@@ -35,6 +35,15 @@ let test_parts_that_cannot_be_written () =
       ([ "a\xFFb" ], "/a" ^ nowhere ^ "b");
       ([ "..."; "..a"; "%2e%2e" ], "/.../..a/%252e%252e") ]
 
+let test_ascii () =
+  let every_sign = "https://user@[::1]:80/a-b_c.d~e/f%20?g=h&i=j+k#l!$'()*,;" in
+  List.iter
+    (fun (address, expected) -> check string address expected (Url.ascii address))
+    [ ("", "");
+      (every_sign, every_sign);
+      ("/\\evil.example/가 \"<x>\"", "/%5Cevil.example/%EA%B0%80%20%22%3Cx%3E%22");
+      ("/^`{|}\n\127\255", "/%5E%60%7B%7C%7D%0A%7F%FF") ]
+
 let one_of values = QCheck2.Gen.(oneof (List.map return values))
 
 let gen_text =
@@ -76,7 +85,8 @@ let prop_target =
         host = None
         && target.segments = List.mapi read_part parts
         && fields = List.map (fun (name, value) -> (utf_8 name, utf_8 value)) query
-        && Kirin.Response.is_local address)
+        && Kirin.Response.is_local address
+        && Url.ascii address = address)
 
 let test_routes () =
   let name = "a/b?c d%" in
@@ -110,4 +120,5 @@ let () =
           test_case "parts that cannot be written" `Quick test_parts_that_cannot_be_written;
           test_case "routes" `Quick test_routes;
           QCheck_alcotest.to_alcotest prop_target ] );
+      ("ascii", [ test_case "whole addresses" `Quick test_ascii ]);
       ("block_script", [ test_case "in every spelling" `Quick test_scripts ]) ]

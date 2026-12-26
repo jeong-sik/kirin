@@ -67,5 +67,4 @@ let routes = Kirin.router [
 ]
 
 let () = Kirin.start ~port:9001
-  @@ Kirin.logger
   @@ routes

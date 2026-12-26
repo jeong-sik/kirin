@@ -147,7 +147,7 @@ let run_loader loader ctx =
   | Data json ->
     Kirin.Response.json json
   | Redirect (url, status) ->
-    Kirin.Response.redirect ~status:(Http.Status.of_int status) url
+    Kirin.Response.redirect ?status:(Kirin.Response.redirection_of_int status) url
   | NotFound ->
     Kirin.Response.not_found ()
   | ServerError msg ->

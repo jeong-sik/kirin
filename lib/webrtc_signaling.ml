@@ -176,7 +176,7 @@ let join ?origins ?(about = `Null) ?(ice_servers = []) t ~room req =
   check_about about;
   Websocket.upgrade ?origins ~max_message req (fun ws ->
     let me =
-      { id = Kirin_secure_random.random_hex id_bytes; about; inbox = Eio.Stream.create max_int;
+      { id = Secure_random.random_hex id_bytes; about; inbox = Eio.Stream.create max_int;
         sent = Pile.create (); news = Pile.create () }
     in
     match enter t room me with

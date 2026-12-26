@@ -72,14 +72,19 @@ type config = {
 
 Kirin does not impose a view layer. It supports:
 
-### HTML (Direct)
+### HTML from functions
+```ocaml
+Kirin.page Kirin.Html.(html [] [ body [] [ h1 [] [ text "Hello" ] ] ])
+```
+
+### HTML from elsewhere
 ```ocaml
 Kirin.html "<h1>Hello</h1>"
 ```
 
-### HTMX (Built-in helper)
+### htmx (library `kirin.htmx`)
 ```ocaml
-Kirin.htmx ~target:"#main" ~swap:"innerHTML" html_content
+Kirin_htmx.respond ~layout part req
 ```
 
 ### JSON API
@@ -101,13 +106,11 @@ Kirin.json (`Assoc [("status", `String "ok")])
 ```ocaml
 (* Middleware composes right-to-left with @@ *)
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger        (* 1st: Logs request/response *)
-  @@ Kirin.timing        (* 2nd: Adds X-Response-Time *)
-  @@ Kirin.cors ()       (* 3rd: CORS headers *)
-  @@ Kirin.catch handler (* 4th: Error handling *)
-  @@ routes              (* 5th: Route dispatch *)
+  @@ Kirin.cors ()       (* 1st: CORS headers *)
+  @@ Kirin.catch handler (* 2nd: Error handling *)
+  @@ routes              (* 3rd: Route dispatch *)
 
-(* Execution order: routes → catch → cors → timing → logger *)
+(* Execution order: routes → catch → cors *)
 ```
 
 ## 6. Eio Integration

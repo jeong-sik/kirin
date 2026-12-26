@@ -15,7 +15,6 @@ let hello req =
   Kirin.page Kirin.Html.(html [] [ body [] [ h1 [] [ textf "Hello, %s!" name ] ] ])
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.text "Hello, Kirin!");
        Kirin.get "/hello/:name" hello;
@@ -36,8 +35,10 @@ let () = Kirin.start ~port:8000
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
+- **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **MCP** - Tools, resources and prompts for programs that work with language models
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **HTML from functions** - With a type of its own, so what a user has typed cannot become an element
 - **htmx** - One address for a page and for a part of it, with and without JavaScript
@@ -70,9 +71,10 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - OCaml 5.2+
 - eio, eio_main
 - http 6.x
-- yojson, uri
+- yojson 3.x, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip)
+- logs (for what libraries write)
 
 ## Quick Start
 
@@ -80,7 +82,6 @@ Create `main.ml`:
 
 ```ocaml
 let () = Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "<h1>Hello!</h1>");
      ]
@@ -125,7 +126,7 @@ Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
 
 Parameters are decoded: `/users/J%C3%BCrgen` has the `id` `Jürgen`. They are what
 somebody typed. `Kirin.Html` and templates show them as they are, and a page that is put
-together from strings needs `Kirin.html_escape` for each of them.
+together from strings needs `Kirin.Template.html_escape` for each of them.
 
 The order of the routes does not matter. `/users/new` goes before `/users/:id`,
 and `/users/:id` before `/users/*`. Two routes for the same requests stop the
@@ -211,6 +212,7 @@ Kirin.html "<h1>Hello</h1>"
 Kirin.text "plain text"
 Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"already": "serialized"}|}
+Kirin.data ~content_type:"image/svg+xml" svg
 
 (* Status codes *)
 Kirin.empty `No_content
@@ -221,14 +223,14 @@ Kirin.not_found ()
 Kirin.bad_request ~detail:"The date is in the past." ()
 Kirin.problem `Conflict ~detail:"Somebody else has this seat."
 
-(* Redirects *)
-Kirin.redirect "/new-url"
-Kirin.redirect_permanent "/moved"
+(* Redirects: 303, which is right after a form, or another one *)
+Kirin.redirect "/account"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 
 (* Modify responses *)
 Kirin.html "content"
-|> Kirin.with_header "X-Custom" "value"
-|> Kirin.with_status `Created
+|> Kirin.set_header "Cache-Control" "no-store"   (* this one instead of any before *)
+|> Kirin.add_header "Vary" "Accept-Language"     (* one more *)
 
 (* Cookies *)
 Kirin.html "content"
@@ -255,7 +257,6 @@ let () =
   let db = open_database ~sw ~env in
   let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
-  @@ Kirin.logger
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
 
@@ -270,6 +271,41 @@ let () =
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
 
+## Logs, Metrics and Traces
+
+The server writes one line about each request when it is over, text for a terminal and JSON
+for everything else:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+```
+
+Whatever is written while a request is served has the same id, also in a view, and the
+response has it as `X-Request-Id`. Metrics for Prometheus and traces for OpenTelemetry are
+settings of the server:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config =
+    { Kirin.default_config with
+      metrics = Some metrics; tracer = Some (Kirin.Trace.create (export ~env)) }
+  in
+  Kirin.run ~sw ~env ~config
+  @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
+```
+
+[API.md](./docs/API.md#logs-metrics-and-traces) says how to write lines, numbers and spans of
+your own.
+
 ## Errors
 
 A handler says what is wrong. How that looks is decided in one place, for the
@@ -282,7 +318,6 @@ let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.on_problem error_page
   @@ Kirin.router routes
 ```
@@ -302,8 +337,6 @@ Middlewares are handler transformers: `handler -> handler`
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger              (* Log requests/responses *)
-  @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
   @@ Kirin.compress            (* gzip *)
@@ -322,16 +355,14 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 
 (* On every response, also on the one to an exception *)
-let request_id : Kirin.middleware =
-  Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Request-ID" (generate_id ()) response)
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response -> Kirin.set_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors`, `cache_control` and `on_problem` are
-made with it.
+to every response. `cors`, `cache_control` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 
@@ -370,7 +401,6 @@ addresses of your proxies:
 let () = Kirin.start ~port:8000
   @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
   @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
-  @@ Kirin.logger
   @@ Kirin.router routes
 ```
 
@@ -510,7 +540,7 @@ escaping. It is parsed once, when the program starts, so a mistake in it stops t
 and not a request:
 
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
   <html>
   <head><title>{{title}}</title></head>
   <body>
@@ -536,7 +566,7 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  let ctx = Kirin.template_context_of [
+  let ctx = Kirin.Template.context_of [
     ("title", `String "My Shop");
     ("name", `String "Alice");
     ("logged_in", `Bool true);
@@ -546,10 +576,10 @@ let handler _req =
     ]);
     ("raw_html", `String "<b>Bold</b>");
   ] in
-  Kirin.template_html ctx page
+  Kirin.Template.html ctx page
 ```
 
-`Kirin.template_parse` returns a `Result` instead, for templates that are read
+`Kirin.Template.parse` returns a `Result` instead, for templates that are read
 from files. The error has the line, the column and the reason.
 
 ### Template Features
@@ -639,6 +669,38 @@ let export _req =
 
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.
+
+## Model Context Protocol (MCP)
+
+Programs that work with a language model can use an application over MCP. The
+library is `kirin.mcp`:
+
+```ocaml
+module Mcp = Kirin_mcp
+
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
+
+let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ]
+let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
+```
+
+`Mcp.anyone` lets every program call that reaches the server. With `Mcp.access` a
+function says who is calling, and the tools get to know it. `Mcp.server_for` can
+give each caller other tools. Web pages may call only from `localhost`, unless
+`~origins` says otherwise.
+
+The same server runs over stdio with `Mcp.stdio`. [examples/mcp_server](examples/mcp_server/main.ml)
+does both, and the [API reference](docs/API.md#model-context-protocol) says what is
+there and what is not.
 
 ## File Uploads
 

@@ -8,5 +8,4 @@
 
 let () =
   Kirin.start ?port:(Option.bind (Sys.getenv_opt "PORT") int_of_string_opt)
-  @@ Kirin.logger
   @@ Shopping_list.app ()

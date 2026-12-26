@@ -5,12 +5,13 @@
 (** [yield ()] lets other fibers run. Without Eio there are none. *)
 val yield : unit -> unit
 
-(** [is_cancelled ()] is [true] when this fiber has to stop. *)
+(** [is_cancelled ()] is [true] when somebody has cancelled this fiber. An exception does
+    not tell: [Cancelled] also comes out of other work that a fiber waits for. *)
 val is_cancelled : unit -> bool
 
 (** [in_thread f] is [f ()], in a thread of the operating system, so that other
-    fibers go on while [f] waits for a disk. Without Eio [f] just runs. [f] must
-    not use Eio itself.
+    fibers go on while [f] waits, for a disk or for whoever reads the log. Without Eio
+    [f] just runs. [f] must not use Eio itself.
 
     It ends when [f] has ended, also when the fiber is cancelled in the meantime:
     what [f] opened is never lost. *)

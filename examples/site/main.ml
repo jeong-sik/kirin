@@ -35,7 +35,7 @@ let assets = Static.load_exn ~at:"/assets" "examples/site/public"
 let release = Digest.to_hex (Digest.file Sys.executable_name) ^ Static.version assets
 
 let layout =
-  template_parse_exn
+  Template.parse_exn
     {|<!doctype html>
 <html lang="en">
   <head>
@@ -53,8 +53,8 @@ let layout =
 
 let page ~title ~text links =
   let link post = `Assoc [ "slug", `String post.slug; "title", `String post.title ] in
-  template_html
-    (template_context_of
+  Template.html
+    (Template.context_of
        [
          "title", `String title;
          "text", `String text;
@@ -83,7 +83,6 @@ let show req =
 
 let () =
   start
-  @@ logger
   @@ static assets
   @@ compress
   @@ etag

@@ -176,13 +176,11 @@ module SSE = struct
         complete ();
       ] in
       let body = String.concat "" events in
-      Kirin.Response.make ~status:`OK (`String body)
-      |> Kirin.Response.with_header "Content-Type" "text/event-stream"
-      |> Kirin.Response.with_header "Cache-Control" "no-cache"
+      Kirin.Response.data ~content_type:"text/event-stream" body
+      |> Kirin.Response.set_header "Cache-Control" "no-cache"
     | Error msg ->
       let body = error msg in
-      Kirin.Response.make ~status:`Internal_server_error (`String body)
-      |> Kirin.Response.with_header "Content-Type" "text/event-stream"
+      Kirin.Response.data ~status:`Internal_server_error ~content_type:"text/event-stream" body
 end
 
 (** React Flight protocol support (future) *)

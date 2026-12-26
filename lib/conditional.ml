@@ -33,7 +33,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
       @ Option.to_list
           (Option.map (fun time -> last_modified_field, Kirin_http.Date.to_string time) last_modified)
     in
-    Response.headers (Response.with_headers (headers @ version) (Response.empty `OK))
+    Response.headers (Response.make ~headers:(headers @ version) (`String ""))
   in
   match Precondition.check ?etag ?last_modified req.meth req.headers with
   | Not_modified -> Representation.not_modified fields

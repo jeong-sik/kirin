@@ -276,12 +276,12 @@ let test_logout () =
   let app = make_app () in
   let jar = log_in app in
   let resp, afterwards = post app jar "/logout" in
-  check int "the answer of the handler" 302 (Response.status_code resp);
+  check int "the answer of the handler" 303 (Response.status_code resp);
   check bool "no cache keeps it" true (List.mem "no-store" (names "cache-control" resp));
   check int "the browser has no cookie" 0 (List.length (Cookie_jar.headers afterwards "/"));
   check_account app "a copy of the cookie" "401" jar;
   let resp, _ = post app afterwards "/logout" in
-  check int "once more" 302 (Response.status_code resp)
+  check int "once more" 303 (Response.status_code resp)
 
 (* {1 Changing the data} *)
 

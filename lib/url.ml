@@ -1,8 +1,11 @@
-(* What stays as it is in a part: the unreserved characters of RFC 3986, and two that
-   mean nothing in a path and are common in names, as in [/@name]. *)
-let is_plain = function
-  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' | '~' | ':' | '@' -> true
+(* RFC 3986 section 2.3 *)
+let is_unreserved = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' | '~' -> true
   | _ -> false
+
+(* What stays as it is in a part. The two signs mean nothing in a path, and are common in
+   names, as in [/@name]. *)
+let is_plain = function ':' | '@' -> true | c -> is_unreserved c
 
 let encode text = Octets.escape ~plain:is_plain (Octets.to_utf_8 text)
 
@@ -26,6 +29,15 @@ let path ?(query = []) ?fragment parts =
   let query = match query with [] -> "" | fields -> "?" ^ Urlencoded.encode fields in
   let fragment = match fragment with None -> "" | Some id -> "#" ^ encode id in
   path ^ query ^ fragment
+
+(* RFC 3986 section 2: reserved, unreserved, and the sign of what is encoded already. *)
+let is_for_addresses = function
+  | ':' | '/' | '?' | '#' | '[' | ']' | '@' -> true
+  | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' -> true
+  | '%' -> true
+  | c -> is_unreserved c
+
+let ascii address = Octets.escape ~plain:is_for_addresses address
 
 let script_scheme = "javascript:"
 

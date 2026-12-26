@@ -132,6 +132,4 @@ let () =
   Printf.printf "  { users { id name } }\n";
   Printf.printf "\n";
   Kirin.start ~port:8000
-  @@ Kirin.logger
-  @@ Kirin.timing
   @@ routes

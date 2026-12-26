@@ -29,11 +29,16 @@ type app = {
   mutable status : Unix.process_status option;
 }
 
-(* [through] is a command that runs the program. *)
-let launch ?(through = []) mode arguments =
+(* [through] is a command that runs the program, and [log_to] gets its standard error in
+   place of the file. *)
+let launch ?(through = []) ?log_to mode arguments =
   let log = Filename.temp_file "kirin-lifecycle" ".log" in
   let output, its_output = Unix.pipe ~cloexec:true () in
-  let its_log = Unix.openfile log [ O_WRONLY; O_CLOEXEC ] 0 in
+  let its_log =
+    match log_to with
+    | Some descriptor -> Unix.dup ~cloexec:true descriptor
+    | None -> Unix.openfile log [ O_WRONLY; O_CLOEXEC ] 0
+  in
   let its_input = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
   let command = through @ ("./app.exe" :: mode :: arguments) in
   let pid =
@@ -112,8 +117,8 @@ let kill_what_is_left app =
     ignore (Unix.waitpid [] app.pid : int * Unix.process_status)
   end
 
-let with_app ?through ?(mode = "run") arguments fn =
-  let app = launch ?through mode arguments in
+let with_app ?through ?log_to ?(mode = "run") arguments fn =
+  let app = launch ?through ?log_to mode arguments in
   Fun.protect
     ~finally:(fun () ->
       kill_what_is_left app;
@@ -323,6 +328,33 @@ let background () =
   signal app Sys.sigterm;
   ends app ~saying:("sent the mail" :: good_end) "exit 0"
 
+(* A trace does not lose its end. *)
+let last_spans () =
+  with_app [ "spans=print" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:("span GET /" :: good_end) "exit 0"
+
+(* The time for them does not come out of that for the cleanup. *)
+let spans_that_nobody_takes () =
+  with_app [ "spans=hang"; "grace=0.1"; "cleanup=0.5" ] @@ fun app ->
+  let port = port app in
+  check_response "it answers" (200, "ok") (get port "/");
+  signal app Sys.sigterm;
+  ends app ~saying:good_end "exit 0";
+  await_log app "1 spans of traces were lost in all"
+
+(* The program writes them to its standard output, and more of them than a pipe takes. *)
+let spans_that_nobody_reads () =
+  with_app ~mode:"show-spans" [] @@ fun app ->
+  let port = port app in
+  check_response "it makes them" (200, "ok") (get port "/spans");
+  (match Unix.select [ app.output ] [] [] patience with
+   | [], _, _ -> Alcotest.failf "no span is written. Its log: %s" (log app)
+   | _ :: _, _, _ -> ());
+  for _ = 1 to 5 do check_response "it still answers" (200, "ok") (get port "/") done
+
 let notice () =
   with_app [ "notice=60" ] @@ fun app ->
   let port = port app in
@@ -418,6 +450,11 @@ let no_server () =
   in
   with_app ~mode:"wait" [ Printf.sprintf "port=%d" taken ] @@ fun app ->
   says app "waiting";
+  (* It has tried 100 times. The threads that write the log are gone with each try. *)
+  let threads = Printf.sprintf "/proc/%d/task" app.pid in
+  if Sys.file_exists threads then
+    eventually "few threads" (fun () ->
+      if Array.length (Sys.readdir threads) < 20 then Some () else None);
   signal app Sys.sigterm;
   ends app "SIGTERM"
 
@@ -439,9 +476,11 @@ let is_alive pid =
   | () -> true
   | exception Unix.Unix_error (ESRCH, _, _) -> false
 
-let cluster () =
+let on_a_shared_port port = [ "reuse_port=true"; Printf.sprintf "port=%d" port ]
+
+let cluster ?log_to () =
   let free = free_port () in
-  with_app ~mode:"cluster" [ "reuse_port=true"; Printf.sprintf "port=%d" free ] @@ fun app ->
+  with_app ?log_to ~mode:"cluster" (on_a_shared_port free) @@ fun app ->
   let a_worker_is_up () = Alcotest.(check int) "a worker" free (port app) in
   a_worker_is_up ();
   a_worker_is_up ();
@@ -456,6 +495,46 @@ let cluster () =
   | Error ECONNREFUSED -> ()
   | Error error -> Alcotest.failf "not refused: %s" (Unix.error_message error)
   | Ok _ -> Alcotest.fail "somebody is still there"
+
+(* Until not a single byte has room. *)
+let fill pipe =
+  Unix.set_nonblock pipe;
+  let rec fill_by size =
+    match Unix.single_write_substring pipe (String.make size '.') 0 size with
+    | (_ : int) -> fill_by size
+    | exception Unix.Unix_error ((EAGAIN | EWOULDBLOCK), _, _) -> if size > 1 then fill_by 1
+  in
+  fill_by 4096;
+  Unix.clear_nonblock pipe
+
+(* Its workers start, are replaced and stop all the same. *)
+let a_log_that_nobody_reads () =
+  let reader, writer = Unix.pipe ~cloexec:true () in
+  Fun.protect ~finally:(fun () -> List.iter Unix.close [ reader; writer ]) (fun () ->
+    fill writer;
+    cluster ~log_to:writer ())
+
+(* Each worker has numbers of its own, and a port where they are. *)
+let the_numbers_of_each_worker () =
+  let free = free_port () in
+  with_app ~mode:"cluster-with-metrics" (on_a_shared_port free) @@ fun app ->
+  let said = List.init 4 (fun _ -> line app) in
+  let ports = List.filter_map (fun line -> Scanf.sscanf_opt line "metrics %d%!" Fun.id) said in
+  Alcotest.(check int) "two ports" 2 (List.length (List.sort_uniq compare ports));
+  let count = 20 in
+  for _ = 1 to count do check_response "it answers" (200, "ok") (get free "/") done;
+  let requests_of port =
+    let count line =
+      Scanf.sscanf_opt line "http_server_request_duration_seconds_count{%_[^}]} %d%!" Fun.id
+    in
+    String.split_on_char '\n' (T.body (get port "/"))
+    |> List.filter_map count
+    |> List.fold_left ( + ) 0
+  in
+  (* A request is counted when its response is out, which the client may see before. *)
+  eventually "all requests are counted, each of them once" (fun () ->
+    let counted = List.fold_left (fun sum port -> sum + requests_of port) 0 ports in
+    if counted = count then Some () else None)
 
 let stubborn_workers () =
   let check name arguments stop =
@@ -493,6 +572,9 @@ let () =
           case "a request that cannot be cancelled" stuck;
           case "event streams in several domains" streams;
           case "background work" background;
+          case "the last spans" last_spans;
+          case "spans that nobody takes" spans_that_nobody_takes;
+          case "spans that nobody reads" spans_that_nobody_reads;
           case "notice" notice;
           case "after the notice" after_the_notice;
           case "in a hurry" in_a_hurry;
@@ -504,5 +586,11 @@ let () =
           case "a run that does not end" endless_schedule;
           case "a server that could not begin" no_server;
         ] );
-      ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);
+      ( "cluster",
+        [
+          case "workers" (fun () -> cluster ());
+          case "a log that nobody reads" a_log_that_nobody_reads;
+          case "the numbers of each worker" the_numbers_of_each_worker;
+          case "stubborn workers" stubborn_workers;
+        ] );
     ]

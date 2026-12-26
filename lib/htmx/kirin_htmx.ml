@@ -12,7 +12,7 @@ let json_object fields = Yojson.Safe.to_string (`Assoc fields)
 
 (* Vary is for the cache of the browser. Others know a response by its address only. *)
 let depends_on_request response =
-  Kirin.Response.add_header "vary" Request.vary response
+  Kirin.add_header "vary" Request.vary response
   |> Kirin.Cache_control.(set private_no_cache)
 
 let respond ?status ~layout part req =
@@ -21,12 +21,13 @@ let respond ?status ~layout part req =
      else Kirin.page ?status (layout part))
 
 let redirect address req =
+  (* htmx gives the address to the browser, which would run a script in it. *)
+  let usual = Kirin.redirect (Kirin.Url.block_script address) in
   depends_on_request
-    (if Request.is_htmx req then
-       (* htmx gives the address to the browser, which would run a script in it. *)
-       Kirin.empty `No_content
-       |> Kirin.Response.set_header "HX-Redirect" (Ascii.address (Kirin.Url.block_script address))
-     else Kirin.redirect ~status:`See_other address)
+    (match Kirin.Response.header "location" usual with
+     | Some address when Request.is_htmx req ->
+       Kirin.empty `No_content |> Kirin.set_header "HX-Redirect" address
+     | Some _ | None -> usual)
 
 let response_handling = "responseHandling"
 

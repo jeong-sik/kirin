@@ -20,7 +20,7 @@ let show ?status ?(new_item = Views.empty_fields) ?edited items req =
 
 (* The browser asks for the list next. So does htmx, and nothing is sent again when somebody
    loads the page again. *)
-let show_list_next () = Kirin.redirect ~status:`See_other "/"
+let show_list_next () = Kirin.redirect "/"
 
 let add items req =
   match read_item req with

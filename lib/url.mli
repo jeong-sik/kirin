@@ -30,6 +30,11 @@
     where every text can be written. *)
 val path : ?query:(string * string) list -> ?fragment:string -> string list -> string
 
+(** [ascii address] is a whole address as a header field needs it: what no address can
+    contain, such as a space or [가], is percent-encoded. A [%] stays as it is, so nothing
+    is encoded twice. {!Response.redirect} does this with every address. *)
+val ascii : string -> string
+
 (** [block_script address] is [address], unless its scheme is [javascript]. A
     browser that goes to ["javascript:..."] runs the rest as a program, with the
     rights of the page that it is on. Then it is ["about:blank#blocked"], which is an

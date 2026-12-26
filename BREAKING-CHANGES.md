@@ -174,7 +174,7 @@ last segment), `/:name.json` (a parameter that is a part of a segment),
 
 **Parameters are decoded.** `Kirin.param` gives `Jürgen` for `/users/J%C3%BCrgen`, and
 patterns are written with the characters themselves. A parameter can hold any
-character: **escape it with `Kirin.html_escape` before it goes into a page**, and look
+character: **escape it with `Kirin.Template.html_escape` before it goes into a page**, and look
 at it before it becomes a part of a file name. Remove a `Uri.pct_decode` around it.
 
 **The star.** It stands for whole segments at the end of a pattern, and
@@ -226,6 +226,36 @@ What a client may leave out is an `option`, and what the pattern guarantees is n
 is a mistake in the program, and a 500. Only in a middleware of a scope, on a path
 without a route, it is a 404.
 
+### A response has one function for each thing
+
+**`with_header` is gone** (#184). It added a header, and read as if it set one: a page
+with `Kirin.html page |> Kirin.with_header "content-type" "application/xhtml+xml"` had two
+types. Now there are two functions, whose names say what they do.
+
+| Before | Now |
+|---|---|
+| `with_header name value` | `set_header name value` for a header of which there is one. `add_header name value` for `Vary`, `Link`, `Set-Cookie` and others that may be there several times. |
+| `Response.with_headers list response` | `Response.make ~headers:list`, or `set_header` for each |
+| `Middleware.with_headers list` | `Kirin.on_response (fun _req response -> Kirin.set_header ... response)` |
+| `Response.make ~headers:(Http.Header.of_list list)` | `Response.make ~headers:list`, as in `Response.stream` |
+| `redirect_permanent url` | `` redirect ~status:`Permanent_redirect url ``, or `` `Moved_permanently `` as before |
+| `Kirin.response_status`, `Kirin.response_header`, `Kirin.response_body` | `Kirin.Response.status_code`, `header`, `body` |
+| `Kirin.template_parse`, `template_render` and the others | `Kirin.Template.parse`, `render`, ... |
+| `Kirin.html_escape` | `Kirin.Html`, where every text is escaped, or `Kirin.Template.html_escape` |
+| `Kirin.webrtc_connection_state` | `Kirin.WebRTC.connection_state` |
+
+**`redirect` sends 303 instead of 302.** A browser gets the next page with GET then. After
+a 302 it does so for a POST only: a script that had sent a DELETE sent another DELETE to
+the next page. Pass `` ~status:`Found `` for a 302. `static` sends 307 instead of 302 to
+whoever asks for a directory without the slash at its end.
+
+**`redirect` takes the five statuses of a redirect only.** With any other status it did not
+lead anywhere, and now it does not compile. `Response.redirection_of_int` is for a number
+that comes from elsewhere.
+
+**`redirect` encodes** what no address can contain, such as a space or `가`. An address that
+is encoded already stays as it is.
+
 ### Errors are problems, and one function decides how they look
 
 `Response.problem` makes an error that has no text yet. The nearest
@@ -265,9 +295,8 @@ before, so that a transaction around the handler is rolled back. In the end it
 becomes a 500, and it is written to the log. To answer for an exception of your own,
 pass `~on_exception` to `Kirin.router`.
 
-`logger`, `timing`, `cors`, `with_headers`, `on_problem`, `Metrics.middleware` and
-`Trace.middleware` see the response to an exception now. A middleware of your own
-does with `on_response`:
+`cors` and `on_problem` see the response to an exception now. A
+middleware of your own does with `on_response`:
 
 ```ocaml
 (* Before *)
@@ -276,13 +305,11 @@ let with_version handler req =
 
 (* After *)
 let with_version =
-  Kirin.on_response (fun _req response -> Kirin.with_header "x-version" version response)
+  Kirin.on_response (fun _req response -> Kirin.set_header "x-version" version response)
 ```
 
 **A handler that takes too long** is cancelled, and the response is a 504, which goes
 the same way.
-
-**`Logger.middleware` is gone.** Use `Kirin.logger`.
 
 **In code that looks into responses:**
 
@@ -294,6 +321,163 @@ the same way.
 - `Connection.request` of `kirin.http` has `time` instead of `set_time_limit`.
 - The words after the status are those of the IANA registry: `422 Unprocessable
   Content`. A code that is not there has none.
+
+### The server writes a line about each request
+
+`Kirin.logger`, `Logger.middleware` and `Kirin.timing` are gone (#179). The server writes
+one line about each request when it is over, also about one that could not be read, one
+that took too long, and a stream or a WebSocket at its end:
+
+```ocaml
+(* Before *)
+let () = Kirin.start @@ Kirin.logger @@ Kirin.router routes
+
+(* After *)
+let () = Kirin.start @@ Kirin.router routes
+```
+
+With `on_finished = ignore` in the configuration there are no lines. Another function gets
+each request as a value, `Kirin.Finished.t`, and decides what to do with it.
+
+- The query is not in the line, because it can hold a token. `Kirin.Finished.t` has the
+  whole head of the request.
+- Every response has an `X-Request-Id`, which is `Request.id`. If the application has set
+  one, it is replaced. An id that a proxy has given is taken when the program names the
+  proxy and the field: `behind_proxies ~id:"X-Request-Id" [ "10.0.0.0/8" ]`.
+- `X-Response-Time` is gone. The line, the metrics and the traces have the time until the
+  last byte is out, and the header could only say when the handler had returned. This shows
+  that to the developer tools of a browser:
+
+```ocaml
+let server_timing ~mono_clock handler req =
+  let start = Eio.Time.Mono.now mono_clock in
+  let response = handler req in
+  let took = Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)) in
+  Kirin.add_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
+```
+
+### `Logger` has fewer names
+
+`info`, `debug`, `warn`, `error` and `configure` are called as before. These are gone or
+different (#179):
+
+| Before | Now |
+|---|---|
+| `Fatal` | `Error` |
+| `~trace_id` | The lines have the ids of the request and of the trace by themselves |
+| `emit level message context trace_id` | `info` and the others |
+| `shutdown ()` | The last lines are written when the server stops, and when the program ends |
+| `config`, `string_of_level` | Nothing |
+| `entry.timestamp` | `entry.time` |
+
+- A terminal gets text. Everything else gets JSON, as before. `configure ~format` decides it
+  for both.
+- In text, the values of `~ctx` come behind the message as `user=ada count=3`. Before, they
+  were one JSON object, `context={"user":"ada","count":3}`. In JSON they are where they were.
+- In JSON, the ids are `request_id`, `trace_id` and `span_id` next to the message. Before,
+  the id of a request was in `trace_id`.
+- What libraries write with `Logs` comes out here as well, unless the program has set a
+  reporter. `logs` is a new dependency.
+- When nobody reads the log, lines are lost and counted. Before, the server waited.
+- Kirin requires `yojson` 3.0 or later, whose values are JSON: `Yojson.Safe.t` has neither
+  `` `Tuple `` nor `` `Variant `` there, and `Yojson.Safe.to_string` raises for a float that
+  is not finite.
+
+### `Metrics` has labels with types, and the server fills it
+
+(#179) A label is a function from a value of the program to a text. Before, labels were
+strings, which nobody compared with the names that the metric had been made with.
+
+```ocaml
+(* Before *)
+let imports = Kirin.Metrics.counter metrics "imports_total" ~help:"Imports." ~labels:[ "result" ] () in
+Kirin.Metrics.Counter.inc imports ~labels:[ ("result", "failed") ]
+
+(* After *)
+type result = Done | Failed
+
+let imports =
+  Kirin.Metrics.counter_by metrics "imports_total" ~help:"Imports."
+    [ ("result", function Done -> "done" | Failed -> "failed") ]
+
+let count result = Kirin.Metrics.inc imports result
+```
+
+A metric without labels has the value `()`: `Metrics.inc signups ()`.
+
+| Before | Now |
+|---|---|
+| `Counter.inc ~by:2.` | `inc ~by:2`, a whole number |
+| `Gauge.set`, `Gauge.inc`, `Gauge.dec` | `set`, `add` |
+| `Histogram.observe`, `Histogram.time` | `observe`, `time ~clock` |
+| `Counter.get`, `Gauge.get`, `Counter.reset` | `read` has all values. A test makes a new `create ()` |
+| `Summary` | `histogram`. Quantiles that a process computes cannot be put together with those of others |
+| `~buckets:[\| 0.1; 1. \|]` | `~buckets:[ 0.1; 1. ]`. Without it there are three more: 0.075, 0.75 and 7.5 |
+
+`Metrics.middleware`, `http_metrics` and `normalize_path` are gone. The server counts:
+
+```ocaml
+(* Before *)
+let app = Kirin.Metrics.middleware (Kirin.Metrics.http_metrics metrics) routes
+let () = Kirin.start app
+
+(* After *)
+let () = Kirin.start ~config:{ Kirin.default_config with metrics = Some metrics } routes
+```
+
+Dashboards and alerts need the new names:
+
+| Before | Now |
+|---|---|
+| `http_requests_total` | `http_server_request_duration_seconds_count` |
+| `http_request_duration_seconds` | `http_server_request_duration_seconds` |
+| `http_requests_in_flight` | `http_server_active_requests` |
+| `method`, `path`, `status` | `http_request_method`, `http_route`, `http_response_status_code` |
+
+The name of a counter has to end in `_total`, and no two metrics can have the same name.
+Both raise `Invalid_argument` when the program starts.
+
+### `Trace` finds its way by itself
+
+(#179) A span is a function around the work. It knows what it is a part of, so nobody has to
+pass on a request, and it ends in any case.
+
+```ocaml
+(* Before *)
+let app = Kirin.Trace.middleware ~exporter:(module Kirin.Trace.Json_exporter) () routes
+
+let show_user req =
+  let span = Kirin.Trace.child_span req ~name:"find user" in
+  let user = find_user (Kirin.param "id" req) in
+  Kirin.Trace.finish span;
+  Kirin.html (page user)
+
+(* After *)
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
+
+let config ~env =
+  { Kirin.default_config with tracer = Some (Kirin.Trace.create (export ~env)) }
+
+let show_user req =
+  let user = Kirin.Trace.span "find user" (fun () -> find_user (Kirin.param "id" req)) in
+  Kirin.html (page user)
+```
+
+| Before | Now |
+|---|---|
+| `start`, `child_span`, `finish` | `span name fn` |
+| `set_attr span ~key ~value` | ``add [ (key, `String value) ]`` |
+| `set_error span why` | `set_error why`. An exception is noticed without it |
+| `current_span req`, `to_traceparent` | `headers ()`, for a request to another program |
+| `parse_traceparent` | The server reads the header |
+| `EXPORTER`, `Json_exporter`, `Stderr_exporter` | A function that gets a list of spans. `otlp` makes what OpenTelemetry takes |
+| `start_time`, `end_time`, `duration` | `began` and `ended`, in nanoseconds since 1970 |
+| `new_trace_id`, `new_span_id`, `span_key` | Nothing |
+
+A response has no `traceparent` any more: the standard has it for requests only.
 
 ### `Shutdown` is gone
 
@@ -532,8 +716,7 @@ Some input is judged differently:
 
 ### Templates are parsed once, and a mistake in a template is an error
 
-`Template.render`, `Template.html`, `Kirin.template_render` and
-`Kirin.template_html` take a parsed template, not a string (#164).
+`Template.render` and `Template.html` take a parsed template, not a string (#164).
 `Template.parse` returns a `Result`. `Template.parse_exn` raises
 `Invalid_argument` and is meant for templates in the program text: at the top
 level of a module it stops the program when it starts. A `partials` function
@@ -591,15 +774,15 @@ let partials = function "footer" -> Some "<footer>{{site}}</footer>" | _ -> None
 let handler _req = Kirin.template_html ~partials context template
 
 (* After *)
-let page = Kirin.template_parse_exn
+let page = Kirin.Template.parse_exn
   "{{#if admin}}<a href=/admin>{{label}}</a>{{/if}}{{> footer}}"
-let footer = Kirin.template_parse_exn "<footer>{{site}}</footer>"
+let footer = Kirin.Template.parse_exn "<footer>{{site}}</footer>"
 let partials = function "footer" -> Some footer | _ -> None
-let handler _req = Kirin.template_html ~partials context page
+let handler _req = Kirin.Template.html ~partials context page
 
 (* After: a template from a file *)
 let load path =
-  match Kirin.template_parse (Kirin.Fs_compat.load path) with
+  match Kirin.Template.parse (Kirin.Fs_compat.load path) with
   | Ok page -> page
   | Error e -> failwith (path ^ ": " ^ Kirin.Template.error_to_string e)
 ```
@@ -643,7 +826,7 @@ let handler req =
   let locale = I18n.detect_locale i18n header in
   Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
   (* So that a cache does not give it to readers of other languages. *)
-  |> Response.with_header "vary" "Accept-Language"
+  |> Response.add_header "vary" "Accept-Language"
 ```
 
 ### Plural forms: `Two`, and no English rule for unknown languages
@@ -1396,10 +1579,69 @@ let events stream req =
       (fun () -> while true do send (Eio.Stream.take stream) done))
 ```
 
-### `GET` on the MCP route is a 405
+### MCP is a library on top of Kirin, and only a server
 
-It answered with an event stream on which nothing ever came (#161). MCP
-2025-11-25 has the 405 for a server that sends nothing on its own.
+`Kirin.Mcp` is gone, and `Kirin_mcp` is another interface (#167). Add `kirin.mcp`
+to the `libraries` of your dune file.
+
+A server is now a value with everything it has, instead of one that `add_tool`
+changes. The input of a tool is declared once, and the tool gets it decoded. Who
+may call has to be said: `Mcp.anyone`, or a function from the request to the
+caller.
+
+```ocaml
+(* Before *)
+let server = Kirin.Mcp.create_server ~name:"example" ~version:"1.0.0" ()
+
+let () =
+  Kirin.Mcp.add_tool_sync server ~name:"greet" ~description:"Greets a person"
+    ~schema:(Kirin.Mcp.Schema.object_ [ ("name", Kirin.Mcp.Schema.string ()) ] ~required:[ "name" ])
+    ~handler:(fun params ->
+      let name = Yojson.Safe.Util.(params |> member "name" |> to_string) in
+      `String ("Hello, " ^ name))
+    ()
+
+let routes ~sw ~clock = Kirin.Mcp.routes ~ctx:{ Kirin_mcp.Server.sw; clock } server
+
+(* After *)
+module Mcp = Kirin_mcp
+
+let greet =
+  Mcp.tool "greet" ~description:"Greets a person"
+    Kirin.Schema.(field "name" (string ()))
+    (fun _ name -> Ok [ Mcp.text ("Hello, " ^ name) ])
+
+let server = Mcp.server ~name:"example" ~version:"1.0.0" [ greet ]
+let routes = Mcp.routes server ~access:Mcp.anyone
+```
+
+| Before | Now |
+|---|---|
+| `add_tool_sync`, `add_tool` | `Mcp.tool`; `Mcp.structured_tool` for a result that is JSON |
+| `~schema` with a JSON Schema that is made elsewhere, `tool_of_json_handler` | `Mcp.json_tool`, which gets the arguments as JSON |
+| `~annotations` | `~read_only`, `~destructive`, `~idempotent`, `~open_world` |
+| `~icon` | gone |
+| `add_tool` while the server runs | `Mcp.server_for`, which chooses a server for each request |
+| a tool that raises to say what is wrong | `Error "..."`, which the model can read; what a tool raises goes to the log only |
+| the `ctx` with a switch and a clock | not needed: a tool runs in a fiber of its own, and is cancelled when the client leaves |
+| `add_resource`, `add_prompt` | `Mcp.resource`, `Mcp.template`, `Mcp.prompt`; the arguments of a prompt are declared like the input of a tool |
+| `routes ~prefix:"/ai"` | `routes ~path:"/ai"` |
+| CORS for every site | pages from `localhost` only, see `~origins` of `Mcp.routes` |
+| `Client`, `create_http_client` | gone; Kirin has no MCP client |
+| `Tasks`, `Governance`, `Logging`, `create_server ~log_level ~log_handler` | gone; they changed nothing |
+| `session_header`, `is_initialize_request`, `validate_session`, `with_session_header` | gone; `Mcp.routes` does what they were for |
+| `Jsonrpc`, `Protocol`, `Schema`, `Transport`, `Session`, `Server`, `version` | gone; nothing of the protocol is in the interface |
+
+A client has to ask with `Content-Type: application/json`, and gets a 405 for a
+`GET` and for a `DELETE`. In the older revisions it begins with `initialize`, and
+names the revision that it has got as an answer in the header
+`MCP-Protocol-Version` of every request after that.
+
+### `Time_compat.sleep` needs an event loop
+
+`Kirin.Time_compat.sleep` was `Unix.sleepf` when no clock was set, and stopped every
+fiber of the domain (#167). Now it suspends only the fiber. In a program without the
+event loop of Eio it raises `Effect.Unhandled`: call `Unix.sleepf` there.
 
 ### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
 
@@ -1799,7 +2041,7 @@ let () =
 Functions that put a caller's string into a response header now raise
 `Invalid_argument` when the string contains CR, LF or NUL (#109, #118):
 
-- `Response.make`, `with_header`, `with_headers`, `redirect` and `stream`
+- `Response.make`, `set_header`, `add_header`, `data`, `redirect` and `stream`
 - `Cookie.make`, for the name, `path` and `domain`
 - `Static.file`, for `content_type`
 
@@ -1817,12 +2059,12 @@ name, into a header must check it first.
 (* Before: a line break in [name] added a second header *)
 let tag name resp = Kirin.Response.with_header "X-User" name resp
 
-(* After: with_header raises Invalid_argument on CR, LF or NUL *)
+(* After: set_header raises Invalid_argument on CR, LF or NUL *)
 let has_line_break s = String.exists (fun c -> c = '\r' || c = '\n' || c = '\000') s
 
 let tag name resp =
   if has_line_break name then Kirin.Response.bad_request ()
-  else Kirin.Response.with_header "X-User" name resp
+  else Kirin.Response.set_header "X-User" name resp
 ```
 
 ### `Kirin.static` takes files that were loaded before
@@ -2292,26 +2534,6 @@ let post_loader ~url:_ ~(params : Kirin.Request.params) =
   match List.assoc_opt "id" params with
   | Some id -> Kirin_solid.Router.Data (`String id)
   | None -> Kirin_solid.Router.NotFound
-```
-
-### `Kirin_mcp.Client.t` has a new field
-
-The `Kirin_mcp.Client.t` record has a new field,
-`default_deadline : deadline option` (#86). Code that builds a
-`Client.t` record no longer compiles. `Client.create transport` and
-`Kirin_mcp.create_client transport` compile unchanged. Both take a new
-optional `?deadline`.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let client =
-  { Kirin_mcp.Client.transport; server_capabilities = None;
-    server_info = None; request_id = 0 }
-
-(* After *)
-let client = Kirin_mcp.Client.create transport
 ```
 
 ### `cors` takes the origins, and needs no lists of methods and headers

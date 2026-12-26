@@ -25,11 +25,11 @@
         ()
     ]}
 
-    {b Middleware Bridge:}
+    {b Interceptors:}
     {[
-      (* Convert Kirin middleware to gRPC interceptor *)
-      let logging_interceptor =
-        Kirin.Grpc.interceptor_of_middleware Kirin.logger
+      let server =
+        Kirin.Grpc.grpc_server ()
+        |> Kirin.Grpc.with_interceptor (Kirin.Grpc.logging_interceptor ())
     ]}
 
     @see <https://github.com/jeong-sik/grpc-direct> grpc-direct library
@@ -152,15 +152,23 @@ type bridge_context = {
 let make_interceptor name f =
   Interceptor.make ~name f
 
-(** Create a logging interceptor (similar to Kirin.logger) *)
+(** Writes a line about each unary call to the log, when it is over *)
 let logging_interceptor () =
   make_interceptor "kirin-logger" (fun ctx next ->
     let start = Unix.gettimeofday () in
-    Printf.printf "[gRPC] --> %s\n%!" ctx.Interceptor.method_;
-    let result = next ctx in
-    let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
-    Printf.printf "[gRPC] <-- %s (%.2fms)\n%!" ctx.Interceptor.method_ elapsed;
-    result)
+    let say why =
+      let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
+      Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ elapsed why
+    in
+    match next ctx with
+    | result -> say ""; result
+    | exception exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      say
+        (match exn with
+         | Core.Status.Grpc_error status -> ": " ^ Core.Status.to_string status
+         | _ -> ": " ^ Printexc.to_string exn);
+      Printexc.raise_with_backtrace exn backtrace)
 
 (** Create a timing interceptor that adds timing info *)
 let timing_interceptor () =
@@ -201,9 +209,7 @@ let default_unified_config = {
   grpc_tls = None;
 }
 
-(** Start a unified HTTP + gRPC server.
-
-    Runs both servers concurrently using Eio fibers.
+(** Start a unified HTTP + gRPC server. So far only the gRPC server runs.
 
     Example:
     {[
@@ -226,6 +232,8 @@ let start_unified
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
 
+  Logger.start sw;
+
   (* Set global filesystem for Fs_compat (Eio-native file I/O) *)
   Fs_compat.set_fs (Eio.Stdenv.fs env);
 
@@ -243,19 +251,12 @@ let start_unified
       grpc_services
   in
 
-  (* Start both servers concurrently *)
-  Eio.Fiber.both
-    (fun () ->
-       Printf.printf "[Kirin] HTTP server starting on %s:%d\n%!"
-         config.host config.http_port;
-       (* Use Kirin's HTTP server - handler is already composed *)
-       ignore http_handler;
-       (* TODO: Integrate with Kirin.Server.start when unified server is ready *)
-       ())
-    (fun () ->
-       Printf.printf "[Kirin] gRPC server starting on %s:%d\n%!"
-         config.host config.grpc_port;
-       Server.serve ~sw ~env grpc_server)
+  (* TODO: Integrate with Kirin.Server.start when unified server is ready *)
+  ignore http_handler;
+  Logger.warn "start_unified serves only gRPC so far. Nothing listens on %s:%d for HTTP"
+    config.host config.http_port;
+  Logger.info "gRPC server starting on %s:%d" config.host config.grpc_port;
+  Server.serve ~sw ~env grpc_server
 
 (** {1 gRPC Status Helpers} *)
 

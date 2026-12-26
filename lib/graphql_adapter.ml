@@ -277,7 +277,7 @@ let answer ~enable_introspection ~context schema req json : answer =
 
 let respond ((status, body) : answer) =
   let response = Response.json ~status (basic_to_safe body) in
-  if status = `Method_not_allowed then Response.with_header "allow" "POST" response else response
+  if status = `Method_not_allowed then Response.set_header "allow" "POST" response else response
 
 let handler ?(enable_introspection = true) ~context schema req =
   match json_of req with
@@ -339,7 +339,7 @@ let middleware ?(path = "/graphql") ?(enable_introspection = true) ~context sche
       | `GET | `HEAD ->
         if enable_introspection then playground_handler ~endpoint:path req
         else respond introspection_is_off
-      | _ -> Response.empty `Method_not_allowed |> Response.with_header "allow" "GET, HEAD, POST"
+      | _ -> Response.empty `Method_not_allowed |> Response.set_header "allow" "GET, HEAD, POST"
 
 (** {1 Subscription Support (via WebSocket/SSE)} *)
 

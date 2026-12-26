@@ -67,7 +67,7 @@ val respond :
     ]}
 
     To show a part again after a form was sent, a usual redirect is right:
-    [Kirin.redirect ~status:`See_other "/seats"]. *)
+    [Kirin.redirect "/seats"]. *)
 val redirect : string -> Kirin.Request.t -> Kirin.Response.t
 
 (** [config ()] belongs into the [head] of every page. It makes htmx show an answer with the

@@ -94,7 +94,7 @@ let test_map () =
 
 let test_set () =
   let response =
-    Kirin.text "a" |> Kirin.with_header "ETag" {|"old"|} |> Kirin.with_etag (weak "new")
+    Kirin.text "a" |> Kirin.set_header "ETag" {|"old"|} |> Kirin.with_etag (weak "new")
   in
   check (list string) "in place of the old one" [ {|W/"new"|} ]
     (Http.Header.get_multi (Kirin.Response.headers response) "etag")

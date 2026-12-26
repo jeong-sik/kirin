@@ -85,7 +85,7 @@ let translated req =
   let t = I18n.translator catalogue ~locale in
   let greeting = t "greeting" ~args:[ ("name", "Mina") ] () in
   Kirin.page Kirin.Html.(html [ a_lang locale ] [ body [] [ p [] [ text greeting ] ] ])
-  |> Kirin.with_header "vary" "Accept-Language"
+  |> Kirin.add_header "vary" "Accept-Language"
 
 let test_translated () =
   let headers = [ ("Accept-Language", "ko-KR") ] in
