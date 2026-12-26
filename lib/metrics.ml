@@ -192,10 +192,9 @@ let nanoseconds_in_a_second = 1e9
 
 let time histogram value ~clock fn =
   let start = Eio.Time.Mono.now clock in
-  let result = fn () in
-  let took = Mtime.span start (Eio.Time.Mono.now clock) in
-  observe histogram value (Mtime.Span.to_float_ns took /. nanoseconds_in_a_second);
-  result
+  Fun.protect fn ~finally:(fun () ->
+    let took = Mtime.span start (Eio.Time.Mono.now clock) in
+    observe histogram value (Mtime.Span.to_float_ns took /. nanoseconds_in_a_second))
 
 (* -- Reading ---------------------------------------------------------------- *)
 

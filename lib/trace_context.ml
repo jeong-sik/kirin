@@ -71,7 +71,7 @@ let parse_state lines =
     |> List.map String.trim
     |> List.filter (fun member -> member <> "")
   in
-  if List.compare_length_with members most_members <= 1 && List.for_all is_member members then
+  if List.compare_length_with members most_members <= 0 && List.for_all is_member members then
     members |> shorten ~may_go:is_long |> shorten ~may_go:(fun _ -> true)
   else []
 

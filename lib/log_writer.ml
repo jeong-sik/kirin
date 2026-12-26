@@ -50,7 +50,7 @@ let of_process = Atomic.make (create ())
    for ever, and there is no thread. *)
 let rec current () =
   let t = Atomic.get of_process in
-  if t.pid > 0 then t
+  if t.pid = Unix.getpid () then t
   else begin
     ignore (Atomic.compare_and_set of_process t (create ()) : bool);
     current ()
@@ -148,6 +148,7 @@ let write channel line ~missing =
        t.missing <- Some { lines = 1; channel; say = missing };
        t.lost <- t.lost + 1
      | Some before ->
+       t.missing <- Some { before with lines = before.lines + 1 };
        t.lost <- t.lost + 1);
     Condition.signal t.changed;
     (t.size, t.threads > 0)
@@ -165,7 +166,7 @@ let flush () =
     if looks > 0 && not (is_done ()) then begin
       Thread.delay look_again_after;
       let progress = Atomic.get t.progress in
-      wait progress (if progress = seen then looks - 1 else looks - 1)
+      wait progress (if progress = seen then looks - 1 else patience)
     end
   in
   wait (Atomic.get t.progress) patience
@@ -195,7 +196,7 @@ let rec work t is_over =
 (* A thread begins with the mask of the one that makes it. If it changed its own, a
    signal could still come before that. *)
 let thread_without_signals run =
-  let mask = Thread.sigmask Unix.SIG_BLOCK [] in
+  let mask = Thread.sigmask Unix.SIG_BLOCK not_for_the_writer in
   let thread = try Ok (Thread.create run ()) with exn -> Error exn in
   ignore (Thread.sigmask Unix.SIG_SETMASK mask : int list);
   match thread with
@@ -211,5 +212,5 @@ let start () =
     (* Nobody waits for the thread: it may never get rid of its line. *)
     Mutex.protect t.lock (fun () ->
       is_over := true;
-      t.threads <- 0;
+      t.threads <- t.threads - 1;
       Condition.broadcast t.changed)

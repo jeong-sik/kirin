@@ -8,7 +8,7 @@ let key = Domain.DLS.new_key make
 (* A process that was forked has a copy of the one of its parent. *)
 let random () =
   let state = Domain.DLS.get key in
-  if state.pid > 0 then state.random
+  if state.pid = Unix.getpid () then state.random
   else begin
     let state = make () in
     Domain.DLS.set key state;

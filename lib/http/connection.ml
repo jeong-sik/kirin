@@ -552,7 +552,6 @@ let next_request c application =
   c.status <- None;
   c.ending <- None;
   let to_the_end head answer =
-    let start = Float.max start (Timers.now timers) in
     let finished () =
       let ending =
         match c.ending with

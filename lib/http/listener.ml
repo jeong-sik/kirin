@@ -127,7 +127,7 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
      | exception exn ->
        give_back ();
        (match reason exn with
-        | This_connection -> ()
+        | This_connection -> on_event (Not_opened exn)
         | No_resources ->
           on_event (Cannot_accept exn);
           Eio.Time.Mono.sleep mono_clock pause

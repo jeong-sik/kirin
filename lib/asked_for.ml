@@ -5,7 +5,7 @@ let meth meth = cut (Http.Method.to_string meth)
 
 let whole_path (head : Head.t) =
   match head.target with
-  | Resource target -> target.path ^ Option.fold target.query ~none:"" ~some:(fun q -> "?" ^ q)
+  | Resource target -> target.path
   | Whole_server -> "*"
 
 let path head = cut (whole_path head)

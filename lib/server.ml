@@ -216,6 +216,7 @@ let after_cancelling = 1.
 let run_until await_stop ~config ~on_ready ~sw ~env handler =
   Fs_compat.set_fs (Eio.Stdenv.fs env);
   set_clock env;
+  Logger.start sw;
   let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
   let counts = counts config in
   let leaving, leave = Eio.Promise.create () in
@@ -296,7 +297,7 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
   | Some stop -> run_until (fun () -> Eio.Promise.await stop)
   | None ->
     let { notice; grace; cleanup; tracer; _ } = config in
-    let for_spans = if Option.is_some tracer then 0. else 0. in
+    let for_spans = if Option.is_some tracer then Trace.time_at_the_end else 0. in
     let within = notice +. grace +. after_cancelling +. for_spans +. cleanup in
     let part = Stop_signals.register ~within ~cleanup () in
     Fun.protect ~finally:(fun () -> Stop_signals.unregister part) @@ fun () ->
