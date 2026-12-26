@@ -251,6 +251,21 @@ let test_routes () =
   check_answer "let in" (hello "bob") (ask "/account" (bearer "bob-token"));
   check int "once" 1 !runs
 
+(* One check in front of many routes, whose handlers do not ask who it is. *)
+let test_scope () =
+  let admins_only handler = Auth.require (Auth.only is_admin by_token) (fun _admin -> handler) in
+  let app =
+    Kirin.router
+      (Kirin.get "/" (fun _req -> Kirin.text "hello")
+       :: Kirin.scope "/admin" [ admins_only ]
+            [ Kirin.get "/users" (fun _req -> Kirin.text "ann, bob") ])
+  in
+  let ask target headers = app (request ~target headers) in
+  check_answer "outside" (200, "hello", []) (ask "/" []);
+  check_answer "nobody" (unknown [ {|Bearer realm="api"|} ]) (ask "/admin/users" []);
+  check_answer "a member" forbidden (ask "/admin/users" (bearer "bob-token"));
+  check_answer "an admin" (200, "ann, bob", []) (ask "/admin/users" (bearer "ann-token"))
+
 let () =
   run "Kirin_auth.Auth"
     [
@@ -269,5 +284,6 @@ let () =
         ] );
       ( "caches",
         [ test_case "require" `Quick test_caches; test_case "optional" `Quick test_optional ] );
-      "routes", [ test_case "each has a rule" `Quick test_routes ];
+      ( "routes",
+        [ test_case "each has a rule" `Quick test_routes; test_case "a scope" `Quick test_scope ] );
     ]

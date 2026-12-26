@@ -1028,6 +1028,16 @@ let routes =
     post "/articles" (Auth.require admin) add_article ]
 ```
 
+When handlers do not need to know who it is, a check is a middleware for a whole scope:
+
+```ocaml
+let admins_only handler = Auth.require admin (fun _admin -> handler)
+
+let admin_routes =
+  Kirin.scope "/admin" [ admins_only ]
+    [ Kirin.get "/dashboard" dashboard; Kirin.get "/users" users ]
+```
+
 ---
 
 ## Passwords

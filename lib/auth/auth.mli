@@ -132,6 +132,9 @@ val first : 'p check list -> 'p check
     without an [action] goes to the address of its page, with [next] still in it.
     A request that a script makes, or a program, gets the 401.
 
+    [fun handler -> require check (fun _ -> handler)] is a middleware for
+    {!Kirin.scope}, when the handlers do not need the principal.
+
     {b Caches.} What the handler answers is for this principal. The response gets
     [Cache-Control: private, no-store], unless the handler has set one with
     [private], [no-store] or [no-cache]. So a cache that several people share
