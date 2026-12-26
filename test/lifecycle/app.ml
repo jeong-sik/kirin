@@ -76,16 +76,12 @@ let two_servers () =
   let serve () = Kirin.run ~config ~on_ready ~sw ~env routes; say "stopped" in
   Eio.Fiber.both serve serve
 
-(* Another server may give the port up in a moment. *)
-let try_again () =
+(* The program waits, because the other server may give the port up. *)
+let wait_for_the_port () =
   in_a_switch @@ fun ~sw ~env ->
   match Kirin.run ~config ~on_ready ~sw ~env routes with
   | () -> failwith "the port was free"
-  | exception Kirin.Server.Cannot_listen _ ->
-    say "taken";
-    sleep 1.;
-    Kirin.run ~config:{ config with port = 0 } ~on_ready ~sw ~env routes;
-    say "stopped"
+  | exception Kirin.Server.Cannot_listen _ -> say "waiting"; sleep 60.
 
 (* Of two workers, one that goes on after SIGTERM. *)
 let stubborn_worker () =
@@ -102,7 +98,7 @@ let () =
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
-  | "try-again" -> try_again ()
+  | "wait" -> wait_for_the_port ()
   | "cluster" ->
     Kirin.Cluster.start ~workers:2 (fun () -> Kirin.start ~config ~on_ready routes);
     say "all workers have ended"

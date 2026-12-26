@@ -378,8 +378,8 @@ let two_servers () =
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
 
-(* No server runs in between, so the signal does what it does to every program. *)
-let between_two_tries () =
+(* No server is there, so the signal does what it does to every program. *)
+let no_server () =
   let other = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
   Fun.protect ~finally:(fun () -> Unix.close other) @@ fun () ->
   Unix.bind other (ADDR_INET (Unix.inet_addr_loopback, 0));
@@ -387,8 +387,8 @@ let between_two_tries () =
   let taken =
     match Unix.getsockname other with ADDR_INET (_, port) -> port | ADDR_UNIX _ -> 0
   in
-  with_app ~mode:"try-again" [ Printf.sprintf "port=%d" taken ] @@ fun app ->
-  says app "taken";
+  with_app ~mode:"wait" [ Printf.sprintf "port=%d" taken ] @@ fun app ->
+  says app "waiting";
   signal app Sys.sigterm;
   ends app "SIGTERM"
 
@@ -465,7 +465,7 @@ let () =
           case "a switch that hangs" (hanging "hang-at-close");
           case "a cleanup that hangs in a container" hanging_in_a_container;
           case "two servers" two_servers;
-          case "between two tries" between_two_tries;
+          case "a server that could not begin" no_server;
         ] );
       ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);
     ]

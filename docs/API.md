@@ -78,9 +78,12 @@ let () =
     print_endline "The server has stopped"
 ```
 
+A program can have several servers, each with a `run` of its own. SIGTERM stops all
+of them. `Kirin.Server.stop_on_signal` tells it to the rest of the program, such as
+a loop that takes jobs.
+
 `run` also takes `~stop`, a promise that stops the server when it is resolved. It
-leaves the signals alone then. A program with several servers makes one with
-`Kirin.Server.stop_on_signal` and gives it to each `run`.
+leaves the signals alone then.
 
 `Kirin.Server.serve ~env ~socket handler` serves on a socket that you are
 listening on already.
@@ -124,16 +127,21 @@ SIGTERM and SIGINT (Ctrl-C) stop a server in steps:
 1. For `notice` seconds it serves as before, but `/ready` of `Kirin.Health` answers
    503, and each connection ends with its next response. A load balancer has the
    time to look for another server.
-2. It takes no new clients. Event streams and WebSockets end, so that their
-   clients connect again, elsewhere. Running requests and
+2. It takes no new clients. WebSockets and the streams of `Kirin.Sse.follow` end, so
+   that their clients connect again, elsewhere. Running requests and
    `Kirin.Request.background` have `grace` seconds. What is left is cancelled.
 3. `Kirin.run` returns, and the program does what comes after it. A program that is
    still there after `cleanup` seconds is ended by SIGALRM.
 
-A second Ctrl-C ends the program at once.
+A second Ctrl-C ends the program at once. A program that is to go on after its
+servers, such as a test, calls `Kirin.Server.go_on ()`.
 
-Who sends the signal also decides how long that may take, and kills the program
-when the time is over:
+A statement that a database has not answered yet cannot be cancelled. `run` waits one
+second for such things, and then returns without them. The switch still waits for
+their end.
+
+Who sends the signal also decides how long all of this may take, and kills the
+program when the time is over:
 
 | | Time | Settings that fit |
 |---|---|---|
@@ -143,7 +151,8 @@ when the time is over:
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
 
 A handler that waits for something, such as a long poll, should answer when the
-server stops:
+server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
+the same:
 
 ```ocaml
 let next_message req =
@@ -177,8 +186,8 @@ let app = Kirin.router (Kirin.Health.routes health @ routes)
 | `/ready`, `/readyz` | 503 when a check is `Unhealthy`, when the server stops, or after `Health.set_ready health false` |
 | `/health`, `/healthz` | What each check says; 503 when one is `Unhealthy` |
 
-The checks run at the same time. One that has no answer within half a second is
-`Unhealthy`; `create ~within` changes that.
+The checks run at the same time, each of them once for all who ask while it runs. One
+that has no answer within half a second is `Unhealthy`; `create ~within` changes that.
 
 ### Several Processes
 
@@ -188,8 +197,13 @@ let () = Kirin.Cluster.start ~workers:4 serve
 ```
 
 Each worker is a process with a memory of its own: a crash in one does not touch
-the others, and a worker that ends is started again. SIGTERM stops all of them.
-Linux shares the clients out evenly. macOS gives all of them to one worker.
+the others, and a worker that ends is started again. Linux shares the clients out
+evenly. macOS gives all of them to one worker.
+
+SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
+`start ~grace` changes that. It has to be more than the `notice`, `grace` and
+`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
+above.
 
 ### Limits
 

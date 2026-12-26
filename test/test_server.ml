@@ -404,18 +404,28 @@ let signals_with_stop () =
   Alcotest.(check bool) "SIGTERM is as it was" true
     (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore)
 
-(* A program may go on after its server. Then nothing may end it any more. *)
+(* A signal is for the whole program: it has to end, unless it says that it goes on. *)
 let after_a_signal () =
   let before = Sys.signal Sys.sigterm Signal_ignore in
   let alarm () = (Unix.getitimer ITIMER_REAL).it_value in
-  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm before) (fun () ->
-    (in_a_switch @@ fun ~sw ~env ->
-     Kirin.run ~config ~port:0 ~sw ~env routes
-       ~on_ready:(fun _ -> Unix.kill (Unix.getpid ()) Sys.sigterm);
-     Alcotest.(check bool) "the cleanup has a limit" true (alarm () > 0.));
-    Alcotest.(check (float 0.)) "but not what comes later" 0. (alarm ());
-    Alcotest.(check bool) "the signal is as it was" true
-      (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore))
+  let run on_ready =
+    in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~port:0 ~sw ~env routes ~on_ready
+  in
+  let stop_at_once _ = Unix.kill (Unix.getpid ()) Sys.sigterm in
+  Fun.protect
+    ~finally:(fun () -> Kirin.Server.go_on (); Sys.set_signal Sys.sigterm before)
+    (fun () ->
+      run stop_at_once;
+      Alcotest.(check bool) "it has only so much time" true
+        (alarm () > 0. && alarm () <= config.cleanup);
+      run (fun _ -> Alcotest.fail "another server begins");
+      Kirin.Server.go_on ();
+      Alcotest.(check (float 0.)) "there is no alarm" 0. (alarm ());
+      Alcotest.(check bool) "the signal is as it was" true
+        (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore);
+      let has_begun = ref false in
+      run (fun address -> has_begun := true; stop_at_once address);
+      Alcotest.(check bool) "a server can run again" true !has_begun)
 
 let work_in_the_background () =
   let began = ref false and done_ = ref false in
@@ -452,6 +462,23 @@ let endless_work () =
   check_log "also of a failure on the way" "Failed in the background: Fun.Finally_raised" log;
   Alcotest.(check bool) ("a cancellation is no failure: " ^ log) false
     (T.contains log "Failed in the background: Cancelled")
+
+(* The handler was in the middle of something that cannot be cancelled. *)
+let work_that_comes_too_late () =
+  let at_work, set_at_work = Eio.Promise.create () in
+  let handler req =
+    Eio.Promise.resolve set_at_work ();
+    Eio.Cancel.protect (fun () -> wait 0.2);
+    Kirin.Request.background req (fun () -> Alcotest.fail "it is done");
+    Kirin.text "ok"
+  in
+  let log =
+    log_of (fun () ->
+      while_running ~config:{ config with grace = 0.05 } handler (fun ~sw ~net address ->
+        Eio.Flow.copy_string (get "/") (Eio.Net.connect ~sw net address);
+        Eio.Promise.await at_work))
+  in
+  check_log "the operator learns of it" "Not done in the background" log
 
 (* [on_ready] can say that the program does not want to go on. *)
 let failing_on_ready () =

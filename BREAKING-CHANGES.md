@@ -132,14 +132,17 @@ let () = Kirin.start ~domains:4 routes
 let () = Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes
 ```
 
-**Stopping.** After SIGTERM or SIGINT, running requests have 8 seconds, event
-streams and WebSockets are told to end, and `run` returns. The program then has 5
-seconds for the rest. Before, the signal ended the process in the middle of its
-work. `config` has the times. `run ~stop` leaves the signals alone.
+**Stopping.** After SIGTERM or SIGINT, running requests have 8 seconds, WebSockets
+and the streams of `Sse.follow` end, and `run` returns. The program then has 5
+seconds for the rest, and is ended by SIGALRM if it is still there. Before, the
+signal ended the process in the middle of its work. `config` has the times. A program
+that is to go on after its servers calls `Server.go_on ()`. `run ~stop` leaves the
+signals alone.
 
 `run` also starts the log writer and gives `Fs_compat` the file system, as `start`
 did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
-them.
+them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
+other processes before that, or with `Eio.Process`.
 
 ### `Shutdown` is gone
 
@@ -165,6 +168,9 @@ let () =
   save_state ()
 ```
 
+What comes after `run` is skipped when `run` raises, for example because the port is
+taken. What has to happen in any case belongs to the switch.
+
 To stop a server from the program itself, give `run` a promise as `~stop` and
 resolve it. A handler learns of the end from `Request.stopping`, and
 `Request.background` is for work that goes on after the response.
@@ -186,7 +192,11 @@ let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
-- `Health.check` returns the status of each check instead of JSON.
+- `Health.check t req` returns the status of each check instead of JSON. The checks run
+  in the background of the request, and need Eio and a clock: a test calls them in
+  `Eio_main.run`, or in `Eio_mock.Backend.run_full` with `Time_compat.set_clock`.
+- The status of a check that has raised is `the check failed`. The exception is in the
+  log only.
 - `ready_status t` is now `ready t req`, a `result`. `is_ready` is gone.
 - `live_handler` takes no `t`.
 - In the answer of `/ready`, the reason `drain` is `held_back` now, and a failing
@@ -1009,6 +1019,18 @@ A `Hub` keeps the last messages once, and a client is a position in them.
 and one that has missed too much. With `~snapshot:(fun () -> [])` a client is not
 told that it has missed something.
 
+A server that stops ends the streams of `Sse.follow` by itself, but not those of
+`Sse.stream`: it waits for them as for any other request. One that has no end, such
+as the one with `Eio.Stream.take` above, has to look itself:
+
+```ocaml
+let events stream req =
+  Kirin.Sse.stream (fun send ->
+    Eio.Fiber.first
+      (fun () -> Eio.Promise.await (Kirin.Request.stopping req))
+      (fun () -> while true do send (Eio.Stream.take stream) done))
+```
+
 ### `GET` on the MCP route is a 405
 
 It answered with an event stream on which nothing ever came (#161). MCP
@@ -1320,7 +1342,8 @@ let tell db id =
 ### `Cluster.start` stops its workers, and gives up after repeated fast crashes
 
 - SIGTERM and SIGINT stop the whole cluster (#166): each worker gets a SIGTERM, and
-  a SIGKILL if it is still there after `grace` seconds (default 15). Then `start`
+  a SIGKILL if it is still there after `grace` seconds (default 15). That has to be
+  more than the `notice`, `grace` and `cleanup` of the workers together. Then `start`
   returns. Before, these signals ended only the first process, and the workers
   went on and kept the port.
 - `start` raises `Crash_loop { worker; crashes }` when one worker ends
