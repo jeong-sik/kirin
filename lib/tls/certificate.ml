@@ -86,7 +86,11 @@ let write file ~permissions text =
    connection begins. *)
 let pair chain key =
   let shown = chain, key in
-  match chain, Tls.Config.server ~certificates:(`Single shown) () with
+  let config =
+    Tls.Config.server ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
+      ~certificates:(`Single shown) ()
+  in
+  match chain, config with
   | certificate :: _, Ok (_ : Tls.Config.server) ->
     Ok { shown; valid_until = snd (X509.Certificate.validity certificate) }
   | [], Ok _ -> Error (Unusable "there is none")
