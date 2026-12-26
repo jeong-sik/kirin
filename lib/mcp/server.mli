@@ -14,6 +14,9 @@ val choose : ('p -> 'p t) -> 'p t
     a client of the older revisions begins. *)
 val initialize : 'p t -> 'p Watch.t -> Jsonrpc.params -> Jsonrpc.reply
 
+(** What a client gets when a function of the application has raised. *)
+val internal_error : Jsonrpc.reply
+
 type answer =
   | Unknown_method of Jsonrpc.error
   | At_once of Jsonrpc.reply

@@ -528,7 +528,20 @@ let in_the_older_revisions () =
   check_failed "an error" "The card was refused" (result "badly" (call "badly"));
   Alcotest.(check (list string)) "one of each"
     [ {|ada: tool "pay", pay: answered|}; {|ada: tool "pay", pay: failed: The card was refused|} ]
-    (List.rev !heard)
+    (List.rev !heard);
+  (* This function of the application is only asked in the older revisions. *)
+  heard := [];
+  let access = Mcp.access ~id:(fun _ -> failwith "a secret") by_token in
+  let handler =
+    Kirin.router (Mcp.routes (server [ pay ]) ~access ~on_finished:(fun call -> heard := in_words call :: !heard))
+  in
+  let log =
+    log_of (fun () ->
+      check_error "nobody can say who it is" ~id:(`Int 1) ~status:200 ~code:(-32603)
+        (ask_in session handler ~headers "tools/call" (M.call "pay" [ ("how", `String "well") ])))
+  in
+  Alcotest.(check (list string)) "an exception" [ {|ada: tool "pay", not there: raised: Failure("a secret")|} ] !heard;
+  check_log "the log" {|MCP: the id of the caller failed: Failure("a secret")|} log
 
 let who_listens_changes_nothing () =
   let handler = serve (server [ pay ]) ~on_finished:(fun _ -> failwith "the disk is full") in

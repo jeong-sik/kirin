@@ -129,11 +129,12 @@ let request t req principal id meth params =
       match Server.answer t.server watch Legacy meth params with
       | Unknown_method error -> respond id (Error error)
       | At_once reply -> respond id reply
-      | Work work ->
-        run req id params (fun ~report ->
-          match client_of t req principal with
-          | None -> Some (work ~report)
-          | Some client -> Calls.run t.calls client id (fun () -> work ~report))))
+      | Work work -> (
+        match Watch.attempt watch ~what:"the id of the caller" (fun () -> client_of t req principal) with
+        | None -> respond id Server.internal_error
+        | Some None -> run req id params (fun ~report -> Some (work ~report))
+        | Some (Some client) ->
+          run req id params (fun ~report -> Calls.run t.calls client id (fun () -> work ~report)))))
 
 (* A client of 2026-07-28 takes a call back by closing its connection. *)
 let notification t req principal meth params =
