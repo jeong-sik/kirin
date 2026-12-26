@@ -136,6 +136,10 @@ val connect :
     waits at that moment gets the error. Drivers other than the two that kirin is
     tested with work in the same way.
 
+    OCaml cannot fork a process that has started a domain, not even after the end
+    of that domain. So with {!Cluster}, call [connect] in the function that every
+    worker runs, and not before [Cluster.start]. {!Migrate.up} can run there too.
+
     {b SQLite} gets one connection that stays open until [sw] ends, whatever
     [max_size], [idle_timeout] and [max_age] say. An in-memory database lives as
     long as that connection. SQLite checks foreign keys only after [PRAGMA
