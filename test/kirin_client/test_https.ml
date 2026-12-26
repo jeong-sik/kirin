@@ -99,9 +99,14 @@ let authorities () =
   in
   let certificate, key = Certificates.certificate in
   let certificate = X509.Certificate.encode_pem certificate in
+  let says_nothing =
+    let extensions = X509.Extension.(singleton Key_usage (true, [ `Key_cert_sign ])) in
+    Certificates.(sign "Who knows" key ~by:trusted.signs ~extensions)
+  in
   refuses "nothing" "";
   refuses "no PEM" "/etc/ssl/ca.pem";
   refuses "the certificate of a server" certificate;
+  refuses "one that does not say what it is" (X509.Certificate.encode_pem says_nothing);
   refuses "one among authorities" (Certificates.trusted.pem ^ certificate);
   refuses "a key" (X509.Private_key.encode_pem key)
 

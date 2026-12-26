@@ -83,6 +83,12 @@ let idle_time () =
   check "the server would wait longer" [ "Keep-Alive", "max=100, Timeout=300" ] 30.;
   check "what is no number" [ "Keep-Alive", "timeout=soon" ] 30.
 
+let endings =
+  [
+    "closed", finish; "reset", reset;
+    "a response that nobody has asked for", (fun c -> send c "HTTP/1.1 408 Request Timeout\r\n\r\n");
+  ]
+
 (* The server may do so at any moment, and the client notices it at once. *)
 let ended_while_idle () =
   List.iter
@@ -98,10 +104,19 @@ let ended_while_idle () =
       check_seconds name 5. (await_closed (first_connection server));
       check_hello name (post client);
       check_int name 2 (count server))
-    [
-      "closed", finish; "reset", reset;
-      "a response that nobody has asked for", (fun c -> send c "HTTP/1.1 408 Request Timeout\r\n\r\n");
-    ]
+    endings
+
+(* No fiber runs between the end of the connection and the next request. *)
+let ended_when_wanted () =
+  List.iter
+    (fun (name, ending) ->
+      run (always hello) @@ fun client server ->
+      check_hello name (get client);
+      settle ();
+      ending (first_connection server);
+      check_hello name (post client);
+      check_int name 2 (count server))
+    endings
 
 let one_for_each_origin () =
   let names = [ "server.test", [ "192.0.2.1" ]; "other.test", [ "192.0.2.1" ] ] in
@@ -320,6 +335,7 @@ let tests =
     Alcotest.test_case "a rest that nobody reads" `Quick unread_rest;
     Alcotest.test_case "how long it is idle" `Quick idle_time;
     Alcotest.test_case "it ends while it is idle" `Quick ended_while_idle;
+    Alcotest.test_case "it ends when it is wanted" `Quick ended_when_wanted;
     Alcotest.test_case "one for each origin" `Quick one_for_each_origin;
     Alcotest.test_case "how many are idle" `Quick bounds;
     Alcotest.test_case "the last one is used first" `Quick the_last_one_first;

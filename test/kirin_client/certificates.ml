@@ -51,6 +51,7 @@ let server_for host ~by =
   let extensions =
     X509.Extension.(
       singleton Subject_alt_name (false, names)
+      |> add Basic_constraints (true, (false, None))
       |> add Key_usage (true, [ `Digital_signature ])
       |> add Ext_key_usage (false, [ `Server_auth ]))
   in
