@@ -385,6 +385,31 @@ let test_middleware_tag () =
   check int "HEAD" 304
     (status (after ~meth:`HEAD ~headers:[ "If-None-Match", tag ] (Kirin.text "hello")))
 
+(* A cache takes these over into its copy, and a middleware around this one sees what the
+   handler has set. A 304 has no content, so nothing about it either. With a tag, a time says
+   nothing more (RFC 9110, 15.4.5). *)
+let test_middleware_fields_of_304 () =
+  let kept =
+    [
+      "cache-control", "max-age=60"; "content-location", "/en";
+      "content-security-policy", "default-src 'self'"; "expires", "0"; "set-cookie", "a=1";
+      "set-cookie", "b=2"; "vary", "Accept-Language";
+    ]
+  and left_out =
+    [
+      "content-encoding", "identity"; "content-language", "en"; "content-length", "5";
+      "last-modified", date;
+    ]
+  in
+  let tag = Etag.to_string (Etag.generate "hello") in
+  let response =
+    after ~headers:[ "If-None-Match", tag ]
+      (Response.with_headers (kept @ left_out) (Kirin.html "hello"))
+  in
+  check int "status" 304 (status response);
+  check string "no body" "" (Response.body_to_string response);
+  check field_list "fields" (List.sort compare (("etag", tag) :: kept)) (fields response)
+
 let test_middleware_keeps_versions () =
   let page = Kirin.text "hello" |> Kirin.with_etag (weak "7") in
   check (option string) "the tag of the handler" (Some {|W/"7"|}) (header "etag" (after page));
@@ -457,6 +482,7 @@ let () =
       ( "middleware",
         [
           case "the tag of a body" test_middleware_tag;
+          case "its 304" test_middleware_fields_of_304;
           case "versions of the handler" test_middleware_keeps_versions;
           case "parts" test_middleware_range;
           case "streams" test_middleware_streams;
