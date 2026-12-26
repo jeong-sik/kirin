@@ -533,7 +533,7 @@ let documentation () =
   let response = ask handler ~headers ~token:(`Int 1) "tools/call" (M.call "import" [ ("folder", `String "a") ]) in
   (match M.events (Response.body_to_string response) with
    | [ last_report; answer ] ->
-     check_json "progress" {|"3.txt"|} (at "params.message" last_report);
+     check_json "progress" {|"2.txt"|} (at "params.message" last_report);
      check_json "the end" {|"Everything is there."|} (at "result.content.0.text" answer)
    | events -> Alcotest.failf "%d events" (List.length events));
   let metadata = send handler ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp" in

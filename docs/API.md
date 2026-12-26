@@ -1614,8 +1614,8 @@ does not keep a result for a client that comes back.
 
 ### Who May Call
 
-`Mcp.anyone` lets everybody call. Otherwise a function says who it is, and the
-tools get what it returns:
+`Mcp.anyone` lets everybody call who can reach the port. Otherwise a function says
+who is calling, and the tools get what it returns:
 
 ```ocaml
 let access =

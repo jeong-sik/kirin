@@ -223,7 +223,8 @@ type oauth = {
 
 type 'p access
 
-(** Everybody may call, and the application does not know who it is. *)
+(** Everybody may call who can reach the port, and the application does not know
+    who it is. *)
 val anyone : unit access
 
 (** [access ~id principal] lets the application decide. [principal] sees every
