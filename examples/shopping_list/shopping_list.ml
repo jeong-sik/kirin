@@ -12,7 +12,7 @@ let read_item req =
   let typed = Result.value (Kirin.form_body req) ~default:[] in
   let text name = Option.value (List.assoc_opt name typed) ~default:"" in
   Kirin.Schema.decode_pairs item typed
-  |> Result.map_error (fun errors -> { Views.name = text "name"; amount = ""; errors })
+  |> Result.map_error (fun errors -> { Views.name = text "name"; amount = text "amount"; errors })
 
 (* The part with the list for htmx, and the page with it for everybody else. *)
 let show ?status ?(new_item = Views.empty_fields) ?edited items req =

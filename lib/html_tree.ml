@@ -8,7 +8,7 @@ type t =
   | Element of { name : string; attributes : attribute list; content : t list }
 
 (* Browsers read names of attributes without regard to case. *)
-let same_name a b = String.equal a b
+let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
 
 (* Browsers take the first of two attributes with one name, and drop the other. Here the
    last one counts, and classes add up. *)

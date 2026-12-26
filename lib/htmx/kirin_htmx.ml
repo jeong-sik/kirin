@@ -22,7 +22,7 @@ let respond ?status ~layout part req =
 
 let redirect address req =
   depends_on_request
-    (if Request.wants_fragment req then
+    (if Request.is_htmx req then
        (* htmx gives the address to the browser, which would run a script in it. *)
        Kirin.empty `No_content
        |> Kirin.Response.set_header "HX-Redirect" (Ascii.address (Kirin.Url.block_script address))
@@ -43,7 +43,8 @@ let shown_answers : Yojson.Safe.t =
 
 let config ?(settings = []) () =
   let settings =
-    (response_handling, shown_answers) :: settings
+    if List.mem_assoc response_handling settings then settings
+    else (response_handling, shown_answers) :: settings
   in
   Html.(meta [ a_name "htmx-config"; a_content (json_object settings) ])
 
@@ -89,6 +90,6 @@ let preserve = hx "preserve" "true"
 (* {1 Scripts} *)
 
 let on event program =
-  if event = "" then
+  if String.exists (function 'A' .. 'Z' -> true | _ -> false) event then
     invalid_arg (Printf.sprintf "Kirin_htmx.on: the capital letters of %s would be lost" event);
   hx ("on:" ^ event) program

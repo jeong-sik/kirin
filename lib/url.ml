@@ -13,7 +13,7 @@ let unwritable = "\u{FFFD}"
    do something else with it than to send it.
    https://url.spec.whatwg.org/#double-dot-path-segment *)
 let writable = function
-  | ".." -> unwritable
+  | "." | ".." -> unwritable
   | part -> String.concat unwritable (String.split_on_char '\000' part)
 
 let path ?(query = []) ?fragment parts =
@@ -23,7 +23,7 @@ let path ?(query = []) ?fragment parts =
     | parts -> parts
   in
   let path = "/" ^ String.concat "/" (List.map (fun part -> encode (writable part)) parts) in
-  let query = "?" ^ Urlencoded.encode query in
+  let query = match query with [] -> "" | fields -> "?" ^ Urlencoded.encode fields in
   let fragment = match fragment with None -> "" | Some id -> "#" ^ encode id in
   path ^ query ^ fragment
 
@@ -41,7 +41,7 @@ let is_script address =
        | '\t' | '\n' | '\r' -> reads_scheme (i + 1) matched
        | c -> Char.lowercase_ascii c = script_scheme.[matched] && reads_scheme (i + 1) (matched + 1)
   in
-  let rec first i = if i < length && address.[i] = ' ' then first (i + 1) else i in
+  let rec first i = if i < length && address.[i] <= ' ' then first (i + 1) else i in
   reads_scheme (first 0) 0
 
 let block_script address = if is_script address then "about:blank#blocked" else address

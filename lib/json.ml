@@ -224,7 +224,7 @@ let write ~plain value =
       let character = Uchar.utf_decode_uchar decoded in
       let code = Uchar.to_int character in
       if plain code then Buffer.add_utf_8_uchar out character
-      else if code <= first_astral then add_escape out code
+      else if code < first_astral then add_escape out code
       else begin
         let above = code - first_astral in
         add_escape out (0xD800 lor (above lsr 10));
