@@ -649,9 +649,10 @@ Inside `{{#each}}` blocks:
 - `{{@last}}` - True if last item
 
 Other names are looked up in the item, then in the items around it, then in the
-context. `{{this.name}}` looks only in the item. A partial that includes itself
-for the children of an item needs `{{#each this.children}}`: without `this`, an
-item without children would find the children of its parent.
+context. `{{this.name}}` looks only in the item, so write it for a field that an
+item may lack: on a page with a `description`, `{{description}}` prints that one
+for an item without its own. For the same reason, a partial that includes itself
+for the children of an item needs `{{#each this.children}}`.
 
 **Example:**
 ```ocaml

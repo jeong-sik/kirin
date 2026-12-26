@@ -49,9 +49,11 @@
     looked up like that and [name] only in the user that was found.
 
     [this] is the current item, or the whole context outside of [each].
-    [this.name] does not look further out. A partial that includes itself for
-    the children of an item needs [{{#each this.children}}]: without [this],
-    an item without children would find the children of its parent.
+    [this.name] does not look further out, so it is the way to write a field
+    that an item may lack: on a page with a [description], [{{description}}]
+    prints that one for an item without its own. For the same reason, a
+    partial that includes itself for the children of an item needs
+    [{{#each this.children}}].
 
     [@index] (from 0), [@first] and [@last] are the place of the item in the
     innermost [each].

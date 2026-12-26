@@ -36,9 +36,10 @@ Seven things render differently:
 - `{{else}}` belongs to the innermost open section. In `unless` and `each` it
   used to be a variable without a value.
 - Inside `{{#each}}`, a name that the item does not have is looked up outside
-  of it. A partial that includes itself for the children of an item needs
-  `{{#each this.children}}`, or an item without children finds the children of
-  its parent.
+  of it. If a page and some of its items have a `description`, write
+  `{{this.description}}` for that of the item. A partial that includes itself for
+  the children of an item needs `{{#each this.children}}`, or an item without
+  children finds the children of its parent.
 - `{{this}}` is the current item, also when the item is an object. A field with
   the name `this` is `{{this.this}}`.
 - `10.0` prints `10`, not `10.`, and large numbers keep all digits.
