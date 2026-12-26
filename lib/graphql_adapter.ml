@@ -6,7 +6,7 @@
 
     {b Features:}
     - Schema-first development
-    - HTTP endpoint (POST /graphql, GET for introspection)
+    - HTTP endpoint for GET and POST
     - Built-in error handling
     - Context passing for auth/request data
 
@@ -28,10 +28,9 @@
           ~resolve:(fun _info () id -> find_user id)
       ]
 
-      let routes = Kirin.router [
-        Kirin.post "/graphql" (Kirin.Graphql.handler schema);
-        Kirin.get "/graphql" (Kirin.Graphql.playground_handler);
-      ]
+      let answer = Kirin.Graphql.handler schema ~context:ignore
+
+      let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" answer ]
     ]}
 *)
 
@@ -143,40 +142,29 @@ type graphql_request = {
 
 let request_of_json : Yojson.Safe.t -> graphql_request option = function
   | `Assoc fields -> (
-      match List.assoc_opt "query" fields with
-      | Some (`String query) ->
-        let operation_name =
-          match List.assoc_opt "operationName" fields with
-          | Some (`String name) -> Some name
-          | _ -> None
-        in
-        let variables =
-          match List.assoc_opt "variables" fields with
-          | Some `Null | None -> None
-          | Some _ as variables -> variables
-        in
-        Some { query; operation_name; variables }
+      (* [null] is as good as nothing. *)
+      let field name = match List.assoc_opt name fields with Some `Null -> None | value -> value in
+      let request query operation_name =
+        Some { query; operation_name; variables = field "variables" }
+      in
+      match field "query", field "operationName" with
+      | Some (`String query), None -> request query None
+      | Some (`String query), Some (`String name) -> request query (Some name)
       | _ -> None)
   | _ -> None
 
 let parse_request body = Option.bind (Result.to_option (Json.parse body)) request_of_json
 
-(** Maximum nesting depth of a variables value. GraphQL variables
-    don't legitimately nest beyond 10-20; cap at 64 leaves headroom for
-    unusual but plausible schemas while preventing a deeply-nested
-    attacker-supplied [variables] payload from blowing the call stack. *)
-let max_value_depth = 64
-
 (** Convert Yojson.Safe.t to Graphql_parser.const_value.
-    @raise Yojson.Json_error if the value nests deeper than [max_value_depth].
-           [execute] turns it into [Error], so the HTTP handlers answer
-           with a GraphQL error instead of raising. *)
+    @raise Yojson.Json_error if the value nests deeper than
+           [Graphql_document.max_value_nesting]. [execute] turns it into [Error], so the
+           HTTP handlers answer with a GraphQL error instead of raising. *)
 let yojson_to_const_value (v : Yojson.Safe.t) : Graphql_parser.const_value =
   let rec walk depth value =
-    if depth > max_value_depth then
+    if depth > Graphql_document.max_value_nesting then
       raise (Yojson.Json_error
                (Printf.sprintf "variables nested deeper than %d levels"
-                  max_value_depth));
+                  Graphql_document.max_value_nesting));
     match value with
     | `Null -> `Null
     | `Bool b -> `Bool b
@@ -201,10 +189,10 @@ let yojson_to_const_value (v : Yojson.Safe.t) : Graphql_parser.const_value =
 (** Convert variables to Graphql format *)
 let convert_variables (vars : Yojson.Safe.t option) : (string * Graphql_parser.const_value) list =
   match vars with
-  | None -> []
+  | None | Some `Null -> []
   | Some (`Assoc pairs) ->
     List.map (fun (key, value) -> (key, yojson_to_const_value value)) pairs
-  | Some _ -> []
+  | Some _ -> raise (Yojson.Json_error "variables must be an object")
 
 (** Convert Yojson.Basic.t to Yojson.Safe.t for response. Every
     constructor of [Yojson.Basic.t] is also a constructor of
@@ -217,59 +205,84 @@ let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t = (v :> Yojson.Safe.t)
 let request_error message : Yojson.Basic.t =
   `Assoc [("errors", `List [`Assoc [("message", `String message)]])]
 
-let run schema ctx ?variables operation =
+(* The operation that a request asks for, and the variables for it. *)
+let prepare { query; operation_name; variables } =
   match convert_variables variables with
-  | exception Yojson.Json_error message -> Error (request_error message)
-  | variables -> Schema.execute schema ctx ~variables [ Graphql_parser.Operation operation ]
+  | exception Yojson.Json_error message -> Error message
+  | variables ->
+    Graphql_document.read ?operation_name ~variables query
+    |> Result.map (fun operation -> (operation, variables))
+
+let run schema ctx (operation, variables) =
+  Schema.execute schema ctx ~variables [ Graphql_parser.Operation operation ]
 
 let execute schema ~ctx ~query ?variables ?operation_name () =
-  match Graphql_document.read ?operation_name query with
+  match prepare { query; operation_name; variables } with
   | Error message -> Error (request_error message)
-  | Ok operation -> run schema ctx ?variables operation
+  | Ok prepared -> run schema ctx prepared
 
-(* The parameters of a GET. One that is empty is as good as none. *)
-let request_in_query req =
+(* The response of GraphQL, with the status that it has when it is not in a batch. *)
+type answer = Http.Status.t * Yojson.Basic.t
+
+let refuse ?(status = `Bad_request) message : answer = (status, request_error message)
+let invalid_request = refuse "Invalid GraphQL request"
+let introspection_is_off = refuse ~status:`Forbidden "Introspection is disabled"
+let no_subscriptions = refuse "Subscriptions are not served over HTTP"
+
+(* A form on another site can send a text that is JSON, with the cookies of a user, but it
+   cannot say so. A script there can leave the type out, so that is refused as well. *)
+let json_of_post req =
+  if Request.media_type req <> Some "application/json" then
+    Error
+      (refuse ~status:`Unsupported_media_type
+         "The Content-Type of a POST has to be application/json")
+  else Result.map_error (fun _ -> invalid_request) (Json.parse (Request.body req))
+
+(* The parameters of a GET, as the object that a POST has. One that is empty is as good as
+   none. *)
+let json_of_query req =
   let parameter name =
     match Request.query name req with
     | Some "" | None -> None
     | Some _ as value -> value
   in
-  match parameter "query", Option.map Json.parse (parameter "variables") with
-  | None, _ | _, Some (Error _) -> None
-  | Some query, variables ->
-    Some
-      {
-        query;
-        operation_name = parameter "operationName";
-        variables = Option.map Result.get_ok variables;
-      }
+  let text name = Option.fold (parameter name) ~none:`Null ~some:(fun value -> `String value) in
+  match Option.fold (parameter "variables") ~none:(Ok `Null) ~some:Json.parse with
+  | Error _ -> Error invalid_request
+  | Ok variables ->
+    Ok
+      (`Assoc
+         [ ("query", text "query"); ("operationName", text "operationName");
+           ("variables", variables) ])
 
-let refuse ?(status = `Bad_request) message =
-  Response.json ~status (basic_to_safe (request_error message))
+let json_of req = if Request.meth req = `POST then json_of_post req else json_of_query req
 
-let introspection_is_off () = refuse ~status:`Forbidden "Introspection is disabled"
+let answer ~enable_introspection ~context schema req json : answer =
+  match Option.map prepare (request_of_json json) with
+  | None -> invalid_request
+  | Some (Error message) -> refuse message
+  | Some (Ok ({ optype = Subscription; _ }, _)) -> no_subscriptions
+  | Some (Ok ({ optype = Mutation; _ }, _)) when Request.meth req <> `POST ->
+    (* Every other method has to leave things as they are. A link or an image on another
+       site can send a GET with the cookies of a user. HEAD comes here too. *)
+    refuse ~status:`Method_not_allowed "A mutation needs a POST"
+  | Some (Ok (operation, _))
+    when (not enable_introspection) && Graphql_document.asks_about_schema operation ->
+    introspection_is_off
+  | Some (Ok prepared) -> (
+      match run schema (context req) prepared with
+      | Ok (`Response data) -> (`OK, data)
+      | Ok (`Stream _) -> no_subscriptions
+      | Error response -> (`Bad_request, response))
+
+let respond ((status, body) : answer) =
+  let response = Response.json ~status (basic_to_safe body) in
+  if status = `Method_not_allowed then Response.with_header "allow" "POST" response else response
 
 let handler ?(enable_introspection = true) ~context schema req =
-  (* Every other method has to leave things as they are. A link or an image on another
-     site can send a GET with the cookies of a user. HEAD comes here too. *)
-  let may_change = Request.meth req = `POST in
-  let request = if may_change then parse_request (Request.body req) else request_in_query req in
-  match request with
-  | None -> refuse "Invalid GraphQL request"
-  | Some { query; operation_name; variables } -> (
-      match Graphql_document.read ?operation_name query with
-      | Error message -> refuse message
-      | Ok { optype = Mutation; _ } when not may_change ->
-        refuse ~status:`Method_not_allowed "A mutation needs a POST"
-        |> Response.with_header "allow" "POST"
-      | Ok operation
-        when (not enable_introspection) && Graphql_document.asks_about_schema operation ->
-        introspection_is_off ()
-      | Ok operation -> (
-          match run schema (context req) ?variables operation with
-          | Ok (`Response data) -> Response.json (basic_to_safe data)
-          | Ok (`Stream _) -> refuse "Subscriptions are not served over HTTP"
-          | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)))
+  match json_of req with
+  | Error refusal -> respond refusal
+  | Ok json -> respond (answer ~enable_introspection ~context schema req json)
 
 (** GraphQL Playground HTML handler
 
@@ -325,7 +338,7 @@ let middleware ?(path = "/graphql") ?(enable_introspection = true) ~context sche
       | (`GET | `HEAD) when Option.is_some (Request.query "query" req) -> answer req
       | `GET | `HEAD ->
         if enable_introspection then playground_handler ~endpoint:path req
-        else introspection_is_off ()
+        else respond introspection_is_off
       | _ -> Response.empty `Method_not_allowed |> Response.with_header "allow" "GET, HEAD, POST"
 
 (** {1 Subscription Support (via WebSocket/SSE)} *)
@@ -379,20 +392,14 @@ let error_with_path message path =
     Prevents resource exhaustion from unbounded batch payloads. *)
 let max_batch_size = 10
 
-let batched_handler ?(max_batch = max_batch_size) ~context schema req =
-  let answer json =
-    match request_of_json json with
-    | None -> basic_to_safe (request_error "Missing query field")
-    | Some { query; operation_name; variables } -> (
-        match execute schema ~ctx:(context req) ~query ?variables ?operation_name () with
-        | Ok (`Response data) -> basic_to_safe data
-        | Ok (`Stream _) -> basic_to_safe (request_error "Subscriptions not supported in batch")
-        | Error response -> basic_to_safe response)
-  in
-  match Request.meth req, Json.parse (Request.body req) with
-  | `POST, Ok (`List requests) ->
+let batched_handler ?(max_batch = max_batch_size) ?(enable_introspection = true) ~context schema
+    req =
+  let answer = answer ~enable_introspection ~context schema req in
+  match json_of req with
+  | Error refusal -> respond refusal
+  | Ok (`List requests) ->
     let count = List.length requests in
     if count > max_batch then
-      refuse (Printf.sprintf "Batch size %d exceeds maximum of %d" count max_batch)
-    else Response.json (`List (List.map answer requests))
-  | _, (Ok _ | Error _) -> handler ~context schema req
+      respond (refuse (Printf.sprintf "Batch size %d exceeds maximum of %d" count max_batch))
+    else Response.json (`List (List.map (fun json -> basic_to_safe (snd (answer json))) requests))
+  | Ok json -> respond (answer json)

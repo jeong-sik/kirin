@@ -2060,16 +2060,31 @@ let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" a
 ```
 
 A POST has `query`, `operationName` and `variables` as JSON in its body, a GET has them
-in its query string. Only a POST runs a mutation: other sites can send a GET with the
-cookies of a user, by a link for example. A GET for a mutation gets 405.
+in its query string. Only a POST runs a mutation, and its `Content-Type` has to be
+`application/json`. Other sites can send a GET with the cookies of a user, by a link for
+example, and a form can send a text that is JSON, but not with this type. A GET for a
+mutation gets 405, a POST with another type or without one gets 415.
 
 What cannot be executed gets 400 and `{"errors":[{"message":"…"}]}`. That is also what
-happens to an operation that selects more than 5,000 fields, with its fragments written
-out, and to a document of more than 1,000,000 bytes.
+happens to an operation that is too large:
+
+- The document has more than 1,000,000 bytes.
+- It has more than 5,000 fields and fragments, with the fragments written out, or more than
+  200 of them inside each other.
+- It keeps the library busy for too long. The library compares the name of each field with all
+  others next to it, again for every fragment around them and for each object of a list. Below
+  a field 800 fields next to each other are fine, and so are 300 inside of five fragments. A
+  variable counts each time that it is used, with its size.
+
+What a field costs, only the schema knows. A client can ask for an expensive one 5,000 times,
+under different names. Lists inside of lists multiply: `friends { friends { friends { name } } }`
+with 50 friends each has 125,000 names. So a schema needs limits of its own, for the length of
+its lists and for how many of them can be inside each other. The description of the schema has
+such lists as well: `__schema { types { fields { type { fields { … } } } } }`.
 
 `handler ~enable_introspection:false` answers questions about the schema with 403.
-`batched_handler` also takes an array of requests. `middleware ~path` serves the
-GraphQL Playground to a GET without a `query`.
+`batched_handler` does the same, and also takes an array of requests. `middleware ~path`
+serves the GraphQL Playground to a GET without a `query`.
 
 ---
 

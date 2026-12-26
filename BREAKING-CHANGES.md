@@ -1990,11 +1990,20 @@ let answer = Kirin.Graphql.handler schema ~context:ignore in
 Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
 ```
 
-`Graphql.execute` and the handlers refuse documents that were taken before:
+`Graphql.execute` and the handlers refuse requests that were taken before:
 
 - two operations, or two fragments, with one name, and a fragment that is missing,
-- more than 5,000 fields, counted with the fragments written out,
-- more than 1,000,000 bytes. A long text belongs into a variable.
+- more than 5,000 fields and fragments, counted with the fragments written out, or more than
+  200 of them inside each other,
+- too many fields next to each other: 800 below a field are fine, and 300 inside of five
+  fragments,
+- more than 1,000,000 bytes. A long text belongs into a variable, and a large variable is used
+  once and not in every field,
+- `variables` that are neither an object nor `null`, and an `operationName` that is no text.
+  Before, they were ignored.
+
+A subscription gets its 400 before its resolver runs. `batched_handler` has
+`~enable_introspection` too.
 
 A resolver that looks at `info.field.selection_set` finds inline fragments where the
 document has fragment spreads, and nothing in `info.fragments`.
