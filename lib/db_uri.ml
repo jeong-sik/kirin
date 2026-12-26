@@ -6,8 +6,7 @@ let sqlite = "sqlite3"  (* its address is the path of a file *)
 let understood text uri =
   let ats = String.fold_left (fun count char -> if char = '@' then count + 1 else count) 0 text in
   let path = Uri.path uri in
-  ats = (if Option.is_some (Uri.userinfo uri) then 1 else 0)
-  && (Option.is_none (Uri.host uri) || path = "" || String.starts_with ~prefix:"/" path)
+  ats >= 0 && (Option.is_none (Uri.host uri) || path = "" || String.starts_with ~prefix:"/" path)
 
 let scheme_alone uri = Uri.make ?scheme:(Uri.scheme uri) ()
 

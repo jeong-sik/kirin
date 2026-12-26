@@ -63,7 +63,7 @@ let token dialect text i =
   match text.[i], dialect with
   | (' ' | '\t' | '\n' | '\r' | '\011' | '\012'), _ -> Ok (None, i + 1)
   | '-', Postgresql when starts_with text "--" i ->
-    Ok (None, skip_while text (fun char -> char <> '\n' && char <> '\r') i)
+    Ok (None, skip_while text (fun char -> char <> '\n') i)
   | '-', Sqlite when starts_with text "--" i ->
     Ok (None, skip_while text (fun char -> char <> '\n') i)
   | '/', _ when starts_with text "/*" i ->

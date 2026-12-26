@@ -152,7 +152,7 @@ let check_applied migrations applied =
   each
     (fun (version, record) ->
       match Versions.find_opt version migrations with
-      | None when is_newer version -> stop (Newer_version (fst (Versions.max_binding applied)))
+      | None when is_newer version && version < 0 -> stop (Newer_version version)
       | None -> stop (Unknown_version version)
       | Some { checksum; _ } when checksum <> record.recorded_checksum ->
         stop (Changed_script version)
@@ -218,7 +218,7 @@ let statements db dialect direction { version; up; down; in_transaction; _ } =
     | Script.Postgresql, false when Db.max_size db < 2 -> stop (Needs_two_connections version)
     | Script.Sqlite, true | Script.Postgresql, (true | false) -> Ok ()
   in
-  match Script.split dialect (Byte_order_mark.strip script) with
+  match Script.split dialect script with
   | Error { line; opened_by } -> stop (No_end { version; line; opened_by })
   | Ok statements ->
     let* () = each (check_statement dialect ~version) statements in

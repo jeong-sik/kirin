@@ -123,7 +123,7 @@ let connect ~sw ~env ?(config = default_config) uri =
     match server with
     | Sqlite -> 1, infinity, infinity, None
     | Postgresql | Other ->
-      config.max_size, config.idle_timeout, config.max_age, Some env#domain_mgr
+      config.max_size, config.idle_timeout, infinity, Some env#domain_mgr
   in
   let pool, close =
     on_own_switch ~sw (fun ~sw ->
@@ -137,7 +137,7 @@ let connect ~sw ~env ?(config = default_config) uri =
   (* [connect_timeout] limits the first connection. *)
   match with_session ~acquire_timeout:infinity db ignore with
   | Ok () -> Ok db
-  | Error error -> close (); Error error
+  | Error error -> Error error
   | exception exn ->
     let bt = Printexc.get_raw_backtrace () in
     close ();
