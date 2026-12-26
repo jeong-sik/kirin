@@ -215,6 +215,5 @@ let routes =
 let () =
   print_endline "🦌 Agent Hub (Kirin Edition) starting on port 8989...";
   Kirin.start ~port:8989
-  @@ Kirin.logger
   @@ Kirin.cors `Any
   @@ routes

@@ -1029,8 +1029,9 @@ let clients_that_take_nothing () =
   C.take_only c 1000;
   check_end "after the limit" (1. +. Limits.default.write) c;
   check_notes "the function" [ "closed" ] noted;
-  (* The function has ended normally. The log says what was wrong. *)
-  check_troubles "stalled" [ "the client took no data for too long" ] c
+  (* The function has ended normally. The server knows what was wrong. *)
+  check_troubles "no defect" [] c;
+  Alcotest.(check (list string)) "the end" [ "GET / 101 stalled" ] (C.endings c)
 
 (* -- a room ----------------------------------------------------------------- *)
 

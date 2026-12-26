@@ -6,6 +6,7 @@ Complete API documentation for the Kirin OCaml web framework.
 
 - [Core Types](#core-types)
 - [Server](#server)
+- [Logs, Metrics and Traces](#logs-metrics-and-traces)
 - [Request](#request)
 - [Typed Input](#typed-input)
 - [Response](#response)
@@ -66,9 +67,7 @@ val start :
 ```
 
 ```ocaml
-let () = Kirin.start ~port:3000
-  @@ Kirin.logger
-  @@ Kirin.router [...]
+let () = Kirin.start ~port:3000 @@ Kirin.router [...]
 ```
 
 `host` and `port` replace those of `config`. `on_ready` gets the address when
@@ -113,6 +112,9 @@ type config = {
   notice : float;         (* 0 *)
   grace : float;          (* 8 *)
   cleanup : float;        (* 5 *)
+  on_finished : Finished.t -> unit;  (* Logger.finished *)
+  metrics : Metrics.t option;        (* None *)
+  tracer : Trace.t option;           (* None *)
 }
 
 val default_config : config
@@ -130,6 +132,8 @@ val default_config : config
   `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
 - `max_connections`: at the limit new clients wait.
 - `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
+- `on_finished`, `metrics` and `tracer`: see [Logs, Metrics and
+  Traces](#logs-metrics-and-traces).
 
 ### Stopping
 
@@ -149,7 +153,8 @@ servers, such as a test, calls `Kirin.Server.go_on ()`.
 
 A statement that a database has not answered yet cannot be cancelled. `run` waits one
 second for such things, and then returns without them. The switch still waits for
-their end.
+their end. The last spans of a [tracer](#traces) have two seconds more, and the last lines
+of the log have one when nobody reads it.
 
 Who sends the signal also decides how long all of this may take, and kills the
 program when the time is over:
@@ -160,6 +165,9 @@ program when the time is over:
 | [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
 | [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+With a [tracer](#traces), each `grace` has to be two seconds shorter: `grace = 6.` in place
+of the default, and `grace = 1.` for Fly.io.
 
 A handler that waits for something, such as a long poll, should answer when the
 server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
@@ -200,6 +208,15 @@ let app = Kirin.router (Kirin.Health.routes health @ routes)
 The checks run at the same time, each of them once for all who ask while it runs. One
 that has no answer within half a second is `Unhealthy`; `create ~within` changes that.
 
+`create ~build` says which version of the program it is, for whoever waits for the new one.
+A [metric](#metrics) can say the same:
+
+```ocaml
+let build = [ ("version", "1.4.2"); ("commit", "b1946ac") ]
+let health = Kirin.Health.create ~build [ ("database", Kirin.Db.health_check db) ]
+let () = Kirin.Metrics.info metrics "app_build_info" ~help:"What runs here." build
+```
+
 ### Several Processes
 
 ```ocaml
@@ -212,9 +229,32 @@ the others, and a worker that ends is started again. Linux shares the clients ou
 evenly. macOS gives all of them to one worker.
 
 SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
-`start ~grace` changes that. It has to be more than the `notice`, `grace` and
-`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
-above.
+`start ~grace` changes that. A worker needs its `notice`, `grace` and `cleanup` together, a
+second more for what cannot be cancelled, and two more with a [tracer](#traces). With the
+settings for Kubernetes above, `~grace:29.` gives them nearly all of its 30 seconds.
+
+Each worker counts for itself, and on the port that they share, any of them answers. So
+[metrics](#metrics) need a port of their own in each worker, such as the first one that is
+free:
+
+```ocaml
+let rec serve_metrics ~sw ~env port =
+  match Kirin.run ~sw ~env ~port (Kirin.Metrics.handler metrics) with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System EADDRINUSE; _ } ->
+    serve_metrics ~sw ~env (port + 1)
+
+let serve () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config = { Kirin.default_config with reuse_port = true; metrics = Some metrics } in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~config routes)
+    (fun () -> serve_metrics ~sw ~env 9101)
+```
+
+With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
+process with several `domains` has one set of numbers and needs none of this.
 
 ### Limits
 
@@ -262,6 +302,189 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
   should end soon after that.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
+
+---
+
+## Logs, Metrics and Traces
+
+What the one who runs a server sees of it. All of it is told by the server itself, so
+there is no middleware to add, and no order to remember.
+
+### Log
+
+There is a line about each request when it is over, on standard error. A terminal gets
+text, and everything else JSON:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+2026-12-26T09:31:15.004Z INFO  GET /news 200 75.0s 18240B 203.0.113.7, the client left request=6a1e...
+```
+
+```json
+{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"GET /users/42 200 3.2ms 512B 203.0.113.7","context":{"method":"GET","path":"/users/42","route":"/users/:id","status":200,"seconds":0.0032,"sent":512,"client":"203.0.113.7","ending":"whole"},"request_id":"0b2f5c1d9e4a47c08f6d3b7a1c5e9f24"}
+```
+
+The time goes from the first byte of the request to the last one of the response, and the
+size is all that was sent. A stream has its line at its end, and so has a WebSocket. A
+request that no handler has seen, because it could not be read, has one as well.
+
+The query is not there, because it can hold what does not belong into a log. The path is
+there as it was asked for, so for a route such as `/reset/:token` it has the token.
+`on_finished`, below, can leave such a request out. The metrics have only the route.
+
+The application writes into the same log:
+
+```ocaml
+Kirin.Logger.info "Signed up" ~ctx:[ ("user", `Int 42) ]
+```
+
+Every line that is written while a request is served has its id: in a view, in the function
+of a stream, in `Request.fork` and `Request.background`. The response has it as
+`X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
+or it is the one that a [proxy](#behind-a-proxy) has given.
+
+A message is one line, whatever a client has put into it. No request waits for the one who
+reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
+is so while a server runs. A program without one, or with `Kirin.Grpc.Server.serve`, calls
+`Kirin.Logger.start sw` for it.
+
+```ocaml
+let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
+```
+
+Some platforms take standard output for the log and standard error for what is wrong:
+`configure ~output:stdout ~errors:stderr`. Neither of the two waits for the one who reads the
+other.
+
+`on_finished` in the configuration of the server decides about the lines for requests. It
+gets each one as a value:
+
+```ocaml
+(* No line when the load balancer asks whether the server is alive. *)
+let on_finished (request : Kirin.Finished.t) =
+  if request.route <> Some "/live" then Kirin.Logger.finished request
+
+let config = { Kirin.default_config with on_finished }
+```
+
+A program that has a logger already gets all entries as values, those of Kirin too. Kirin
+itself writes nothing any more then, so the function keeps each of them:
+
+```ocaml
+let () =
+  Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
+    My_logger.write (severity_of level) message context;
+    if level = Error then Alarm.ring ?request_id message)
+```
+
+Libraries that write with [`Logs`](https://erratique.ch/software/logs) come out in the same
+log, unless the program has set a reporter for them.
+
+### Metrics
+
+`Kirin.Metrics` counts, and answers in the format of Prometheus:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+type payment = Paid | Refused
+
+let payments =
+  Kirin.Metrics.counter_by metrics "app_payments_total" ~help:"Payments."
+    [ ("result", function Paid -> "paid" | Refused -> "refused") ]
+
+let pay _req =
+  Kirin.Metrics.inc payments Paid;
+  Kirin.text "Thank you"
+
+let routes = [ Kirin.post "/pay" pay; Kirin.get "/metrics" (Kirin.Metrics.handler metrics) ]
+
+let () =
+  Kirin.start ~config:{ Kirin.default_config with metrics = Some metrics }
+  @@ Kirin.router routes
+```
+
+| | |
+|---|---|
+| `counter`, `inc` | What only goes up. The name ends in `_total`. |
+| `gauge`, `set`, `add` | What goes up and down |
+| `histogram`, `observe`, `time` | How values are distributed, such as the time that something takes |
+| `counter_by`, `gauge_by`, `histogram_by` | The same, split by labels |
+| `counter_of`, `gauge_of` | A number that somebody has already, such as the length of a queue |
+| `info` | A text, such as the version of the program |
+
+Each combination of labels is a series of its own, which takes memory here and in Prometheus
+as long as the program runs. So the values of a label come from the program and not from a
+client: a function makes them out of a value of the program.
+
+With `metrics` in its configuration, a server has these:
+
+| Name | |
+|---|---|
+| `http_server_request_duration_seconds` | A histogram of the requests that are over, by `http_request_method`, `http_route`, `http_response_status_code` and `error_type`. A stream is in here with all of its time. |
+| `http_server_active_requests` | Requests that are not over |
+| `kirin_active_connections`, `kirin_connections_total` | Connections that are open, and all so far |
+| `kirin_connections_limit`, `kirin_connections_limit_reached_total` | `max_connections`, and how often so many were open |
+| `kirin_accept_errors_total` | Connections that could not be accepted, by `error_type` |
+| `kirin_upgraded_connections`, `kirin_event_streams`, `kirin_background_tasks` | What is going on for longer |
+| `kirin_log_lines_lost_total`, `kirin_spans_lost_total` | Lines of the log, and spans of traces, that nobody has taken in time |
+| `process_*`, `ocaml_gc_*` | Memory, CPU time and descriptors of the program |
+
+The names are those of [OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/)
+where it has one. These numbers tell a lot about a program, so `/metrics` should not be open
+to everybody.
+
+They are the numbers of one process. All its `domains` count together, but each worker of
+`Kirin.Cluster` counts for itself and needs [a port of its own](#several-processes) for
+`/metrics`.
+
+### Traces
+
+A trace says what a program has done for a request, in which order and for how long. It goes
+on when one program asks another one.
+
+```ocaml
+let send_mail order =
+  Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
+    Mail.send order)
+
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let tracer = Some (Kirin.Trace.create (export ~env)) in
+  Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+```
+
+The server makes a span for each request, and `Kirin.Trace.span` one for a part of it. It
+finds by itself what it is a part of, wherever the code runs that belongs to the request. The
+lines of the log have the id of the trace.
+
+`export` gets the spans that are over, every 5 seconds or as soon as there are 512, and may
+take its time: no request waits for it, as long as it waits with functions of Eio.
+`print_endline` would hold up the server until somebody reads. `Trace.otlp` makes what a
+[collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry takes, as the body of
+a POST to `/v1/traces`, or as a line of a file.
+
+The span of a request is over when its response is out. Work of `Request.background` that
+goes on after that belongs into a span of its own.
+
+Another program goes on with the trace when it gets the headers for that:
+
+```ocaml
+let ask_for_the_price item =
+  Kirin.Trace.span "GET /prices/:item" ~kind:Client (fun () ->
+    Http_client.get ("https://prices.internal/prices/" ^ item) ~headers:(Kirin.Trace.headers ()))
+```
+
+When a request has such headers itself (`traceparent`, [W3C Trace
+Context](https://www.w3.org/TR/trace-context-2/)), its trace goes on here. Whoever has begun a
+trace decides whether it is kept. Of those that begin here, `create ~sample:0.1` keeps a
+tenth.
 
 ---
 
@@ -709,9 +932,8 @@ all of them:
 An exception goes through the middlewares as it is: a transaction around the
 handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
 once, and its text goes to the log only. The middlewares of Kirin that add something
-to a response get this one as well: CORS headers are there, the logger has the
-status, a metric counts it. [One of your own](#custom-middleware) does that with
-`on_response`.
+to a response get this one as well, so CORS headers are there.
+[One of your own](#custom-middleware) does that with `on_response`.
 
 An application can answer for exceptions of its own:
 
@@ -767,7 +989,7 @@ val with_status : Http.Status.t -> Response.t -> Response.t
 **Example:**
 ```ocaml
 Kirin.json data
-|> Kirin.with_header "X-Request-ID" "abc123"
+|> Kirin.with_header "Location" "/users/42"
 |> Kirin.with_status `Created
 ```
 
@@ -915,14 +1137,9 @@ patterns has.
 ### Built-in Middleware
 
 ```ocaml
-(** Logger - logs requests and responses *)
-val logger : middleware
-
-(** Timing - adds X-Response-Time header *)
-val timing : middleware
-
 (** Who asks, when there are proxies in front, see Behind a Proxy *)
-val behind_proxies : ?client:string -> ?scheme:string -> ?host:string -> string list -> middleware
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> ?id:string -> string list -> middleware
 
 (** One address for a site, see Behind a Proxy *)
 val canonical : ?from:string list -> string -> middleware
@@ -946,6 +1163,9 @@ val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> midd
 (** How many seconds the handlers inside have *)
 val time_limit : float -> middleware
 
+(** What code deep in a view can ask for, see Values for Views *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> middleware
+
 (** Compose middlewares into pipeline *)
 val pipeline : middleware list -> middleware
 ```
@@ -961,18 +1181,19 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
+  ?id:string ->       (* none: the id of a request is random *)
   string list -> middleware
 ```
 
 ```ocaml
-(* nginx on the same machine *)
-Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
+(* nginx on the same machine. It sets X-Request-Id, see below *)
+Kirin.behind_proxies ~id:"X-Request-Id" [ "127.0.0.1"; "::1" ]
 
 (* A load balancer in a private network, with a CDN in front of it *)
 Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
-Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+Kirin.behind_proxies ~client:"CF-Connecting-IP" ~id:"CF-Ray" [ "127.0.0.1"; "::1" ]
 
 (* The external load balancer of Google Cloud, which adds its own address too *)
 Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
@@ -989,6 +1210,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
+| `Request.id` | random | the same, or the field given as `~id` |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -1008,7 +1230,11 @@ Some things have to be right outside of the program:
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Request-Id $request_id;  # for ~id:"X-Request-Id"
   ```
+- Name a field as `~id` only when the proxy writes it. nginx without the last line, Cloudflare
+  and others pass on the `X-Request-Id` of a client, who could give all of its requests the
+  same id, or that of somebody else.
 - Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
   With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
   `canonical` would send them around in a circle. There, nginx has to pass on what the
@@ -1037,6 +1263,28 @@ Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 `https://example.com/a?b`. A browser asks again each time, so nobody is left with an
 answer of yesterday. Requests for a host that is not named here are answered as they are,
 because a health check asks for the address of the machine.
+
+### Values for Views
+
+A view that needs to know who is logged in, or the language of the page, would get it
+through every function on the way there. `provide` puts it next to the request instead:
+
+```ocaml
+let language : string Eio.Fiber.key = Eio.Fiber.create_key ()
+
+(* Deep in a view *)
+let greeting () =
+  match Eio.Fiber.get language with
+  | Some "ko" -> "안녕하세요"
+  | Some _ | None -> "Hello"
+
+let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
+let app = Kirin.provide language language_of @@ Kirin.router routes
+```
+
+The value is there in handlers, in the function of a stream or an upgrade, in
+`Request.fork` and in `Request.background`. It is not there in another domain.
+`Eio.Fiber.get` works only inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
 
@@ -1141,21 +1389,6 @@ let auth_required : Kirin.middleware = fun handler req ->
   match Kirin.header "Authorization" req with
   | Some token when verify_token token -> handler req
   | _ -> Kirin.problem `Unauthorized
-```
-
-**Example - Request Logging:**
-```ocaml
-let log_requests : Kirin.middleware = fun handler req ->
-  let start = Unix.gettimeofday () in
-  let log req response =
-    Printf.eprintf "%s %s %d %.3fms\n"
-      (Http.Method.to_string (Kirin.Request.meth req))
-      (Kirin.Request.path req)
-      (Kirin.Response.status_code response)
-      ((Unix.gettimeofday () -. start) *. 1000.0);
-    response
-  in
-  Kirin.on_response log handler req
 ```
 
 ---
@@ -2735,8 +2968,8 @@ anything. Count by the first: otherwise a client can make up as many metrics as 
 likes.
 
 The answer waits until the function returns. What it raises goes to the log, and
-changes nothing for the client. `Kirin.logger` cannot tell any of this: a tool that
-has failed is an answer with the status 200.
+changes nothing for the client. The line that the server writes about every request
+cannot tell any of this: a tool that has failed is an answer with the status 200.
 
 ### Over HTTP
 

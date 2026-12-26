@@ -22,9 +22,36 @@ let test_grpc_interceptor () =
   (* Interceptor created *)
   check bool "interceptor created" true true
 
+(* Also about a call that has no response. *)
 let test_grpc_logging_interceptor () =
-  let _interceptor = Kirin.Grpc.logging_interceptor () in
-  check bool "logging interceptor created" true true
+  let module I = Kirin.Grpc.Interceptor in
+  let call handler =
+    let context = I.empty_context ~method_:"/test.Greeter/SayHello" () in
+    match I.chain [ Kirin.Grpc.logging_interceptor () ] handler context with
+    | { I.value; _ } -> value
+    | exception (Grpc_core.Status.Grpc_error _ | Exit) -> "it raised"
+  in
+  let results = ref [] in
+  let entries =
+    Test_served.entries_of (fun () ->
+      results :=
+        List.map call
+          [
+            (fun _ -> { I.value = "hello"; trailers = [] });
+            (fun _ -> Grpc_core.Status.(raise_error Not_found "nobody"));
+            (fun _ -> raise Exit);
+          ])
+  in
+  check (list string) "the call goes on" [ "hello"; "it raised"; "it raised" ] !results;
+  let line { Kirin.Logger.message; _ } =
+    Scanf.sscanf message "gRPC %s %fms%[^\n]" (fun meth (_ : float) why -> meth ^ why)
+  in
+  check (list string) "one line for each"
+    [
+      "/test.Greeter/SayHello"; "/test.Greeter/SayHello: NOT_FOUND: nobody";
+      "/test.Greeter/SayHello: Stdlib.Exit";
+    ]
+    (List.map line entries)
 
 let test_grpc_timing_interceptor () =
   let _interceptor = Kirin.Grpc.timing_interceptor () in

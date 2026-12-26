@@ -11,7 +11,6 @@ Kirin doesn't reinvent the wheel. It steals the best patterns from the industry 
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
        Kirin.get "/hello/:name" (fun req ->
@@ -34,6 +33,7 @@ let () = Kirin.start ~port:8000
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
+- **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
 - **MCP** - Tools, resources and prompts for programs that work with language models
@@ -67,9 +67,10 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - OCaml 5.2+
 - eio, eio_main
 - http 6.x
-- yojson, uri
+- yojson 3.x, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip)
+- logs (for what libraries write)
 
 ## Quick Start
 
@@ -77,7 +78,6 @@ Create `main.ml`:
 
 ```ocaml
 let () = Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ Kirin.router [
        Kirin.get "/" (fun _ -> Kirin.html "<h1>Hello!</h1>");
      ]
@@ -250,7 +250,6 @@ let () =
   let db = open_database ~sw ~env in
   let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
-  @@ Kirin.logger
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
 
@@ -265,6 +264,41 @@ let () =
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.
 
+## Logs, Metrics and Traces
+
+The server writes one line about each request when it is over, text for a terminal and JSON
+for everything else:
+
+```text
+2026-12-26T09:30:00.123Z INFO  GET /users/42 200 3.2ms 512B 203.0.113.7 request=0b2f5c1d9e4a47c08f6d3b7a1c5e9f24
+```
+
+Whatever is written while a request is served has the same id, also in a view, and the
+response has it as `X-Request-Id`. Metrics for Prometheus and traces for OpenTelemetry are
+settings of the server:
+
+```ocaml
+let metrics = Kirin.Metrics.create ()
+
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config =
+    { Kirin.default_config with
+      metrics = Some metrics; tracer = Some (Kirin.Trace.create (export ~env)) }
+  in
+  Kirin.run ~sw ~env ~config
+  @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
+```
+
+[API.md](./docs/API.md#logs-metrics-and-traces) says how to write lines, numbers and spans of
+your own.
+
 ## Errors
 
 A handler says what is wrong. How that looks is decided in one place, for the
@@ -277,7 +311,6 @@ let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
 
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger
   @@ Kirin.on_problem error_page
   @@ Kirin.router routes
 ```
@@ -297,8 +330,6 @@ Middlewares are handler transformers: `handler -> handler`
 
 ```ocaml
 let () = Kirin.start ~port:8000
-  @@ Kirin.logger              (* Log requests/responses *)
-  @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
   @@ Kirin.compress            (* gzip *)
@@ -317,16 +348,14 @@ let auth_middleware : Kirin.middleware = fun handler req ->
   | _ -> Kirin.problem `Unauthorized
 
 (* On every response, also on the one to an exception *)
-let request_id : Kirin.middleware =
-  Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Request-ID" (generate_id ()) response)
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response -> Kirin.with_header "X-Version" version response)
 ```
 
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors`, `cache_control` and `on_problem` are
-made with it.
+to every response. `cors`, `cache_control` and `on_problem` are made with it.
 
 ### Pages of Other Sites
 
@@ -365,7 +394,6 @@ addresses of your proxies:
 let () = Kirin.start ~port:8000
   @@ Kirin.behind_proxies [ "10.0.0.0/8" ]
   @@ Kirin.canonical "https://example.com" ~from:[ "www.example.com" ]
-  @@ Kirin.logger
   @@ Kirin.router routes
 ```
 

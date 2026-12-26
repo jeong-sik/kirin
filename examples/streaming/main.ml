@@ -66,7 +66,6 @@ let () =
   let uploads = Static.live ~at:"/uploads" dir in
   Printf.printf "http://localhost:8000 keeps uploads in %s\n%!" dir;
   run ~sw ~env
-  @@ logger
   @@ router
        [
          get "/steps" (steps (Eio.Stdenv.clock env));

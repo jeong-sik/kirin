@@ -47,7 +47,6 @@ let () =
 ```ocaml
 let () =
   Kirin.start ~port:8080
-  @@ Kirin.logger
   @@ Kirin.router [
     Kirin.get "/" (fun _ -> Kirin.html "Hello!");
   ]
@@ -55,6 +54,34 @@ let () =
 
 **차이점:** `Dream.run` → `Kirin.start ~port:8080`, `~interface:"0.0.0.0"` → `~host:"0.0.0.0"`.
 둘 다 따로 적지 않으면 같은 컴퓨터에서만 접속할 수 있습니다.
+`Dream.logger`에 해당하는 미들웨어는 없습니다. 서버가 요청마다 로그를 한 줄씩 남깁니다.
+
+## 로그
+
+### Dream
+```ocaml
+let log = Dream.sub_log "shop"
+let () = Dream.initialize_log ~level:`Info ()
+
+let sign_up request =
+  log.info (fun log -> log ~request "Signed up: %i" user_id);
+  Dream.empty `OK
+```
+
+### Kirin
+```ocaml
+let () = Kirin.Logger.configure ~min_level:Info ()
+
+let sign_up _req =
+  Kirin.Logger.info "Signed up" ~ctx:[ ("user", `Int user_id) ];
+  Kirin.empty `OK
+```
+
+**차이점:**
+- `~request`를 넘기지 않습니다. 요청을 처리하면서 쓴 줄에는 어디서 썼든 그 요청의 id가 붙습니다. 응답의 `X-Request-Id`와 같은 값입니다.
+- 터미널에는 글로, 파일이나 파이프에는 JSON으로 나갑니다. `configure ~format`으로 하나만 쓰게 할 수 있습니다.
+- `Logs`로 쓰는 라이브러리의 줄도 같은 로그에 나옵니다. `Logs`의 reporter를 직접 정했다면 그대로 둡니다.
+- 지표(Prometheus)와 추적(OpenTelemetry)은 서버 설정의 `metrics`와 `tracer`입니다. [API.md](./API.md#logs-metrics-and-traces)에 있습니다.
 
 ## 라우팅
 
