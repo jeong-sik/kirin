@@ -173,6 +173,21 @@ val redirect : ?status:Http.Status.t -> string -> t
 (** [redirect_permanent location] creates a 301 redirect. *)
 val redirect_permanent : string -> t
 
+(** [is_local target] is [true] if [target] is a path of this site: it starts with
+    one [/], and has no backslash and no control character. Browsers read
+    [//evil.example] and [/\evil.example] as addresses of another host. *)
+val is_local : string -> bool
+
+(** [redirect_local ~default target] leads to [target] if that {!is_local}, and to
+    [default] if it is not, or is [None]. It is for an address that came with the
+    request, such as the page that somebody wanted before they had to log in:
+
+    {[ Response.redirect_local ~default:"/" (Request.query "next" req) ]}
+
+    With {!redirect}, a link to [/login?next=https://evil.example] would lead
+    people from this site to the other one. *)
+val redirect_local : ?status:Http.Status.t -> default:string -> string option -> t
+
 (** {1 Errors} *)
 
 (** [problem status] says that something went wrong, with a [status] from 400. Its

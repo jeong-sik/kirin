@@ -295,29 +295,91 @@ Kirin.post "/submit" (fun req ->
     | None -> Kirin.bad_request ())
 ```
 
+## 세션
+
+### Dream
+```ocaml
+let () =
+  Dream.run
+  @@ Dream.memory_sessions
+  @@ Dream.router [
+    Dream.post "/login" (fun req ->
+      let%lwt () = Dream.invalidate_session req in
+      let%lwt () = Dream.set_session_field req "user" "alice" in
+      Dream.redirect req "/account");
+
+    Dream.get "/account" (fun req ->
+      match Dream.session_field req "user" with
+      | Some user -> Dream.html (Dream.html_escape user)
+      | None -> Dream.redirect req "/login");
+  ]
+```
+
+### Kirin
+```ocaml
+(* dune 의 libraries 에 kirin.auth 를 더합니다 *)
+open Kirin_auth
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())
+    ~idle:(30 * 60)
+    ~lifetime:(14 * 24 * 60 * 60)
+    ~to_json:(fun user -> `String user)
+    Kirin.Schema.(string ())
+    "login"
+
+let () =
+  Kirin.start ~port:8080
+  @@ Kirin.router [
+    Kirin.post "/login" (fun req ->
+      Session.start logins req "alice" (Kirin.redirect "/account"));
+
+    Kirin.get "/account"
+      (Auth.require ~login:"/login" (Session.check logins) (fun user _req ->
+        Kirin.html (Kirin.html_escape user)));
+  ]
+```
+
+**차이점:**
+- 세션 미들웨어가 없습니다. 세션은 프로그램이 시작할 때 만드는 값이고, 로그인할 때 시작합니다. 읽기만 하는 방문자에게는 세션도 쿠키도 만들지 않습니다.
+- 세션에 넣는 값은 앱이 정한 타입입니다. 이름으로 찾는 문자열 표가 아닙니다.
+- 마지막에 넣은 `"login"` 은 이 세션을 어디에 쓰는지 적은 이름입니다. 저장소가 같으면 세션 종류마다 이름이 달라야 합니다. 그래야 한 종류의 ID 가 다른 종류로 통하지 않습니다.
+- `Session.start` 는 늘 새 ID 를 만듭니다. `invalidate_session` 을 따로 부르지 않아도 됩니다.
+- `idle` 과 `lifetime` 이 지나면 서버가 세션을 끝냅니다.
+- `Dream.sql_sessions` 대신 `Session_store.database db` 를 씁니다. 표는 `Session_store.migration` 이 만듭니다.
+- 브라우저는 세션 쿠키를 HTTPS 로만 보냅니다. HTTPS 없이 개발할 때는 `~cookie:(Kirin.Cookie.make ~secure:false "session")` 을 넘깁니다.
+
 ## CSRF 보호
 
 ### Dream
 ```ocaml
 Dream.router [
-  Dream.post "/submit" (fun req ->
-    match%lwt Dream.form ~csrf:true req with
-    | `Ok form -> ...
-    | `Expired _ | `Wrong_session | `Invalid_token _ ->
-        Dream.empty `Forbidden)
+  Dream.get "/form" (fun req ->
+    Dream.html (Printf.sprintf "<form method=\"post\">%s ...</form>" (Dream.csrf_tag req)));
+
+  Dream.post "/form" (fun req ->
+    match%lwt Dream.form req with
+    | `Ok fields -> save fields
+    | _ -> Dream.empty `Bad_Request);
 ]
 ```
 
 ### Kirin
 ```ocaml
-(* kirin.auth 모듈 사용 *)
-Kirin.router [
-  Kirin.post "/submit"
-    (Kirin_auth.Csrf.protect (fun req ->
-      let form = Kirin.Request.form req in
-      ...));
-]
+let () =
+  Kirin.start ~port:8080
+  @@ Kirin.Cross_origin.protect
+  @@ Kirin.router [
+    Kirin.get "/form" (fun _req -> Kirin.html "<form method=\"post\"> ...</form>");
+    Kirin.post "/form" (Kirin.validated_form fields save);
+  ]
 ```
+
+**차이점:**
+- 폼에 토큰을 넣지 않습니다. 다른 사이트의 페이지가 보내게 한 요청을 브라우저가 붙이는 `Sec-Fetch-Site` 와 `Origin` 으로 알아보고 403 으로 거절합니다.
+- GET 은 늘 통과합니다. GET 핸들러가 무언가를 바꾸면 안 됩니다.
+- 서브도메인도 다른 사이트로 봅니다. 허용할 곳은 `~trusted` 에 적습니다.
 
 ## SQL (Dream + Caqti)
 
@@ -350,6 +412,8 @@ let show_user db _req =
 - [ ] `>>=`, `>|=` 연산자 제거
 - [ ] JSON 응답을 `Yojson.Safe.t`로 변경
 - [ ] 쿠키 API 변경
+- [ ] 세션 미들웨어 → `Kirin_auth.Session`
+- [ ] 폼의 `csrf_tag` 제거, `Kirin.Cross_origin.protect` 추가
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
 
