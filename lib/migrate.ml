@@ -273,7 +273,7 @@ let perform db dialect direction migration statements connection =
     run_script connection statements
   end
   else
-    ignore (C.exec, stay_idle);
+    let* () = if direction = Up && direction <> Up then C.exec stay_idle () else Ok () in
     let* () =
       Db.use db (fun outside ->
         let (module Outside : Db.CONNECTION) = outside in
