@@ -978,44 +978,267 @@ let run q task =
 let q = Kirin.Jobs.create ~sw ~clock ~retry_delay:0.0 ()
 ```
 
-### `Pool.error` has a new constructor, and `Pool.acquire` needs a clock to wait
+### `Pool` lives in a switch, and `use` returns a `result`
 
-`Pool.error` has a new constructor, `Clock_not_set` (#129). A `match`
-on `Pool.error` that lists every constructor is no longer exhaustive.
+`Pool.create` takes the switch in which the pool lives, the monotonic clock, and
+one function that opens a connection (#165). `Pool.use` returns a `result` with a
+typed error instead of raising `Pool_error`.
 
-`Pool.acquire` now waits at most `max_wait_time` seconds on the
-`Time_compat` clock. When the pool is exhausted and no clock is set, it
-raises `Pool_error Clock_not_set` at once. Before, it waited without a
-clock until a connection was released. A call that does not have to wait
-needs no clock.
+- There is no `~destroy`. `connect ~sw` ties the connection to the switch it
+  gets, and the pool ends that switch to close the connection.
+- When the function given to `use` raises, or its fiber is cancelled, the
+  connection is closed. Before, it went back to the pool, and the next
+  borrower could read the answer to someone else's request.
+- `min_size` connections are opened at once and `idle_timeout` closes idle
+  ones, without a call. When the switch ends the pool closes, and `use`
+  returns `Error Closed`.
+- `~validate` is now `~check`, and `~max_wait_time` is now `~acquire_timeout`.
+  `min_size` is 0 by default instead of 1.
+- The fields of `stats` are `idle`, `lent`, `opening` and `waiting`. They replace
+  `idle_connections`, `active_connections` and `waiting_requests`;
+  `total_connections` was the sum of the first two. `total_acquisitions`,
+  `total_timeouts` and `total_errors` are gone: count what `use` returns.
 
-`Kirin.start`, `Kirin.run` and `Server.serve` set the clock. Code that
-uses a pool outside them, such as a CLI tool, a worker process or a
-test, must set it first.
+Removed: `acquire`, `release`, `use_pooled` and the `pooled` record (borrow
+with `use`); `init`, `ensure_minimum`, `cleanup_idle`, `validate_all` and
+`shutdown` (the pool does this by itself); `health_check_interval`, which
+nothing read; `config` and `default_config`; `size`, `idle_count`,
+`active_count` and `has_available` (use `stats`); `connection_info`;
+`Pool_error` and `error_to_string` (use `error` and `pp_error`).
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let describe = Kirin.Pool.(function
-  | Timeout -> "timeout"
-  | Pool_exhausted -> "exhausted"
-  | Connection_failed msg -> msg
-  | Validation_failed -> "validation failed")
+let pool =
+  Kirin.Pool.create ~max_size:20 ~max_wait_time:5.0
+    ~create:(fun () -> Client.connect address)
+    ~destroy:Client.close
+    ~validate:Client.is_alive
+    ()
+
+let handler _req =
+  match Kirin.Pool.use pool Client.fetch_status with
+  | status -> Kirin.text status
+  | exception Kirin.Pool.Pool_error error ->
+    Kirin.Response.make ~status:`Service_unavailable
+      (`String (Kirin.Pool.error_to_string error))
+
+(* After: create the pool in the main function and pass it to the handler *)
+let connect address ~sw =
+  match Client.connect address with
+  | client -> Eio.Switch.on_release sw (fun () -> Client.close client); Ok client
+  | exception (Eio.Io _ as error) -> Error error
+
+let handler pool _req =
+  match Kirin.Pool.use pool Client.fetch_status with
+  | Ok status -> Kirin.text status
+  | Error (Kirin.Pool.Timeout | Kirin.Pool.Closed | Kirin.Pool.Connect _) ->
+    Kirin.Response.make ~status:`Service_unavailable (`String "Try again later")
+
+let pool =
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
+    ~acquire_timeout:5.0 ~check:Client.is_alive (connect address)
+```
+
+### `Db.connect` returns a database with its own connections
+
+`Db.connect` returns a `Db.t`, which replaces the Caqti pool that `with_pool`
+handed out (#165). `use`, `transaction` and `health_check` take it.
+
+- `~env` is what `Eio_main.run` gives, without `(env :> Caqti_eio.stdenv)`. kirin
+  needs its `domain_mgr` too, because it opens PostgreSQL connections in a domain
+  of its own.
+- `Db.error` is ``[ Caqti_error.t | `Pool_timeout | `Pool_closed ]``. Before, its
+  constructors held only a text. `Caqti_error.cause` tells a unique violation
+  from other errors. The function given to `use` and `transaction` may return
+  errors of its own next to these. If its type is written down as
+  `(_, Caqti_error.t) result`, write `(_, [> Caqti_error.t ]) result`.
+- `idle_timeout` and `connect_timeout` in the config are a `float` instead of a
+  `float option`, and `infinity` takes the place of `None`. `connect_timeout` is 5
+  seconds by default instead of 30.
+- One statement may run for 15 seconds and a caller waits 10 seconds for a free
+  connection, unless the config says otherwise. Before, there was no limit.
+  `C.set_statement_timeout` changes the limit for the rest of a transaction or
+  of `use`.
+- A request that contains `BEGIN`, `COMMIT` or `ROLLBACK`, a savepoint without a
+  transaction, or several statements returns an error, and nothing is sent. Use
+  `transaction`, and one request for each statement.
+- `connect` refuses an address in which a part of the password would be read as a
+  host, a port or a path. Percent-encode the special characters, and also an `@`
+  in a parameter.
+- `safe_uri` leaves the parameters out too.
+- `transaction` rolls back after an exception and after a cancellation too. In
+  it, `start`, `commit` and `rollback` of the connection raise
+  `Invalid_argument`. A transaction on SQLite takes the write lock when it
+  starts.
+- `C.fold_s` and `C.iter_s` read all rows before they call the function.
+- OCaml cannot fork a process that has started a domain, and `connect` starts one
+  for PostgreSQL. An app that connects before `Cluster.start` does that in every
+  worker instead.
+
+Removed: `with_pool`, `pool` and `pool_config` (use `connect`, `t` and `config`);
+the old `connect`, which opened one connection without a pool (call
+`Caqti_eio_unix.connect`); `parse_uri` (call `Uri.of_string`); `scheme_of_uri`
+(call `Db.server`, or `Uri.scheme`); the constructors
+`Connection_failed`, `Query_failed`, `Transaction_failed`, `Pool_exhausted`,
+`Timeout` and `Invalid_uri`.
+
+kirin requires `caqti` and `caqti-eio` 2.2.4 or later, and below 3.0.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let show_user pool id =
+  match Kirin.Db.use pool (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error -> Kirin.server_error ~body:(Kirin.Db.error_to_string error) ()
+
+let main env sw =
+  let config = { Kirin.Db.default_config with max_size = 20; connect_timeout = Some 5.0 } in
+  Kirin.Db.with_pool ~config ~sw ~env uri (fun pool -> serve pool)
 
 (* After *)
-let describe = Kirin.Pool.(function
-  | Timeout -> "timeout"
-  | Pool_exhausted -> "exhausted"
-  | Connection_failed msg -> msg
-  | Validation_failed -> "validation failed"
-  | Clock_not_set -> "Time_compat clock not set")
+let show_user db id =
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error ->
+    Kirin.Logger.error "show_user: %s" (Kirin.Db.error_to_string error);
+    Kirin.server_error ~body:(Kirin.Db.public_message error) ()
 
-(* After: outside Kirin.start and Kirin.run, set the clock before the pool waits *)
-let () =
-  Eio_main.run @@ fun env ->
-  Kirin.Time_compat.set_clock (Eio.Stdenv.clock env);
-  run_batch env
+let main env sw =
+  let config = { Kirin.Db.default_config with max_size = 20 } in
+  Result.map serve (Kirin.Db.connect ~config ~sw ~env uri)
+```
+
+A function for `transaction` returns the errors of its statements as they are:
+
+```ocaml
+(* Before *)
+let rename pool id name =
+  let query_failed error = Kirin.Db.Query_failed (Caqti_error.show error) in
+  Kirin.Db.transaction pool (fun (module C) ->
+    match C.exec rename_user (name, id) with
+    | Error error -> Error (query_failed error)
+    | Ok () -> Result.map_error query_failed (C.exec log_change id))
+
+(* After *)
+let rename db id name =
+  Kirin.Db.transaction db (fun (module C) ->
+    match C.exec rename_user (name, id) with
+    | Error error -> Error error
+    | Ok () -> C.exec log_change id)
+```
+
+The workers of a cluster can all migrate when they start. One of them does it, and
+the others wait:
+
+```ocaml
+(* Before *)
+let start () =
+  migrate ();
+  Kirin.Cluster.start serve
+
+(* After *)
+let start () =
+  Kirin.Cluster.start (fun () ->
+    migrate ();
+    serve ())
+```
+
+### `Migrate` runs a migration in a transaction, and `up` and `down` return a `result`
+
+`up`, `down` and `status` take a `Db.t` and no `~scheme` (#165). `up` and `down`
+return the versions that they applied or rolled back, or a `failure` with the
+versions that were finished before the error.
+
+- A script and its record are one transaction. A script that contains `BEGIN`,
+  `COMMIT` or `ROLLBACK` is refused.
+- On SQLite, `VACUUM`, `PRAGMA journal_mode = ...` and `PRAGMA foreign_keys = ...`
+  are refused too, because they do not work in a transaction. Send them with
+  `Db.use`. The documentation of `Migrate.migration` shows how to replace a table
+  that others refer to.
+- Every statement of a script runs. **On SQLite with Caqti older than 2.3,
+  kirin 2 ran only the second one of several statements, and recorded the
+  migration as applied.** Look at the databases that ran such scripts for what
+  the other statements should have made, and add a migration for what is
+  missing. On PostgreSQL kirin 2 ran all of them, but returned an error and did
+  not record the migration, so the next `up` runs it again and fails on the
+  tables that are there. `Migrate.mark_applied` records such a migration.
+- `up` and `down` return an error if an applied script has changed, if the
+  database has a version that is not in the list, and if the list has a version
+  twice. Before, `up` reported success. A server of the old release that starts
+  after the new one has migrated gets `Newer_version`, and may go on.
+- `status` also lists versions of the database that are not in the list. Its
+  `state` is `Pending` where `applied` was `false`. Where it was `true`, it is
+  `Applied applied_at`, or `Changed applied_at` in place of
+  `checksum_match = false`.
+
+The table `_kirin_migrations` and the checksums stay as they were. In a new
+table on PostgreSQL, `version` is a `BIGINT`.
+
+`type migration` is private and has a new field. Build it with `migration` or
+`migration_with_checksum`.
+
+Removed: `migration_status` (now `status`); `migration_result` and `pp_result`
+(now `failure` and `failure_to_string`); `get_create_table_sql`, `ensure_table`,
+`get_applied`, `record_migration`, `remove_migration_record`, `apply_one` and
+`rollback_one`, each of which was one step of `up` or `down` without the
+transaction and the lock around it.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let migrate pool uri =
+  match Kirin.Migrate.up pool migrations ~scheme:(Kirin.Db.scheme_of_uri uri) with
+  | Kirin.Migrate.Success { applied; _ } -> Kirin.Logger.info "%d applied" applied
+  | (Partial _ | Error _) as result -> failwith (Kirin.Migrate.pp_result result)
+
+let undo_two pool uri =
+  Kirin.Migrate.down pool migrations ~scheme:(Kirin.Db.scheme_of_uri uri) ~steps:2 ()
+
+(* After *)
+let migrate db =
+  match Kirin.Migrate.up db migrations with
+  | Ok versions -> Kirin.Logger.info "%d applied" (List.length versions)
+  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+
+let undo_two db = Kirin.Migrate.down db migrations (Kirin.Migrate.Last 2)
+```
+
+If `up` returns `Changed_script` for a script whose text changed without a
+different effect, give the recorded checksum, which is in the table:
+
+```ocaml
+let create_users =
+  Kirin.Migrate.migration_with_checksum ~version:1 ~name:"create_users"
+    ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY) -- the accounts"
+    ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
+```
+
+### `Db_events` is gone
+
+`Db_events.create` and `subscribe` never connected to a database (#165). They
+made up a notification every five seconds. `notify` is a statement that you can
+send yourself.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let tell pool id = Kirin.Db_events.notify pool "orders" (string_of_int id)
+
+(* After. It returns a number, because Caqti cannot read what pg_notify returns. *)
+let notify =
+  Kirin.Db.find_req Kirin.Db.Type.(t2 string string) Kirin.Db.Type.int
+    "SELECT 1 FROM pg_notify(?, ?)"
+
+let tell db id =
+  Kirin.Db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
 ```
 
 ### `Shutdown` needs a clock to drain, and `setup_signals` alone no longer stops the program
