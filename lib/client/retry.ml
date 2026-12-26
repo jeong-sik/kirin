@@ -1,5 +1,5 @@
 let is_for_now : Http.Status.t -> bool = function
-  | `Internal_server_error | `Too_many_requests | `Bad_gateway | `Service_unavailable | `Gateway_timeout -> true
+  | `Too_many_requests | `Bad_gateway | `Service_unavailable | `Gateway_timeout -> true
   | _ -> false
 
 let may_pass : Error.reason -> bool = function

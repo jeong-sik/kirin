@@ -45,7 +45,7 @@ type t = {
 }
 
 let max_head_size = 64 * 1024
-let longest_idle = 300.
+let longest_idle = 30.
 let most_idle_for_one_origin = 8
 let most_idle = 64
 
@@ -66,7 +66,7 @@ let connection socket url flow ~was_cut =
 
 let order socket order = Eio.Stream.add socket.orders order
 let abandon socket = order socket (End { goodbye = None })
-let close connection = order connection.socket (End { goodbye = None })
+let close connection = order connection.socket (End { goodbye = Some connection.flow })
 
 (* {1 The fiber of a connection} *)
 
@@ -163,7 +163,7 @@ let connect t url =
        Nobody reads the reason. *)
     if not (Eio.Promise.try_resolve set_over (Refused Connection_lost)) then begin
       match Eio.Promise.peek over with
-      | Some (Opened (_ : socket)) -> ()
+      | Some (Opened socket) -> abandon socket
       | Some (Refused _ | Raised _) | None -> ()
     end;
     Printexc.raise_with_backtrace exn backtrace

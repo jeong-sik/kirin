@@ -49,7 +49,7 @@ let run connections secure (message : Message.t) ~timers ~(limits : Limits.t) ~s
   let send_over_a_new_one () =
     let* connection =
       match
-        Timers.within timers infinity (fun _ -> connect connections secure message.url)
+        Timers.within timers limits.connect (fun _ -> connect connections secure message.url)
       with
       | Ok result -> result
       | Error `Timeout -> Error (Error.Timed_out Connect)

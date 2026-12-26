@@ -1,5 +1,6 @@
 let redirected (message : Message.t) (status : Http.Status.t) =
   match status, message.meth with
+  | `See_other, `HEAD -> Some message
   | `See_other, _ | (`Moved_permanently | `Found), `POST -> Some (Message.as_get message)
   | (`Moved_permanently | `Found | `Temporary_redirect | `Permanent_redirect), _ -> Some message
   | _ -> None

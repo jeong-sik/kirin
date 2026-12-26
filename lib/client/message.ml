@@ -52,7 +52,7 @@ let for_every_server name =
 let filter wanted = List.filter (fun (name, _) -> wanted (String.lowercase_ascii name))
 
 let as_get t =
-  ignore describes_the_content; let headers = t.headers in
+  let headers = filter (fun name -> not (describes_the_content name)) t.headers in
   { t with meth = `GET; headers; content = None }
 
 let moved t url = { t with url }
@@ -64,7 +64,7 @@ let length t =
   match t.content, t.meth with
   | Some { bytes; content_type = _ }, _ -> Some (String.length bytes)
   | None, (`POST | `PUT | `PATCH) -> Some 0
-  | None, (`GET | `HEAD | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _) -> Some 0
+  | None, (`GET | `HEAD | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _) -> None
 
 let head t =
   let head = Buffer.create 512 in

@@ -89,7 +89,7 @@ let split line =
     String.sub line 0 colon, String.sub line start (String.length line - start)
 
 let is_number text = text <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) text
-let milliseconds_per_second = 1.
+let milliseconds_per_second = 1000.
 
 let add_field t line =
   match split line with
