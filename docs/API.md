@@ -586,7 +586,20 @@ lines of the log have the id of the trace.
 take its time: no request waits for it, as long as it waits with functions of Eio.
 `print_endline` would hold up the server until somebody reads. `Trace.otlp` makes what a
 [collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry takes, as the body of
-a POST to `/v1/traces`, or as a line of a file.
+a POST to `/v1/traces`, or as a line of a file. With the [HTTP client](#http-client) of Kirin:
+
+```ocaml
+let export client spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  match
+    Client.post client "http://localhost:4318/v1/traces" ~body:(Client.json json) ~retries:2
+  with
+  | Ok { status = `OK; _ } -> ()
+  | Ok { status; _ } -> failwith ("the collector says " ^ Http.Status.to_string status)
+  | Error error -> failwith ("no collector: " ^ Client.Error.to_string error)
+```
+
+When `export` raises, its spans are lost, and the log says why.
 
 The span of a request is over when its response is out. Work of `Request.background` that
 goes on after that belongs into a span of its own.
@@ -2299,9 +2312,24 @@ let routes ~http =
     Kirin.get "/login/google/done" (logged_in ~http) ]
 ```
 
-- `http` sends a request. Kirin has no HTTP client, so any one will do, as a function of
-  the type `Oauth2.http`. It has to check the certificate of the server, and needs a limit
-  for the time and the size of an answer.
+`http` is a function that sends a request. With the [HTTP client](#http-client) of Kirin it
+is `http client`:
+
+```ocaml
+let http client { Oauth2.meth; url; headers; body } =
+  let body =
+    match meth with
+    | `GET -> None
+    | `POST -> Some { Client.content_type = "application/x-www-form-urlencoded"; bytes = body }
+  in
+  match Client.request client (meth :> Http.Method.t) url ~headers ?body with
+  | Ok { status; body; _ } -> Ok (Http.Status.to_int status, body)
+  | Error error -> Error (Client.Error.to_string error)
+```
+
+Another client will do as well, if it checks the certificate of the server and has a limit
+for the time and the size of an answer.
+
 - `identity.issuer` and `identity.subject` name the account. Store both with your user, and
   find the user by them.
 - `identity.email` is an address and whether the provider has verified it. If it has not,
@@ -3055,9 +3083,9 @@ once: GET, HEAD, OPTIONS, TRACE, PUT and DELETE.
 `~retries:2` allows two more tries, whatever the method. The request may arrive more
 than once then: a service that takes payments wants an identifier for that, often in the
 field `Idempotency-Key`. Another try follows the statuses 429, 502, 503 and 504, and an
-error with which no response has begun. The pauses are half a second at first, then twice
-as long each time, less a part by chance. `Retry-After` makes them longer. A pause that
-does not fit into `whole` is not made.
+error before the head of a response was complete. The pauses are half a second at first,
+then twice as long each time, less a part by chance. `Retry-After` makes them longer. A
+pause that does not fit into `whole` is not made.
 
 ### Redirects
 
@@ -3084,8 +3112,12 @@ wants to. `whole` ends then, and only `silence` counts.
 ```ocaml
 let save client url path =
   Client.with_response client `GET url (fun response ->
-    Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
-      Eio.Flow.copy (Client.Body.source response.body) file))
+    match response.status with
+    | `OK ->
+      Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
+        Eio.Flow.copy (Client.Body.source response.body) file);
+      Ok ()
+    | status -> Error status)
 ```
 
 `Client.Events` reads an event stream, which is how the APIs of language models answer:

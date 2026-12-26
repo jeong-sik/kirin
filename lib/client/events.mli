@@ -26,8 +26,9 @@ val of_body : Body.t -> t
     server had not finished then is dropped.
 
     @raise Error.Failed when the body does not arrive, when nothing comes for
-    {!Limits.t.silence} seconds, not even a comment, and when an event is longer than
-    {!Limits.t.body_size}. {!Kirin_client.with_response} returns this as an [Error]. *)
+    {!Limits.t.silence} seconds, not even a comment, and when the data of an event or one
+    of its lines is longer than {!Limits.t.body_size}. {!Kirin_client.with_response}
+    returns this as an [Error]. *)
 val next : t -> event option
 
 (** [iter fn t] calls [fn] with each event until the body ends. *)
