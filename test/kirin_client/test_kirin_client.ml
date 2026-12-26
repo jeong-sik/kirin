@@ -10,6 +10,7 @@ let () =
       "Time", Test_time.tests;
       "Retry", Test_retry.tests;
       "Redirect", Test_redirect.tests;
+      "Cookies", Test_cookies.tests;
       "Events", Test_events.tests;
       "Https", Test_https.tests;
       "Sockets", Test_sockets.tests;
