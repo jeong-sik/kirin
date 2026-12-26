@@ -186,7 +186,7 @@
 
 (test
  (name test_session_store)
- (modules test_session_store auth_support db_support)
+ (modules test_session_store auth_support cookie_jar db_support)
  (deps
   (env_var KIRIN_TEST_POSTGRES))
  (libraries kirin kirin.auth test_responses alcotest caqti caqti-eio

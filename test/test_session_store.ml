@@ -189,6 +189,37 @@ let test_migration_text () =
   check string "checksum" "af0a98b5dbd25a14e73241c6c7546dfb" migration.checksum;
   check string "name" "kirin_sessions" migration.name
 
+(* {1 With sessions} *)
+
+module Auth = Kirin_auth.Auth
+module Session = Kirin_auth.Session
+
+(* The program is started again, or another one serves the next request. *)
+let test_sessions =
+  with_database (fun db connect ->
+    make_table db;
+    let sessions db =
+      Session.create ~clock:(at 1000.) ~store:(Store.database db) ~idle:600 ~lifetime:3600
+        ~to_json:(fun name -> `String name)
+        Kirin.Schema.(string ())
+    in
+    let here = sessions db and there = sessions (connect ()) in
+    let name = "앤 \"O'Neil\"" in
+    let resp = Session.start here (Kirin.Request.make `POST "/login") name (Kirin.text "") in
+    let jar = Cookie_jar.receive (Cookie_jar.empty ~https:true) resp in
+    let req = Kirin.Request.make `GET "/" ~headers:(Cookie_jar.headers jar "/") in
+    let check_name what wanted sessions =
+      let resp = Auth.require (Session.check sessions) (fun name _ -> Kirin.text name) req in
+      check string what wanted (Kirin.Response.body_to_string resp)
+    in
+    check_name "here" name here;
+    check_name "there" name there;
+    let renamed = Session.update there req (fun name -> name ^ "!") in
+    ignore (renamed (fun _ -> Kirin.text ""));
+    check_name "changed there" (name ^ "!") here;
+    ignore (Session.stop here req (Kirin.text ""));
+    check_name "ended here" "You have to log in first" there)
+
 let every_store =
   [
     "one entry", test_one_entry;
@@ -227,6 +258,8 @@ let () =
         @ [
             test_case "shared, SQLite" `Quick (test_shared Sqlite_file);
             test_case "shared, PostgreSQL" `Quick (test_shared Postgres);
+            test_case "sessions, SQLite" `Quick (test_sessions Sqlite_file);
+            test_case "sessions, PostgreSQL" `Quick (test_sessions Postgres);
             test_case "the text of the migration" `Quick test_migration_text;
           ] );
     ]
