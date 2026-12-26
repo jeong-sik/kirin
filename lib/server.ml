@@ -58,11 +58,6 @@ let on_failure head failure =
 let report head (trouble : Connection.trouble) =
   let line = Failures.line_of_head head and explain = Failures.explain in
   match trouble with
-  | Not_taken (Lost exn) ->
-    Logger.debug "Connection lost: %s: %s" line (Printexc.to_string exn)
-  | Not_taken Stalled -> Logger.warn "Connection closed, the client reads nothing: %s" line
-  | Not_taken Interrupted ->
-    Logger.error "Response cut short: %s: a call of send was cancelled halfway" line
   | Writer_failed failure -> Logger.error "Response cut short: %s: %s" line (explain failure)
   | Upgraded_failed failure ->
     Logger.error "Failed after the upgrade: %s: %s" line (explain failure)
@@ -71,6 +66,7 @@ let report head (trouble : Connection.trouble) =
 
 let on_event (event : Listener.event) =
   match event with
+  | Opened | Closed | Not_opened _ -> ()
   | Full n -> Logger.warn "%d connections are open, new ones have to wait" n
   | Cannot_accept exn ->
     Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
@@ -122,8 +118,8 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
       let req = Request.of_connection ~server request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
-      { respond; on_failure; report }
+    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      serve { respond; on_failure; amend = Fun.id; report; finished = (fun _ _ -> ()) })
   in
   Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
 

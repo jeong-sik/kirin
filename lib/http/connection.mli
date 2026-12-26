@@ -47,9 +47,8 @@ type failure =
 val pp_failure : Format.formatter -> failure -> unit
 val failure_status : failure -> Http.Status.t
 
-(** What the client cannot be told. *)
+(** A defect of the application that the client cannot be told. *)
 type trouble =
-  | Not_taken of Output.failure  (** The client did not take the whole response. *)
   | Writer_failed of failure
       (** After its first bytes. The connection was cut. *)
   | Upgraded_failed of failure  (** The function of {!Response.Upgrade} raised. *)
@@ -59,23 +58,54 @@ type trouble =
 
 val pp_trouble : Format.formatter -> trouble -> unit
 
-(** What an application does. [respond] and the functions of a response run in
-    the fiber of the connection. They are cancelled when the client closes the
-    connection, which is noticed within about a second. A client that closes
-    only its sending side has closed it. *)
+type ending =
+  | Whole
+      (** The operating system has taken the whole response. After an upgrade: its
+          function has returned. *)
+  | Cut  (** The application failed after the first bytes of the response. *)
+  | Stalled  (** The client did not make room for the response in time. *)
+  | Client_left
+  | Stopped  (** The server was cancelled. *)
+
+(** What there is to say about a request when it is over. *)
+type summary = {
+  status : Http.Status.t option;  (** [None] when no response was begun. *)
+  sent : int;
+      (** Bytes that the operating system has taken for this client: the response
+          with its head, and what an upgraded protocol has sent. *)
+  duration : float;  (** Seconds since the first byte of the request. *)
+  ending : ending;
+}
+
+(** What an application does with one request. [respond] and the functions of a
+    response run in the fiber of the connection. They are cancelled when the client
+    closes the connection, which is noticed within about a second. A client that
+    closes only its sending side has closed it. *)
 type application = {
   respond : request -> Response.t;
   on_failure : Head.t option -> failure -> Response.t;
       (** The response to send instead. There is no head when the request could
           not be read. *)
+  amend : Response.t -> Response.t;
+      (** Has the last word on each response, also on those that the connection makes
+          itself. It must not raise. *)
   report : Head.t option -> trouble -> unit;
+  finished : Head.t option -> summary -> unit;
+      (** Called once, when the request is over: for a stream that is after its last
+          byte. It must neither wait nor raise. A connection that ends before the
+          head of a request is complete has not made one. *)
 }
 
 (** What the connections of one domain share. *)
 type shared
 
-(** [share ~sw ~limits ~leaving ~clock ~mono_clock application] is for
+(** [share ~sw ~limits ~leaving ~clock ~mono_clock for_request] is for
     connections that run in the domain of [sw].
+
+    [for_request ~peer serve] is called for each request, when its first byte is
+    there, and has to call [serve application] once. Everything for this request
+    runs inside of that call, the functions of its response too. So a variable that
+    [Eio.Fiber.with_binding] sets around it is there for all of them.
 
     [leaving] is resolved when the server will stop soon. It goes on serving, but
     each connection ends with its next response, which says so: a client that
@@ -86,7 +116,7 @@ val share :
   leaving:unit Eio.Promise.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->
-  application ->
+  (peer:Eio.Net.Sockaddr.stream -> (application -> unit) -> unit) ->
   shared
 
 (** [serve shared ~peer ~reset flow] serves the client at the other end of

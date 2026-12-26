@@ -25,6 +25,7 @@ type t = {
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
+  mutable finished : (Kirin_http.Head.t option * Connection.summary) list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   server_leaves : unit -> unit;  (* says that it will stop *)
@@ -48,6 +49,7 @@ let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) mono_
     was_reset = false;
     failures = [];
     troubles = [];
+    finished = [];
     closed = Eio.Promise.create ();
     server_leaves;
     finish;
@@ -150,26 +152,44 @@ let stream ?length ?(headers = []) write : Response.t =
 let on_failure _ failure =
   text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
 
+(* An application that has nothing to say about itself. *)
+let application ?(on_failure = on_failure) respond : Connection.application =
+  {
+    respond;
+    on_failure;
+    amend = Fun.id;
+    report = (fun _ _ -> ());
+    finished = (fun _ _ -> ());
+  }
+
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond fn =
+let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let failures = ref [] and troubles = ref [] in
+  let failures = ref [] and troubles = ref [] and finished = ref [] in
   let note list pp x = list := Fmt.str "%a" pp x :: !list in
   let leaving, leave = Eio.Promise.create () in
+  let application =
+    let application =
+      application ?on_failure (respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock))
+    in
+    {
+      application with
+      on_failure =
+        (fun head failure ->
+          note failures Connection.pp_failure failure;
+          application.on_failure head failure);
+      amend;
+      report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
+      finished = (fun head summary -> finished := (head, summary) :: !finished);
+    }
+  in
   let shared =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock
-      {
-        respond = (fun request -> respond ~sw ~sleep:(Eio.Time.Mono.sleep mono_clock) request);
-        on_failure =
-          (fun head failure ->
-            note failures Connection.pp_failure failure;
-            on_failure head failure);
-        report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
-      }
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
   let connect () =
@@ -188,17 +208,43 @@ let with_clients ?(limits = Limits.default) ?(on_failure = on_failure) respond f
         (fun () -> Eio.Promise.await cancelled);
       t.failures <- !failures;
       t.troubles <- !troubles;
+      t.finished <- !finished;
       close t;
       `Stop_daemon);
     t
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure respond fn =
-  with_clients ?limits ?on_failure respond (fun connect -> fn (connect ()))
+let with_client_and_switch ?limits ?on_failure ?amend respond fn =
+  with_clients ?limits ?on_failure ?amend respond (fun connect -> fn (connect ()))
 
-let with_client ?limits ?on_failure respond fn =
-  with_client_and_switch ?limits ?on_failure (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend (fun ~sw:_ -> respond) fn
+
+(* How each request ended, in their order: ["GET / 200 whole"]. *)
+let endings t =
+  let describe (head, { Connection.status; ending; _ }) =
+    let request =
+      match head with
+      | Some { Kirin_http.Head.meth; target = Resource { path; _ }; _ } ->
+        Http.Method.to_string meth ^ " " ^ path
+      | Some { Kirin_http.Head.meth; target = Whole_server; _ } -> Http.Method.to_string meth ^ " *"
+      | None -> "?"
+    in
+    let status =
+      Option.fold status ~none:"-" ~some:(fun s -> string_of_int (Http.Status.to_int s))
+    in
+    let ending =
+      match ending with
+      | Whole -> "whole"
+      | Cut -> "cut"
+      | Stalled -> "stalled"
+      | Client_left -> "the client left"
+      | Stopped -> "stopped"
+    in
+    String.concat " " [ request; status; ending ]
+  in
+  List.rev_map describe t.finished
 
 (* Requests *)
 

@@ -363,7 +363,7 @@ let rec await_end t =
 (* Two things go on side by side: the connection, until both sides have ended
    it, and the function. Whichever ends first, the other one has some time. *)
 let serve run ~create (connection : Response.upgraded) =
-  let { Response.flow; stopping; output; timers; limits; _ } = connection in
+  let { Response.flow; stopping; timers; limits; _ } = connection in
   let started, start = Eio.Promise.create () in
   let the_connection () =
     Eio.Switch.run ~name:"websocket" (fun sw ->
@@ -396,11 +396,9 @@ let serve run ~create (connection : Response.upgraded) =
     outcome
   in
   let (), outcome = Eio.Fiber.pair the_connection the_function in
-  match outcome, Output.failure output with
-  | Error (exn, backtrace), _ -> Printexc.raise_with_backtrace exn backtrace
-  (* For the log of the server. *)
-  | Ok (), Some ((Stalled | Lost _) as failure) -> raise (Output.Failed failure)
-  | Ok (), (Some Interrupted | None) -> ()
+  match outcome with
+  | Ok () -> ()
+  | Error (exn, backtrace) -> Printexc.raise_with_backtrace exn backtrace
 
 (* -- The handshake ---------------------------------------------------------- *)
 
