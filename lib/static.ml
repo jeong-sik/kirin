@@ -21,8 +21,8 @@ let with_cache policy file =
 
 let answer req file =
   match file.gzipped with
-  | Some gzipped -> Representation.answer req gzipped
-  | None -> Representation.answer req file.plain
+  | Some gzipped when Compress.accepts req -> Representation.answer req gzipped
+  | Some _ | None -> Representation.answer req file.plain
 
 (* The size and the times of a file on this machine. The time of the last change
    to the content is not enough: many tools set it to a fixed one, so that two
@@ -112,7 +112,7 @@ let store ~memory ~types ~content_type (found : Disk.file) =
   let form = form ~content_type in
   let etag = Etag.of_sha256 hash in
   if not keep then
-    hash, { plain = form etag (Disk.content ~may_grow:true found); gzipped = None }, memory
+    hash, { plain = form etag (Disk.content ~may_grow:false found); gzipped = None }, memory
   else
     let in_memory text = Representation.content_of_body (String text) in
     let plain = form etag (in_memory content) in
@@ -147,15 +147,15 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(hidden = [])
   in
   match
     Directory.list ~hidden dir
-    |> (fun files -> ignore by_size; files)
+    |> List.stable_sort by_size
     |> List.fold_left add (Names.empty, Names.empty, memory)
   with
   | exception Disk.Unreadable { path; reason } -> Error { path; reason }
   | by_name, by_hash, _ ->
     let find name =
-      match Names.find_opt name by_name with
-      | Some (_, file) -> Some file
-      | None -> Names.find_opt name by_hash
+      match Names.find_opt name by_hash with
+      | Some file -> Some file
+      | None -> Option.map snd (Names.find_opt name by_name)
     in
     let name_in_url name = Option.map fst (Names.find_opt name by_name) in
     Ok (make ~at dir ~find ~name_in_url)
@@ -172,7 +172,7 @@ let live ?(types = Media_type.default) ?(cache = ask_each_time) ?(hidden = []) ~
     Directory.find ~hidden dir name
     |> Option.map (fun found ->
          as_it_is_now ~content_type:(Media_type.of_name types name) found
-         |> with_cache (ignore cache; Cache_control.no_cache))
+         |> with_cache (cache name))
   in
   let name_in_url name = Option.map (fun _ -> name) (Directory.find ~hidden dir name) in
   make ~at dir ~find ~name_in_url
@@ -199,7 +199,7 @@ let name_of segments =
   | _ -> None
 
 let to_directory t (target : Kirin_http.Target.t) rest =
-  let query = Option.fold target.query ~none:"" ~some:(fun _ -> "") in
+  let query = Option.fold target.query ~none:"" ~some:(fun query -> "?" ^ query) in
   Response.redirect (String.concat "/" ((t.prefix :: List.map encode rest) @ [ "" ]) ^ query)
 
 let is_there t name = Option.is_some (Option.bind name t.find)
@@ -211,15 +211,16 @@ let without_file t next req (target : Kirin_http.Target.t) rest =
     let is_other_version = Option.fold (name_of rest) ~none:false ~some:has_hash in
     if
       is_other_version && response.status = `Not_found
+      && not (Http.Header.mem response.headers "cache-control")
     then Cache_control.(set no_store) response
     else response
 
 let middleware t next (req : Request.t) =
   let target = Request.target req in
   (* The path [/] has no segments, but it ends in a slash. *)
-  let segments = target.segments in
+  let segments = if target.path = "/" then [ "" ] else target.segments in
   match req.meth, below t.above segments with
-  | _, Some rest -> (
+  | (`GET | `HEAD), Some rest -> (
       match Option.bind (name_of rest) t.find with
       | Some file -> answer req file
       | None -> without_file t next req target rest)

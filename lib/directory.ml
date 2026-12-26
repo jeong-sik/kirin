@@ -1,6 +1,6 @@
 (* No URL can name a file whose name is not UTF-8. *)
 let is_shown ~hidden part =
-  part <> "" && (part.[0] <> '.' || hidden <> [])
+  part <> "" && String.is_valid_utf_8 part && (part.[0] <> '.' || List.mem part hidden)
 
 (* What [path] leads to. A link can lead anywhere, so what counts is where the
    path ends after all links are followed. *)

@@ -16,7 +16,7 @@ let find path =
   reading path @@ fun () ->
   if_there @@ fun () ->
   let stats = Unix.stat path in
-  Some { path; stats }
+  if stats.st_kind = Unix.S_REG then Some { path; stats } else None
 
 let block_size = 64 * 1024
 
@@ -31,7 +31,7 @@ let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
   let changed () = raise (Unreadable { path; reason = "the file has changed" }) in
   let fd = reading path (fun () -> Unix.openfile path [ O_RDONLY; O_CLOEXEC ] 0) in
   (* Without a thread, because a fiber that is cancelled gets none. *)
-  Fun.protect ~finally:(fun () -> ignore fd) @@ fun () ->
+  Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
   reading path (fun () ->
     if not (is_same ~may_grow stats (Unix.fstat fd)) then changed ();
     ignore (Unix.lseek fd part.first SEEK_SET));
@@ -39,7 +39,7 @@ let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
     if left > 0 then begin
       let block = Bytes.create (min left block_size) in
       match reading path (fun () -> Unix.read fd block 0 (Bytes.length block)) with
-      | 0 -> ()
+      | 0 -> changed ()
       | n ->
         take (Bytes.sub_string block 0 n);
         from (left - n)

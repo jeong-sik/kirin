@@ -1,4 +1,4 @@
-let is_control c = c < ' '
+let is_control c = c < ' ' || c = '\x7f'
 
 (* What every program reads the same way in a quoted string: some take a
    backslash or a percent sign for an escape, and a slash for a directory
@@ -14,7 +14,7 @@ let in_ascii name =
   String.iter
     (fun c ->
       if is_plain c then Buffer.add_char text c
-      else Buffer.add_char text '_')
+      else if c < '\x80' || c > '\xbf' then Buffer.add_char text '_')
     name;
   Buffer.contents text
 

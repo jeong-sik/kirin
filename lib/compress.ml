@@ -9,7 +9,7 @@ let level = 6 (* what the gzip program uses *)
 let queue_size = 4096
 
 (* No time of modification: the same text has to give the same bytes. *)
-let configuration = Gz.Higher.configuration Gz.Unix (fun () -> Int32.of_float (Unix.time ()))
+let configuration = Gz.Higher.configuration Gz.Unix (fun () -> 0l)
 
 let gzip_in_steps ~between text =
   let compressed = Buffer.create ((String.length text / 2) + 64) in
@@ -38,7 +38,7 @@ let gzip_for_response ?pool text =
     let run () = gzip_in_steps ~between:With_or_without_eio.yield text in
     match pool with
     | None -> run ()
-    | Some _ -> run ()
+    | Some pool -> Eio.Executor_pool.submit_exn pool ~weight:1.0 run
 
 (* -- What the client takes ------------------------------------------------ *)
 
@@ -66,7 +66,7 @@ let accepts (req : Request.t) =
 let suffix = "-gzip"
 
 let compressed_tag (tag : Etag.t) =
-  match tag with Strong text -> Etag.strong (text ^ suffix) | Weak text -> Etag.weak (text ^ suffix)
+  match tag with Strong text -> Etag.strong (text ^ suffix) | Weak _ -> tag
 
 let original_tag (tag : Etag.t) =
   let without_suffix text =
@@ -115,6 +115,7 @@ let vary_by_encoding (response : Response.t) =
 
 let may_be_compressed types (response : Response.t) =
   (not (Http.Header.mem response.headers "content-encoding"))
+  && (not (List.mem "no-transform" (Kirin_http.Field.members response.headers "cache-control")))
   && Option.fold (Response.header "content-type" response) ~none:false
        ~some:(Media_type.compresses types)
 
@@ -122,7 +123,7 @@ let with_compressed_body body (response : Response.t) : Response.t =
   let headers =
     (* The length was the one of the other body, and there are no parts of this
        one, because it is not kept. *)
-    List.fold_left Http.Header.remove response.headers [ "content-length" ]
+    List.fold_left Http.Header.remove response.headers [ "content-length"; "accept-ranges" ]
   in
   let headers = Http.Header.replace headers "content-encoding" "gzip" in
   let response = { response with headers; body = String body } in
@@ -134,10 +135,10 @@ let default_min_size = 1024
 let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?pool handler
     (req : Request.t) =
   let accepted = accepts req in
-  let asked = req in
+  let asked = with_original_tags "if-match" req in
   (* A client that does not take gzip now must not hear that its compressed copy
      is still good. For [If-Match] it only counts which version it is. *)
-  let asked = with_original_tags "if-none-match" asked in
+  let asked = if accepted then with_original_tags "if-none-match" asked else asked in
   let response : Response.t = handler asked in
   match response.status, response.body with
   | `Not_modified, _ ->
@@ -146,7 +147,7 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
   | `No_content, _ -> response
   | `Partial_content, _ ->
     if may_be_compressed types response then vary_by_encoding response else response
-  | _, String text when String.length text > min_size && may_be_compressed types response ->
+  | _, String text when String.length text >= min_size && may_be_compressed types response ->
     let response = vary_by_encoding response in
     if not accepted then response
     else

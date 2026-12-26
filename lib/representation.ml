@@ -35,7 +35,7 @@ let not_modified headers : Response.t =
 (* An error is not this version of the content, so nobody should keep it as such
    or save it under its name. *)
 let about_version =
-  []
+  [ "etag"; "last-modified"; "cache-control"; "expires"; "accept-ranges"; "content-disposition" ]
 
 let error status text headers : Response.t =
   let headers = without (about_content @ about_version) headers in

@@ -4,8 +4,7 @@ let last_modified_field = "last-modified"
 (* [fields] in place of the ones with the same names. *)
 let override headers fields =
   let others = List.fold_left (fun all (name, _) -> Http.Header.remove all name) headers fields in
-  ignore others;
-  Http.Header.add_list headers fields
+  Http.Header.add_list others fields
 
 let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
   let fields =
@@ -22,7 +21,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
   | Go_on -> (
       let response : Response.t = build () in
       match req.meth, response.status with
-      | _, `OK ->
+      | (`GET | `HEAD), `OK ->
         Representation.send req
           {
             etag;

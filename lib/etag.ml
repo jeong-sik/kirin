@@ -25,7 +25,7 @@ let to_string = function
   | Weak text -> weak_prefix ^ "\"" ^ text ^ "\""
 
 let set tag (response : Response.t) =
-  { response with headers = Http.Header.add response.headers "etag" (to_string tag) }
+  { response with headers = Http.Header.replace response.headers "etag" (to_string tag) }
 
 (* The tag that starts at [i], and the position behind it. *)
 let tag_at value i =
@@ -62,7 +62,7 @@ let parse_list value =
     else if is_separator value.[i] then from (i + 1) found
     else
       match tag_at value i with
-      | Some (tag, stop) ->
+      | Some (tag, stop) when stop = length || is_separator value.[stop] ->
         from stop (tag :: found)
       | Some _ | None ->
         from (Option.value (String.index_from_opt value i ',') ~default:length) found

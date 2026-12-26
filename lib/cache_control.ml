@@ -43,7 +43,7 @@ let middleware policy handler (req : Request.t) =
   | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> response
   | `GET | `HEAD ->
     let code = Http.Status.to_int response.status in
-    if has field && code < 400 then response
+    if has field then response
     else if code >= 400 then set no_store response
     else if (code >= 200 && code < 300) || response.status = `Not_modified then
       set (if has "set-cookie" then same policy.for_one_user else policy) response
