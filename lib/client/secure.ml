@@ -10,7 +10,7 @@ let create trust ~clock =
   { authenticator = Eio.Lazy.from_fun ~cancel:`Restart authenticator }
 
 (* The only one that this client speaks. *)
-let protocols = [ "http/1.1" ]
+let protocols = [ "h2"; "http/1.1" ]
 
 (* Without the name and the address nobody would check whom the certificate is for. *)
 let config authenticator (host : Url.host) =

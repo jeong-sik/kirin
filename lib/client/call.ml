@@ -88,8 +88,7 @@ let run client message ~limits ~redirects ~retries use =
           Eio.Switch.run ~name:"request" @@ fun sw ->
           Some (try_until_it_counts client message ~sw ~limits ~redirects ~retries ~sent use))
         (fun () ->
-          Eio.Promise.await closing;
-          None)
+          Eio.Fiber.await_cancel ())
   in
   match result with
   | Some result -> result

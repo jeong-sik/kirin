@@ -42,7 +42,7 @@ let first_final_status = 200
 (* The head behind the interim responses, such as 100 and 103. *)
 let rec read_final_head input =
   match Head.read input with
-  | exception End_of_file -> Failed Error.Connection_lost
+  | exception End_of_file -> Unanswered
   | Error error -> Failed (Bad_response (Head error))
   | Ok head ->
     let status = Http.Status.to_int head.status in
@@ -68,7 +68,7 @@ let content ~timers ~silence (connection : Connections.connection) (ending : Hea
   let input = connection.input in
   let ensure n =
     if Input.length input < n then
-      match Timers.within timers silence (fun _ -> Input.ensure input n) with
+      match Timers.within timers (silence +. infinity) (fun _ -> Input.ensure input n) with
       | Ok () -> ()
       | Error `Timeout -> raise (Content.Failed Timed_out)
       | exception End_of_file when connection.was_cut () -> raise (Content.Failed Cut_short)
