@@ -342,8 +342,8 @@ each request as a value, `Kirin.Finished.t`, and decides what to do with it.
 - The query is not in the line, because it can hold a token. `Kirin.Finished.t` has the
   whole head of the request.
 - Every response has an `X-Request-Id`, which is `Request.id`. If the application has set
-  one, it is replaced. An id that a proxy has given is taken from proxies in
-  `behind_proxies` only.
+  one, it is replaced. An id that a proxy has given is taken when the program names the
+  proxy and the field: `behind_proxies ~id:"X-Request-Id" [ "10.0.0.0/8" ]`.
 - `X-Response-Time` is gone. The line, the metrics and the traces have the time until the
   last byte is out, and the header could only say when the handler had returned. This shows
   that to the developer tools of a browser:
@@ -379,6 +379,9 @@ different (#179):
 - What libraries write with `Logs` comes out here as well, unless the program has set a
   reporter. `logs` is a new dependency.
 - When nobody reads the log, lines are lost and counted. Before, the server waited.
+- Kirin requires `yojson` 3.0 or later, whose values are JSON: `Yojson.Safe.t` has neither
+  `` `Tuple `` nor `` `Variant `` there, and `Yojson.Safe.to_string` raises for a float that
+  is not finite.
 
 ### `Metrics` has labels with types, and the server fills it
 
@@ -450,11 +453,13 @@ let show_user req =
   Kirin.html (page user)
 
 (* After *)
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
-let config = { Kirin.default_config with tracer = Some (Kirin.Trace.create export) }
+let config ~env =
+  { Kirin.default_config with tracer = Some (Kirin.Trace.create (export ~env)) }
 
 let show_user req =
   let user = Kirin.Trace.span "find user" (fun () -> find_user (Kirin.param "id" req)) in

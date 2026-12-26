@@ -6,13 +6,16 @@
         Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
           Mail.send order)
 
-      let export spans =
-        Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-        |> Yojson.Safe.to_string |> print_endline
+      (* For a look at the spans on your own machine. *)
+      let export ~env spans =
+        let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+        Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
       let () =
-        let tracer = Some (Kirin.Trace.create export) in
-        Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+        Eio_main.run @@ fun env ->
+        Eio.Switch.run @@ fun sw ->
+        let tracer = Some (Kirin.Trace.create (export ~env)) in
+        Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
     ]}
 
     A trace is made of spans. Each has a name, a beginning and an end, and is a part of
@@ -27,7 +30,9 @@
     {1:request The span of a request}
 
     It begins with the first byte of the request and ends with the last one of the response.
-    That of an event stream or of a WebSocket ends when they do. The name is the method and
+    That of an event stream or of a WebSocket ends when they do. What {!Request.background}
+    does later comes too late for {!add} and {!set_error}, and has to have a {!span} of its
+    own, which is still a part of this one. The name is the method and
     the route, such as [GET /users/:id]. It has the attributes [http.request.method],
     [url.path] (without the query), [http.route], [http.response.status_code],
     [client.address] and [error.type]. A 5xx is an error, and so is a response that is not
@@ -104,9 +109,10 @@ type t = Span.tracer
 
     [export] is called in one fiber, with up to 512 spans, and not again before it has
     returned. It may wait for the program that collects them, with functions of Eio: no
-    request waits for it. After 30 seconds it is cancelled. When it raises, its spans are
-    lost, and the log says why. When 2,048 spans wait for it, the next ones are lost. What
-    it does itself is in no trace.
+    request waits for it. After 30 seconds it is cancelled. What waits in another way, as
+    [print_endline] does until somebody reads, holds up everything else in its domain. When
+    [export] raises, its spans are lost, and the log says why. When 2,048 spans wait for it,
+    the next ones are lost. What it does itself is in no trace.
 
     [sample] is the part of the traces that is kept, from [0.] to [1.], and [1.] unless
     given. It decides about a trace that begins here. For the same trace, every program with
@@ -129,7 +135,8 @@ val otlp : resource:(string * value) list -> span list -> Yojson.Safe.t
     server does this for its [tracer]. Here, a span that is in no other one begins a trace.
 
     When [fn] has ended, the last spans are exported, for up to 2 seconds. What is left then
-    is lost. *)
+    is {!lost}. A span that ends after that, in work that could not be cancelled, is not
+    exported either, and does not count. *)
 val exporting :
   t -> clock:_ Eio.Time.clock -> mono_clock:_ Eio.Time.Mono.t -> (unit -> 'a) -> 'a
 

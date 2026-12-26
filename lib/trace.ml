@@ -53,7 +53,7 @@ type health = {
 let export_batch tracer ~mono_clock health =
   let limit = Eio.Time.Timeout.seconds mono_clock time_for_a_batch in
   let result =
-    match Eio.Time.Timeout.run_exn limit (fun () -> Span.export tracer) with
+    match Span.export tracer ~limit with
     | count -> Ok count
     | exception exn ->
       let backtrace = Printexc.get_raw_backtrace () in

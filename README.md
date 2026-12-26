@@ -67,7 +67,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - OCaml 5.2+
 - eio, eio_main
 - http 6.x
-- yojson, uri
+- yojson 3.x, uri
 - digestif (for HMAC/hashing)
 - decompress (for gzip)
 - logs (for what libraries write)
@@ -281,15 +281,19 @@ settings of the server:
 ```ocaml
 let metrics = Kirin.Metrics.create ()
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
-let config =
-  { Kirin.default_config with
-    metrics = Some metrics; tracer = Some (Kirin.Trace.create export) }
-
-let () = Kirin.start ~config
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config =
+    { Kirin.default_config with
+      metrics = Some metrics; tracer = Some (Kirin.Trace.create (export ~env)) }
+  in
+  Kirin.run ~sw ~env ~config
   @@ Kirin.router (Kirin.get "/metrics" (Kirin.Metrics.handler metrics) :: routes)
 ```
 
