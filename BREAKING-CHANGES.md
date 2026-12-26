@@ -1799,8 +1799,7 @@ let () =
 Functions that put a caller's string into a response header now raise
 `Invalid_argument` when the string contains CR, LF or NUL (#109, #118):
 
-- `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`
-  and `htmx`
+- `Response.make`, `with_header`, `with_headers`, `redirect` and `stream`
 - `Cookie.make`, for the name, `path` and `domain`
 - `Static.file`, for `content_type`
 
@@ -2112,6 +2111,73 @@ let routes = [ Kirin.get "/webrtc/:room" join ]
 The page does not have to ask for the STUN servers: they are in the first message,
 and there are none without `~ice_servers`. The other messages have changed as well,
 see the [API guide](docs/API.md#signaling).
+
+### `kirin_htmx` is for htmx 2, and its elements are those of `Kirin.Html`
+
+The library put HTML together with `Printf.sprintf` and escaped nothing (#185). What a user
+had typed went into the page as it was, for example with `Form.hidden_input ~value`,
+`Form.field ~error` and `Oob.error_message`. So a form that showed again what was in it could
+run a script.
+
+Now an attribute of htmx has the type `Kirin.Html.attribute`, and the elements come from
+`Kirin.Html`. A string is a text there, and cannot be HTML:
+
+```ocaml
+(* Before *)
+Kirin_htmx.Form.(email_input ~name:"email" ~value:typed [ post "/check"; target "#check" ])
+
+(* After *)
+open Kirin.Html
+module Hx = Kirin_htmx
+
+input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.target "#check" ]
+```
+
+| Before | After |
+|---|---|
+| `Form.post`, `put`, `patch`, `delete`, `target`, `include_`, `indicator`, `trigger` | the same names in `Hx` |
+| `Form.swap "outerHTML"` | ``Hx.swap `Outer_html`` |
+| `Form.vals "{\"page\":2}"` | ``Hx.vals [ ("page", `Int 2) ]`` |
+| `Form.disable_during` | `Hx.disabled_elt "this"` |
+| `Form.trigger_debounce "input" 300`, `trigger_throttle`, `trigger_changed`, `trigger_with_mods`, `trigger_submit` | `Hx.trigger "input delay:300ms"` and so on |
+| `Form.required`, `pattern`, `min`, `max`, `step`, `minlength`, `maxlength` | `a_required`, `a_pattern`, ... |
+| `Form.input` and the others for a type, `textarea`, `select`, `option`, `form`, `submit`, `field` | the elements of `Kirin.Html` |
+| `Form.validate_on_blur ~url` | `Hx.post url` and `Hx.trigger "blur"` |
+| `Oob.div`, `div_target`, `delete`, `append_to_list` and the others | any element with ``Hx.swap_oob `Outer_html``, or with `~target` |
+| `Oob.response ~main_content parts` | `Kirin.fragment (concat (main :: parts))` |
+| `Headers.trigger`, `trigger_with_data` | `Hx.Response.trigger event ~detail`, once for each event |
+| `Headers.trigger_after_swap`, `trigger_after_settle` | ``Hx.Response.trigger ~after:`Swap`` and ``~after:`Settle`` |
+| `Headers.push_url "/a"`, `replace_url` | ``Hx.Response.push_url (`Address "/a")`` |
+| `Headers.redirect "/a" response` | `Hx.redirect "/a" req` |
+| `Headers.refresh response` | `Hx.Response.refresh` |
+| `Headers.location ?target ?swap ?source address response`, `location_simple` | `Hx.Response.location ~target ?swap address` |
+| `Headers.reswap`, `reswap_typed`, `reswap_with_modifiers` | `Hx.Response.reswap ?modifiers style` |
+| `Headers.retarget`, `reselect` | the same names in `Hx.Response` |
+| `is_htmx`, `is_boosted`, `Headers.is_htmx_request` | `Hx.Request.is_htmx`, `is_boosted`, and `wants_fragment` |
+| `Headers.current_url`, `trigger_id`, `trigger_name`, `target_id`, `prompt_response` | `Hx.Request.current_url`, `trigger`, `trigger_name`, `target`, `prompt` |
+| `Kirin_htmx.response body`, `Kirin.htmx`, `Kirin.Response.htmx` | `Kirin.fragment html`, and `Hx.Response` for the fields |
+| `htmx_script`, `hyperscript_script`, `alpine_script`, `all_scripts` | `script [ a_src address; a_integrity hash; a_crossorigin "anonymous" ]` |
+| `loading_css` | htmx has these rules itself |
+| `dismissable_alert`, `infinite_scroll`, `search_input`, `click_to_edit`, `delete_with_confirm`, `lazy_load` | the element with its attributes. `examples/shopping_list` can edit and delete |
+| `Extensions.use [ "ws" ]` and the attributes of extensions | `attribute "hx-ext" "ws"`, ... |
+| `Hyperscript`, `Alpine` | `attribute "_" "on click remove me"`, `attribute "x-data" "{ open: false }"` |
+
+- The scripts came from a CDN without a hash, and the one of htmx was 1.9.10. In htmx 2, a
+  `DELETE` has its fields in the query and not in the body, and `hx-on` is written
+  `hx-on:click`.
+- A handler that answers one address with a page or with a part of it should use
+  `Hx.respond`, which keeps the part out of the caches of a CDN.
+- `Hx.config ()` in the `head` makes htmx show an answer with the status 422. Without it,
+  htmx shows no answer from 400 on.
+
+### JSON for a script of a page is written by `Kirin.Json.for_script`
+
+`Kirin_react.Data.escape_for_html_embed` and `is_safe_for_embed` are gone (#185).
+
+| Before | After |
+|---|---|
+| `Data.escape_for_html_embed (Yojson.Safe.to_string json)` | `Kirin.Json.for_script json` |
+| `Data.is_safe_for_embed json` | always so with `Kirin.Json.for_script` |
 
 ### `Kirin_react.static_routes` shows the build with `Kirin.Static`
 

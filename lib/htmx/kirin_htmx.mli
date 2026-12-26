@@ -18,7 +18,8 @@
     ]}
 
     This is for htmx 2. The script itself is not in the library: put its file among yours, and
-    [script [ a_src "/htmx.min.js"; a_defer ]] into the [head].
+    [script [ a_src "/htmx.min.js"; a_defer ]] into the [head]. From a CDN it needs
+    [a_integrity], as in [examples/shopping_list].
 
     Attributes that are not here are [Html.attribute "hx-..."]. The
     {{:https://htmx.org/reference/}reference of htmx} has all of them.
@@ -72,9 +73,13 @@ val redirect : string -> Kirin.Request.t -> Kirin.Response.t
 (** [config ()] belongs into the [head] of every page. It makes htmx show an answer with the
     status 422, a form with its mistakes. By itself, htmx 2 shows no answer from 400 on.
 
-    [settings] are {{:https://htmx.org/reference/#config}others}. A page with a
-    [Content-Security-Policy] that allows neither [eval] nor styles inside of the page needs
-    {[ Hx.config ~settings:[ ("allowEval", `Bool false); ("includeIndicatorStyles", `Bool false) ] () ]} *)
+    [settings] are {{:https://htmx.org/reference/#config}others}. These are for a page with a
+    [Content-Security-Policy] that allows neither [eval] nor styles inside of the page:
+
+    {[
+      Hx.config
+        ~settings:[ ("allowEval", `Bool false); ("includeIndicatorStyles", `Bool false) ] ()
+    ]} *)
 val config : ?settings:(string * Yojson.Safe.t) list -> unit -> Kirin.Html.t
 
 (** {1 Requests}

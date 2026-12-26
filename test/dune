@@ -74,6 +74,11 @@
  (libraries kirin kirin_http test_markup alcotest qcheck-core qcheck-alcotest yojson))
 
 (test
+ (name test_html_examples)
+ (modules test_html_examples)
+ (libraries kirin kirin.htmx test_markup alcotest yojson))
+
+(test
  (name test_urlencoded)
  (modules test_urlencoded)
  (libraries kirin alcotest fmt))
