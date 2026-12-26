@@ -263,21 +263,49 @@ own business.
 ## 8. Routes
 
 - The most specific route wins, in any order of registration: a literal before a
-  parameter, a parameter before the rest of the path. Two routes that match the
-  same paths are an error at startup.
+  parameter, a parameter before the rest of the path. Only routes that have the
+  method count, so the way to `POST /users/new` can go through `/users/:id`. Two
+  routes for the same requests are an error at startup.
+- Patterns are compared with the decoded segments. What a pattern promises is a
+  value, `param`, and not an option: a name that is not in the pattern is a mistake
+  of the program.
 - A path that exists for another method is 405 with `Allow`. OPTIONS is answered
-  from the table. HEAD runs the GET route and sends no body.
-- There are two places for middleware. `around` sees every request, also the
-  ones no route matches. Middleware on a route or a group runs after the match
-  and can read which route it is, for metrics and access rules.
+  from the table. HEAD runs the GET route and sends no body. A path that has a
+  route but for the slash at its end is sent there with a 308, so that a page has
+  one address.
+- A group (`scope`) has every path below its prefix, also those without a route. A
+  login around `/admin` that is asked only for the pages that exist tells everybody
+  which ones exist. Middlewares for some routes without a prefix (`through`) have
+  only these routes.
+- Middlewares are applied once, when the router is made. So one that keeps
+  something from request to request, such as a limiter, can stand around a group.
+- The pattern that was found is in the request afterwards, for whoever counts
+  requests by route.
+
+### When a handler fails
+
+An exception, a time limit that ends and a body that cannot be read all become a
+response at the place where the handler was called. The other possibility is to
+let the exception go up to the server. Then every middleware on the way has to
+expect both, a response and an exception, and most forget the second: the 500 has
+no CORS headers, and no line in the log.
+
+So the router catches around every middleware of a group and around every handler.
+A handler has the time that is left for the request, and the limit of the request
+stands still meanwhile. So when the handler has used all of it, the middlewares
+can still work on the response that says so. Only the cancellation of a client that
+has left goes through, because nobody waits for a response then.
 
 ## 9. Responses
 
 - `set_header` replaces, `add_header` appends. There is no third function that
   sounds like the first and does the second.
-- Every error the framework makes goes through one function that an application
-  can replace. By default it is `application/problem+json` (RFC 9457) with
-  `Cache-Control: no-store`, and says nothing about the exception.
+- An error is a status with a reason and no text: `Kirin.problem`. The errors of
+  handlers and those of the framework are the same kind of value, and one function
+  around them writes the text (`on_problem`). Without it the server does, as a
+  small page for a browser and as `application/problem+json` (RFC 9457) for all
+  others. An error page keeps the status of the error, whatever it is made of.
+  Nothing about an exception reaches the client.
 - Conditional requests and ranges are one pure function from the request headers
   and the validators of a response to a decision (RFC 9110, section 13.2.2).
   Static files, handlers and caches use the same one.
@@ -353,17 +381,20 @@ A bug is fixed together with a test that failed before.
 | 2 | `kirin.http`: response, timers, connection, listener | [#158](https://github.com/jeong-sik/kirin/pull/158) |
 | | Kirin on top of it, `cohttp` removed | [#159](https://github.com/jeong-sik/kirin/pull/159) |
 | 3 | Start, stop, readiness | [#166](https://github.com/jeong-sik/kirin/pull/166) |
-| 4 | Router, error rendering | |
+| 4 | Router, errors | [#169](https://github.com/jeong-sik/kirin/pull/169) |
+| | Response headers, CORS, proxies | |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | 6 | TLS, HTTP/2 | |
 | 7 | Test client on an in-memory connection | |
 
-Four parts do not depend on the engine and are built next to it: cookies and
+Other parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
 ([#163](https://github.com/jeong-sik/kirin/pull/163)), templates and
-translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), and the
-database pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)).
+translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), the database
+pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)), the MCP
+server ([#167](https://github.com/jeong-sik/kirin/pull/167)), sessions and logins
+([#168](https://github.com/jeong-sik/kirin/pull/168)), and static files.
 
 ## 13. Not decided
 
