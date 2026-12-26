@@ -334,32 +334,36 @@ let connections_at_the_limit () =
   in
   check_log "the operator learns of it" "1 connections are open" log
 
-(* A request that is being worked on gets its response. *)
+(* A request that is being worked on gets its response, which ends the connection.
+   The connection knows that the server stops no later than the handler does. *)
 let stopping () =
-  Eio_main.run @@ fun env ->
-  let net = Eio.Stdenv.net env in
-  Eio.Switch.run @@ fun sw ->
-  let stop, set_stop = Eio.Promise.create () in
-  let started, set_started = Eio.Promise.create () in
-  let handler _ =
-    Eio.Promise.resolve set_started ();
-    Eio.Promise.await stop;
-    wait 0.1;
-    Kirin.text "the last one"
+  let check name work =
+    Eio_main.run @@ fun env ->
+    let net = Eio.Stdenv.net env in
+    Eio.Switch.run @@ fun sw ->
+    let stop, set_stop = Eio.Promise.create () in
+    let handler req =
+      Eio.Promise.resolve set_stop ();
+      work ();
+      Kirin.text (if Kirin.Request.server_is_leaving req then "the last one" else "not the last one")
+    in
+    let socket = listen ~sw net in
+    let answer =
+      Eio.Fiber.fork_promise ~sw (fun () ->
+        let flow = Eio.Net.connect ~sw net (Eio.Net.listening_addr socket) in
+        Eio.Flow.copy_string (get "/") flow;
+        let received = Eio.Flow.read_all flow in
+        Eio.Flow.close flow;
+        received)
+    in
+    Kirin.Server.serve ~stop ~env ~socket handler;
+    let responses = T.responses (Eio.Promise.await_exn answer) in
+    check_answers name [ (200, "the last one") ] responses;
+    Alcotest.(check (list (option string))) (name ^ ", which says so") [ Some "close" ]
+      (List.map (T.header "connection") responses)
   in
-  let socket = listen ~sw net in
-  let answer =
-    Eio.Fiber.fork_promise ~sw (fun () ->
-      let flow = Eio.Net.connect ~sw net (Eio.Net.listening_addr socket) in
-      Eio.Flow.copy_string (get "/") flow;
-      Eio.Flow.read_all flow)
-  in
-  Eio.Fiber.fork ~sw (fun () ->
-    Eio.Promise.await started;
-    Eio.Promise.resolve set_stop ());
-  Kirin.Server.serve ~stop ~env ~socket handler;
-  check_answers "whole" [ (200, "the last one") ]
-    (T.responses (Eio.Promise.await_exn answer))
+  check "at once" ignore;
+  check "a little later" (fun () -> wait 0.1)
 
 (* -- Kirin.run --------------------------------------------------------------
 
