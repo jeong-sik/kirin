@@ -1,10 +1,6 @@
-let minute = 60.
-let hour = 60. *. minute
-let day = 24. *. hour
-
 type times =
   | Every of float  (* seconds from the end of a run to the next one *)
-  | Daily of float  (* whole seconds from midnight to the time, both in UTC *)
+  | Daily of Time_of_day.t
 
 type work = {
   name : string;
@@ -22,19 +18,14 @@ let every pause ~name ~time_limit fn =
     invalid_arg "Schedule.every: the pause must be a number above 0";
   work ~name ~time_limit (Every pause) fn
 
-let daily ~at:(hours, minutes) ~utc_offset ~name ~time_limit fn =
-  if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 then
-    invalid_arg "Schedule.daily: at must be from (0, 0) to (23, 59)";
-  if not (utc_offset >= -12. && utc_offset <= 14.) then
-    invalid_arg "Schedule.daily: utc_offset must be from -12 to 14 hours";
-  let there = (float_of_int hours *. hour) +. (float_of_int minutes *. minute) in
-  work ~name ~time_limit (Daily (Float.round (there -. (utc_offset *. hour)))) fn
+let daily ~at ~utc_offset ~name ~time_limit fn =
+  work ~name ~time_limit (Daily (Time_of_day.make ~by:"Schedule.daily" ~at ~utc_offset)) fn
 
 (* {1 When} *)
 
 (* The first run after a start, and the first try after a failure, come within this. *)
-let soon = minute
-let longest_retry = hour
+let soon = Time_of_day.minute
+let longest_retry = Time_of_day.hour
 
 let usual_pause = function Every pause -> pause | Daily _ -> infinity
 
@@ -45,27 +36,20 @@ let first_pause random = function
 let retry_pause times ~failures =
   Float.min longest_retry (Float.ldexp (Float.min (usual_pause times) soon) (failures - 1))
 
-(* The first time after [after] that is [second] seconds after midnight. Unix time has
-   no leap seconds, so all days are equally long. With whole seconds the division
-   cannot round a time that is almost there up to one that has come. *)
-let next_time ~second ~after =
-  let midnights = Float.floor ((Float.floor after -. second) /. day) in
-  second +. (day *. (midnights +. 1.))
+let look_again_after = Time_of_day.minute
 
-let look_again_after = minute
-
-(* Waits for the next time of a [Daily second], and returns it. [last] is the one
+(* Waits for the next time of a [Daily time_of_day], and returns it. [last] is the one
    before.
 
    [Eio.Time.sleep] does not notice when the clock is set, so this looks at it again and
    again. Set back by a little, the clock can show the same time twice. Set back by more
    than a day, it was wrong before, and so is [last]. *)
-let rec await_time clock ~second ~last =
+let rec await_time clock time_of_day ~last =
   let now = Eio.Time.now clock in
-  let after = if last -. now > day then now else Float.max last now in
-  let time = next_time ~second ~after in
+  let after = if last -. now > Time_of_day.day then now else Float.max last now in
+  let time = Time_of_day.next time_of_day ~after in
   Eio.Time.sleep clock (Float.min (time -. now) look_again_after);
-  if Eio.Time.now clock >= time then time else await_time clock ~second ~last
+  if Eio.Time.now clock >= time then time else await_time clock time_of_day ~last
 
 (* {1 Doing it} *)
 
@@ -117,7 +101,7 @@ let rec repeat t work ~last ~failures ~pause =
         (fun () ->
           match work.times with
           | Every _ -> Eio.Fiber.await_cancel ()
-          | Daily second -> Some (await_time t.clock ~second ~last));
+          | Daily time_of_day -> Some (await_time t.clock time_of_day ~last));
       ]
   in
   match due with

@@ -170,9 +170,9 @@ val background : t -> (unit -> unit) -> unit
     It is cancelled when the response has been sent, and when the client leaves.
     What [fn] raises is in the promise, and nowhere else.
 
-    The next request on the connection has to wait until [fn] has ended. So [fn] has
-    to end soon after it is cancelled. Work that has to be finished belongs into
-    {!background}.
+    With HTTP/1.1 the next request on the connection has to wait until [fn] has ended,
+    and with HTTP/2 there is room for one request less. So [fn] has to end soon after it
+    is cancelled. Work that has to be finished belongs into {!background}.
 
     For a request of {!make} there is no connection to go on with: [fn] has run
     when [fork] returns. *)

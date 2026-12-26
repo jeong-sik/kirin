@@ -75,9 +75,9 @@ type config = {
   cleanup : float;  (** Seconds, or [infinity]. *)
   on_finished : Finished.t -> unit;
       (** Is told about each request when it is over, also about one that no handler has
-          seen. The next request of the same connection waits for it, and nobody cancels
-          it. What it raises goes to the log. With several [domains] it is called in all of
-          them, also at the same time. *)
+          seen. With HTTP/1.1 the next request of the same connection waits for it, and
+          nobody cancels it. What it raises goes to the log. With several [domains] it is
+          called in all of them, also at the same time. *)
   metrics : Metrics.t option;
       (** Where the server counts its requests and connections, see {!Metrics.server}. *)
   tracer : Trace.t option;  (** Gets a span for each request, see {!Trace.request}. *)

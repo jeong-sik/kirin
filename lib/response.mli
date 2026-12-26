@@ -49,9 +49,9 @@ type upgraded = Kirin_http.Response.upgraded = {
 
     When [write] raises before its first [send], the client gets an error
     response, as if the handler had raised. After that the server logs the
-    exception and closes the connection before the promised end of the body, so
-    the client sees a failed transfer instead of a short body that looks
-    complete.
+    exception and closes the connection before the promised end of the body, or
+    with HTTP/2 resets the stream. So the client sees a failed transfer instead
+    of a short body that looks complete.
 
     A [send] that is cancelled, by a timeout around it for example, may leave
     a part of its chunk behind, and nothing can follow that. Every later
@@ -59,10 +59,11 @@ type upgraded = Kirin_http.Response.upgraded = {
     To skip chunks for a slow client, choose before calling [send] what is
     still worth sending.
 
-    When the client closes the connection, [write] is cancelled, usually within
-    a second. When the client takes nothing for {!Kirin_http.Limits.t.write}
-    seconds, [send] raises. Open files and subscriptions inside [write], in a
-    switch or a [with_] function that releases them.
+    When the client closes the connection, or gives up this request with HTTP/2,
+    [write] is cancelled, usually within a second. When the client takes nothing
+    for {!Kirin_http.Limits.t.write} seconds, [send] raises. Open files and
+    subscriptions inside [write], in a switch or a [with_] function that releases
+    them.
 
     [write] is not called when the response has no body: for a HEAD request
     and for the statuses 204 and 304.
@@ -98,10 +99,10 @@ type t = {
     Content-Length, Transfer-Encoding and Connection describe the bytes on
     the connection, not the response. The server derives them from the body
     it sends and drops the ones in [headers], with two exceptions:
-    [Connection: close] closes the connection after this response, and a
-    Content-Length on an empty response to HEAD is sent as given, since only
-    the handler knows the length GET would have. The server adds [Date], unless
-    it is there.
+    [Connection: close] closes the connection after this response, with HTTP/2
+    after all that are running, and a Content-Length on an empty response to HEAD
+    is sent as given, since only the handler knows the length GET would have. The
+    server adds [Date], unless it is there.
 
     @raise Invalid_argument if a header name is empty or has a character other
     than letters, digits and [!#$%&'*+-.^_`|~], or if a value has a control
