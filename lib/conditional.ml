@@ -15,7 +15,7 @@ let of_every_304 =
   List.map
     (fun name -> name, Atomic.make false)
     [
-      "Cache-Control"; "Content-Location"; "Expires"; "Vary";
+      "Cache-Control"; "Content-Location"; "Content-Security-Policy"; "Expires"; "Vary";
       "X-Frame-Options";
     ]
 

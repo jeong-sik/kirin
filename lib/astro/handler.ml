@@ -111,7 +111,7 @@ let file_in directory (request : request_info) =
   let with_text _ status problem = Kirin.text (Kirin.Problem.title ~status problem) in
   let ask = Kirin.on_problem with_text @@ Kirin.static files (fun _ -> Kirin.not_found ()) in
   let meth = Http.Method.of_string request.method_ in
-  match Kirin.Request.make meth request.path with
+  match Kirin.Request.make ~headers:request.headers meth request.path with
   (* The server refuses such a path. *)
   | exception Invalid_argument _ -> None
   | req ->

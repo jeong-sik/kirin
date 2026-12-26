@@ -123,7 +123,7 @@ let file_in directory (request : request_info) =
   let meth = Http.Method.of_string request.method_ in
   match Kirin.Request.make ~headers:request.headers meth request.path with
   (* The server refuses such a path. *)
-  | exception Not_found -> None
+  | exception Invalid_argument _ -> None
   | req ->
     let answer = ask req in
     let status = Kirin.Response.status_code answer in
