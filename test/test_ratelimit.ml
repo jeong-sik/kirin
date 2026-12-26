@@ -106,6 +106,83 @@ let like_a_bucket =
     ignore (List.fold_left step (0, full) pauses : int * int);
     true)
 
+(* -- So many a day ---------------------------------------------------------- *)
+
+let check_day = Alcotest.(check (list (result int (float 1e-6))))
+let hour = 3600.
+let day = 24. *. hour
+
+let all_of_them_at_midnight () =
+  with_clock @@ fun ~at ->
+  let limit = Ratelimit.daily ~requests:2 ~at:(0, 0) ~utc_offset:9. in
+  let take key = Ratelimit.take limit key in
+  (* 17:00 in Seoul. *)
+  at today;
+  check_day "until midnight there" [ Ok 1; Ok 0; Error (7. *. hour); Error (7. *. hour) ]
+    (List.map take [ "a"; "a"; "a"; "a" ]);
+  check_day "another key" [ Ok 1 ] [ take "b" ];
+  at (today +. (7. *. hour) -. 0.5);
+  check_day "nothing comes back before" [ Error 0.5 ] [ take "a" ];
+  at (today +. (7. *. hour));
+  check_day "all at once" [ Ok 1; Ok 0; Error day ] (List.map take [ "a"; "a"; "a" ]);
+  at (today +. (30. *. day));
+  check_day "after a month" [ Ok 1 ] [ take "a" ]
+
+(* Somebody else counts for each day, whose number is that of the days since 1970 there. *)
+let as_a_list_for_each_day =
+  let open QCheck2 in
+  let gen =
+    Gen.(
+      quad (int_range 1 5)
+        (pair (int_range 0 23) (int_range 0 59))
+        (oneof_list [ -12.; -3.5; 0.; 5.75; 9.; 14. ])
+        (list_size (int_range 1 60) (pair (int_range 0 40_000) (oneof_list [ "a"; "b" ]))))
+  in
+  let print (requests, (hours, minutes), utc_offset, steps) =
+    Printf.sprintf "%d from %02d:%02d on, at UTC%+g: %s" requests hours minutes utc_offset
+      (String.concat " " (List.map (fun (pause, key) -> Printf.sprintf "%s after %ds" key pause) steps))
+  in
+  Test.make ~name:"like a list for each day" ~count:500 ~print gen
+    (fun (requests, (hours, minutes), utc_offset, steps) ->
+      with_clock @@ fun ~at ->
+      let limit = Ratelimit.daily ~requests ~at:(hours, minutes) ~utc_offset in
+      let of_day = Hashtbl.create 16 in
+      let step now (pause, key) =
+        let now = now + pause in
+        at (today +. float_of_int now);
+        let there =
+          int_of_float today + now + int_of_float (utc_offset *. hour) - (((hours * 60) + minutes) * 60)
+        in
+        let number = there / 86_400 and passed = there mod 86_400 in
+        let used = Option.value (Hashtbl.find_opt of_day (number, key)) ~default:0 in
+        Hashtbl.replace of_day (number, key) (used + 1);
+        let expected =
+          if used < requests then Ok (requests - used - 1) else Error (float_of_int (86_400 - passed))
+        in
+        let got = Ratelimit.take limit key in
+        if got <> expected then
+          Test.fail_reportf "%s after %ds: %s, not %s" key now (answer got) (answer expected);
+        now
+      in
+      ignore (List.fold_left step 0 steps : int);
+      true)
+
+let a_day_when_the_clock_is_set () =
+  with_clock @@ fun ~at ->
+  let limit = Ratelimit.daily ~requests:3 ~at:(0, 0) ~utc_offset:0. in
+  let take () = Ratelimit.take limit "a" in
+  let midnight = day *. Float.ceil (today /. day) in
+  at (midnight +. (365. *. day));
+  check_day "the clock is a year ahead" [ Ok 2 ] [ take () ];
+  at (midnight -. 60.);
+  check_day "right again" [ Ok 2 ] [ take () ];
+  at (midnight +. 5.);
+  check_day "the next day" [ Ok 2 ] [ take () ];
+  at (midnight -. 5.);
+  check_day "a little too early once more" [ Ok 1; Ok 0; Error (day +. 5.) ] (List.init 3 (fun _ -> take ()));
+  at (midnight +. day);
+  check_day "and the one after that" [ Ok 2 ] [ take () ]
+
 let each_has_its_own () =
   with_clock @@ fun ~at ->
   at today;
@@ -164,6 +241,48 @@ let clients_that_have_left () =
   done;
   check_memory "all at once, while others go on" among_others ~words:hardly_anything
 
+let after_a_day () =
+  with_clock @@ fun ~at ->
+  at today;
+  let limit = Ratelimit.daily ~requests:10 ~at:(0, 0) ~utc_offset:0. in
+  for i = 1 to 50_000 do
+    ignore (Ratelimit.take limit (string_of_int i))
+  done;
+  at (today +. day);
+  ignore (Ratelimit.take limit "a");
+  check_memory "on the next day" limit ~words:hardly_anything
+
+(* Whoever can make up a new key each time could fill the memory with them. *)
+let more_and_more_clients () =
+  with_clock @@ fun ~at ->
+  at today;
+  let known limit i = Result.is_error (Ratelimit.take limit (string_of_int i)) in
+  let check name limit =
+    for i = 1 to 350_000 do
+      ignore (Ratelimit.take limit (string_of_int i))
+    done;
+    (* About 9 words for each of 200,000. *)
+    check_memory name limit ~words:2_400_000;
+    Alcotest.(check (list bool)) (name ^ ": the last 100,000, and one long ago") [ true; true; false ]
+      (List.map (known limit) [ 350_000; 250_001; 1 ])
+  in
+  check "evenly" (Ratelimit.create ~requests:1 ~per:60.);
+  check "a day" (Ratelimit.daily ~requests:1 ~at:(0, 0) ~utc_offset:0.)
+
+(* What the crowd pushes into the older table has to stay there as long as it counts. *)
+let not_forgotten_too_early () =
+  with_clock @@ fun ~at ->
+  let limit = Ratelimit.create ~requests:1 ~per:60. in
+  at today;
+  ignore (Ratelimit.take limit "the first");
+  at (today +. 50.);
+  ignore (Ratelimit.take limit "a");
+  for i = 1 to 100_000 do
+    ignore (Ratelimit.take limit (string_of_int i))
+  done;
+  at (today +. 65.);
+  check_answers "15 seconds later" [ "in 45s" ] [ Ratelimit.take limit "a" ]
+
 (* Whoever chooses a key could fill the memory with it. *)
 let long_keys () =
   with_clock @@ fun ~at ->
@@ -192,7 +311,15 @@ let settings_that_make_no_sense () =
   refused "less than no time" ~requests:1 ~per:(-1.);
   refused "NaN" ~requests:1 ~per:nan;
   refused "for ever" ~requests:1 ~per:infinity;
-  refused "longer than a time can be" ~requests:1 ~per:1e10
+  refused "longer than a time can be" ~requests:1 ~per:1e10;
+  let refused what ?(requests = 1) ?(at = (0, 0)) ?(utc_offset = 0.) () =
+    match Ratelimit.daily ~requests ~at ~utc_offset with
+    | exception Invalid_argument _ -> ()
+    | _ -> Alcotest.failf "%s: accepted" what
+  in
+  refused "no requests in a day" ~requests:0 ();
+  refused "no such time" ~at:(24, 0) ();
+  refused "no such place" ~utc_offset:15. ()
 
 (* -- As a middleware -------------------------------------------------------- *)
 
@@ -276,6 +403,16 @@ let behind_a_proxy () =
   Alcotest.(check (list int)) "each client has its own" [ 200; 200; 429; 429 ]
     (List.map status [ "192.0.2.1"; "192.0.2.2"; "192.0.2.1"; "6.6.6.6, 192.0.2.2" ])
 
+let a_day_as_a_middleware () =
+  with_clock @@ fun ~at ->
+  let limit = Ratelimit.daily ~requests:2 ~at:(0, 0) ~utc_offset:9. in
+  let app = Ratelimit.middleware limit (fun _ -> Kirin.text "ok") in
+  at (today +. 0.5);
+  let check name expected = check_response name expected (app (request ())) in
+  check "the first" [ "200"; "2"; "1"; "25200"; "-" ];
+  check "the second" [ "200"; "2"; "0"; "25200"; "-" ];
+  check "one too many" [ "429"; "2"; "0"; "25200"; "25200" ]
+
 let by_another_key () =
   with_clock @@ fun ~at ->
   at today;
@@ -308,11 +445,17 @@ let () =
           test_case "a clock that is set back" a_clock_that_is_set_back;
           QCheck_alcotest.to_alcotest like_a_bucket;
           QCheck_alcotest.to_alcotest exactly_as_many;
+          test_case "a day: all of them at midnight" all_of_them_at_midnight;
+          test_case "a day when the clock is set" a_day_when_the_clock_is_set;
+          QCheck_alcotest.to_alcotest as_a_list_for_each_day;
           test_case "each has its own" each_has_its_own;
           test_case "several domains" several_domains;
           test_case "settings that make no sense" settings_that_make_no_sense ] );
       ( "what is kept",
         [ test_case "clients that have left" clients_that_have_left;
+          test_case "after a day" after_a_day;
+          test_case "more and more clients" more_and_more_clients;
+          test_case "not forgotten too early" not_forgotten_too_early;
           test_case "long keys" long_keys ] );
       ( "as a middleware",
         [ test_case "the answer" the_answer;
@@ -320,5 +463,6 @@ let () =
           test_case "a failure" a_failure;
           test_case "who is who" who_is_who;
           test_case "behind a proxy" behind_a_proxy;
+          test_case "so many a day" a_day_as_a_middleware;
           test_case "by another key" by_another_key;
           test_case "one limit for a group" one_limit_for_a_group ] ) ]

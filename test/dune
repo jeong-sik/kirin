@@ -22,8 +22,8 @@
  (names test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin)
  (modules test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin
           auth_support cookie_jar jwt_tokens)
- (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock fmt
-  http qcheck-core qcheck-alcotest yojson))
+ (libraries kirin kirin.auth test_responses test_served alcotest base64 digestif eio eio.mock
+  fmt http qcheck-core qcheck-alcotest yojson))
 
 (test
  (name test_login)
@@ -362,6 +362,21 @@
  (name test_heavy_work)
  (modules test_heavy_work)
  (libraries kirin alcotest eio eio.unix eio_main unix))
+
+(test
+ (name test_hosts)
+ (modules test_hosts)
+ (libraries kirin alcotest test_responses test_served))
+
+(test
+ (name test_settings)
+ (modules test_settings)
+ (libraries kirin alcotest unix))
+
+(test
+ (name test_xml)
+ (modules test_xml)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest))
 
 (test
  (name test_ratelimit)

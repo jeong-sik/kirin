@@ -138,6 +138,9 @@ val canonical : ?from:string list -> string -> Middleware.t
 (** Sends everybody to another address, see {!Proxies.moved_to}. *)
 val moved_to : string -> handler
 
+(** The host names that the server answers to, see {!Hosts.only}. *)
+val hosts : string list -> Middleware.t
+
 (** Which pages of other sites may read the responses, see {!Cors.allow}. *)
 val cors :
   ?credentials:bool -> ?expose:string list -> ?max_age:float -> Cors.origins -> Middleware.t
@@ -298,6 +301,7 @@ module Ratelimit = Ratelimit
 module Ip = Ip
 module Origin = Origin
 module Proxies = Proxies
+module Hosts = Hosts
 module Cors = Cors
 module Security_headers = Security_headers
 module Template = Template
@@ -324,5 +328,7 @@ module WebRTC = Webrtc_adapter
 module Secure_random = Secure_random
 module I18n = I18n
 module Schema = Schema
+module Settings = Settings
+module Xml = Xml
 module Input = Input
 module Testing = Testing

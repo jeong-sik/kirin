@@ -22,17 +22,18 @@ let is_allowed trusted req =
   | None -> Option.fold origin ~none:true ~some:names_host
 
 let refuse req =
-  let field (name, value) = Option.map (fun value -> (name, `String value)) value in
-  Logger.info "Refused, sent by a page of another origin: %s"
-    (Failures.line_of_request req)
-    ~ctx:
-      (List.filter_map field
-         [
-           ("origin", Request.header "origin" req);
-           ("sec-fetch-site", Request.header "sec-fetch-site" req);
-           ("host", Request.host req);
-         ]);
-  Response.problem `Forbidden ~detail:"A page of another site sent this request."
+  let why = "A page of another site sent this request" in
+  let said =
+    [
+      ("origin", Request.header "origin" req);
+      ("sec-fetch-site", Request.header "sec-fetch-site" req);
+      ("host", Request.host req);
+    ]
+    |> List.filter_map (fun (name, value) -> Option.map (Printf.sprintf "%s: %s" name) value)
+    |> String.concat ", "
+  in
+  Exchange.refused (Exchange.current ()) (Printf.sprintf "%s (%s)" why said);
+  Response.problem `Forbidden ~detail:(why ^ ".")
 
 let protect ?(trusted = []) handler =
   let trusted = List.map (Origin.named ~by:"Cross_origin.protect") trusted in
