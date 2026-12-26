@@ -234,6 +234,8 @@ types and return other texts (#PR):
 | `format_currency ~currency:"USD" 5.` | `$5` | `$5.00` |
 | `format_currency ~currency:"EUR" 5.` | `5 €` | `€5.00` |
 | `format_currency ~locale:"ko" ~currency:"JPY" 500.` | `¥500` | `JP¥500` |
+| `format_currency ~locale:"pl" ~currency:"PLN" 5.` | `5 PLN` | `5,00 PLN` |
+| `format_date ~locale:"en" ...` | `01/05/2024` | `2024-01-05` |
 | `format_date ~locale:"ko" ...` | `2024년 01월 05일` | `2024년 1월 5일` |
 | `format_date ~locale:"ja" ...` | `2024년 01월 05일` | `2024年1月5日` |
 | `format_date ~locale:"fr" ...` | `2024-01-05` | `05/01/2024` |
@@ -242,6 +244,9 @@ types and return other texts (#PR):
 18 languages have a format, alone and with their main region. Every other locale,
 such as `en-GB`, gets `1234.5`, `12.50 EUR` and `2024-01-05`; it used to get the
 format of a language with the same first two letters, or the English one.
+
+`en` is the default for `~locale`. Pass `~locale:"en-US"` for dates such as
+`01/05/2024`: a British reader takes that one for the first of May.
 
 #### Migration
 

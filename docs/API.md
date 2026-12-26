@@ -926,11 +926,12 @@ val format_currency : ?locale:locale -> currency:string -> float -> string
 val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string
 ```
 
-The formats are those of CLDR 48:
+The formats are those of CLDR 48, except for the date of `en`:
 
 | Locale | Number | EUR | Date |
 |---|---|---|---|
-| `en` | 1,234.5 | €1,234.50 | 01/05/2024 |
+| `en-US` | 1,234.5 | €1,234.50 | 01/05/2024 |
+| `en` | 1,234.5 | €1,234.50 | 2024-01-05 |
 | `ko` | 1,234.5 | €1,234.50 | 2024년 1월 5일 |
 | `ja`, `zh` | 1,234.5 | €1,234.50 | 2024年1月5日 |
 | `th` | 1,234.5 | €1,234.50 | 05/01/2567 |
@@ -947,10 +948,13 @@ The formats are those of CLDR 48:
 | `ar` | 1,234.5 | 1,234.50 € | 05/01/2024 |
 | all others | 1234.5 | 1234.50 EUR | 2024-01-05 |
 
-A language has its format alone and with its main region (`en-US`, `es-ES`,
-`pt-BR`, `zh-CN`, `zh-Hans`; `ar` only alone). Other regions, such as `en-GB`
-and `es-MX`, are among "all others", because they write the same digits with
-another meaning.
+A language has its format alone and with its main region (`es-ES`, `pt-BR`,
+`zh-CN`, `zh-Hans`; `ar` only alone). Other regions, such as `en-GB` and `es-MX`,
+are among "all others", because they write the same digits with another meaning.
+
+CLDR writes dates in `en` as in `en-US`. kirin does not, because `en` is also the
+answer of `detect_locale` for a British reader of a site with one English
+translation, who would read 01/05/2024 as the first of May.
 
 - `es`, `it` and `pl` group digits from five digits on: `12.345,6`.
 - Spaces are no-break spaces (U+00A0, in French numbers U+202F). Arabic texts

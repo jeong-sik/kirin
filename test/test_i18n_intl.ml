@@ -78,6 +78,10 @@ let test_formats () =
               check (list string) (locale ^ " " ^ currency) expected
                 (List.map (I18n.format_currency ~locale ~currency) Intl_tables.amounts))
             Intl_tables.currencies amounts;
+          (* "en" does not tell whether the day or the month comes first. CLDR
+             writes its dates as in the United States, kirin as ISO 8601. *)
+          let iso_8601 (year, month, day) = Printf.sprintf "%04d-%02d-%02d" year month day in
+          let dates = if locale = "en" then List.map iso_8601 Intl_tables.dates else dates in
           check (list string) (locale ^ " dates") dates
             (List.map
                (fun (year, month, day) -> I18n.format_date ~locale ~year ~month ~day ())

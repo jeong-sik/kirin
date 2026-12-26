@@ -676,8 +676,14 @@ let formatting_tests = [
   );
 
   "format date en", `Quick, (fun () ->
-    let formatted = I18n.format_date ~locale:"en" ~year:2024 ~month:12 ~day:25 () in
-    Alcotest.(check string) "en date" "12/25/2024" formatted
+    let date ?locale () = I18n.format_date ?locale ~year:2024 ~month:1 ~day:5 () in
+    Alcotest.(check string) "in the United States" "01/05/2024" (date ~locale:"en-US" ());
+    (* A reader in London or in New York would misread the other order. *)
+    Alcotest.(check string) "in English" "2024-01-05" (date ~locale:"en" ());
+    Alcotest.(check string) "without a locale" "2024-01-05" (date ());
+    let site = I18n.create () |> I18n.add_translations "en" [("hi", "Hi")] in
+    let locale = I18n.detect_locale site "en-GB,en;q=0.9" in
+    Alcotest.(check string) "for a British visitor of an English site" "2024-01-05" (date ~locale ())
   );
 
   "format date ko", `Quick, (fun () ->

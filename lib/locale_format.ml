@@ -92,7 +92,9 @@ let asian = ("JPY", "JP¥") :: List.remove_assoc "JPY" american_dollar
 
 let of_locale locale =
   match String.lowercase_ascii locale with
-  | "en" | "en-us" -> english
+  | "en-us" -> english
+  (* Unlike in CLDR: 01/05/2024 would be another day to readers outside of the United States. *)
+  | "en" -> { english with date = iso_8601 }
   | "ko" | "ko-kr" -> { english with symbols = asian; date = korean_date }
   | "ja" | "ja-jp" ->
     let symbols =

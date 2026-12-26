@@ -253,6 +253,11 @@ val translator_for_header : t -> string option -> translator
     They write the same text with another meaning: [05/01/2024] is in May in
     the United States and in January in the United Kingdom.
 
+    For the same reason, dates in [en] differ from CLDR on purpose. CLDR puts
+    the month first, but [en] is also what {!detect_locale} finds for British
+    readers of a site with one English translation. So [en] writes
+    [2024-01-05], and only [en-US] writes [01/05/2024].
+
     Spaces in a number, and between a number and its currency, are no-break
     spaces: U+00A0, or U+202F in French numbers. *)
 
@@ -274,7 +279,7 @@ val format_number : ?locale:locale -> float -> string
 val format_currency : ?locale:locale -> currency:string -> float -> string
 
 (** [format_date ?locale ~year ~month ~day ()] is the date in digits:
-    [12/25/2024] in English, [2024년 12월 25일] in Korean. [year] is in the
-    Common Era; Thai adds 543 for the Buddhist Era. The three numbers are not
-    checked. *)
+    [25.12.2024] in German, [2024년 12월 25일] in Korean, [2024-12-25] in
+    English and [12/25/2024] in [en-US]. [year] is in the Common Era; Thai adds
+    543 for the Buddhist Era. The three numbers are not checked. *)
 val format_date : ?locale:locale -> year:int -> month:int -> day:int -> unit -> string
