@@ -38,10 +38,11 @@
 
 (** {1 Types} *)
 
-(** A language tag (RFC 5646) such as ["ko"], ["en-US"] or ["zh-Hant-TW"].
-    Upper and lower case mean the same. Functions that build a catalogue
-    raise [Invalid_argument] for any other text, for example ["ko_KR"], which
-    no browser would ever ask for. *)
+(** A language tag (RFC 5646) such as ["ko"], ["en-US"] or ["zh-Hant-TW"]: a
+    language of two or three letters, and what follows it. Upper and lower
+    case mean the same. Functions that build a catalogue raise
+    [Invalid_argument] for any other text, for example ["ko_KR"] or
+    ["english"], which no browser would ever ask for. *)
 type locale = string
 
 (** The name of a text, such as ["cart.title"]. *)
@@ -108,7 +109,8 @@ val add_plural :
   t -> t
 
 (** [set_fallback ~locale ~fallback t] makes [fallback] answer for the texts
-    that [locale] does not have, before the default locale does.
+    that [locale] does not have, before the default locale does. [locale] is
+    one of {!available_locales} then, even if it has no texts of its own.
 
     @raise Invalid_argument if [locale] and [fallback] are the same, or if
     [fallback] already falls back to [locale], directly or through others. *)
@@ -140,7 +142,10 @@ val has_locale : locale -> t -> bool
     be written with its dots, as ["nav.home"].
 
     Texts replace those that the catalogue has for the same locale and key.
-    A mistake in a file is an error, so nothing in it is left out unseen. *)
+    A mistake in a file is an error, so nothing in it is left out unseen.
+    Only a misspelt [other] cannot be told from a name in a group:
+    [{"one": "an item", "othr": "items"}] has the keys [items.one] and
+    [items.othr]. *)
 
 (** Why a file was refused. If the mistake is in one plural form, the key is
     that of the form: [items.one]. *)
@@ -153,8 +158,12 @@ type problem =
   | Unclosed_placeholder of key  (** As in [Hello {{name}]. *)
   | Duplicate_key of key
   | Plural_without_other of key
+  | Not_a_plural_form of key
+      (** A name next to [other] and another plural form, but not the name of
+          one: [items.=0] for [{"one": ..., "other": ..., "=0": ...}]. *)
   | No_plural_rule of key
       (** Plural forms in a language that {!plural_category} does not know. *)
+  | No_translation_file  (** The directory has nothing that ends in [.json]. *)
 
 (** The first mistake in the file or directory [path]. *)
 type load_error = { path : string; problem : problem }
@@ -167,9 +176,9 @@ val load_error_to_string : load_error -> string
     Reads through {!Fs_compat}. *)
 val load_json : locale:locale -> path:string -> t -> (t, load_error) result
 
-(** [load_directory ~path t] loads every file of the directory whose name is a
-    locale and [.json], such as [ko.json] and [pt-BR.json]. Files with
-    another ending are ignored. *)
+(** [load_directory ~path t] loads the files of the directory that end in
+    [.json]. Their names are locales: [ko.json], [pt-BR.json]. There has to be
+    at least one. Everything else in the directory is ignored. *)
 val load_directory : path:string -> t -> (t, load_error) result
 
 (** {1 Translation} *)
@@ -177,7 +186,9 @@ val load_directory : path:string -> t -> (t, load_error) result
 (** [translate t ~locale ?args ?count key] is the text of [key] in [locale],
     or else in its fallbacks, or else in the default locale, or else [key]
     itself. [locale] can be any text: one that is not in the catalogue gets
-    the default locale.
+    the default locale, so [ko-KR] does not get the texts of [ko]. A tag from
+    elsewhere, such as the settings of a user, has to go through
+    {!detect_locale}: [detect_locale t "ko-KR"] is [ko].
 
     Each [{{name}}] in the text is replaced by the value of [name] in [args],
     as in {!Template.interpolate}: values are not read again, and a name

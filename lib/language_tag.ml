@@ -1,7 +1,8 @@
+let is_letter = function 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false
+let is_digit = function '0' .. '9' -> true | _ -> false
+
 (* RFC 4647 section 2.1: 1*8ALPHA *("-" 1*8alphanum) *)
-let is_valid text =
-  let is_letter = function 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false in
-  let is_digit = function '0' .. '9' -> true | _ -> false in
+let is_range text =
   let is_part allowed part =
     part <> "" && String.length part <= 8 && String.for_all allowed part
   in
@@ -11,11 +12,16 @@ let is_valid text =
     && List.for_all (is_part (fun c -> is_letter c || is_digit c)) rest
   | [] -> false
 
+(* All languages that have a code have one of two or three letters. *)
+let is_locale text =
+  let language_length = Option.value (String.index_opt text '-') ~default:(String.length text) in
+  is_range text && (language_length = 2 || language_length = 3)
+
 let compare a b = String.compare (String.lowercase_ascii a) (String.lowercase_ascii b)
 
 (* The elements of the header that name a language, in its order. *)
 let weighted_ranges header =
-  List.filter (fun (range, _) -> is_valid range) (Weighted_list.parse header)
+  List.filter (fun (range, _) -> is_range range) (Weighted_list.parse header)
 
 let best_first ranges =
   List.stable_sort (fun (_, a) (_, b) -> Int.compare b a) ranges

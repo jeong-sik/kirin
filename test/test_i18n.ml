@@ -68,7 +68,8 @@ let basic_tests = [
         refused "add_plural" locale (fun locale -> I18n.add_plural locale ~key:"k" ~one:"" ~other:"" i18n);
         refused "set_fallback" locale (fun locale -> I18n.set_fallback ~locale ~fallback:"en" i18n);
         refused "set_fallback" locale (fun fallback -> I18n.set_fallback ~locale:"en" ~fallback i18n))
-      [""; "ko_KR"; "ko-"; "ko KR"; "kor/../en"; "1a"; "abcdefghi"; "en-abcdefghi"; "*"; "한국어"]
+      [""; "ko_KR"; "ko-"; "ko KR"; "kor/../en"; "1a"; "abcdefghi"; "en-abcdefghi"; "*"; "한국어";
+       "english"; "common"; "abcd"; "k"; "x-en"]
   );
 ]
 
@@ -569,7 +570,7 @@ let locale_management_tests = [
 
   "set fallback rejects a 20-locale cycle", `Quick, (fun () ->
     let size = 20 in
-    let locale i = Printf.sprintf "x-c%02d" i in
+    let locale i = Printf.sprintf "en-c%02d" i in
     let i18n =
       List.fold_left
         (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)
@@ -586,7 +587,7 @@ let locale_management_tests = [
 
   "18-step fallback chain translates", `Quick, (fun () ->
     let steps = 18 in
-    let locale i = Printf.sprintf "x-l%02d" i in
+    let locale i = Printf.sprintf "en-l%02d" i in
     let i18n =
       List.fold_left
         (fun t i -> I18n.set_fallback ~locale:(locale i) ~fallback:(locale (i + 1)) t)

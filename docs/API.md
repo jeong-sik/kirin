@@ -695,14 +695,15 @@ val create : ?default_locale:locale -> unit -> t
 val add_translations : locale -> (key * string) list -> t -> t
 
 (** The texts of [fallback] stand in for those that [locale] does not have.
-    Raises [Invalid_argument] if that would make a cycle *)
+    Adds [locale] to the available ones. Raises [Invalid_argument] if that
+    would make a cycle *)
 val set_fallback : locale:locale -> fallback:locale -> t -> t
 
 val available_locales : t -> locale list
 val has_locale : locale -> t -> bool
 ```
 
-A locale name that is not a language tag, such as `ko_KR`, raises
+A locale name that is not a language tag, such as `ko_KR` or `english`, raises
 `Invalid_argument`.
 
 ### Translation
@@ -721,6 +722,10 @@ val translator_for_header : t -> string option -> translator
 
 A text is looked up in the locale, then in its fallbacks, then in the default
 locale. If it is nowhere, the answer is the key.
+
+`translate` takes the locale as it is: `ko-KR` does not find the texts of `ko`.
+A tag that comes from elsewhere, such as the settings of a user, has to go
+through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
 
 Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
 are plain text: they are not searched for placeholders, and not HTML-escaped. In
@@ -832,6 +837,10 @@ This file has the keys `title`, `nav.home`, `nav.cart` and `items`. An object
 with no other names than `zero`, `one`, `two`, `few`, `many` and `other` holds
 the plural forms of one text. Every other object is a group.
 
+A name that is none of these next to `other` and another one, as in
+`{"one": ..., "other": ..., "=0": ...}`, is an error. A misspelt `other` is not:
+`{"one": ..., "othr": ...}` is a group.
+
 ```ocaml
 val load_directory : path:string -> t -> (t, load_error) result
 val load_json : locale:locale -> path:string -> t -> (t, load_error) result
@@ -848,7 +857,9 @@ type problem =
   | Unclosed_placeholder of key
   | Duplicate_key of key
   | Plural_without_other of key
+  | Not_a_plural_form of key
   | No_plural_rule of key
+  | No_translation_file  (* nothing in the directory ends in .json *)
 
 val load_error_to_string : load_error -> string
 ```

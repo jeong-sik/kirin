@@ -1,9 +1,9 @@
 (** Language tags (RFC 5646) and how they match (RFC 4647). Internal to the
     library: [I18n] names locales with them. *)
 
-(** [is_valid text] is whether [text] is letters, then parts of letters and
-    digits after hyphens, each at most eight long. *)
-val is_valid : string -> bool
+(** [is_locale text] is whether [text] is a language of two or three letters,
+    then parts of letters and digits after hyphens, each at most eight long. *)
+val is_locale : string -> bool
 
 (** Tags that differ only in the case of letters are equal. *)
 val compare : string -> string -> int

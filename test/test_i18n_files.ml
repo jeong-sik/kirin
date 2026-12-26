@@ -56,6 +56,9 @@ let test_group_or_forms () =
   (* "other" is a usual name for a choice, too. *)
   let catalogue = loaded (load_text {|{ "gender": { "female": "F", "male": "M", "other": "X" } }|}) in
   check string "a group" "X" (english catalogue "gender.other");
+  (* A misspelt "other" cannot be told from a group. *)
+  let catalogue = loaded (load_text {|{ "items": { "one": "an item", "othr": "items" } }|}) in
+  check string "without other" "items" (english catalogue "items.othr");
   let catalogue = loaded (load_text ~locale:"ko" {|{ "items": { "other": "{{count}}개" } }|}) in
   check string "forms" "3개" (I18n.translate catalogue ~locale:"ko" ~count:3 "items");
   (* The file itself is always a group. *)
@@ -123,7 +126,10 @@ let test_mistakes () =
       ({|{ "a": "x", "a": "y" }|}, Duplicate_key "a");
       ({|{ "nav": { "home": "x" }, "nav.home": "y" }|}, Duplicate_key "nav.home");
       ({|{ "n": { "one": "x", "one": "y", "other": "z" } }|}, Duplicate_key "n.one");
-      ({|{ "cart": { "n": { "one": "x", "few": "y" } } }|}, Plural_without_other "cart.n") ]
+      ({|{ "cart": { "n": { "one": "x", "few": "y" } } }|}, Plural_without_other "cart.n");
+      ({|{ "n": { "one": "x", "other": "y", "=0": "z" } }|}, Not_a_plural_form "n.=0");
+      ({|{ "cart": { "n": { "fwe": "x", "one": "y", "other": "z" } } }|}, Not_a_plural_form "cart.n.fwe");
+      ({|{ "n": { "one": "x", "other": "y", "tip": { "a": "b" } } }|}, Not_a_plural_form "n.tip") ]
 
 let test_broken_json () =
   List.iter
@@ -135,6 +141,14 @@ let test_broken_json () =
       (* "한" as Windows saves it in code page 949. *)
       "{ \"a\": \"\xc7\xd1\" }" ]
 
+(* Editors on Windows write U+FEFF at the start of a file. *)
+let test_byte_order_mark () =
+  let catalogue = loaded (load_text "\u{feff}{ \"hi\": \"\u{feff}Hi\" }") in
+  check string "only the first one" "\u{feff}Hi" (english catalogue "hi");
+  match refused "two" (load_text "\u{feff}\u{feff}{}") with
+  | { problem = Not_json _; path = _ } -> ()
+  | error -> fail (I18n.load_error_to_string error)
+
 let test_language_without_a_rule () =
   let forms = {|{ "n": { "one": "x", "other": "y" } }|} in
   (match refused forms (load_text ~locale:"tlh" forms) with
@@ -144,10 +158,23 @@ let test_language_without_a_rule () =
   check string "texts without a number" "nuqneH" (I18n.translate catalogue ~locale:"tlh" "hi")
 
 let test_file_names () =
-  with_files [ ("en.json", "{}"); ("ko_KR.json", "{}") ] (fun dir ->
-    check load_error "ko_KR.json"
-      { path = Filename.concat dir "ko_KR.json"; problem = Not_a_language_tag "ko_KR" }
-      (refused "ko_KR.json" (I18n.load_directory ~path:dir (I18n.create ()))))
+  List.iter
+    (fun locale ->
+      let file = locale ^ ".json" in
+      with_files [ ("en.json", "{}"); (file, "{}") ] (fun dir ->
+        check load_error file
+          { path = Filename.concat dir file; problem = Not_a_language_tag locale }
+          (refused file (I18n.load_directory ~path:dir (I18n.create ())))))
+    [ "ko_KR"; "english"; "common"; "index"; "translation" ]
+
+(* A wrong path, or one directory for each language: no visitor would see a text. *)
+let test_directory_without_files () =
+  List.iter
+    (fun files ->
+      with_files files (fun dir ->
+        check load_error "no file" { path = dir; problem = No_translation_file }
+          (refused "no file" (I18n.load_directory ~path:dir (I18n.create ())))))
+    [ []; [ ("README.md", "") ]; [ ("en.JSON", "{}"); ("ko.yaml", "") ] ]
 
 let check_unreadable path = function
   | Ok _ -> failf "%s: accepted" path
@@ -175,6 +202,8 @@ let test_error_text () =
       (Unclosed_placeholder "items.one", {|"items.one" has a "{{" that is not closed|});
       (Duplicate_key "nav.home", {|"nav.home" is there twice|});
       (Plural_without_other "items", {|"items" has plural forms, but not "other"|});
+      (Not_a_plural_form "items.=0", {|"items.=0" stands next to plural forms, but is not the name of one|});
+      (No_translation_file, "there is no file such as ko.json in this directory");
       (No_plural_rule "items", {|"items" has plural forms, and there is no plural rule for the language|}) ]
 
 (* The last case, because [Fs_compat.set_fs] cannot be undone. *)
@@ -183,6 +212,7 @@ let test_with_eio () =
     Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
     test_directory ();
     test_file_names ();
+    test_directory_without_files ();
     check_files_that_are_not_there ())
 
 let () =
@@ -195,6 +225,7 @@ let () =
           test_case "all plural forms" `Quick test_all_forms;
           test_case "a file replaces earlier texts" `Quick test_replaces;
           test_case "one file per locale" `Quick test_directory;
+          test_case "byte order mark" `Quick test_byte_order_mark;
         ] );
       ( "mistakes",
         [
@@ -202,6 +233,7 @@ let () =
           test_case "broken JSON" `Quick test_broken_json;
           test_case "plural forms without a rule" `Quick test_language_without_a_rule;
           test_case "file name that is no locale" `Quick test_file_names;
+          test_case "directory without a file" `Quick test_directory_without_files;
           test_case "missing file or directory" `Quick check_files_that_are_not_there;
           test_case "error text" `Quick test_error_text;
         ] );

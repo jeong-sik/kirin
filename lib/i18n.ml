@@ -8,7 +8,7 @@ let not_a_language_tag text =
 let unclosed_placeholder key = Printf.sprintf {|"%s" has a "{{" that is not closed|} key
 
 let check_locale caller locale =
-  if not (Language_tag.is_valid locale) then
+  if not (Language_tag.is_locale locale) then
     invalid_arg (Printf.sprintf "I18n.%s: %s" caller (not_a_language_tag locale))
 
 let same_locale a b = Language_tag.compare a b = 0
@@ -124,7 +124,9 @@ type problem =
   | Unclosed_placeholder of key
   | Duplicate_key of key
   | Plural_without_other of key
+  | Not_a_plural_form of key
   | No_plural_rule of key
+  | No_translation_file
 
 type load_error = { path : string; problem : problem }
 
@@ -139,8 +141,11 @@ let load_error_to_string { path; problem } =
     | Unclosed_placeholder key -> unclosed_placeholder key
     | Duplicate_key key -> Printf.sprintf {|"%s" is there twice|} key
     | Plural_without_other key -> Printf.sprintf {|"%s" has plural forms, but not "other"|} key
+    | Not_a_plural_form key ->
+      Printf.sprintf {|"%s" stands next to plural forms, but is not the name of one|} key
     | No_plural_rule key ->
       Printf.sprintf {|"%s" has plural forms, and there is no plural rule for the language|} key
+    | No_translation_file -> "there is no file such as ko.json in this directory"
   in
   path ^ ": " ^ problem
 
@@ -150,7 +155,7 @@ let parse_json text =
   (* RFC 8259 section 8.1; the parser does not check it. *)
   if not (String.is_valid_utf_8 text) then Error (Not_json "the text is not UTF-8")
   else
-    match Yojson.Safe.from_string text with
+    match Yojson.Safe.from_string (Byte_order_mark.strip text) with
     | json -> Ok json
     | exception Yojson.Json_error message -> Error (Not_json message)
 
@@ -159,11 +164,22 @@ let category_of_name name =
     (fun category -> category_name category = name)
     [ Zero; One; Two; Few; Many; Other ]
 
-(* The plural forms, if all names are plural categories. *)
-let plural_forms fields =
-  let form (name, value) = Option.map (fun category -> (category, value)) (category_of_name name) in
-  let forms = List.filter_map form fields in
-  if fields <> [] && List.length forms = List.length fields then Some forms else None
+(* The plural forms, or [None] for a group. Nobody has "one" and "other" in one group by
+   chance, so a name next to them that is no plural category is a mistake. *)
+let plural_forms key fields =
+  let form (name, value) =
+    match category_of_name name with
+    | Some category -> Either.Left (category, value)
+    | None -> Either.Right name
+  in
+  let is_other (category, _) = category = Other in
+  match List.partition_map form fields with
+  | [], _ -> Ok None
+  | forms, [] -> Ok (Some forms)
+  | forms, name :: _ ->
+    if List.exists is_other forms && not (List.for_all is_other forms) then
+      Error (Not_a_plural_form (key ^ "." ^ name))
+    else Ok None
 
 let parse_phrase key text = Option.to_result ~none:(Unclosed_placeholder key) (Phrase.parse text)
 
@@ -196,7 +212,8 @@ let rec add_value ~rule key (value : Yojson.Safe.t) messages =
     let* phrase = parse_phrase key text in
     add (Plain phrase)
   | `Assoc fields -> (
-    match plural_forms fields with
+    let* forms = plural_forms key fields in
+    match forms with
     | Some forms -> Result.bind (plural_of_forms ~rule key forms) add
     | None -> add_fields ~rule ~prefix:(key ^ ".") fields messages)
   | _ -> Error (Not_a_text key)
@@ -215,7 +232,7 @@ let reading read path =
 
 let load_json ~locale ~path t =
   let messages =
-    let* () = if Language_tag.is_valid locale then Ok () else Error (Not_a_language_tag locale) in
+    let* () = if Language_tag.is_locale locale then Ok () else Error (Not_a_language_tag locale) in
     let* text = reading Fs_compat.load path in
     let* json = parse_json text in
     match json with
@@ -230,16 +247,16 @@ let load_json ~locale ~path t =
 let json_suffix = ".json"
 
 let load_directory ~path t =
+  let load t name =
+    let* t = t in
+    load_json ~locale:(Filename.chop_suffix name json_suffix) ~path:(Filename.concat path name) t
+  in
   match reading Fs_compat.readdir path with
   | Error problem -> Error { path; problem }
-  | Ok names ->
-    let load t name =
-      let* t = t in
-      load_json ~locale:(Filename.chop_suffix name json_suffix) ~path:(Filename.concat path name) t
-    in
-    List.filter (fun name -> Filename.check_suffix name json_suffix) names
-    |> List.sort String.compare
-    |> List.fold_left load (Ok t)
+  | Ok names -> (
+    match List.filter (fun name -> Filename.check_suffix name json_suffix) names with
+    | [] -> Error { path; problem = No_translation_file }
+    | files -> List.fold_left load (Ok t) (List.sort String.compare files))
 
 (* {1 Translation} *)
 

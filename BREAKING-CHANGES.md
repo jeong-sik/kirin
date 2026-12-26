@@ -76,8 +76,8 @@ translator for one locale.
 `load_directory` return a new catalogue and leave the old one as it is. Code
 that ignores the result adds nothing.
 
-A locale name has to be a language tag: `ko-KR`, not `ko_KR`. Other names raise
-`Invalid_argument`. Upper and lower case mean the same.
+A locale name has to be a language tag: `ko-KR`, not `ko_KR` or `korean`. Other
+names raise `Invalid_argument`. Upper and lower case mean the same.
 
 A text with plural forms shows its form `other` when `translate` gets no
 `~count`. It used to show the form for 1. A `count` in `~args` replaces the
@@ -162,8 +162,10 @@ Nested objects are groups now: `{"nav": {"home": "Home"}}` has the key
 - a value that is a number, a boolean, a list or `null`;
 - a `{{` that is not closed, as in `Hello {{name}`;
 - plural forms without `other`, or for a language without a plural rule;
+- next to `other` and another plural form, a name that is none, such as `=0`;
 - a key that is there twice;
-- a file name that is no language tag, such as `ko_KR.json`.
+- a file name that is no language tag, such as `ko_KR.json` or `common.json`;
+- a directory without a `.json` file.
 
 `I18n.add_translations` and `I18n.add_plural` raise `Invalid_argument` for a text
 with a `{{` that is not closed.
