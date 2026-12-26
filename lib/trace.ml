@@ -188,23 +188,23 @@ let middleware ?(exporter : (module EXPORTER) option) () : Middleware.t =
     (* Store span in request context *)
     let ctx = Hmap.add span_key span (Request.ctx req) in
     let req = Request.with_ctx ctx req in
-    (* Call handler *)
-    let resp =
-      try handler req
-      with
-      | Eio.Cancel.Cancelled _ as exn -> raise exn
-      | exn ->
-        set_error span (Printexc.to_string exn);
-        finish span;
-        (match exporter with Some (module E : EXPORTER) -> E.export span | None -> ());
-        raise exn
+    let describe _ resp =
+      let status_code = Response.status_code resp in
+      set_attr span ~key:"http.status_code" ~value:(string_of_int status_code);
+      if status_code >= 500 then
+        set_error span (Printf.sprintf "HTTP %d" status_code);
+      Response.with_header "traceparent" (to_traceparent span) resp
     in
-    (* Finish and export *)
-    let status_code = Response.status_code resp in
-    set_attr span ~key:"http.status_code" ~value:(string_of_int status_code);
-    if status_code >= 500 then
-      set_error span (Printf.sprintf "HTTP %d" status_code);
-    finish span;
-    (match exporter with Some (module E : EXPORTER) -> E.export span | None -> ());
-    (* Add traceparent to response *)
-    Response.with_header "traceparent" (to_traceparent span) resp
+    let finish_and_export () =
+      finish span;
+      match exporter with Some (module E : EXPORTER) -> E.export span | None -> ()
+    in
+    match Middleware.on_response describe handler req with
+    | resp -> finish_and_export (); resp
+    | exception exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      if not (Failures.is_cancelled ()) then begin
+        set_error span (Printexc.to_string exn);
+        finish_and_export ()
+      end;
+      Printexc.raise_with_backtrace exn backtrace

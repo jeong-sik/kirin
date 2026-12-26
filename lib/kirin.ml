@@ -70,6 +70,7 @@ let through = Router.through
 (** {1 Middleware} *)
 
 let logger = Middleware.logger
+let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
 let cors = Middleware.cors

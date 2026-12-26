@@ -169,6 +169,8 @@ last segment), `/:name.json` (a parameter that is a part of a segment),
 | OPTIONS | 404 without a route for it | 204 with `Allow` |
 | `/users/` with a route for `/users`, or the other way round | the route | 308 to the path that has the route |
 | a path without a route below the prefix of a scope | 404 | the middlewares of the scope, then 404 |
+| the same, when a route outside of the scope fits, such as `/*` | that route | the same |
+| `//users`, `/users//7` | the routes for `/users` and `/users/7` | 404 |
 
 **Parameters are decoded.** `Kirin.param` gives `Jürgen` for `/users/J%C3%BCrgen`, and
 patterns are written with the characters themselves. A parameter can hold any
@@ -190,12 +192,23 @@ Kirin.scope "" [ only_for_members ] routes
 Kirin.through [ only_for_members ] routes
 ```
 
-Middlewares of a scope are applied once, when the router is made. One that did
-something each time it was applied to a handler has to do that for each request.
+A path belongs to the scope whose prefix it is below, and no route outside gets it,
+unless that has the prefix in its own pattern. A page for all other paths (`/*`)
+is not the answer to `/api/typo` any more when there is a scope `/api`.
+
+A scope applies its middlewares once, and not once for each of its routes. So a
+middleware that makes a table when it gets its handler, such as a limiter, has one
+table for all routes of the scope.
+
+A middleware of a scope also gets requests that have no route. The parameters of the
+prefix are there, but not those of a route: one that needs `Kirin.param "id"` for
+`/items/:id` belongs into `through`, or the parameter into the prefix. A prefix
+does not end with a slash: `scope "/api"`, not `scope "/api/"`.
 
 **Gone:** `Router.dispatch` and `Kirin.dispatch` (`Kirin.router routes req`),
 `Router.find_route`, `match_segments`, `parse_pattern`, `Router.t` and
-`Router.segment`.
+`Router.segment`. `Router.route` is abstract: `Router.meth` and `Router.pattern` say
+what a route is for.
 
 ### `query` returns an option, and `param` has no other forms
 
@@ -209,8 +222,9 @@ What a client may leave out is an `option`, and what the pattern guarantees is n
 | `Kirin.param_opt "id" req`, `Request.param "id" req` | `Kirin.param "id" req` |
 | `Request.param_exn` | `Request.param` |
 
-`param` raises `Invalid_argument` for a name that the pattern does not have. That is
-a mistake in the program, which no client can bring about.
+`param` raises `Request.No_parameter` for a name that the pattern does not have. That
+is a mistake in the program, and a 500. Only in a middleware of a scope, on a path
+without a route, it is a 404.
 
 ### Errors are problems, and one function decides how they look
 
@@ -245,14 +259,30 @@ Kirin.on_problem (fun _req status problem ->
   Kirin.json (`Assoc [ ("error", `String (Kirin.Problem.title ~status problem)) ]))
 ```
 
-**Exceptions.** `Kirin.catch`, `Middleware.catch` and `catch_default` are gone. The
-router turns an exception into a 500 at the place where it calls the handler, or
-the middleware of a scope, and writes it to the log. So all middlewares around it
-get a response and need no `try` of their own: one that did its work in an exception
-handler has to look at the status. To answer for an exception of your own, pass
-`~on_exception` to `Kirin.router`.
+**Exceptions.** `Kirin.catch`, `Middleware.catch`, `catch_default` and
+`default_error_handler` are gone. An exception goes through the middlewares as
+before, so that a transaction around the handler is rolled back. In the end it
+becomes a 500, and it is written to the log. To answer for an exception of your own,
+pass `~on_exception` to `Kirin.router`.
 
-**A handler that takes too long** gets a 504 at the same place.
+`logger`, `timing`, `cors`, `with_headers`, `on_problem`, `Metrics.middleware` and
+`Trace.middleware` see the response to an exception now. A middleware of your own
+does with `on_response`:
+
+```ocaml
+(* Before *)
+let with_version handler req =
+  Kirin.with_header "x-version" version (handler req)
+
+(* After *)
+let with_version =
+  Kirin.on_response (fun _req response -> Kirin.with_header "x-version" version response)
+```
+
+**A handler that takes too long** is cancelled, and the response is a 504, which goes
+the same way.
+
+**`Logger.middleware` is gone.** Use `Kirin.logger`.
 
 **In code that looks into responses:**
 
@@ -1342,7 +1372,7 @@ let show_user db id =
   | Ok None -> Kirin.not_found ()
   | Error error ->
     Kirin.Logger.error "show_user: %s" (Kirin.Db.error_to_string error);
-    Kirin.server_error ~body:(Kirin.Db.public_message error) ()
+    Kirin.server_error ~detail:(Kirin.Db.public_message error) ()
 
 let main env sw =
   let config = { Kirin.Db.default_config with max_size = 20 } in
@@ -1738,6 +1768,12 @@ let config =
   { (Kirin_tanstack.Handler.default_config manifest) with
     Kirin_tanstack.Handler.error_handler = (fun exn _req -> raise exn) }
 ```
+
+### Solid data has paths below `/_data`
+
+`Kirin_solid.data_routes` puts the data of the page `/users/:id` at
+`/_data/users/:id` instead of `/users/:id.data` (#169). There the parameter was called
+`id.data`, so a loader never found its `id`.
 
 ### Solid data loaders take `Kirin.Request.params`
 

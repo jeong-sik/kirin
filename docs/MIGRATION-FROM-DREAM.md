@@ -88,7 +88,7 @@ Kirin.router [
 - `Dream.param req "id"` → `Kirin.param "id" req` (인자 순서)
 - `let%lwt body = ...` → `let body = ...` (Lwt 불필요)
 - 라우트를 적은 순서는 상관없습니다. `/users/new`가 `/users/:id`보다 늘 먼저입니다. 같은 요청을 받는 라우트가 둘이면 시작할 때 오류로 끝납니다.
-- `Dream.scope "/admin" [...]`은 `Kirin.scope "/admin" [...]`입니다. 그 아래의 없는 주소도 미들웨어를 거칩니다. `Dream.scope "/"`처럼 접두어 없이 묶을 때는 `Kirin.through [...]`를 씁니다.
+- `Dream.scope "/admin" [...]`은 `Kirin.scope "/admin" [...]`입니다. 그 아래의 없는 주소도 미들웨어를 거치고, 바깥의 `/*`가 가로채지 않습니다. `Dream.scope "/"`처럼 접두어 없이 묶을 때는 `Kirin.through [...]`를 씁니다.
 - `/static/**`는 `/static/*`입니다. 나머지 경로는 `Kirin.rest req`가 조각 목록으로 줍니다.
 
 ## 오류 응답
@@ -171,7 +171,7 @@ Kirin.text "text"
 Kirin.html "<h1>Hi</h1>"
 Kirin.json (`Assoc [])
 Kirin.redirect "/login"
-Kirin.empty ~status:`Not_found ()
+Kirin.empty `Not_found
 ```
 
 ## 미들웨어

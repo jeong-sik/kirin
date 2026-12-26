@@ -23,7 +23,7 @@ let wait = Kirin.Time_compat.sleep
    from another site can only see an error that has it. *)
 let outside = "x-outside"
 
-let add_outside handler req = Kirin.Response.set_header outside "yes" (handler req)
+let add_outside = Kirin.on_response (fun _ response -> Kirin.Response.set_header outside "yes" response)
 
 let routes =
   add_outside
@@ -144,15 +144,24 @@ let log_of f =
 let check_log what wanted log =
   Alcotest.(check bool) (Printf.sprintf "%s: %S in %S" what wanted log) true (T.contains log wanted)
 
+let occurrences text log =
+  let rec count_from i =
+    match T.find_from log text i with
+    | None -> 0
+    | Some found -> 1 + count_from (found + 1)
+  in
+  count_from 0
+
 (* The reason of a failure is for the log. The query of a request is not: it can
    hold what belongs to the user alone. *)
 let the_log () =
   let query = "token=a-token" in
-  let check what wire wanted =
+  let check ?(routes = routes) what wire wanted =
     let log =
       log_of (fun () -> ignore (T.exchange ~config routes (wire ^ get ~headers:close "/ok") : string))
     in
-    check_log what wanted log;
+    (* Once, although a middleware and the server ask for the response. *)
+    Alcotest.(check int) (Printf.sprintf "%s: %S in %S" what wanted log) 1 (occurrences wanted log);
     Alcotest.(check bool) (what ^ ": no query") false (T.contains log query)
   in
   check "a handler that raises" (get ("/boom?" ^ query)) ("Failed: GET /boom: Failure(\"" ^ secret);
@@ -160,7 +169,21 @@ let the_log () =
     ("Response cut short: GET /boom/late: Failure(\"" ^ secret);
   check "a slow handler" (get ("/slow?" ^ query)) "Too slow: GET /slow: ";
   check "a longer body" (post ("/length?" ^ query) (String.make (body_size + 1) 'x'))
-    "Refused: POST /length: the body is longer than 64 bytes"
+    "Refused: POST /length: the body is longer than 64 bytes";
+  let routes =
+    let find_item handler req = ignore (Kirin.param "id" req : string); handler req in
+    add_outside
+    @@ Kirin.router ~on_exception:(fun _ _ _ -> failwith "the alarm is broken")
+         (Kirin.get "/ok" (fun _ -> Kirin.text "ok")
+          :: Kirin.get "/boom" (fun _ -> failwith secret)
+          :: Kirin.scope "/items" [ find_item ] [ Kirin.get "/:id" (fun _ -> Kirin.text "item") ])
+  in
+  check ~routes "on_exception fails: the first exception" (get ("/boom?" ^ query))
+    ("Failed: GET /boom: Failure(\"" ^ secret);
+  check ~routes "on_exception fails: its own" (get ("/boom?" ^ query))
+    "Failed: GET /boom: Failure(\"the alarm is broken";
+  check ~routes "a parameter without a route" (get ("/items?" ^ query))
+    {|Not found: GET /items: Kirin.param: there is no parameter "id"|}
 
 let malformed_requests () =
   let check what wire detail =

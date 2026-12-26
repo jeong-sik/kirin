@@ -178,8 +178,8 @@
   (env_var KIRIN_TEST_POSTGRES)
   (env_var KIRIN_TEST_PGBOUNCER))
  (libraries kirin kirin.postgresql alcotest caqti caqti-eio caqti-driver-sqlite3
-  caqti-driver-postgresql cstruct postgresql eio eio.mock eio_main mtime unix
-  uri))
+  caqti-driver-postgresql cstruct hmap postgresql eio eio.mock eio_main mtime
+  unix uri))
 
 (test
  (name test_sql_script)

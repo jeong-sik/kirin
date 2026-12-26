@@ -228,11 +228,11 @@ let limits = { Kirin.Limits.default with body_size = 1_000_000 }
 let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 
 (* For some routes *)
-let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_video ]
-
 let save_video req =
   Kirin.Request.set_body_limit 2_000_000_000 req;
   save (Kirin.Request.body_source req)
+
+let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_video ]
 ```
 
 `Kirin.Request.set_time_limit seconds req` gives the handler that is running
@@ -241,8 +241,8 @@ let save_video req =
 ### What happens when something fails
 
 - A handler that raises is answered with 500, and one that takes too long with
-  504. The exception goes to the log. The middlewares around the handler see the
-  answer: [Error Responses](#error-responses).
+  504. The exception goes to the log. [Error Responses](#error-responses) says what
+  the middlewares around the handler see.
 - When the client closes the connection, its handler is cancelled, usually within
   a second. Work that must go on belongs in `Kirin.Request.background`.
 - When a streamed body fails after its first bytes, the connection is cut, so
@@ -643,9 +643,12 @@ all of them:
 | 500 | A handler or a middleware raised |
 | 504 | The handler took longer than its time |
 
-A handler that raises gives a response at the place where it is called, so every
-middleware around it sees a response: CORS headers are there, the logger has the
-status, a metric counts it. The text of the exception goes to the log only.
+An exception goes through the middlewares as it is: a transaction around the
+handler is rolled back, and a cache keeps nothing. In the end it becomes a response,
+once, and its text goes to the log only. The middlewares of Kirin that add something
+to a response get this one as well: CORS headers are there, the logger has the
+status, a metric counts it. [One of your own](#custom-middleware) does that with
+`on_response`.
 
 An application can answer for exceptions of its own:
 
@@ -659,6 +662,9 @@ let on_exception req exn backtrace =
 
 let app = Kirin.router ~on_exception routes
 ```
+
+A test calls the handler of the application like any other function, and gets the
+exception too. `Kirin.Server.answer app req` is what a client gets.
 
 ### Redirects
 
@@ -808,18 +814,28 @@ let admin =
 let app = Kirin.router (Kirin.get "/" home :: admin)
 ```
 
-- Everything below the prefix goes through the middlewares, the first one
-  outermost. This is so for a path without a route as well: nobody who is not an
-  admin learns which pages there are.
+- The paths below the prefix belong to the scope and go through the middlewares, the
+  first one outermost. This is so for a path without a route as well: nobody who is
+  not an admin learns which pages there are.
+- A route outside, such as `/*` with a page for all other paths, gets none of these
+  paths. For that its own pattern has to begin with the prefix, as in
+  `Kirin.get "/admin/login" login`, or to be more specific: next to a scope for
+  `/:shop`, there can be a route for `/about/us`.
+- When a path is below the prefixes of two scopes, it belongs to the more specific
+  one. Of two with the same prefix, the first one answers for what is not for one
+  route.
 - A prefix can have parameters: with `scope "/shops/:shop" [ load_shop ]`, the
-  middleware reads `Kirin.param "shop"`.
-- A middleware is applied once, when the router is made, and not for every
-  request. What it computes before it returns its handler is computed once.
+  middleware reads `Kirin.param "shop"`. The parameters of a route are not there on
+  a path without a route, and `param` then ends in a 404. A middleware that needs
+  one belongs into `through`.
+- `scope` and `through` apply their middlewares once. What a middleware makes before
+  it gets a request, such as the counters of a limiter, is there once for all routes
+  of the group.
 
 `Kirin.Request.route req` is the pattern that was found, such as `/admin/users/:id`.
-A middleware around the router sees it when the handler has returned. It is the
-name to count requests by: the number of paths has no limit, the number of patterns
-has.
+A middleware around the router sees it when the handler has returned or raised. It
+is the name to count requests by: the number of paths has no limit, the number of
+patterns has.
 
 ---
 
@@ -836,6 +852,9 @@ val timing : middleware
 
 (** CORS - Cross-Origin Resource Sharing *)
 val cors : ?config:cors_config -> unit -> middleware
+
+(** Changes every response, see Custom Middleware *)
+val on_response : (Request.t -> Response.t -> Response.t) -> middleware
 
 (** How errors look, see Error Responses *)
 val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> middleware
@@ -884,6 +903,30 @@ let my_middleware : Kirin.middleware = fun handler req ->
   resp
 ```
 
+What comes after the handler is skipped when it raises, and also when it is cancelled
+because its client has left. So a middleware gives back with `Fun.protect` what it has
+taken:
+
+```ocaml
+let at_most n : Kirin.middleware = fun handler ->
+  let free = Atomic.make n in
+  fun req ->
+    Fun.protect
+      ~finally:(fun () -> Atomic.incr free)
+      (fun () ->
+        if Atomic.fetch_and_add free (-1) > 0 then handler req
+        else Kirin.problem `Service_unavailable)
+```
+
+What belongs to every response is for `on_response`. It gets the response to a
+failure as well, and then the exception goes on:
+
+```ocaml
+let with_version : Kirin.middleware =
+  Kirin.on_response (fun _req response ->
+    Kirin.with_header "X-Version" version response)
+```
+
 **Example - Authentication:**
 ```ocaml
 let auth_required : Kirin.middleware = fun handler req ->
@@ -896,13 +939,15 @@ let auth_required : Kirin.middleware = fun handler req ->
 ```ocaml
 let log_requests : Kirin.middleware = fun handler req ->
   let start = Unix.gettimeofday () in
-  let resp = handler req in
-  let elapsed = Unix.gettimeofday () -. start in
-  Printf.eprintf "%s %s %.3fms\n"
-    (Http.Method.to_string (Request.meth req))
-    (Request.path req)
-    (elapsed *. 1000.0);
-  resp
+  let log req response =
+    Printf.eprintf "%s %s %d %.3fms\n"
+      (Http.Method.to_string (Kirin.Request.meth req))
+      (Kirin.Request.path req)
+      (Kirin.Response.status_code response)
+      ((Unix.gettimeofday () -. start) *. 1000.0);
+    response
+  in
+  Kirin.on_response log handler req
 ```
 
 ---
@@ -2173,6 +2218,34 @@ let pay db ~from ~into amount =
 may return errors of its own, here `` `Not_enough_money ``, next to the ones of
 `Db.error`, which `#Kirin.Db.error` stands for in a pattern.
 
+A middleware can put each request into a transaction. When the handler raises, takes
+too long or loses its client, that is an exception for the middleware as well. An
+error that the handler returns is not one, so this middleware looks at the status:
+
+```ocaml
+let connection : Kirin.Db.connection Hmap.key = Hmap.Key.create ()
+
+let in_transaction db handler req =
+  let respond c =
+    let ctx = Hmap.add connection c (Kirin.Request.ctx req) in
+    let response = handler (Kirin.Request.with_ctx ctx req) in
+    if Kirin.Response.status_code response < 400 then Ok response
+    else Error (`Refused response)
+  in
+  match Kirin.Db.transaction db respond with
+  | Ok response | Error (`Refused response) -> response
+  | Error (#Kirin.Db.error as error) -> unavailable error
+
+let sign_up req =
+  let (module C : Kirin.Db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
+  match C.exec insert_user (Kirin.param "name" req) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error error -> unavailable error
+
+let users db =
+  Kirin.through [ in_transaction db ] [ Kirin.post "/users/:name" sign_up ]
+```
+
 `~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that. PostgreSQL may refuse such a transaction
 because of another one, and the app has to run it again. `Kirin_postgresql` in the
@@ -2466,7 +2539,7 @@ let api_handler req =
   if Kirin.Backpressure.RateLimiter.try_acquire api_limiter then
     process_request req
   else
-    Kirin.Response.make ~status:`Too_many_requests "Rate limited"
+    Kirin.problem `Too_many_requests
 
 (* Bounded work queue *)
 let work_buffer = Kirin.Backpressure.Buffer.create

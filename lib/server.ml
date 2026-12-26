@@ -44,8 +44,11 @@ let check config =
 
 let accept_field = "accept"
 
-(* This is for what goes wrong around the router: the request cannot be read, a
-   middleware outside raises, the body of the response fails before it begins. *)
+let answer = Failures.answered
+
+(* This is for what goes wrong around the handler: the request cannot be read, its
+   time is over and no middleware has asked for the response, the body of the
+   response fails before it begins. *)
 let on_failure head failure =
   let accept =
     Option.bind head (fun (head : Kirin_http.Head.t) -> Http.Header.get head.headers accept_field)
@@ -117,7 +120,7 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond request =
       let req = Request.of_connection ~server request in
-      Response.to_http ?accept:(Request.header accept_field req) (handler req)
+      Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
     Connection.share ~sw ~limits:config.limits ~clock ~mono_clock { respond; on_failure; report }
   in

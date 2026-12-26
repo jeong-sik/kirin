@@ -14,8 +14,8 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
-(** The answer of {!route}, which the copies of a request share. *)
-type found
+(** What a router keeps with a request, see {!Private}. *)
+type routing
 
 (** A request. Copies made by the [with_] functions share its body, whose bytes
     can be taken off the connection only once. *)
@@ -27,10 +27,10 @@ type t = private {
   peer : Eio.Net.Sockaddr.stream;
   server : server;
   time : Kirin_http.Connection.time;
-  found : found;
   params : params;
   rest : string list;
   ctx : Hmap.t;
+  routing : routing;
 }
 
 (** [make meth target] is a request that did not come over a connection, to call
@@ -103,12 +103,6 @@ val set_body_limit : int -> t -> unit
     whole route there is {!Middleware.time_limit}. *)
 val set_time_limit : float -> t -> unit
 
-(** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
-    not done in the time that was left and was cancelled. {!Router.router} runs
-    every handler with it, so that a handler that takes too long still gives a
-    response to the middlewares around it. *)
-val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result
-
 (** {1:server The server} *)
 
 (** [background req fn] runs [fn] in a fiber that does not end with the request.
@@ -145,9 +139,14 @@ val server_is_leaving : t -> bool
 (** [param name req] is what [:name] in the pattern of the route stands for:
     ["a b"] for ["/files/:name"] and the path ["/files/a%20b"]. It is never
     empty, but it can be any text, also one with a slash (["%2F"]).
-    @raise Invalid_argument if the pattern has no [:name]. No client can bring
-    that about. *)
+    @raise No_parameter if the pattern has no [:name]. *)
 val param : string -> t -> string
+
+(** A handler that asks for a parameter which its route does not have is wrong, and
+    the answer is a 500. But the middlewares of a {!Router.scope} also get requests
+    without a route, which have the parameters of the prefix only. The answer for one
+    that asks for more is then the 404 that the request gets anyway. *)
+exception No_parameter of { name : string; route : string option }
 
 (** [rest req] is what the star at the end of the pattern stands for, one text
     for each segment: [["css"; "a b.css"]] for ["/assets/*"] and the path
@@ -160,11 +159,6 @@ val rest : t -> string list
     middleware around the router sees it when the handler has returned: a
     counter for each route needs a name that is the same for all users. *)
 val route : t -> string option
-
-(** [on_route ~pattern ~params ~rest req] is [req] for the handler of a route.
-    {!route} is [pattern] for all copies of [req] from now on. For the router. *)
-val on_route :
-  pattern:string option -> params:params -> rest:string list -> t -> t
 
 (** {1 The query} *)
 
@@ -218,3 +212,38 @@ val content_type : t -> string option
 
 (** [is_json req] returns [true] if the Content-Type indicates JSON. *)
 val is_json : t -> bool
+
+(** {1 For the router}
+
+    No application needs these. *)
+
+module Private : sig
+  (** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
+      not done in the time that was left and was cancelled. *)
+  val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result
+
+  (** [on_route ~pattern ~params ~rest req] is [req] for the handler of a route.
+      {!route} is [pattern] for all copies of [req] from now on. *)
+  val on_route : pattern:string option -> params:params -> rest:string list -> t -> t
+
+  (** What the middlewares of a scope go on to. They are applied once, before there
+      is a request, so the request has to know its way.
+      @raise Invalid_argument from [next req] when a middleware has made [req]
+      itself. *)
+  val next : t -> t -> Response.t
+
+  val with_next : (t -> Response.t) -> t -> t
+
+  (** What the innermost router was given for exceptions. *)
+  val on_exception : t -> (exn -> Printexc.raw_backtrace -> Response.t) option
+
+  (** [with_on_exception fn req] gives [fn] always this [req]. Which middleware asks
+      first is nothing that an application should notice. *)
+  val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
+
+  (** An exception that is on its way out, and the response that the client will get
+      for it. All copies of [req] share it. *)
+  val failure : t -> (exn * Response.t) option
+
+  val set_failure : (exn * Response.t) option -> t -> unit
+end
