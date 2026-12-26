@@ -122,9 +122,10 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
       let req = Request.of_connection ~server request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    Connection.share ~sw ~limits:config.limits ~clock ~mono_clock { respond; on_failure; report }
+    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
+      { respond; on_failure; report }
   in
-  Listener.run ~leaving ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
+  Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
 
 (* Pool and Health measure time on this global clock. *)
 let set_clock env =
