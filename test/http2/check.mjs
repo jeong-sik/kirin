@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http2 from 'node:http2';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -47,12 +48,15 @@ after(async () => {
 // RFC 7540 had priorities, and a stream that depends on itself was an error (section
 // 5.3.1). RFC 9113 has taken them out: Kirin does not look at what a client says about
 // them (section 5.3.2).
-const known = [
+const priorities = [
   'http2/5.3.1 Sends HEADERS frame that depends on itself',
   'http2/5.3.1 Sends PRIORITY frame that depend on itself',
 ];
 
-async function h2spec(port, ...options) {
+// Without TLS the port speaks HTTP/1.1 as well, so the client gets an answer in HTTP/1.1.
+const anotherBeginning = 'http2/3.5 Sends invalid connection preface';
+
+async function h2spec(port, expected, ...options) {
   const report = join(directory, `h2spec-${port}.xml`);
   const args = ['--strict', '--host', 'localhost', '--port', port, '--junit-report', report];
   const output = await new Promise((resolve, reject) => {
@@ -68,11 +72,23 @@ async function h2spec(port, ...options) {
   const skipped = cases.filter(({ result }) => /<skipped>/.test(result));
   assert(cases.length > 140, `only ${cases.length} cases: ${output}`);
   assert.deepEqual(skipped, []);
-  assert.deepEqual(failed.map(({ name }) => name).sort(), known, output);
+  assert.deepEqual(failed.map(({ name }) => name).sort(), expected, output);
 }
 
-test('h2spec with TLS', { timeout: 120_000 }, () => h2spec(ports.secure, '--tls', '--insecure'));
-test('h2spec without TLS', { timeout: 120_000 }, () => h2spec(ports.plain));
+test('h2spec with TLS', { timeout: 120_000 }, () =>
+  h2spec(ports.secure, priorities, '--tls', '--insecure'));
+
+test('h2spec without TLS', { timeout: 120_000 }, () =>
+  h2spec(ports.plain, [anotherBeginning, ...priorities]));
+
+test('without TLS, another beginning is HTTP/1.1', { timeout: 20_000 }, async () => {
+  const socket = net.connect(ports.plain, 'localhost');
+  // The text that h2spec sends.
+  socket.write('INVALID CONNECTION PREFACE\r\n\r\n');
+  let answer = '';
+  for await (const piece of socket) answer += piece;
+  assert.match(answer, /^HTTP\/1\.1 400 /);
+});
 
 // -- Node ---------------------------------------------------------------------
 
