@@ -345,4 +345,3 @@ type webrtc_connection_state = Webrtc_adapter.connection_state =
 module I18n = I18n
 module Schema = Schema
 module Input = Input
-module Testing = Testing

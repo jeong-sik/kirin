@@ -2624,8 +2624,58 @@ fetch('/users', {
 ```
 
 Tests that make their requests with `Kirin.Request.make` need the header too.
-`Kirin.Testing` sends it with `post_json`. `Kirin.json_body` takes a body of any type, as
-before.
+`Kirin_client.json` sends it. `Kirin.json_body` takes a body of any type, as before.
+
+### `kirin.testing` takes the place of `Kirin.Testing`
+
+`Kirin.Testing` had requests and responses of its own, and no handler of Kirin could take
+them (#186). So a test could look at the answers of a `Mock`, but not at those of the
+application. Now it asks the application itself: with `Kirin.Server.answer` for one
+request, and with the new library `kirin.testing` for everything that needs a client,
+time or another server.
+
+#### Migration
+
+```ocaml
+(* Before *)
+open Kirin.Testing
+
+let a_profile () =
+  let users =
+    Mock.create ()
+    |> Mock.on_json ~meth:(Some `GET) ~path:"/users/7" ~status:`OK
+         (`Assoc [ "name", `String "Ann" ])
+  in
+  let answer = Mock.handle users (Test_request.get "/users/7") in
+  Assert.status_code 200 answer;
+  Assert.json_path_string "name" "Ann" answer
+
+(* After *)
+module Client = Kirin_client
+module T = Kirin_testing
+
+let a_profile () =
+  T.run @@ fun t ->
+  let user _req = Kirin.json (`Assoc [ "name", `String "Ann" ]) in
+  T.serve t "https://users.example" (Kirin.router [ Kirin.get "/users/7" user ]);
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let page = T.ok (Client.get (T.client t) "http://localhost/profile/7") in
+  assert (page.status = `OK);
+  assert (page.body = "Ann")
+```
+
+| Before | Now |
+|---|---|
+| `Test_request.get`, `with_header` and the others | `Kirin.Request.make`, and `Kirin.Server.answer` for the response |
+| `Test_request.post_json` | `Kirin_client.post` with `~body:(Kirin_client.json value)` |
+| `Test_request.with_cookie` | `Kirin_testing.visitor`, which keeps the cookies that a server sets |
+| `Test_response`, `Assert` | `Kirin.Response`, or the fields of the response of a client, with the checks of a test framework |
+| `Json_path` | `Kirin.Schema.decode`, or `Yojson.Safe.Util` |
+| `Mock` | a handler with `Kirin_testing.serve` |
+| `run_test`, `run_tests` | a test framework, such as Alcotest |
+| `with_temp_file`, `with_temp_dir` | `Filename.temp_file`, `Filename.temp_dir`. The test removes them |
+| `random_int` | `Random.int_in_range` |
+| `random_string`, `random_email` | nothing |
 
 ### `Graphql.execute` errors are GraphQL response objects
 

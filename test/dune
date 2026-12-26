@@ -83,11 +83,6 @@
  (libraries kirin kirin_http test_client alcotest fmt http yojson))
 
 (test
- (name test_testing)
- (modules test_testing)
- (libraries kirin alcotest str unix))
-
-(test
  (name test_react)
  (modules test_react temp_files)
  (libraries kirin kirin.react alcotest str unix))

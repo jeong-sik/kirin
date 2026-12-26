@@ -65,7 +65,7 @@ lib/
 │   └── input.ml       - Reading requests with a schema
 │
 ├── Testing (Phase 17)
-│   └── testing.ml     - Test utilities and mocks
+│   └── testing/           - A network in memory for tests, a library of its own (kirin.testing)
 │
 ├── React Integration (Phase 18)
 │   ├── manifest.ml    - Vite manifest parsing
@@ -386,16 +386,12 @@ lib/
 ### Phase 17: Testing Utilities ✅ Complete
 **Goal**: 테스트 도구
 
-- [x] Test request builders (GET, POST, PUT, DELETE, PATCH)
-- [x] Request headers and query params helpers
-- [x] JSON body helpers
-- [x] Bearer token authentication
-- [x] Test response inspectors (status, headers, body)
-- [x] JSON path assertions (nested, array index)
-- [x] Mock server with endpoint matching
-- [x] Call counting and verification
-- [x] Random data generators (string, email, int)
-- [x] 44 testing utility tests
+- [x] A network in memory whose servers are handlers, with several servers and TLS
+- [x] A clock that goes on when everybody waits
+- [x] Clients of `kirin.client`, and visitors that keep cookies
+- [x] WebSockets
+- [x] Connections on which a test writes byte by byte
+- [x] The same network in an event loop with files and databases
 
 ---
 
@@ -843,7 +839,7 @@ dune exec examples/background_work/main.exe
 | 14 | OpenAPI | 32 |
 | 15 | i18n | 36 |
 | 16 | Typed input | 25 |
-| 17 | Testing | 44 |
+| 17 | Testing | 56 |
 | 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
@@ -853,7 +849,7 @@ dune exec examples/background_work/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1059** |
+| **Total** | | **1071** |
 
 ---
 
