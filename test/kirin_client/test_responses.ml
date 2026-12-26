@@ -200,11 +200,17 @@ let failures_inside () =
            (try ignore (Client.Body.to_string body) with Client.Error.Failed _ -> ());
            raise first)));
   run (answers short) (fun client _ ->
-    let read body () = Client.Body.to_string body in
-    check_result
-      Alcotest.(pair string string)
-      "two fibers that fail together" (failed Connection_lost)
-      (with_body client (fun body -> Eio.Fiber.pair (read body) (read body))));
+    check_result Alcotest.string "nothing comes after a failure" (Ok "")
+      (with_body client (fun body ->
+         let rest = Buffer.create 10 in
+         (try ignore (Client.Body.to_string body) with Client.Error.Failed _ -> ());
+         (try Eio.Flow.copy (Client.Body.source body) (Eio.Flow.buffer_sink rest)
+          with Client.Error.Failed _ -> ());
+         Buffer.contents rest)));
+  run (answers short) (fun client _ ->
+    let read body () = ignore (Client.Body.to_string body) in
+    check_result Alcotest.unit "two fibers that fail together" (failed Connection_lost)
+      (with_body client (fun body -> Eio.Fiber.both (read body) (read body))));
   run (answers short) (fun client server ->
     Alcotest.check_raises "an exception of its own" Exit (fun () ->
       ignore (with_body client (fun _ -> raise Exit)));
