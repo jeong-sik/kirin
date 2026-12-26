@@ -5,6 +5,9 @@ let () =
       ("target", Test_target.tests);
       ("head", Test_head.tests);
       ("framing", Test_framing.tests);
+      ("hpack", Test_hpack.tests);
+      ("frame", Test_frame.tests);
+      ("field section", Test_field_section.tests);
       ("body", Test_body.tests);
       ("timers", Test_timers.tests);
       ("date", Test_date.tests);
