@@ -545,7 +545,49 @@ let test_handler_is_static_asset () =
   check bool "html is not static" false
     (Kirin_astro.Handler.is_static_asset "/page.html")
 
+(* The files of a build, and one that is next to it. The path comes from the program, which may
+   have decoded it by itself. *)
+let test_handler_files () =
+  Temp_files.with_files
+    [
+      "secret.js", "secret"; "dist/main.js", "main()"; "dist/about.html", "<h1>About</h1>";
+      "dist/.vscode/settings.js", "settings";
+      "public/robot.png", "png";
+    ]
+  @@ fun dir ->
+  let config =
+    Kirin_astro.Handler.
+      {
+        default_config with
+        output = Static;
+        dist_path = Filename.concat dir "dist";
+        public_path = Filename.concat dir "public";
+      }
+  in
+  let ask ?headers path =
+    Kirin_astro.Handler.(catch_all_handler config (request_info ~path ?headers ()))
+  in
+  let shows path content =
+    let response = ask path in
+    check (pair int string) path (200, content) (response.status, response.body)
+  in
+  shows "/main.js" "main()";
+  shows "/about" "<h1>About</h1>";
+  shows "/robot.png" "png";
+  let field name = List.assoc_opt name (ask "/main.js").headers in
+  check (option string) "media type" (Some "text/javascript; charset=utf-8") (field "content-type");
+  let headers = [ "If-None-Match", Option.get (field "etag") ] in
+  check int "the client has it" 304 (ask ~headers "/main.js").status;
+  let after_the_end = ask ~headers:[ "Range", "bytes=6-" ] "/main.js" in
+  check (pair int (option string)) "a part that is not there"
+    (416, Some "text/plain; charset=utf-8")
+    (after_the_end.status, List.assoc_opt "content-type" after_the_end.headers);
+  List.iter
+    (fun path -> check int path 404 (ask path).status)
+    [ "/../secret.js"; "/a%2F..%2F..%2Fsecret.js"; "/.vscode/settings.js"; "/missing.js" ]
+
 let handler_tests = [
+  "files of a build", `Quick, test_handler_files;
   "default config", `Quick, test_handler_config;
   "html response", `Quick, test_handler_html_response;
   "redirect response", `Quick, test_handler_redirect;

@@ -107,6 +107,38 @@ let get_render_mode config path =
   | Some route -> route.Route_def.render_mode
   | None -> Route_def.Server  (* Default to SSR *)
 
+(** {1 Static File Handling} *)
+
+(** Check if path is static asset *)
+let is_static_asset path =
+  let ext = Filename.extension path in
+  List.mem ext [".js"; ".css"; ".png"; ".jpg"; ".jpeg"; ".gif"; ".svg"; ".ico"; ".woff"; ".woff2"; ".ttf"; ".eot"; ".map"]
+
+(* What [Kirin.Static] says about the file that the path names, [None] if there is none. *)
+let file_in directory (request : request_info) =
+  let files = Kirin.Static.live ~at:"/" directory in
+  (* A 412 and a 416 need their text now, because there is no server that writes it. *)
+  let with_text _ status problem = Kirin.text (Kirin.Problem.title ~status problem) in
+  let ask = Kirin.on_problem with_text @@ Kirin.static files (fun _ -> Kirin.not_found ()) in
+  let meth = Http.Method.of_string request.method_ in
+  match Kirin.Request.make ~headers:request.headers meth request.path with
+  (* The server refuses such a path. *)
+  | exception Invalid_argument _ -> None
+  | req ->
+    let answer = ask req in
+    let status = Kirin.Response.status_code answer in
+    (* [Static] itself never says that. *)
+    if status = 404 then None
+    else
+      Some
+        {
+          status;
+          headers = Http.Header.to_list (Kirin.Response.headers answer);
+          body = Kirin.Response.body_to_string answer;
+        }
+
+let serve_static config request = file_in config.dist_path request
+
 (** {1 Handler Logic} *)
 
 (** Handle SSR request *)
@@ -154,13 +186,10 @@ let handle_csr config =
 (** Handle prerendered request *)
 let handle_prerender config request =
   let path = if request.path = "/" then "/index" else request.path in
-  let html_path = Filename.concat config.dist_path (path ^ ".html") in
-  if Kirin.Fs_compat.file_exists html_path then
-    let content = Kirin.Fs_compat.load html_path in
-    html_response content
-  else
-    (* Fallback to SSR or CSR *)
-    handle_ssr config request
+  match serve_static config { request with path = path ^ ".html" } with
+  | Some page -> page
+  (* Fallback to SSR or CSR *)
+  | None -> handle_ssr config request
 
 (** Main request handler *)
 let handle ~config ~request () =
@@ -174,40 +203,10 @@ let handle ~config ~request () =
     | Route_def.Server -> handle_ssr config request
     | Route_def.Prerender -> handle_prerender config request
 
-(** {1 Static File Handling} *)
-
-(** Check if path is static asset *)
-let is_static_asset path =
-  let ext = Filename.extension path in
-  List.mem ext [".js"; ".css"; ".png"; ".jpg"; ".jpeg"; ".gif"; ".svg"; ".ico"; ".woff"; ".woff2"; ".ttf"; ".eot"; ".map"]
-
-(** Serve static file *)
-let serve_static config path =
-  let file_path = Filename.concat config.dist_path path in
-  if Kirin.Fs_compat.file_exists file_path && not (Kirin.Fs_compat.is_directory file_path) then
-    let content = Kirin.Fs_compat.load_binary file_path in
-    let content_type = match Filename.extension path with
-      | ".js" -> "application/javascript"
-      | ".css" -> "text/css"
-      | ".png" -> "image/png"
-      | ".jpg" | ".jpeg" -> "image/jpeg"
-      | ".gif" -> "image/gif"
-      | ".svg" -> "image/svg+xml"
-      | ".ico" -> "image/x-icon"
-      | ".woff" -> "font/woff"
-      | ".woff2" -> "font/woff2"
-      | ".ttf" -> "font/ttf"
-      | ".map" -> "application/json"
-      | _ -> "application/octet-stream"
-    in
-    Some { status = 200; headers = [("Content-Type", content_type)]; body = content }
-  else
-    None
-
 (** Catch-all handler with static file support *)
 let catch_all_handler config request =
   if is_static_asset request.path then
-    match serve_static config request.path with
+    match serve_static config request with
     | Some response -> response
     | None -> error_response ~status:404 ~message:"File not found"
   else

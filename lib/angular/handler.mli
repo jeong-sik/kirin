@@ -43,7 +43,13 @@ val handle_csr : config -> response
 val handle_prerender : config -> request_info -> response
 val handle : config:config -> request:request_info -> unit -> response
 val is_static_asset : string -> bool
-val serve_static : config -> string -> response option
+
+(** [serve_static config request] is the file of the build that the path of [request] names, as
+    {!Kirin.Static.live} answers for it: with its media type and an ETag, and as a 304 or a
+    part when the headers of [request] ask for that. It is [None] when there is none, and
+    also for names that start with a dot and links that lead out of the directory. *)
+val serve_static : config -> request_info -> response option
+
 val catch_all_handler : config -> request_info -> response
 val mode_to_string : mode -> string
 val config_to_json :

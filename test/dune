@@ -123,17 +123,17 @@
 
 (test
  (name test_angular)
- (modules test_angular)
+ (modules test_angular temp_files)
  (libraries kirin kirin.angular alcotest str unix))
 
 (test
  (name test_qwik)
- (modules test_qwik)
+ (modules test_qwik temp_files)
  (libraries kirin kirin.qwik alcotest str unix))
 
 (test
  (name test_astro)
- (modules test_astro)
+ (modules test_astro temp_files)
  (libraries kirin kirin.astro alcotest str unix))
 
 (test

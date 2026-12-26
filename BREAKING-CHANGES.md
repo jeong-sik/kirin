@@ -2134,6 +2134,22 @@ The files of `dist_dir` are read when the routes are made (#170). What is differ
 | `Vite.serve_file path` | `Kirin.file path req` |
 | `Vite.static_handler ~config ~manifest` | `Vite.static_routes ~config ()` |
 
+### `Handler.serve_static` of the Angular, Astro and Qwik adapters takes the request
+
+It asks `Kirin.Static.live` (#170), so a browser that has the file already gets a 304. The
+header fields of a file have names in small letters, such as `content-type`, and there are
+more of them. The names that start with a dot and the links out of the directory are gone,
+and so are paths with `..` that a program has decoded by itself. The same holds for the
+pages that were made before.
+
+```ocaml
+(* Before *)
+Handler.serve_static config request.path
+
+(* After *)
+Handler.serve_static config request
+```
+
 ### Pages of `Kirin_angular` are private unless the configuration says otherwise
 
 `Handler.default_config` said `public, max-age=3600` for every page that the engine
