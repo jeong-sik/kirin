@@ -43,6 +43,6 @@ type t = {
     than 512 bytes the beginning is. *)
 val to_string : t -> string
 
-(** The same as values: [method], [path], [route], [status], [seconds], [sent], [client],
-    [ending] and [refused], as far as they are known. *)
+(** The same as values: [method], [path], [protocol] (["HTTP/2"]), [route], [status],
+    [seconds], [sent], [client], [ending] and [refused], as far as they are known. *)
 val fields : t -> (string * Yojson.Safe.t) list

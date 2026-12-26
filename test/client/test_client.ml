@@ -10,6 +10,7 @@ module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Response = Kirin_http.Response
 module Body = Kirin_http.Body
+module Secure = Kirin_http.Secure
 
 type t = {
   now : unit -> float;
@@ -24,6 +25,7 @@ type t = {
   mutable write_error : exn option;
   mutable shut_down_at : float option;  (* the server has ended its side *)
   mutable was_reset : bool;
+  mutable not_secured : Secure.failure option;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
   mutable finished : (Kirin_http.Head.t option * Application.finished) list;
@@ -48,6 +50,7 @@ let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) mono_
     write_error = None;
     shut_down_at = None;
     was_reset = false;
+    not_secured = None;
     failures = [];
     troubles = [];
     finished = [];
@@ -206,12 +209,34 @@ let application ?(on_failure = on_failure) respond : Application.t =
     on_finished = (fun _ _ -> ());
   }
 
+(* TLS where the handshake is [agree]. *)
+let secure agree : Secure.t =
+  { agree = (fun ~protocols:_ flow -> agree flow); watch = (fun ~clock:_ ~on_problem:_ -> ()) }
+
+(* Both sides have agreed on [protocol] at once, and nothing is encrypted. *)
+let agreed protocol = secure (fun flow -> Ok { flow; protocol })
+
+(* The same for a client that hears no goodbye. [shutdown] is what happens instead. *)
+let deaf shutdown =
+  let module Flow = struct
+    type t = Eio.Flow.two_way_ty Eio.Resource.t
+
+    let read_methods = []
+    let single_read = Eio.Flow.single_read
+    let single_write = Eio.Flow.single_write
+    let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+    let shutdown _ _ = shutdown ()
+  end
+  in
+  let ops = Eio.Flow.Pi.two_way (module Flow) in
+  secure (fun flow -> Ok { flow = Eio.Resource.T (flow, ops); protocol = None })
+
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. [before] runs before the work on each
    request, and may wait. *)
 let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(before = ignore)
-    ?(protocol = Connection.Http1) respond fn =
+    ?secure ?(http2 = false) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -234,7 +259,7 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(befo
     }
   in
   let shared =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2 (fun ~peer:_ serve ->
       before ();
       serve application)
   in
@@ -249,9 +274,13 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(befo
     Eio.Fiber.fork_daemon ~sw (fun () ->
       Eio.Fiber.first
         (fun () ->
-          Connection.serve shared ~peer ~protocol
-            ~reset:(fun () -> t.was_reset <- true)
-            (Eio.Resource.T (t, flow_ops)))
+          match
+            Connection.serve shared ~peer
+              ~reset:(fun () -> t.was_reset <- true)
+              (Eio.Resource.T (t, flow_ops))
+          with
+          | Ok () -> ()
+          | Error failure -> t.not_secured <- Some failure)
         (fun () -> Eio.Promise.await cancelled);
       t.failures <- !failures;
       t.troubles <- !troubles;
@@ -262,12 +291,13 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(befo
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend ?before ?protocol respond fn =
-  with_clients ?limits ?on_failure ?amend ?before ?protocol respond (fun connect ->
+let with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_clients ?limits ?on_failure ?amend ?before ?secure ?http2 respond (fun connect ->
     fn (connect ()))
 
-let with_client ?limits ?on_failure ?amend ?before ?protocol respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend ?before ?protocol (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2
+    (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =

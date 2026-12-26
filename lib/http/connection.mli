@@ -3,7 +3,7 @@
 (** What the connections of one domain share. *)
 type shared
 
-(** [share ~sw ~limits ~leaving ~clock ~mono_clock for_request] is for
+(** [share ~sw ~limits ~leaving ~clock ~mono_clock ~http2 for_request] is for
     connections that run in the domain of [sw].
 
     [for_request ~peer serve] is called for each request, when its first byte is
@@ -14,35 +14,38 @@ type shared
     [leaving] is resolved when the server will stop soon. It goes on serving, but
     each connection ends with its next response, which says so: a client that
     knows does not send a request into a connection that is being closed. With HTTP/2
-    that is GOAWAY, and the requests on their way are served. *)
+    that is GOAWAY, and the requests on their way are served.
+
+    [secure] is for TLS.
+
+    With [http2] a client can speak HTTP/2 as well as HTTP/1.1. With TLS both sides agree on
+    one of them. Without, the first bytes tell which one it is, and only a client that
+    has heard of it from somebody else begins with HTTP/2 (RFC 9113 §3.3). *)
 val share :
   sw:Eio.Switch.t ->
   limits:Limits.t ->
   leaving:unit Eio.Promise.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->
+  ?secure:Secure.t ->
+  http2:bool ->
   (peer:Eio.Net.Sockaddr.stream -> (Application.t -> unit) -> unit) ->
   shared
 
-(** What a client speaks. With TLS the two sides have agreed on it before the first byte.
-    Without, nobody knows: a client that begins with HTTP/2 has to be sure that this side
-    can do it (RFC 9113 §3.3). *)
-type protocol =
-  | Http1
-  | Http2
-  | By_first_bytes  (** Either. *)
+(** [serve shared ~peer ~reset flow] serves the client at the other end of [flow]
+    until one side ends the connection. The caller closes [flow] afterwards.
+    [reset] is called when that would make a cut response look complete, and has
+    to prevent it. It must not wait.
 
-(** [serve shared ~peer ~protocol ~reset flow] serves the client at the other end of
-    [flow] until one side ends the connection. The caller closes [flow]
-    afterwards. [reset] is called when that would make a cut response look
-    complete, and has to prevent it. It must not wait. *)
+    With TLS the client has {!Limits.t.head} seconds to agree. The result says why that
+    has failed, and then there was no request. A client that speaks HTTP without TLS gets a
+    response that says what is wrong. *)
 val serve :
   shared ->
   peer:Eio.Net.Sockaddr.stream ->
-  protocol:protocol ->
   reset:(unit -> unit) ->
   _ Eio.Flow.two_way ->
-  unit
+  (unit, Secure.failure) result
 
 (** [finish shared] is for a server that stops. A connection between two
     requests ends at once, and one that is working on requests after their
