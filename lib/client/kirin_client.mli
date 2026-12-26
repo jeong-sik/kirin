@@ -1,0 +1,198 @@
+(** An HTTP client: HTTP/1.1, and TLS for [https] URLs.
+
+    {[
+      module Client = Kirin_client
+
+      let () =
+        Eio_main.run @@ fun env ->
+        Eio.Switch.run @@ fun sw ->
+        let client = Client.create ~sw ~env () in
+        match Client.get client "https://api.example.com/users/1" with
+        | Ok { status = `OK; body; _ } -> print_endline body
+        | Ok { status; _ } -> prerr_endline (Http.Status.to_string status)
+        | Error error -> prerr_endline (Client.Error.to_string error)
+    ]}
+
+    A program needs one client. It may be used by many fibers at the same time, in every
+    domain. Connections stay open for the requests that follow: up to 8 idle ones for each
+    server and 64 in all, for 30 seconds. How many are in use has no limit.
+
+    Every wait has an end, see {!Limits}. A request that is cancelled closes its
+    connection, unless the response was complete already. *)
+
+module Url = Url
+module Limits = Limits
+module Error = Error
+module Trust = Trust
+module Address = Address
+module Network = Network
+
+(** {1 The client} *)
+
+type t
+
+(** [create ~sw ~env ()] is a client whose connections live in [sw]. When [sw] ends,
+    requests that are still running return the error [Client_closed].
+
+    @param limits for every request that does not bring its own.
+    @param trust who may vouch for [https] servers (default: {!Trust.system}).
+    @param allow is asked about each address before a connection to it is opened, when
+    the name of the host has been looked up. A program that opens URLs of its users
+    gives {!Address.is_public} here.
+    @param network another way to the servers than the operating system has. *)
+val create :
+  sw:Eio.Switch.t ->
+  env:
+    < net : _ Eio.Net.t ;
+      clock : _ Eio.Time.clock ;
+      mono_clock : _ Eio.Time.Mono.t ;
+      .. > ->
+  ?limits:Limits.t ->
+  ?trust:Trust.t ->
+  ?allow:(Eio.Net.Ipaddr.v4v6 -> bool) ->
+  ?network:Network.t ->
+  unit ->
+  t
+
+(** {1 Requests} *)
+
+type 'body response = 'body Response.t = {
+  status : Http.Status.t;
+  headers : Http.Header.t;
+  url : Url.t;  (** Where it came from, which redirects may have changed. *)
+  body : 'body;
+}
+
+(** What a request carries. *)
+type content = Message.content = {
+  content_type : string;
+  bytes : string;
+}
+
+val json : Yojson.Safe.t -> content
+
+(** [form fields] is what a browser sends for a form without files. *)
+val form : (string * string) list -> content
+
+(** [request client meth url] sends a request, and is the response with its whole body.
+    A status such as 404 or 500 is a response, and no error.
+
+    @param query is added to the query of [url], percent-encoded.
+    @param headers are sent as they are. [Host], [Content-Length], [Transfer-Encoding]
+    and [Connection] are for the client to write, and [User-Agent] is [kirin] unless it is
+    among them. No compressed body is asked for: a program that does so with
+    [Accept-Encoding] gets the bytes as the server sends them.
+    @param limits instead of the ones of the client.
+
+    @param redirects how many redirects to follow (default: 0). Without it a redirect is
+    a response like any other: the server of an API that sends one is often not the one
+    that was meant, and the program can say so. What a redirect does to a request:
+    - 303 makes a GET of it, and 301 and 302 make a GET of a POST. 307 and 308 change
+      nothing.
+    - To another scheme, host or port only a GET or HEAD without a body goes on, and of
+      its header fields only [Accept], [Accept-Encoding], [Accept-Language] and
+      [User-Agent]. The others may be a secret for the first server.
+    - From [https] it never leads to [http].
+
+    What cannot be followed under these rules is the response.
+
+    @param retries how many more times to try (default: 0). By giving it the program says
+    that the request may arrive more than once, whatever its method. Another try follows
+    the statuses 429, 502, 503 and 504, and an error with which no response has begun:
+    the host was not found, there was no connection, or it was lost. The pauses in between
+    are half a second at first and twice as long each time, up to 30 seconds, less a part
+    by chance; [Retry-After] makes them longer. A pause that does not fit into
+    {!Limits.t.whole} is not made: the last response or error is returned at once.
+
+    Without [retries] a request is sent again in one case only. A server closes an idle
+    connection when it likes, also while the next request is on its way. If the
+    connection had been used before and ended without a byte of a response, the request
+    goes over a new one, once, when nothing of it had left or when its method says that
+    twice is the same as once: GET, HEAD, OPTIONS, TRACE, PUT and DELETE (RFC 9110
+    §9.2.2). *)
+val request :
+  ?limits:Limits.t ->
+  ?redirects:int ->
+  ?retries:int ->
+  ?query:(string * string) list ->
+  ?headers:(string * string) list ->
+  ?body:content ->
+  t ->
+  Http.Method.t ->
+  string ->
+  (string response, Error.t) result
+
+(** [get client url] is [request client `GET url]. *)
+val get :
+  ?limits:Limits.t ->
+  ?redirects:int ->
+  ?retries:int ->
+  ?query:(string * string) list ->
+  ?headers:(string * string) list ->
+  t ->
+  string ->
+  (string response, Error.t) result
+
+(** [post client url ~body] is [request client `POST url ~body]. *)
+val post :
+  ?limits:Limits.t ->
+  ?redirects:int ->
+  ?retries:int ->
+  ?query:(string * string) list ->
+  ?headers:(string * string) list ->
+  t ->
+  string ->
+  body:content ->
+  (string response, Error.t) result
+
+(** {1 Responses that are long, or that take long} *)
+
+(** The body of a response, while it arrives. *)
+module Body : sig
+  type t = Body.t
+
+  (** [source t] is what arrives, once: another source of [t] goes on where this one
+      has stopped. Reading raises {!Error.Failed} when the body ends too early, or when
+      nothing comes for {!Limits.t.silence} seconds. *)
+  val source : t -> Eio.Flow.source_ty Eio.Resource.t
+
+  (** [to_string t] is all of it, if that is no more than {!Limits.t.body_size} bytes.
+      It raises {!Error.Failed} otherwise, and in the cases of {!source}.
+      @raise Invalid_argument if a part of it was read through {!source}. *)
+  val to_string : t -> string
+
+  (** [of_string text] is for the test of a function that reads a body. *)
+  val of_string : string -> t
+end
+
+module Events = Events
+
+(** [with_response client meth url fn] sends a request as {!request} does, and calls [fn]
+    when the head of the response is there. The body is read by [fn], as far as it wants
+    to:
+
+    {[
+      Client.with_response client `GET url (fun response ->
+        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) file (fun file ->
+          Eio.Flow.copy (Client.Body.source response.body) file))
+    ]}
+
+    [Ok] has the result of [fn]. An {!Error.Failed} from the body of this response is
+    returned as an [Error], and every other exception of [fn] passes through.
+
+    {!Limits.t.whole} ends when [fn] is called: from then on only {!Limits.t.silence}
+    counts. [fn] is called at most once, for the response that counts after redirects and
+    further tries, and in the domain of the caller. The body ends with it: to read it
+    later raises [Invalid_argument]. *)
+val with_response :
+  ?limits:Limits.t ->
+  ?redirects:int ->
+  ?retries:int ->
+  ?query:(string * string) list ->
+  ?headers:(string * string) list ->
+  ?body:content ->
+  t ->
+  Http.Method.t ->
+  string ->
+  (Body.t response -> 'a) ->
+  ('a, Error.t) result

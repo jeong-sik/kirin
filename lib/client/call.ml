@@ -1,0 +1,96 @@
+module Timers = Kirin_http.Timers
+
+type client = {
+  connections : Connections.t;
+  secure : Secure.t;
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  mono_clock : Eio.Time.Mono.ty Eio.Resource.t;
+}
+
+let client ~sw ~clock ~mono_clock ~trust ~allow network =
+  {
+    connections = Connections.create ~sw ~clock:mono_clock ~allow network;
+    secure = Secure.create trust ~clock;
+    clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+    mono_clock = (mono_clock :> Eio.Time.Mono.ty Eio.Resource.t);
+  }
+
+(* A limit ends up to one tick late. *)
+let tick (limits : Limits.t) =
+  let shortest = Float.min limits.connect (Float.min limits.silence limits.whole) in
+  Float.min 1. (Float.max 0.01 (shortest /. 10.))
+
+(* What a response means for the call. *)
+type 'a verdict =
+  | Final of ('a, Error.t) result
+  | Elsewhere of Message.t
+  | Later of float  (* another try in so many seconds *)
+
+(* The failure of another response, which [use] has asked for, is not the one of this. *)
+let final use (response : Body.t Response.t) =
+  match use response with
+  | result -> Final (Ok result)
+  | exception Error.Failed error when Body.has_failed_with response.body error ->
+    Final (Error error)
+
+let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retries ~sent use =
+  let failed reason = Error { Error.reason; sent = !sent } in
+  let timers = Timers.create ~sw ~tick:(tick limits) client.mono_clock in
+  let deadline = Timers.now timers +. limits.whole in
+  (* How long to wait before the next try, if there is one. *)
+  let pause ~tries ~at_least =
+    if tries > retries then None
+    else
+      let seconds = Float.max at_least (Retry.pause ~tries) in
+      if Timers.now timers +. seconds < deadline then Some seconds else None
+  in
+  let asked_for headers =
+    Retry.asked_for headers ~now:(Eio.Time.now client.clock) |> Option.value ~default:0.
+  in
+  let rec go whole message ~redirects ~tries =
+    let judge (response : Body.t Response.t) =
+      match if redirects > 0 then Redirect.next message response else None with
+      | Some next -> Elsewhere next
+      | None -> (
+        match
+          if Retry.is_for_now response.status then
+            pause ~tries ~at_least:(asked_for response.headers)
+          else None
+        with
+        | Some seconds -> Later seconds
+        | None -> final (use whole) response)
+    in
+    let again seconds =
+      Eio.Time.Mono.sleep client.mono_clock seconds;
+      go whole message ~redirects ~tries:(tries + 1)
+    in
+    match Attempt.run client.connections client.secure message ~timers ~limits ~sent judge with
+    | Ok (Final result) -> result
+    | Ok (Elsewhere next) -> go whole next ~redirects:(redirects - 1) ~tries
+    | Ok (Later seconds) -> again seconds
+    | Error reason -> (
+      match if Retry.may_pass reason then pause ~tries ~at_least:0. else None with
+      | Some seconds -> again seconds
+      | None -> failed reason)
+  in
+  match Timers.within timers limits.whole (fun whole -> go whole message ~redirects ~tries:1) with
+  | Ok result -> result
+  | Error `Timeout -> failed (Error.Timed_out Whole)
+
+let run client message ~limits ~redirects ~retries use =
+  let sent = ref false in
+  let closing = Connections.closing client.connections in
+  let result =
+    if Eio.Promise.is_resolved closing then None
+    else
+      Eio.Fiber.first
+        (fun () ->
+          Eio.Switch.run ~name:"request" @@ fun sw ->
+          Some (try_until_it_counts client message ~sw ~limits ~redirects ~retries ~sent use))
+        (fun () ->
+          Eio.Promise.await closing;
+          None)
+  in
+  match result with
+  | Some result -> result
+  | None -> Error { Error.reason = Client_closed; sent = !sent }

@@ -1,5 +1,6 @@
 module C = Test_client
 module T = Test_responses
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Listener = Kirin_http.Listener
@@ -193,7 +194,7 @@ let full_again () =
 let defects () =
   let check name raised =
     let first = ref None and second = ref None in
-    let respond ~sleep:_ (r : Connection.request) =
+    let respond ~sleep:_ (r : Application.request) =
       if r.target.path = "/bad" then C.stream (fun send -> send "a"; failwith "cut")
       else C.text "ok"
     in
@@ -349,7 +350,7 @@ let with_server ?(limits = Limits.default) respond fn =
   Alcotest.(check (list string)) "nothing to report" [] (events ())
 
 let many_clients () =
-  let respond (r : Connection.request) =
+  let respond (r : Application.request) =
     C.text (r.target.path ^ Kirin_http.Body.to_string r.body)
   in
   with_server respond @@ fun ~net address ->
@@ -375,7 +376,7 @@ let many_clients () =
 (* The client is still sending when the server refuses its request. *)
 let refused_uploads () =
   let limits = { Limits.default with body_size = 1000 } in
-  let respond (r : Connection.request) = C.text (Kirin_http.Body.to_string r.body) in
+  let respond (r : Application.request) = C.text (Kirin_http.Body.to_string r.body) in
   with_server ~limits respond @@ fun ~net address ->
   for _ = 1 to 20 do
     Eio.Switch.run @@ fun sw ->
@@ -392,7 +393,7 @@ let refused_uploads () =
 
 (* An HTTP/1.0 client knows the end of a body by the end of the connection. *)
 let cut_until_close () =
-  let respond (r : Connection.request) =
+  let respond (r : Application.request) =
     C.stream (fun send -> send "partial"; if r.target.path = "/cut" then failwith "cut")
   in
   with_server respond @@ fun ~net address ->

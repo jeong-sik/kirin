@@ -6,9 +6,12 @@ type t = {
       (** Until the first byte of the next request. A load balancer that keeps
           its connections for 60 seconds must not find them closed: keep it
           above that. *)
-  head : float;  (** From the first byte of a request to the end of its head. *)
+  head : float;
+      (** From the first byte of a request to the end of its head. With HTTP/2 this is for
+          the beginning of the connection. *)
   head_size : int;
-      (** The head of a request. As much is read ahead while a handler runs. *)
+      (** The head of a request. With HTTP/1.1, as much is read ahead while a handler
+          runs. *)
   body : float;
       (** Waiting for the body of a request, all waits together. The time a
           handler takes between two reads does not count. *)
@@ -28,16 +31,25 @@ type t = {
           buffered. *)
   unread : int;
       (** What a handler left of the request body is read and dropped up to this
-          size. If more is left, the connection closes after the response. *)
+          size. If more is left, the connection closes after the response. With HTTP/2 the
+          client is told to stop. *)
   close : float;
       (** Reading what a client still sends when the server is done with it. To
           close at once would make the operating system discard the
           response. *)
+  streams : int;
+      (** How many requests a client may have open at the same time on one connection
+          with HTTP/2. *)
+  window : int;
+      (** How much of a body a client may send with HTTP/2 before the handler has read it,
+          once the handler has begun to. Before that it is 64 KiB, and it is never less. A
+          round trip to the client brings at most so much, so an upload from far away is
+          faster with more. *)
 }
 
 (** 75 s idle; the head: 10 s, 64 KiB; the body: 20 s, 500 bytes per second,
     10 MiB; 30 s for a handler; 60 s for a write; 256 KiB unread; 2 s to
-    close. *)
+    close; 100 streams with windows of 256 KiB. *)
 val default : t
 
 val shortest_time : t -> float

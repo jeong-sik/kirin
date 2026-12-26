@@ -101,7 +101,7 @@ let serve shared flow peer =
     ~finally:(fun () -> Eio.Resource.close flow)
     (fun () ->
       send_at_once peer flow;
-      Connection.serve shared ~peer ~reset:(reset flow) flow)
+      Connection.serve shared ~peer ~protocol:Http1 ~reset:(reset flow) flow)
 
 let run ~stop ~slots ~on_event ~mono_clock share socket =
   Eio.Switch.run ~name:"listener" @@ fun sw ->

@@ -114,7 +114,7 @@ let chunked r ~ensure =
   in
   let spend n =
     extras := !extras + n;
-    if !extras > max_chunk_extras then fail Bad_chunk
+    if !extras > max_chunk_extras + !received then fail Bad_chunk
   in
   let rec trailers () =
     match line () with
@@ -158,6 +158,22 @@ let chunked r ~ensure =
   in
   { view; consume }
 
+let ends_with_connection r ~ensure =
+  let received = ref 0 in
+  let view ~limit =
+    match ensure 1 with
+    | () ->
+      let data = Input.peek r in
+      if Cstruct.length data > limit - !received then fail (Too_large { limit });
+      data
+    | exception End_of_file -> Cstruct.empty
+  in
+  let consume n =
+    Input.consume r n;
+    received := !received + n
+  in
+  { view; consume }
+
 type progress = Open | Ended | Broken of error
 
 type t = {
@@ -170,6 +186,7 @@ type t = {
   mutable kept_length : int;
   (* Fibers of one handler may read at the same time, and a read waits. *)
   lock : Eio.Mutex.t;
+  domain : Domain.id;  (* of the connection *)
 }
 
 let nothing = { view = (fun ~limit:_ -> Cstruct.empty); consume = ignore }
@@ -186,6 +203,7 @@ let of_string s =
     kept = Bytes.unsafe_of_string s;
     kept_length = length;
     lock = Eio.Mutex.create ();
+    domain = Domain.self ();
   }
 
 let read_by decoder ~length ~limit =
@@ -198,6 +216,7 @@ let read_by decoder ~length ~limit =
     kept = Bytes.empty;
     kept_length = 0;
     lock = Eio.Mutex.create ();
+    domain = Domain.self ();
   }
 
 let of_connection r framing ~ensure ~limit =
@@ -205,12 +224,17 @@ let of_connection r framing ~ensure ~limit =
   | Length n -> read_by (sized r ~ensure n) ~length:(Some n) ~limit
   | Chunked -> read_by (chunked r ~ensure) ~length:None ~limit
 
+let until_end r ~ensure ~limit = read_by (ends_with_connection r ~ensure) ~length:None ~limit
+
 let length t = t.length
 let limit t = t.limit
 let set_limit t n = t.limit <- n
 
 (* The next bytes of an open body; at its end, empty. *)
 let view t =
+  (* With HTTP/2, to read is also to write: it opens the window for more. *)
+  if Domain.self () <> t.domain then
+    invalid_arg "Kirin_http.Body: a body is read in another domain than that of its connection";
   match t.decoder.view ~limit:t.limit with
   | data ->
     if Cstruct.length data = 0 then t.progress <- Ended;

@@ -1,4 +1,4 @@
-(** A response, and how it looks on an HTTP/1.1 connection.
+(** A response, and how it looks on a connection.
 
     Content-Length, Transfer-Encoding and Connection tell the client where the
     response ends and whether another one follows. They have to match the bytes
@@ -49,11 +49,30 @@ type body =
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 
+(** [problem t] says why [t] cannot be sent: a header field that is no field,
+    such as one with a line break, which would let its value go on as another
+    header; a status that is not the last word on a request; a 101 without
+    {!Upgrade}, or the other way round. *)
+val problem : t -> string option
+
+(** [asks_to_close t] is [true] when the handler set [Connection: close]. *)
+val asks_to_close : t -> bool
+
+(** What follows the head. *)
+type content =
+  | Nothing
+      (** The head is the whole response: an answer to HEAD, or a 101, 204 or
+          304 status (RFC 9110 §6.4.1). *)
+  | Bytes of string
+  | Pieces of { length : int option; write : streamed -> unit }
+
+val content : meth:Http.Method.t -> t -> content
+
+(** {1 HTTP/1.1} *)
+
 (** How the client finds the end of the response. *)
 type framing =
   | No_content
-      (** The head is the whole response: an answer to HEAD, or a 101, 204 or
-          304 status (RFC 9110 §6.4.1). *)
   | Sized of int  (** [Content-Length] *)
   | Chunked  (** [Transfer-Encoding: chunked] *)
   | Until_close
@@ -61,16 +80,7 @@ type framing =
           unknown length for an HTTP/1.0 client, which may not be sent chunks
           (RFC 9112 §6.1). *)
 
-val framing : meth:Http.Method.t -> version:Head.version -> t -> framing
-
-(** [asks_to_close t] is [true] when the handler set [Connection: close]. *)
-val asks_to_close : t -> bool
-
-(** [problem t] says why [t] cannot be sent: a header field that is no field,
-    such as one with a line break, which would let its value go on as another
-    header; a status that is not the last word on a request; a 101 without
-    {!Upgrade}, or the other way round. *)
-val problem : t -> string option
+val framing : Head_text.version -> content -> framing
 
 (** [head ~meth ~version ~closes ~date framing t] is the status line and the
     header fields of [t], up to the empty line. [closes] says that the server
@@ -78,9 +88,16 @@ val problem : t -> string option
     unless [t] has one. *)
 val head :
   meth:Http.Method.t ->
-  version:Head.version ->
+  version:Head_text.version ->
   closes:bool ->
   date:string ->
   framing ->
   t ->
   string
+
+(** {1 HTTP/2} *)
+
+(** [fields ~meth ~date t] are the header fields of [t] without the ones about the
+    connection. HTTP/2 marks the end of a body in another way, so Content-Length is there
+    only for the client's convenience. *)
+val fields : meth:Http.Method.t -> date:string -> t -> (string * string) list
