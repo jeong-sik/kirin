@@ -42,29 +42,28 @@ let serve ?(on_finished = ignore) ~principal ~stdin ~stdout server =
       (fun () -> Some (fn ()))
       (fun () -> Eio.Promise.await input_ended; None)
   in
-  let run id params work =
-    Eio.Switch.run @@ fun sw ->
-    let running =
-      Running.start ~fork:(fun fn -> Eio.Fiber.fork_promise ~sw fn) id params (fun ~report ->
-        until_the_end (fun () -> work ~report))
-    in
-    Running.pass_on running send (Running.next running)
-  in
   let request id meth params =
     let watch = Watch.start on_finished principal meth params in
-    let answer (era : Revision.era) : Server.answer =
+    let reply (era : Revision.era) ~report : Jsonrpc.reply =
       match era with
-      | Legacy when String.equal meth "initialize" -> At_once (Server.initialize server watch params)
-      | Legacy | Modern -> Server.answer server watch era meth params
+      | Legacy when String.equal meth "initialize" -> Server.initialize server watch params
+      | Legacy | Modern -> (
+        match Server.answer server watch era meth params with
+        | Unknown_method error -> Error error
+        | At_once reply -> reply
+        | Work work -> work ~report)
     in
     match era_of params with
     | Error error -> send (Jsonrpc.failure (Some id) (Watch.refuse watch error))
-    | Ok era -> (
-      match until_the_end (fun () -> answer era) with
-      | Some (Unknown_method error) -> send (Jsonrpc.failure (Some id) error)
-      | Some (At_once reply) -> send (Jsonrpc.response id reply)
-      | Some (Work work) -> run id params work
-      | None -> ())
+    | Ok era ->
+      Eio.Switch.run @@ fun sw ->
+      (* One fiber for all of it. When a call goes from one fiber to the next, somebody
+         can cancel it in between, and nobody would hear of it. *)
+      let running =
+        Running.start ~fork:(fun fn -> Eio.Fiber.fork_promise ~sw fn) id params (fun ~report ->
+          until_the_end (fun () -> reply era ~report))
+      in
+      Running.pass_on running send (Running.next running)
   in
   let calls = Calls.create () in
   Eio.Switch.run @@ fun sw ->

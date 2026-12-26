@@ -312,7 +312,8 @@ let who_is_calling () =
   let written, _ = talk_to (fun ~sleep:_ -> server [ who ]) "the user" [ call "who" [] ] in
   M.check_json "the application knows" {|"the user"|} (text_of (answer (`Int 1) (messages written)))
 
-let what_has_become_of_calls () =
+(* A function for [on_finished], and what it has heard until now. *)
+let listener () =
   let heard = ref [] in
   let on_finished (call : unit Mcp.finished) =
     let outcome =
@@ -325,6 +326,10 @@ let what_has_become_of_calls () =
     in
     heard := (call.asked ^ " " ^ outcome) :: !heard
   in
+  (on_finished, fun () -> List.rev !heard)
+
+let what_has_become_of_calls () =
+  let on_finished, heard = listener () in
   let of_the_future = M.call "echo" (say "x") @ [ M.meta ~version:"2027-01-01" () ] in
   let written, _ =
     talk ~on_finished
@@ -337,15 +342,24 @@ let what_has_become_of_calls () =
   Alcotest.(check (list string)) "each call once, and the last one at the end"
     [ "echo answered"; "bye refused: Unknown tool: bye"; "echo refused: Unsupported protocol version";
       "wait cancelled"; "wait cancelled" ]
-    (List.rev !heard);
-  (* Who looks for the server need not notice that nobody waits any more. *)
-  heard := [];
-  let choose ~sleep () = Eio.Cancel.protect (fun () -> sleep 5.); server [ echo ] in
-  let written, _ =
-    talk_to (fun ~sleep -> Mcp.server_for (choose ~sleep)) () ~on_finished [ call "echo" (say "x"); Wait 1. ]
+    (heard ())
+
+let cancelled_before_it_begins () =
+  let check name expected choose steps =
+    let on_finished, heard = listener () in
+    let written, _ = talk_to (fun ~sleep -> Mcp.server_for (choose ~sleep)) () ~on_finished steps in
+    Alcotest.(check string) (name ^ ": no answer") "" written;
+    Alcotest.(check (list string)) (name ^ ": whoever listens") [ expected ] (heard ())
   in
-  Alcotest.(check string) "no answer" "" written;
-  Alcotest.(check (list string)) "a call that did not begin" [ "echo cancelled" ] !heard
+  (* Who looks for the server need not notice that nobody waits any more. *)
+  check "the input ends" "echo cancelled"
+    (fun ~sleep () -> Eio.Cancel.protect (fun () -> sleep 5.); server [ echo ])
+    [ call "echo" (say "x"); Wait 1. ];
+  (* The server is found after five seconds, too. The client has begun to wait before,
+     and so it is the first to go on. *)
+  check "the client takes it back in that moment" "wait cancelled"
+    (fun ~sleep () -> sleep 2.; sleep 3.; server [ wait ~sleep (ref []) ])
+    [ call ~id:(`Int 1) "wait" (seconds 100.); Wait 5.; line (M.cancelled (`Int 1)); Wait 1. ]
 
 let () =
   let case name fn = Alcotest.test_case name `Quick fn in
@@ -357,4 +371,5 @@ let () =
           case "taken back" taken_back; case "the same id twice" the_same_id_twice;
           case "in the middle of a line" in_the_middle_of_a_line;
           case "the end" the_end; case "over pipes" over_pipes; case "without a clock" without_a_clock;
-          case "who is calling" who_is_calling; case "what has become of calls" what_has_become_of_calls ] ) ]
+          case "who is calling" who_is_calling; case "what has become of calls" what_has_become_of_calls;
+          case "cancelled before it begins" cancelled_before_it_begins ] ) ]

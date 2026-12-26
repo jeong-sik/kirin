@@ -97,8 +97,9 @@ let guard t ~what fn =
 
 let attempt t fn = guard t ~what:(fun () -> in_words t) fn
 
-(* The client may have left meanwhile, and [fn] need not have noticed. In a cancelled
-   fiber the call would not begin, and nobody would hear of it. *)
+(* The client may have left meanwhile, and [fn] need not have noticed. Then the call
+   does not begin, and here is the last place to say so: a cancelled switch starts no
+   fiber. *)
 let prepare t what fn =
   guard t ~what:(fun () -> what) (fun () ->
     let value = fn () in
