@@ -25,11 +25,12 @@ let pem (chain, key) = X509.Certificate.encode_pem_multiple chain, X509.Private_
 (* The key is not printed when a test fails. *)
 let same = Alcotest.(check (testable (Fmt.using fst Fmt.string) ( = )))
 
-(* Runs [fn] with a new directory, whose files are deleted afterwards. *)
+(* Runs [fn] with a new directory, whose files are deleted afterwards, in any order: a link
+   may lead to one that is gone already. *)
 let with_directory fn () =
   let directory = Filename.temp_dir "kirin-tls" "" in
   let rec delete path =
-    if Sys.is_directory path then begin
+    if Unix.((lstat path).st_kind = S_DIR) then begin
       Array.iter (fun name -> delete (Filename.concat path name)) (Sys.readdir path);
       Sys.rmdir path
     end
