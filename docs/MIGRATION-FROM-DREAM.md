@@ -305,7 +305,7 @@ Dream.run @@ Dream.sql_pool "postgresql://app@db.internal/shop" @@ fun req ->
   ...
 
 (* Kirin *)
-match Kirin.Db.connect ~sw ~env:(env :> Caqti_eio.stdenv) "postgresql://app@db.internal/shop" with
+match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
 | Error error -> failwith (Kirin.Db.error_to_string error)
 | Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/" (show_user db) ])
 

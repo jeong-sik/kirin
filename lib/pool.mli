@@ -16,17 +16,18 @@
 
       (* In the main function of the server: *)
       let sockets =
-        Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.clock env) ~max_size:20
+        Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
           (connect_to (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 9000)))
     ]}
 
     {b Who opens and closes.} Each connection has a fiber and a switch of its
-    own, in the domain that called {!create}. [connect] runs there, and the
-    connection is closed by ending that switch. A caller only borrows.
+    own. [connect] runs there, and the connection is closed by ending that
+    switch. A caller only borrows.
 
-    {b Domains.} {!use} and {!stats} may be called from every domain. A
-    connection is used by one domain at a time, but not always by the one that
-    opened it. *)
+    {b Domains.} These fibers run in the domain that called {!create}, or with
+    [domain_mgr] in one that the pool starts for them. {!use} and {!stats} may
+    be called from every domain. A connection is used by one domain at a time,
+    but not always by the one that opened it. *)
 
 type ('conn, 'err) t
 (** A pool of ['conn]. ['err] is what [connect] returns when it fails. *)
@@ -35,18 +36,21 @@ type 'err error =
   | Timeout  (** No connection came free within [acquire_timeout] seconds. *)
   | Closed  (** The switch of the pool has ended. *)
   | Connect of 'err
-      (** A new connection had to be opened for this caller, and [connect]
-          returned this error. *)
+      (** [connect] returned this error while the caller waited. When a
+          connection cannot be opened, everybody who waits at that moment gets
+          the error. *)
 
 val create :
   sw:Eio.Switch.t ->
-  clock:_ Eio.Time.clock ->
+  clock:_ Eio.Time.Mono.t ->
+  ?domain_mgr:_ Eio.Domain_manager.t ->
   ?min_size:int ->
   ?max_size:int ->
   ?idle_timeout:float ->
   ?max_age:float ->
   ?acquire_timeout:float ->
   ?check:('conn -> bool) ->
+  ?pp_connect_error:(Format.formatter -> 'err -> unit) ->
   (sw:Eio.Switch.t -> ('conn, 'err) result) ->
   ('conn, 'err) t
 (** [create ~sw ~clock connect] is a pool that lives as long as [sw].
@@ -54,17 +58,24 @@ val create :
     [connect ~sw:connection_sw] opens a connection and ties it to
     [connection_sw], which is not [sw]: the pool ends it to close the
     connection. A resource that takes no switch is tied with
-    [Eio.Switch.on_release]. If [connect] raises, the caller that waits for the
-    connection gets the exception. If a fiber that [connect] started on
-    [connection_sw] fails later, the connection is not lent again.
+    [Eio.Switch.on_release]. If [connect] raises, the callers that wait get the
+    exception. If a fiber that [connect] started on [connection_sw] fails later,
+    the connection is not lent again.
 
     When [sw] ends, idle connections are closed, and callers that wait or come
     later get [Closed]. [sw] waits for the connections that are lent and closes
-    each one when it comes back. The fibers of the pool are daemons: a pool
-    does not keep [sw] from ending.
+    each one when it comes back. The fibers of the pool are daemons: a pool does
+    not keep [sw] from ending.
 
     All times are seconds on [clock], and [infinity] means never.
 
+    @param domain_mgr For a [connect] that blocks its domain, as some C
+      libraries do. The pool starts a domain, which ends with the pool.
+      [connect] runs there, and so does what it ties to its switch; both must
+      not touch what belongs to another domain, [sw] for example. Connections
+      are opened one after another, and [sw] waits for a [connect] that is
+      running. Without [domain_mgr], [connect] runs in this domain, several
+      times at once when several callers wait.
     @param min_size Connections that stay open without a caller. They are
       opened at once, and one that is closed is replaced. If that fails the
       pool tries again every second. Default 0.
@@ -81,11 +92,14 @@ val create :
       raises, the connection is closed. After [false] the borrower waits for a
       new connection, or for one that comes back; it does not check a second
       one. Default: always [true].
+    @param pp_connect_error Prints an error of [connect] that no caller was
+      there to get, for the log. Without it, the log only says that there was
+      one.
     @raise Invalid_argument if [max_size < 1], if [min_size] is not between 0
-      and [max_size], if [idle_timeout] or [max_age] is not positive, or if
-      [acquire_timeout] is negative. *)
+      and [max_size], or if one of the times is not positive. *)
 
-val use : ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
+val use :
+  ?acquire_timeout:float -> ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
 (** [use pool f] borrows a connection, calls [f] with it and returns [Ok] with
     the result of [f]. Callers that have to wait are served in the order in
     which they came. On [Error], [f] was not called.
@@ -99,7 +113,10 @@ val use : ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
 
     [f] must not keep the connection, nor call [use] on the same pool: with
     every connection lent to callers that wait for a second one, all of them
-    wait until [acquire_timeout]. *)
+    wait until [acquire_timeout].
+
+    @param acquire_timeout For this call, in place of the one of the pool.
+    @raise Invalid_argument if it is not positive. *)
 
 (** How many connections are in which state, at one moment. One that is being
     closed is in none of them. *)
