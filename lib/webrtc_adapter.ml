@@ -130,7 +130,7 @@ let peer_id_random_bytes = 12
 let signaling_handler () =
   let server = Signaling.create_server () in
   fun req ->
-    let peer_id = "peer_" ^ Kirin_secure_random.random_hex peer_id_random_bytes in
+    let peer_id = "peer_" ^ Secure_random.random_hex peer_id_random_bytes in
     let room_id = Request.query "room" req |> Option.value ~default:"default" in
     Websocket.upgrade req (fun ws ->
       Signaling.join_room server ~room_id ~peer_id;
