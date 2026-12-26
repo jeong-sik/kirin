@@ -135,6 +135,9 @@ val behind_proxies :
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t
 
+(** Sends everybody to another address, see {!Proxies.moved_to}. *)
+val moved_to : string -> handler
+
 (** Which pages of other sites may read the responses, see {!Cors.allow}. *)
 val cors :
   ?credentials:bool -> ?expose:string list -> ?max_age:float -> Cors.origins -> Middleware.t
@@ -153,6 +156,7 @@ val start :
   ?config:Server.config ->
   ?host:string ->
   ?port:int ->
+  ?tls:Kirin_http.Secure.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   handler ->
   unit
@@ -161,6 +165,7 @@ val run :
   ?config:Server.config ->
   ?host:string ->
   ?port:int ->
+  ?tls:Kirin_http.Secure.t ->
   ?stop:unit Eio.Promise.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   sw:Eio.Switch.t ->
@@ -248,21 +253,6 @@ val stream :
   ?headers:(string * string) list ->
   ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 TLS Shortcuts} *)
-
-val tls_config :
-  cert_file:string ->
-  key_file:string ->
-  ?ca_file:string ->
-  ?alpn:string list -> unit -> Tls_config.t Tls_config.result
-val tls_from_pem :
-  certificate:string ->
-  private_key:string ->
-  ?ca_cert:string -> ?alpn:string list -> unit -> Tls_config.t
-val tls_dev : unit -> Tls_config.t
-val tls_validate : Tls_config.t -> unit Tls_config.result
-val tls_error_string : Tls_config.error -> string
-
 (** {1 Typed input} *)
 
 (** [validated schema handler] reads the JSON body with [schema] and gives the
@@ -311,7 +301,6 @@ module Proxies = Proxies
 module Cors = Cors
 module Security_headers = Security_headers
 module Template = Template
-module Tls_config = Tls_config
 module Trace = Trace
 module Pool = Pool
 module Cache = Cache

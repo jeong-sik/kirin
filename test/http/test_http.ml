@@ -17,5 +17,6 @@ let () =
       ("outbox", Test_outbox.tests);
       ("connection", Test_connection.tests);
       ("http2", Test_http2.tests);
+      ("secure", Test_secure.tests);
       ("listener", Test_listener.tests);
     ]

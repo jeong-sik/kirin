@@ -14,12 +14,13 @@ let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_co
 
 (* [connect run fn] calls [fn] with a client that has sent a handshake, and
    [run] with the server's side of its connection. *)
-let connect ?limits ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run fn =
+let connect ?limits ?secure ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run
+    fn =
   let respond ~sleep =
     serve (fun req ->
       Ws.upgrade ?origins ?protocols ?max_message ?ping_every req (run ~sleep))
   in
-  C.with_client ?limits respond @@ fun c ->
+  C.with_client ?limits ?secure respond @@ fun c ->
   C.send c (ask fields);
   fn c
 
@@ -419,7 +420,8 @@ let the_function_ends () =
       finish ws
     in
     let ending = [ Frame (Text, "last"); Frame (Close, close) ] in
-    connect run (fun c ->
+    let limits = { Limits.default with close = 10. } in
+    connect ~limits run (fun c ->
       c.sleep 6.;
       check_seen name ending c;
       Alcotest.(check (option (float 0.))) (name ^ ": it waits for the client") None c.shut_down_at;
@@ -428,8 +430,8 @@ let the_function_ends () =
       check_end name 6. c;
       check_seen (name ^ ": nothing follows") ending c;
       check_troubles name (Option.to_list troubles) c);
-    connect run (fun c ->
-      check_end (name ^ ": the client says nothing") (5. +. Limits.default.close) c;
+    connect ~limits run (fun c ->
+      check_end (name ^ ": the client says nothing") (5. +. limits.close) c;
       check_seen name ending c)
   in
   check "it returns" ~close:(code 1000) ignore;
@@ -511,16 +513,20 @@ let time_after_the_end () =
   check "the client closes" (closes "");
   check "the server stops" (fun c -> c.finish (); closes (code 1001) c);
   (* The end can come before the function has begun. *)
-  let cancelled = ref false in
-  let run ~sleep _ =
-    try sleep 10_000. with Eio.Cancel.Cancelled _ as exn -> cancelled := true; raise exn
+  let check name begins =
+    let cancelled = ref false in
+    let run ~sleep _ =
+      try sleep 10_000. with Eio.Cancel.Cancelled _ as exn -> cancelled := true; raise exn
+    in
+    C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (run ~sleep)))
+    @@ fun c ->
+    begins c;
+    C.leave c;
+    check_time name Limits.default.handler (C.await_closed c);
+    Alcotest.(check bool) (name ^ ": cancelled as well") true !cancelled
   in
-  C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (run ~sleep)))
-  @@ fun c ->
-  C.send c (ask fields ^ frame Close "");
-  C.leave c;
-  check_time "the client has left at once" Limits.default.handler (C.await_closed c);
-  Alcotest.(check bool) "cancelled as well" true !cancelled
+  check "the client has left at once" (fun c -> C.send c (ask fields ^ frame Close ""));
+  check "the server was stopping already" (fun c -> c.finish (); C.send c (ask fields))
 
 (* A client that does not answer the Close frame of the server does not keep the
    connection until the function has returned. *)
@@ -1018,6 +1024,14 @@ let another_domain () =
   check_seen "nothing has happened" [ Frame (Text, "still open"); Frame (Close, code 1000) ] c;
   check_troubles "nothing is wrong" [] c
 
+(* With TLS, to end the connection means to send something. The WebSocket does that, and
+   then the connection, before and after it waits for the end of the client. *)
+let a_goodbye_that_nobody_takes () =
+  connect ~secure:(C.deaf Eio.Fiber.await_cancel) (fun ~sleep:_ _ -> ()) @@ fun c ->
+  c.sleep 1.;
+  C.send c (frame Close (code 1000));
+  check_time "it is over all the same" (1. +. (3. *. Limits.default.close)) (C.await_closed c)
+
 let clients_that_take_nothing () =
   let note, noted = notes () in
   let run ~sleep ws =
@@ -1143,6 +1157,7 @@ let tests =
         Alcotest.test_case "a close that is given up" `Quick a_close_that_is_given_up;
         Alcotest.test_case "another domain" `Quick another_domain;
         Alcotest.test_case "clients that take nothing" `Quick clients_that_take_nothing;
+        Alcotest.test_case "a goodbye that nobody takes" `Quick a_goodbye_that_nobody_takes;
       ] );
     "several clients", [ Alcotest.test_case "a room" `Quick a_room ];
   ]

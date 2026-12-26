@@ -29,6 +29,8 @@ let create () =
   let one = direction () and other = direction () in
   { incoming = one; outgoing = other }, { incoming = other; outgoing = one }
 
+let other_end t = { incoming = t.outgoing; outgoing = t.incoming }
+
 let rec until direction condition =
   if not (condition ()) then begin
     Eio.Condition.await_no_mutex direction.changed;

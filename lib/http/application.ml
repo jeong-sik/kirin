@@ -10,6 +10,7 @@ type request = {
   target : Target.t;
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
+  is_secure : bool;
   time : time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Timers.t option;
