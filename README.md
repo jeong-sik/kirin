@@ -505,6 +505,7 @@ let logins =
       obj
         (let+ user_id = field "user_id" (int ()) in
          { user_id }))
+    "login"
 
 let log_in user_id req = Session.start logins req { user_id } (Kirin.redirect "/account")
 let log_out req = Session.stop logins req (Kirin.redirect "/")

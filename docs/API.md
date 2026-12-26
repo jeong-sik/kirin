@@ -910,16 +910,17 @@ open Kirin_auth
 
 type login = { user_id : int }
 
+let store = Session_store.memory ()
+let to_json { user_id } = `Assoc [ ("user_id", `Int user_id) ]
+
+let schema =
+  Kirin.Schema.(
+    obj
+      (let+ user_id = field "user_id" (int ()) in
+       { user_id }))
+
 let sessions =
-  Session.create
-    ~store:(Session_store.memory ())
-    ~idle:(30 * 60)
-    ~lifetime:(12 * 60 * 60)
-    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
-    Kirin.Schema.(
-      obj
-        (let+ user_id = field "user_id" (int ()) in
-         { user_id }))
+  Session.create ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
 
 let log_in (name, password) req =
   match check_password name password with
@@ -935,9 +936,11 @@ let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "
 |---|---|
 | `Session.start sessions req data resp` | begins a session, and puts its cookie on `resp` |
 | `Session.check sessions` | finds the data, see [Access](#access) |
-| `Session.update sessions req change respond` | stores `change data`, and answers with `respond (Some new_data)` |
+| `Session.update sessions req change respond` | stores the data that `change` makes, and answers with `respond` |
 | `Session.stop sessions req resp` | ends the session, and removes the cookie |
 
+- `"login"` is what these sessions are for. Every kind of session needs a text of its own,
+  which no other kind in the same store has. The id of one is worth nothing for another.
 - A visitor for whom nothing is stored has no session and gets no cookie.
 - The server ends a session `idle` seconds after its last request, and `lifetime` seconds
   after its start.
@@ -952,11 +955,68 @@ let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "
   schema does not end any session.
 - When the store cannot answer, the client gets a 503.
 
+### A Message for the Next Page
+
+`change` returns the new data, and a result for `respond`. So it can take something out,
+and only one request gets it. Here a form leaves a message, and the next page shows it once.
+Both handlers are behind `Auth.require`, which gives them the user:
+
+```ocaml
+let messages =
+  Session.create ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60)
+    ~cookie:(Kirin.Cookie.make "__Host-messages")
+    ~to_json:(fun texts -> `List (List.map (fun text -> `String text) texts))
+    Kirin.Schema.(list (string ()))
+    "messages"
+
+let save_settings _user req =
+  Session.update messages req ~initial:[]
+    (fun texts -> ("Saved" :: texts, ()))
+    (fun _ -> Kirin.redirect ~status:`See_other "/settings")
+
+let settings _user req =
+  Session.update messages req
+    (fun texts -> ([], texts))
+    (fun texts -> settings_page (Option.value texts ~default:[]))
+```
+
+### Remember Me
+
+Somebody who ticks a box at the login stays logged in when the browser is closed. That is a
+second kind of session, with longer times and a cookie that has a `max_age`:
+
+```ocaml
+let day = 24 * 60 * 60
+
+let remembered =
+  Session.create ~store ~idle:(30 * day) ~lifetime:(90 * day)
+    ~cookie:(Kirin.Cookie.make ~max_age:(90 * day) "__Host-remembered")
+    ~to_json schema "remembered login"
+
+let login = Auth.first [ Session.check sessions; Session.check remembered ]
+
+(* The other one ends, or the browser would have two logins, maybe of two people. *)
+let log_in user ~remember req =
+  let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
+  Kirin.redirect ~status:`See_other "/account"
+  |> Session.stop other req
+  |> Session.start wanted req { user_id = user.id }
+
+let log_out req =
+  Kirin.redirect ~status:`See_other "/"
+  |> Session.stop sessions req
+  |> Session.stop remembered req
+```
+
+`login` is a [check](#access), like `Session.check sessions`.
+
 ### Stores
 
 `Session_store.memory` keeps the sessions in the process. They end with it, and other
 processes do not know them. `Session_store.database` keeps them in PostgreSQL or SQLite.
-Its table is one of the [migrations](#migrations) of the application:
+All programs with this database share its table, so also between them no two kinds of
+sessions may have the same purpose. The table is one of the [migrations](#migrations) of the
+application:
 
 ```ocaml
 let migrations = [ Session_store.migration ~version:1 ]
@@ -968,7 +1028,7 @@ let serve ~sw ~env db =
   let sessions =
     Session.create
       ~store:(Session_store.database db)
-      ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema
+      ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
   in
   Kirin.run ~sw ~env (app sessions)
 ```
@@ -1136,7 +1196,9 @@ let by_token =
       Jwt.verify [ key ] ~issuer ~audience Kirin.Schema.(obj (field "user_id" (int ()))) token
     with
     | Ok user_id -> known user_id
-    | Error _ -> Error Auth.Unknown)
+    | Error error ->
+      Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+      Error Auth.Unknown)
 ```
 
 - `verify` accepts a token that one of the keys has signed, from this issuer, for this
@@ -1145,7 +1207,8 @@ let by_token =
   `hs256` needs 32 random bytes, `hs384` 48, and `hs512` 64.
 - `Jwt.jwks text` reads the keys that a login server publishes, for RS256 and ES256. It
   replaces them from time to time, so load them again, for example every hour.
-- The error is a closed variant. `Jwt.error_message` makes a line for the log.
+- The error is a closed variant. `Jwt.error_message` makes a line for the log, the only place
+  that says why a token was refused: the client gets a 401 without a reason.
 - A token is good until its end, whatever happens to its user. For pages in a browser use
   a [session](#sessions), and for a link a [signed value](#signed-values).
 
@@ -1190,7 +1253,11 @@ let routes ~http =
 - `finish` checks `state`, PKCE, and the issuer, the audience, the times and the nonce of the
   `id_token`. A callback counts once, and only in the browser that has started the login.
 - `Oauth2.openid` is for another provider of OpenID Connect, and `Oauth2.custom` for one with
-  OAuth 2.0 alone.
+  OAuth 2.0 alone. Kakao, for example, needs `~scopes`, because it refuses a login that asks
+  for something that is not set up there. The documentation of `openid` has the declaration.
+- A login with Apple that asks for a name or an address does not work. Apple then sends the
+  browser back with a form, and the cookie of the login does not come with that.
+- A GitHub App needs the permission "Email addresses" to read the address of a user.
 - `Oauth2.refresh` gets new tokens without the browser.
 
 ---

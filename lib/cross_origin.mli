@@ -36,6 +36,10 @@
     the site itself. Make the proxy pass [Host] on, or put the origin of the site
     into [trusted].
 
+    {b With [Referrer-Policy: no-referrer]} the third rule refuses the forms of the
+    site itself as well: a browser then sends [Origin: null] with them. Such a site
+    needs [same-origin] as its policy.
+
     {b What it does not stop:}
 
     - a browser from before 2020, or an extension that removes both fields.

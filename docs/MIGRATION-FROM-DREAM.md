@@ -300,6 +300,7 @@ let logins =
     ~lifetime:(14 * 24 * 60 * 60)
     ~to_json:(fun user -> `String user)
     Kirin.Schema.(string ())
+    "login"
 
 let () =
   Kirin.start ~port:8080
@@ -316,6 +317,7 @@ let () =
 **차이점:**
 - 세션 미들웨어가 없습니다. 세션은 프로그램이 시작할 때 만드는 값이고, 로그인할 때 시작합니다. 읽기만 하는 방문자에게는 세션도 쿠키도 만들지 않습니다.
 - 세션에 넣는 값은 앱이 정한 타입입니다. 이름으로 찾는 문자열 표가 아닙니다.
+- 마지막에 넣은 `"login"` 은 이 세션을 어디에 쓰는지 적은 이름입니다. 저장소가 같으면 세션 종류마다 이름이 달라야 합니다. 그래야 한 종류의 ID 가 다른 종류로 통하지 않습니다.
 - `Session.start` 는 늘 새 ID 를 만듭니다. `invalidate_session` 을 따로 부르지 않아도 됩니다.
 - `idle` 과 `lifetime` 이 지나면 서버가 세션을 끝냅니다.
 - `Dream.sql_sessions` 대신 `Session_store.database db` 를 씁니다. 표는 `Session_store.migration` 이 만듭니다.

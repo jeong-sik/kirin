@@ -748,8 +748,12 @@ handler:
   response. The id is new each time, so `regenerate` is gone.
 - `Auth.require (Session.check sessions)` gives the data to a handler.
 - `Session.update` changes them. Two requests at the same time do not lose each
-  other's change.
+  other's change, and what one of them takes out, the other one does not get.
 - `Session.stop` ends the session and removes the cookie.
+
+The last argument of `create` says what the sessions are for, such as `"login"`. No other
+kind of session in the same store may have the same text, also not one of another program
+with the same database: the id of one kind is not accepted for another one.
 
 A visitor gets a session, and a cookie, when something is stored, and not before.
 The middleware made one for everybody, but what the handler of that first request
@@ -766,6 +770,11 @@ is a record of four functions, `Session_store.t`, which gets a hash of the id.
 **All users log in once more after the update.** The cookie is `__Host-session`, not
 `kirin_session`, so that other subdomains cannot set it. It is `SameSite=Lax`, not
 `Strict`, so that a link from another site does not log anybody out.
+
+**Look for GET routes that change something, and make them POST.** `Strict` protected
+them: a link on another site opened them without the cookie. With `Lax` the cookie comes
+along, and `Cross_origin.protect` lets every GET pass, so such a link acts in the name of
+whoever follows it.
 
 #### Migration
 
@@ -803,6 +812,7 @@ let sessions =
       obj
         (let+ user_id = field "user_id" (string ()) in
          { user_id }))
+    "login"
 
 let log_in user req =
   Session.start sessions req { user_id = user.id } (Kirin.redirect "/account")
@@ -861,7 +871,8 @@ was not behind it found nothing there.
 
 Somebody who is not known gets a 401 with `WWW-Authenticate`, and somebody who may
 not a 403. The body is a text and not JSON, and never says what was wrong with a
-token. The response of a handler behind a check gets
+token. `Middleware` logged that as a warning. Now the function that you give to `bearer`
+does it, as in the example below. The response of a handler behind a check gets
 `Cache-Control: private, no-store`, unless it says something else that keeps shared
 caches out.
 
@@ -895,7 +906,9 @@ let caller =
   in
   Auth.bearer (fun token ->
     Jwt.verify [ key ] ~issuer ~audience schema token
-    |> Result.map_error (fun _ -> Auth.Unknown))
+    |> Result.map_error (fun error ->
+         Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+         Auth.Unknown))
 
 let admin = Auth.only (fun { role; _ } -> role = Admin) caller
 let me { user_id; _ } _req = Kirin.text user_id
