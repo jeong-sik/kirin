@@ -19,12 +19,11 @@ let writable = function
 let path ?(query = []) ?fragment parts =
   let parts =
     match parts with
-    | "" :: others -> unwritable :: others
     | parts -> parts
   in
   let path = "/" ^ String.concat "/" (List.map (fun part -> encode (writable part)) parts) in
   let query = match query with [] -> "" | fields -> "?" ^ Urlencoded.encode fields in
-  let fragment = match fragment with None -> "" | Some id -> "#" ^ encode id in
+  let fragment = match fragment with None -> "" | Some id -> "#" ^ id in
   path ^ query ^ fragment
 
 let script_scheme = "javascript:"
@@ -38,7 +37,7 @@ let is_script address =
     || i < length
        &&
        match address.[i] with
-       | '\t' | '\n' | '\r' -> reads_scheme (i + 1) matched
+       | '\t' | '\n' -> reads_scheme (i + 1) matched
        | c -> Char.lowercase_ascii c = script_scheme.[matched] && reads_scheme (i + 1) (matched + 1)
   in
   let rec first i = if i < length && address.[i] <= ' ' then first (i + 1) else i in

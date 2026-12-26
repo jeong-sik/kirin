@@ -7,7 +7,7 @@ let history_restore_field = "HX-History-Restore-Request"
 let is_htmx = says_true htmx_field
 let is_boosted = says_true boosted_field
 let is_history_restore = says_true history_restore_field
-let wants_fragment req = is_htmx req && not (is_boosted req || is_history_restore req)
+let wants_fragment req = is_htmx req && not (is_history_restore req)
 let vary = String.concat ", " [ htmx_field; boosted_field; history_restore_field ]
 
 let of_latin_1 bytes =
@@ -26,7 +26,7 @@ let of_uri_component value =
    Latin-1. Then htmx encodes the value and says so in another field:
    https://github.com/bigskysoftware/htmx/blob/v2.0.11/src/htmx.js, safelySetHeaderValue *)
 let text name req =
-  let decode = if says_true (name ^ "-URI-AutoEncoded") req then of_uri_component else of_latin_1 in
+  let decode = if says_true (name ^ "-URI-Encoded") req then of_uri_component else of_latin_1 in
   Option.map decode (Kirin.Request.header name req)
 
 let target = text "HX-Target"

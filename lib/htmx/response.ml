@@ -20,12 +20,12 @@ let trigger ?after ?(detail = []) event response =
     | Some `Swap -> "HX-Trigger-After-Swap"
     | Some `Settle -> "HX-Trigger-After-Settle"
   in
-  let others = List.remove_assoc event (events field response) in
+  let others = events field response in
   set_json field (`Assoc (others @ [ (event, `Assoc detail) ])) response
 
 let in_history field = function
   | `Unchanged -> set field "false"
-  | `Address address -> set field (Ascii.address address)
+  | `Address address -> set field address
 
 let push_url which = in_history "HX-Push-Url" which
 let replace_url which = in_history "HX-Replace-Url" which

@@ -7,7 +7,7 @@ let find t id = List.assoc_opt id (all t)
 
 let add t item =
   Mutex.protect t.mutex (fun () ->
-    t.last_id <- t.last_id + 1;
+    t.last_id <- List.length t.items + 1;
     t.items <- t.items @ [ (string_of_int t.last_id, item) ])
 
 let change t id item =

@@ -239,7 +239,7 @@ let write ~plain value =
 (* [<], [>] and [&], and two that ended a line in JavaScript before 2019, also inside of a
    string. *)
 let for_script =
-  write ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 | 0x2029 -> false | _ -> true)
+  write ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 -> false | _ -> true)
 
 let is_printable_ascii code = code >= Char.code ' ' && code <= Char.code '~'
 let for_header = write ~plain:is_printable_ascii

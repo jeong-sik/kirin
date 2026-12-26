@@ -100,7 +100,7 @@ let dns_prefetch href =
 
 (** Generate JSON-LD structured data script *)
 let json_ld json =
-  Printf.sprintf {|<script type="application/ld+json">%s</script>|} (Kirin.Json.for_script json)
+  Printf.sprintf {|<script type="application/ld+json">%s</script>|} (Yojson.Safe.to_string json)
 
 (** Meta tag configuration for a page *)
 type config = {
