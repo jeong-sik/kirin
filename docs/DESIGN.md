@@ -218,12 +218,34 @@ Deadlines use the monotonic clock. Tests move a mock clock.
   before anything is served. Port 0 is allowed, and `on_ready` gets the real one.
 - **One domain is the default.** A handler that touches a plain `Hashtbl` is
   wrong on two domains, silently. An application that is ready for more says so.
-- Stopping: tell long streams to end, stop accepting, answer running requests
-  with `Connection: close`, wait, and cancel what is left at the deadline. A
-  request counts as running until its last byte is sent. A connection between two
-  requests ends at once; a new one still has two seconds to send its first
-  request, which is probably on its way. A second signal ends the process at
-  once.
+
+### Stopping
+
+After SIGTERM or SIGINT the server goes through three steps. Each waits for
+somebody else, so each has a limit of its own:
+
+1. **Notice**, for load balancers. Readiness says no, and each connection ends
+   with its next response, but nobody is refused. It takes no time unless the
+   program asks for it: Kubernetes sends requests for a moment after the signal,
+   and Docker does not.
+2. **Grace**, for clients. The socket is closed, long streams are told to end, and
+   running requests get their responses. A request counts as running until its
+   last byte is sent. A connection between two requests ends at once; a new one
+   still has two seconds to send its first request, which is probably on its way.
+   What is left at the end is cancelled.
+3. **Cleanup**, for the program. `run` returns, and the program closes what it has
+   opened. If it does not get through, SIGALRM ends it. The operating system does
+   that, so it works also when nothing in the process does.
+
+There are no hooks to register. What has to be closed belongs to a switch, and
+what has to be done comes after `run`, where the reader of the program sees it.
+
+A second SIGINT ends the process at once: somebody at a keyboard is in a hurry. A
+second SIGTERM changes nothing, because some supervisors and terminals send both
+signals to say the same thing once.
+
+The program can stop the server itself with a promise. Then the signals are its
+own business.
 
 ## 7. Requests
 
@@ -330,7 +352,7 @@ A bug is fixed together with a test that failed before.
 | 1 | `kirin.http`: target, fields, head, framing, body | [#157](https://github.com/jeong-sik/kirin/pull/157) |
 | 2 | `kirin.http`: response, timers, connection, listener | [#158](https://github.com/jeong-sik/kirin/pull/158) |
 | | Kirin on top of it, `cohttp` removed | [#159](https://github.com/jeong-sik/kirin/pull/159) |
-| 3 | Start, stop, readiness | |
+| 3 | Start, stop, readiness | [#166](https://github.com/jeong-sik/kirin/pull/166) |
 | 4 | Router, error rendering | |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
@@ -340,7 +362,8 @@ A bug is fixed together with a test that failed before.
 Four parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
 ([#163](https://github.com/jeong-sik/kirin/pull/163)), templates and
-translations, and the database pool with migrations.
+translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), and the
+database pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)).
 
 ## 13. Not decided
 
