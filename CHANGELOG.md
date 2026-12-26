@@ -145,7 +145,7 @@ Source-incompatible changes and their migrations are listed in
 
 ### Added
 - **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
-- **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
+- **Proxies**: `Kirin.behind_proxies` takes the addresses of the proxies in front of the server. `Request.client`, `Request.scheme` and `Request.host` say who asks, whether over HTTPS, and for which site. The log has one warning when a proxy is not named. `Kirin.canonical` sends visitors of other hosts, and those without HTTPS, to one address. New `Kirin.Ip`. (#171)
 - **Errors**: `Kirin.problem` says what is wrong, and `Kirin.on_problem` how errors look, for those of handlers and for those of Kirin. Without it, browsers get a small page and others JSON (RFC 9457). New `Kirin.Problem`. (#169)
 - **Middleware**: `Kirin.on_response` changes every response, also the one to a failure. `Kirin.Server.answer` is what a client gets from a handler, for tests of what fails. (#169)
 - **Router**: `Kirin.rest` is what the star at the end of a pattern stands for. `Kirin.through` puts middlewares around some routes without a prefix, `Kirin.time_limit` gives them another time limit, and `Request.route` is the pattern that was found, to count requests by. `router ~on_exception` answers for exceptions of the application. (#169)
@@ -180,7 +180,7 @@ Source-incompatible changes and their migrations are listed in
 
 ### Changed
 - **CORS**: `` Kirin.cors (`Only [ "https://app.example.com" ])`` names the pages that may read responses. A page may use the methods and header fields that it asks for, so there are no lists of them. `Middleware.cors_config` and `default_cors_config` are gone. (#172)
-- **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about clients that have left is removed; before, it stayed until the program called `Store.cleanup`. (#171)
+- **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about a client that has left is removed after twice the time of the limit; before, it stayed until the program called `Store.cleanup`. Of a key with more than 64 bytes, only the SHA-256 is kept. (#171)
 - **WebSocket**: `` `Same_host`` compares with `Request.host`, and a port that is the usual one counts as none. (#171)
 - **Server**: without a `host` a server listens on 127.0.0.1 and is reached from the same machine only. A container needs `~host:"0.0.0.0"`. (#166)
 - **Server**: one domain runs the handlers unless `config.domains` says otherwise. Before, `start` took one for each core, and two handlers could change the same `ref` or `Hashtbl` at the same time. (#166)

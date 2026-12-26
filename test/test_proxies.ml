@@ -236,6 +236,10 @@ let the_client () =
   check "a CDN that is not known is the client" "192.0.2.5" [ "203.0.113.7, 192.0.2.5" ];
   check "a CDN that is known" ~ranges:[ "10.0.0.0/8"; "192.0.2.0/24" ] "203.0.113.7"
     [ "203.0.113.7, 192.0.2.5" ];
+  (* https://docs.cloud.google.com/load-balancing/docs/https#x-forwarded-for_header *)
+  check "a load balancer that adds its own address too" "198.51.100.5" [ "203.0.113.7, 198.51.100.5" ];
+  check "and that is known" ~ranges:[ "10.0.0.0/8"; "198.51.100.5" ] "203.0.113.7"
+    [ "203.0.113.7, 198.51.100.5" ];
   check "several lines are one list" "203.0.113.7" [ "6.6.6.6"; "203.0.113.7" ];
   check "a client inside" "10.0.0.9" [ "10.0.0.9, 10.0.0.2" ];
   check "nothing written" "10.0.0.1" [];
@@ -271,8 +275,63 @@ let other_fields () =
   check "what is no host" "10.0.0.1 - app"
     (seen ~host:"X-Forwarded-Host" [ ("X-Forwarded-Host", "example.com/path") ])
 
-let refused_ranges () =
-  refused "no range" (fun () -> Kirin.behind_proxies [ "10.0.0.0/8"; "load-balancer" ])
+(* Each proxy has written who asked it, and how. What a client has written itself, with the
+   address 6.6.6.6, stands further to the left. *)
+let the_scheme_of_the_client () =
+  let check name ?(ranges = [ "10.0.0.0/8"; "192.0.2.0/24" ]) expected addresses schemes =
+    check name (expected ^ " app")
+      (seen ~ranges [ forwarded_for addresses; ("X-Forwarded-Proto", schemes) ])
+  in
+  check "HTTPS as far as the CDN" "203.0.113.7 https" "203.0.113.7, 192.0.2.5" "https, http";
+  check "HTTPS only behind the CDN" "203.0.113.7 http" "203.0.113.7, 192.0.2.5" "http, https";
+  check "what the client has written" "203.0.113.7 http" "6.6.6.6, 203.0.113.7, 192.0.2.5"
+    "https, http, https";
+  check "a CDN that is not known" ~ranges:[ "10.0.0.0/8" ] "192.0.2.5 http" "203.0.113.7, 192.0.2.5"
+    "https, http";
+  check "passed on as it came" "203.0.113.7 https" "203.0.113.7, 192.0.2.5" "https";
+  check "passed on by one of three" "203.0.113.7 https" "203.0.113.7, 192.0.2.5, 10.0.0.2" "https, http"
+
+let refused_settings () =
+  refused "no range" (fun () -> Kirin.behind_proxies [ "10.0.0.0/8"; "load-balancer" ]);
+  List.iter
+    (fun field ->
+      let what = Printf.sprintf "a field with the name %S" field in
+      refused what (fun () -> Kirin.behind_proxies ~client:field []);
+      refused what (fun () -> Kirin.behind_proxies ~scheme:field []);
+      refused what (fun () -> Kirin.behind_proxies ~host:field []))
+    [ ""; "X-Real-IP "; "X-Real-IP:" ]
+
+(* The lines that [fn] writes into the log. *)
+let log_of fn =
+  let file = Filename.temp_file "kirin" ".log" in
+  Fun.protect ~finally:(fun () -> Sys.remove file) @@ fun () ->
+  Out_channel.with_open_text file (fun output ->
+    Kirin.Logger.configure ~format:`Text ~output ();
+    Fun.protect ~finally:(fun () -> Kirin.Logger.configure ~format:`Json ~output:stderr ()) fn);
+  In_channel.with_open_text file In_channel.input_all
+  |> String.split_on_char '\n'
+  |> List.filter (fun line -> line <> "")
+
+(* Otherwise all clients would be one, and nobody would know why. *)
+let a_proxy_that_is_not_named () =
+  let app () = Kirin.behind_proxies [ "127.0.0.1" ] (fun _ -> Kirin.text "") in
+  let ask ?(headers = [ forwarded_for "203.0.113.7" ]) app address =
+    ignore (app (Request.make `GET "/" ~peer:(tcp address) ~headers) : Response.t)
+  in
+  (* For each line, whether it names the address that is missing. *)
+  let check name expected fn =
+    let names_it line = List.mem "172.17.0.1" (String.split_on_char ' ' line) in
+    Alcotest.(check (list bool)) name expected (List.map names_it (log_of fn))
+  in
+  let one = app () in
+  check "a proxy that is named" [] (fun () -> ask one "127.0.0.1");
+  check "without the field" [] (fun () -> ask one "172.17.0.1" ~headers:[]);
+  check "with the field" [ true ] (fun () -> ask one "172.17.0.1");
+  check "nobody needs to read it twice" [] (fun () -> ask one "172.17.0.1"; ask one "192.0.2.9");
+  let another = app () in
+  check "in several domains" [ true ] (fun () ->
+    let ask_often () = for _ = 1 to 1000 do ask another "172.17.0.1" done in
+    List.iter Domain.join (List.init 4 (fun _ -> Domain.spawn ask_often)))
 
 (* -- One address for a site ------------------------------------------------- *)
 
@@ -283,7 +342,10 @@ let one_address () =
     let response = app (Request.sent_by ?scheme (Request.make meth target ~headers)) in
     match Response.status_code response, Response.header "location" response with
     | 200, None -> "here"
-    | 308, Some location -> location
+    | 308, Some location ->
+      Alcotest.(check (option string)) "no browser keeps it" (Some "no-cache")
+        (Response.header "cache-control" response);
+      location
     | status, _ -> Alcotest.failf "%d" status
   in
   let site = ask (app "https://example.com" [ "www.example.com"; "example.org:8080" ]) in
@@ -297,6 +359,11 @@ let one_address () =
   check "without HTTPS" "https://example.com/a" (site ~scheme:`Http (Some "example.com") "/a");
   check "a form" "https://example.com/a" (site ~scheme:`Http ~meth:`POST (Some "example.com") "/a");
   check "nobody knows whether with HTTPS" "here" (site (Some "example.com") "/a");
+  check "without HTTPS, with its port" "https://example.com/a"
+    (site ~scheme:`Http (Some "Example.com:80") "/a");
+  check "another host, with its port" "https://example.com/a"
+    (site ~scheme:`Http (Some "www.example.com:80") "/a");
+  check "the port of something else" "here" (site ~scheme:`Http (Some "example.com:8080") "/a");
   check "two slashes" "https://example.com//evil.example/" (site (Some "www.example.com") "//evil.example/");
   check "a health check" "here" (site ~scheme:`Http (Some "10.0.0.7:8080") "/health");
   check "HTTP/1.0" "here" (site ~scheme:`Http None "/");
@@ -325,6 +392,8 @@ let () =
       ( "proxies",
         [ test_case "without proxies" without_proxies;
           test_case "the client" the_client;
+          test_case "the scheme of the client" the_scheme_of_the_client;
           test_case "other fields" other_fields;
-          test_case "refused ranges" refused_ranges ] );
+          test_case "refused settings" refused_settings;
+          test_case "a proxy that is not named" a_proxy_that_is_not_named ] );
       ("one address", [ test_case "who is sent there" one_address ]) ]
