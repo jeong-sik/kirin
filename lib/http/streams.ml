@@ -1,17 +1,16 @@
-(* See {!charge}. *)
-let burst = 1000
+(* See {!charge}. A client that gives up all of its streams must not come near it. *)
+let burst { Limits.streams; _ } = max 1000 (2 * streams)
 let per_second = 100.
 
-(* The streams that this side has ended lately. There cannot be more at once than {!charge}
-   lets. *)
+(* The last [most] streams that this side has ended. *)
 module Ended_here = struct
-  type t = { ids : (int, unit) Hashtbl.t; in_order : int Queue.t }
+  type t = { most : int; ids : (int, unit) Hashtbl.t; in_order : int Queue.t }
 
-  let create () = { ids = Hashtbl.create 16; in_order = Queue.create () }
+  let create ~most = { most; ids = Hashtbl.create 16; in_order = Queue.create () }
   let mem t id = Hashtbl.mem t.ids id
 
   let add t id =
-    if Queue.length t.in_order = burst then Hashtbl.remove t.ids (Queue.take t.in_order);
+    if Queue.length t.in_order = t.most then Hashtbl.remove t.ids (Queue.take t.in_order);
     Hashtbl.replace t.ids id ();
     Queue.add id t.in_order
 end
@@ -51,7 +50,8 @@ let create (transport : Transport.t) outbox ~requests =
     outbox;
     requests;
     streams = Hashtbl.create 16;
-    ended_here = Ended_here.create ();
+    (* While a frame of the client is on its way, not many more can end than were open. *)
+    ended_here = Ended_here.create ~most:(burst limits);
     unused;
     idle;
     last_seen = 0;
@@ -69,9 +69,7 @@ let limits t = t.transport.shared.limits
 
 (* A connection without a stream *)
 
-let ready t =
-  let { Transport.is_finishing; limits; _ } = t.transport.shared in
-  Timers.set t.idle (if is_finishing then limits.close else limits.idle)
+let ready t = Timers.set t.idle (limits t).idle
 
 let rest t =
   let { Transport.is_finishing; limits; _ } = t.transport.shared in
@@ -83,21 +81,30 @@ let send_going_away t ~last ~why code =
 
 let go_away t ~why code = send_going_away t ~last:t.last_served ~why code
 
-let stop t =
-  (* The first request of a new connection is probably on its way. *)
-  if t.last_seen = 0 then Timers.set t.idle (limits t).close
-  else if Hashtbl.length t.streams = 0 then Timers.expire t.idle
-  else begin
-    t.is_stopping <- true;
-    go_away t ~why:"" No_error
-  end
-
 (* Asks the client to send its next requests on another connection. Those on their way are
    served, so no stream is named as the last one (§6.8). *)
 let announce_end t =
   if not (t.has_announced_end || t.is_stopping) then begin
     t.has_announced_end <- true;
     send_going_away t ~last:Frame.max_number ~why:"" No_error
+  end
+
+(* Finishes the streams that are open, and opens no others. *)
+let stop_now t =
+  if Hashtbl.length t.streams = 0 then Timers.expire t.idle
+  else begin
+    t.is_stopping <- true;
+    go_away t ~why:"" No_error
+  end
+
+let stop t =
+  if t.last_seen > 0 then stop_now t
+  else begin
+    (* The first requests of a new connection are probably on their way. *)
+    announce_end t;
+    let { Transport.timers; limits; _ } = t.transport.shared in
+    let limit = Timers.after timers limits.close (fun () -> stop_now t) in
+    Eio.Switch.on_release t.requests (fun () -> Timers.cancel limit)
   end
 
 (* The end of a stream *)
@@ -148,14 +155,16 @@ let remove t stream why =
   Hashtbl.remove t.streams stream.id;
   if Hashtbl.length t.streams = 0 then rest t
 
-(* The response is over. The stream is closed when both sides have said that they are done
-   (§5.1). If not, [code] tells the client why it ends. With [No_error] that is a whole
-   response before the end of the request: nobody needs the rest of it (§8.1). *)
+(* Whether both sides have said that they are done (§5.1). *)
+let is_done stream = Outbox.has_ended stream.out && Inbox.is_finished stream.inbox
+
+(* The response is over. If the stream is not, [code] tells the client why it ends. With
+   [No_error] that is a whole response before the end of the request: nobody needs the rest
+   of it (§8.1). *)
 let close t stream code =
   if not stream.is_gone then begin
     remove t stream Response_is_over;
-    if not (Outbox.has_ended stream.out && Inbox.is_finished stream.inbox) then
-      reset t stream.id code
+    if not (is_done stream) then reset t stream.id code
   end
 
 (* Ends the work on a request, because the client cannot get the response any more. *)
@@ -170,7 +179,7 @@ let abandon_all t why =
 let charge t =
   let now = Timers.now t.transport.shared.timers in
   t.paid_until <- Float.max t.paid_until now +. (1. /. per_second);
-  if t.paid_until <= now +. (float_of_int burst /. per_second) then Ok ()
+  if t.paid_until <= now +. (float_of_int (burst (limits t)) /. per_second) then Ok ()
   else
     Error
       {
@@ -309,12 +318,15 @@ let answer t stream request ~start =
       ~failure:(fun () -> Outbox.failure stream.out)
       (fun answer -> Option.iter (close t stream) (Answer.for_client answer (run answer))))
 
-let has_no_room t =
+(* A client has the end of a response before the fiber of the request gets to {!close}. It
+   does not count that stream any more, so this side must not do so either. *)
+let is_full t =
   let { Limits.streams; _ } = limits t in
-  t.is_stopping
-  || Eio.Promise.is_resolved t.unused
-  || Hashtbl.length t.streams >= streams
-  || t.fibers >= 2 * streams
+  let count _ stream n = if is_done stream then n else n + 1 in
+  t.fibers >= 2 * streams
+  || (Hashtbl.length t.streams >= streams && Hashtbl.fold count t.streams 0 >= streams)
+
+let has_no_room t = t.is_stopping || Eio.Promise.is_resolved t.unused || is_full t
 
 let serve t id fields ~ends_stream ~start =
   t.last_seen <- id;
@@ -342,5 +354,7 @@ let serve t id fields ~ends_stream ~start =
       Fun.protect
         ~finally:(fun () -> t.fibers <- t.fibers - 1)
         (fun () -> answer t stream request ~start));
-    Ok ()
+    match request with
+    | Error { code; _ } when code <> No_error -> charge t
+    | Ok _ | Error _ -> Ok ()
   end

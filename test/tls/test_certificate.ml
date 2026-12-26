@@ -133,31 +133,38 @@ module Clock = struct
   let once t = Eio.Stream.add t.wake (); Eio.Stream.take t.asleep
 end
 
-(* Runs [fn look] while [certificate] is watched. [look ()] are the problems of the
+(* Watches [certificate] with a clock of its own. Each [look ()] are the problems of the
    next look. *)
-let watched certificate fn =
-  Eio_main.run @@ fun _ ->
-  Eio.Switch.run @@ fun sw ->
+let watch ~sw certificate =
   let clock = Clock.create () and problems = ref [] in
   Eio.Fiber.fork_daemon ~sw (fun () ->
     Certificate.watch certificate ~clock:(Clock.resource clock)
       ~on_problem:(fun error -> problems := problem error :: !problems));
   Eio.Stream.take clock.asleep;
-  fn clock (fun () -> problems := []; Clock.once clock; List.rev !problems)
+  let look () = problems := []; Clock.once clock; List.rev !problems in
+  clock, look
+
+let watched certificate fn =
+  Eio_main.run @@ fun _ ->
+  Eio.Switch.run @@ fun sw ->
+  let clock, look = watch ~sw certificate in
+  fn clock look
+
+let signed () =
+  let server, key = Credentials.server_for "example.com" ~by:Credentials.trusted in
+  [ server ], key
+
+(* What the next look finds, and what the server shows then. *)
+let check_look certificate look name ?(problems = []) expected =
+  Alcotest.(check (list string)) (name ^ ": problems") problems (look ());
+  same name (pem expected) (shown certificate)
 
 let new_files directory =
-  let pair () =
-    let server, key = Credentials.server_for "example.com" ~by:Credentials.trusted in
-    [ server ], key
-  in
-  let first = pair () and second = pair () and third = pair () in
+  let first = signed () and second = signed () and third = signed () in
   write_pair directory first;
   let certificate = loaded (load directory) in
   watched certificate @@ fun _ look ->
-  let check name ?(problems = []) expected =
-    Alcotest.(check (list string)) (name ^ ": problems") problems (look ());
-    same name (pem expected) (shown certificate)
-  in
+  let check = check_look certificate look in
   check "nothing has changed" first;
   write_pair directory second;
   check "new files" second;
@@ -172,98 +179,48 @@ let new_files directory =
   write_pair directory first;
   check "it is back" first
 
-(* Made here *)
+(* The new key is there before the right to read it. Nothing about the file changes when that
+   comes, except its permissions. *)
+let readable_later directory =
+  (* Root may read everything. *)
+  if Unix.geteuid () = 0 then Alcotest.skip ();
+  let first = signed () and second = signed () in
+  write_pair directory first;
+  let certificate = loaded (load directory) in
+  watched certificate @@ fun _ look ->
+  let check = check_look certificate look in
+  let permit permissions = Unix.chmod (Filename.concat directory "key.pem") permissions in
+  write_pair directory second;
+  permit 0;
+  check "we may not read it" ~problems:[ "cannot read key.pem" ] first;
+  check "it is told once" first;
+  permit 0o600;
+  check "now we may" second
 
-let made_for_names () =
-  let certificate = loaded (Certificate.generate [ "localhost"; "127.0.0.1"; "::1" ]) in
-  let authority = List.nth (fst (Certificate.current certificate)) 1 in
-  let accepted wants = connect certificate ~wants ~trusts:[ authority ] in
-  Alcotest.(check (list bool)) "its names, and another one" [ true; true; true; false; false ]
-    (List.map accepted [ "localhost"; "127.0.0.1"; "::1"; "example.com"; "127.0.0.2" ]);
-  Alcotest.(check bool) "nobody else vouches for it" false
-    (connect certificate ~wants:"localhost" ~trusts:[ Credentials.trusted.itself ]);
-  let days, _ =
-    Ptime.Span.to_d_ps (Ptime.diff (Certificate.valid_until certificate) (Ptime_clock.now ()))
+(* certbot gives each pair files of its own, and links lead to the last one. *)
+let links directory =
+  let put name pair =
+    let place = Filename.concat directory name in
+    Unix.mkdir place 0o700;
+    write_pair place pair;
+    List.iter
+      (fun file ->
+        let link = Filename.concat directory file in
+        if Sys.file_exists link then Sys.remove link;
+        Unix.symlink (Filename.concat name file) link)
+      [ "chain.pem"; "key.pem" ]
   in
-  Alcotest.(check bool) "for a year" true (days = 364 || days = 365)
-
-let names_that_are_none () =
-  List.iter
-    (fun names ->
-      match Certificate.generate names with
-      | Ok _ | Error _ -> Alcotest.fail "it has to be refused"
-      | exception Invalid_argument _ -> ())
-    [ []; [ "" ]; [ "." ]; [ "localhost"; "a b" ]; [ "https://example.com" ] ]
+  let first = signed () and second = signed () in
+  put "1" first;
+  let certificate = loaded (load directory) in
+  watched certificate @@ fun _ look ->
+  let check = check_look certificate look in
+  check "nothing has changed" first;
+  put "2" second;
+  check "they lead to the next pair" second
 
 let later days = Option.get (Ptime.add_span (Ptime_clock.now ()) (Ptime.Span.v (days, 0L)))
-
-let kept directory =
-  let directory = Filename.concat directory "tls" in
-  let make ?now ?(names = [ "localhost" ]) () =
-    shown (loaded (Certificate.generate ?now ~directory names))
-  in
-  let file name = Filename.concat directory name in
-  let first = make () in
-  Alcotest.(check int) "only the owner reads the key" 0o600
-    ((Unix.stat (file "kirin-key.pem")).st_perm land 0o777);
-  same "after a restart" first (make ());
-  same "for a long time" first (make ~now:(later 330) ());
-  let authority = In_channel.with_open_bin (file "kirin-authority.pem") In_channel.input_all in
-  Alcotest.(check bool) "what clients have to trust" true
-    (connect
-       (loaded (Certificate.generate ~directory [ "localhost" ]))
-       ~wants:"localhost"
-       ~trusts:(Credentials.get (X509.Certificate.decode_pem_multiple authority)));
-  let check_new name before after =
-    Alcotest.(check bool) name false (before = after);
-    same (name ^ ", and kept") after (make ())
-  in
-  let second = make ~names:[ "localhost"; "127.0.0.1" ] () in
-  check_new "one more name" first second;
-  same "one name less" second (make ());
-  write (file "kirin-certificate.pem") "";
-  let third = make () in
-  check_new "a file is empty" second third;
-  Alcotest.(check bool) "the last thirty days" false (third = make ~now:(later 340) ())
-
-let cannot_be_kept directory =
-  let directory = Filename.concat directory "no such directory/tls" in
-  Alcotest.(check string) "it is an error" "cannot write tls"
-    (result (Certificate.generate ~directory [ "localhost" ]))
-
 let after_days (clock : Clock.t) days = clock.time <- clock.time +. (float days *. 86_400.)
-
-let made_again directory =
-  let certificate = loaded (Certificate.generate ~directory [ "localhost" ]) in
-  let first = shown certificate in
-  watched certificate @@ fun clock look ->
-  Alcotest.(check (list string)) "today" [] (look ());
-  same "nothing happens" first (shown certificate);
-  after_days clock 340;
-  Alcotest.(check (list string)) "in 340 days" [] (look ());
-  let second = shown certificate in
-  Alcotest.(check bool) "there is another one" false (first = second);
-  same "in the directory, too" second
-    (shown (loaded (Certificate.generate ~now:(later 340) ~directory [ "localhost" ])));
-  Alcotest.(check (list string)) "a minute later" [] (look ());
-  same "it stays" second (shown certificate)
-
-(* Clients could not learn of an authority that is not in the directory. *)
-let kept_before_it_is_shown above =
-  let directory = Filename.concat above "tls" in
-  let certificate = loaded (Certificate.generate ~directory [ "localhost" ]) in
-  let first = shown certificate in
-  watched certificate @@ fun clock look ->
-  Array.iter (fun name -> Sys.remove (Filename.concat directory name)) (Sys.readdir directory);
-  Sys.rmdir directory;
-  write directory "not a directory";
-  after_days clock 340;
-  Alcotest.(check (list string)) "it cannot be kept" [ "cannot write kirin-key.pem" ] (look ());
-  Alcotest.(check (list string)) "it is told once" [] (look ());
-  same "the old one goes on" first (shown certificate);
-  Sys.remove directory;
-  Alcotest.(check (list string)) "now it can" [] (look ());
-  Alcotest.(check bool) "there is another one" false (first = shown certificate)
 
 (* A program that renews the files of [load] makes them here. *)
 let ended directory =
@@ -290,6 +247,186 @@ let ended directory =
   after_days clock 366;
   check "that one ends as well" [ "it has ended" ] look
 
+(* Made here *)
+
+let made_for_names () =
+  let certificate = loaded (Certificate.generate [ "localhost"; "127.0.0.1"; "::1" ]) in
+  let chain, _ = Certificate.current certificate in
+  let authority = List.nth chain 1 in
+  let accepted wants = connect certificate ~wants ~trusts:[ authority ] in
+  Alcotest.(check (list bool)) "its names, and another one" [ true; true; true; false; false ]
+    (List.map accepted [ "localhost"; "127.0.0.1"; "::1"; "example.com"; "127.0.0.2" ]);
+  Alcotest.(check bool) "nobody else vouches for it" false
+    (connect certificate ~wants:"localhost" ~trusts:[ Credentials.trusted.itself ]);
+  let days, _ =
+    Ptime.Span.to_d_ps (Ptime.diff (Certificate.valid_until certificate) (Ptime_clock.now ()))
+  in
+  Alcotest.(check bool) "for a year" true (days = 364 || days = 365);
+  let some_hours_ago = Ptime.sub_span (Ptime_clock.now ()) (Ptime.Span.of_int_s (23 * 60 * 60)) in
+  Alcotest.(check (list bool)) "also for a client whose clock is behind" [ true; true ]
+    (List.map
+       (fun certificate ->
+         Ptime.is_earlier
+           (fst (X509.Certificate.validity certificate))
+           ~than:(Option.get some_hours_ago))
+       chain);
+  Alcotest.(check bool) "the authority cannot vouch for another authority" true
+    (X509.Extension.(find Basic_constraints) (X509.Certificate.extensions authority)
+     = Some (true, (true, Some 0)))
+
+let names_that_are_none () =
+  List.iter
+    (fun names ->
+      match Certificate.generate names with
+      | Ok _ | Error _ -> Alcotest.fail "it has to be refused"
+      | exception Invalid_argument _ -> ())
+    [ []; [ "" ]; [ "." ]; [ "localhost"; "a b" ]; [ "https://example.com" ] ]
+
+let kept directory =
+  let directory = Filename.concat directory "tls" in
+  let make ?now ?(names = [ "localhost" ]) () =
+    shown (loaded (Certificate.generate ?now ~directory names))
+  in
+  let file name = Filename.concat directory name in
+  let first = make () in
+  Alcotest.(check int) "only the owner reads the key" 0o600
+    ((Unix.stat (file "kirin-key.pem")).st_perm land 0o777);
+  same "after a restart" first (make ());
+  same "for a long time" first (make ~now:(later 330) ());
+  let check_authority name =
+    let authority = In_channel.with_open_bin (file "kirin-authority.pem") In_channel.input_all in
+    Alcotest.(check bool) name true
+      (connect
+         (loaded (Certificate.generate ~directory [ "localhost" ]))
+         ~wants:"localhost"
+         ~trusts:(Credentials.get (X509.Certificate.decode_pem_multiple authority)))
+  in
+  check_authority "what clients have to trust";
+  Sys.remove (file "kirin-authority.pem");
+  same "without the authority" first (make ());
+  check_authority "clients find it again";
+  let check_new name before after =
+    Alcotest.(check bool) name false (before = after);
+    same (name ^ ", and kept") after (make ())
+  in
+  let second = make ~names:[ "localhost"; "127.0.0.1" ] () in
+  check_new "one more name" first second;
+  same "one name less" second (make ());
+  write (file "kirin-certificate.pem") "";
+  let third = make () in
+  check_new "a file is empty" second third;
+  let fourth = make ~now:(later 340) () in
+  Alcotest.(check bool) "the last thirty days" false (third = fourth);
+  check_new "one that is not valid yet" fourth (make ())
+
+let cannot_be_kept directory =
+  let directory = Filename.concat directory "no such directory/tls" in
+  Alcotest.(check string) "it is an error" "cannot write tls"
+    (result (Certificate.generate ~directory [ "localhost" ]))
+
+(* Nobody can take the lock when it is a directory. *)
+let cannot_be_replaced directory =
+  let make days = Certificate.generate ~now:(later days) ~directory [ "localhost" ] in
+  let first = shown (loaded (make 0)) in
+  let lock = Filename.concat directory "kirin.lock" in
+  Sys.remove lock;
+  Unix.mkdir lock 0o700;
+  same "in its last thirty days" first (shown (loaded (make 340)));
+  Alcotest.(check string) "after its end" "cannot write kirin.lock" (result (make 366))
+
+let made_again directory =
+  let certificate = loaded (Certificate.generate ~directory [ "localhost" ]) in
+  let first = shown certificate in
+  watched certificate @@ fun clock look ->
+  Alcotest.(check (list string)) "today" [] (look ());
+  same "nothing happens" first (shown certificate);
+  after_days clock 340;
+  Alcotest.(check (list string)) "in 340 days" [] (look ());
+  let second = shown certificate in
+  Alcotest.(check bool) "there is another one" false (first = second);
+  same "in the directory, too" second
+    (shown (loaded (Certificate.generate ~now:(later 340) ~directory [ "localhost" ])));
+  Alcotest.(check (list string)) "a minute later" [] (look ());
+  same "it stays" second (shown certificate)
+
+(* Clients could not learn of an authority that is not in the directory. *)
+let kept_before_it_is_shown above =
+  let directory = Filename.concat above "tls" in
+  let certificate = loaded (Certificate.generate ~directory [ "localhost" ]) in
+  let first = shown certificate in
+  watched certificate @@ fun clock look ->
+  let check name expected = Alcotest.(check (list string)) name expected (look ()) in
+  Array.iter (fun name -> Sys.remove (Filename.concat directory name)) (Sys.readdir directory);
+  Sys.rmdir directory;
+  write directory "not a directory";
+  after_days clock 340;
+  check "it cannot be kept" [ "cannot write kirin.lock" ];
+  check "it is told once" [];
+  after_days clock 26;
+  check "nobody has put that right" [ "it has ended" ];
+  check "that is told once, too" [];
+  same "the old one goes on" first (shown certificate);
+  Sys.remove directory;
+  check "now it can" [];
+  Alcotest.(check bool) "there is another one" false (first = shown certificate)
+
+(* Two servers, each with its own look at the directory. *)
+let two_servers directory =
+  let make () = loaded (Certificate.generate ~directory [ "localhost" ]) in
+  let one = make () in
+  let other = make () in
+  let first = shown one in
+  same "at first" first (shown other);
+  Eio_main.run @@ fun _ ->
+  Eio.Switch.run @@ fun sw ->
+  let look_in_340_days certificate =
+    let clock, look = watch ~sw certificate in
+    after_days clock 340;
+    Alcotest.(check (list string)) "no problems" [] (look ())
+  in
+  look_in_340_days one;
+  look_in_340_days other;
+  Alcotest.(check bool) "there is another one" false (first = shown one);
+  same "both show it" (shown one) (shown other)
+
+(* With the argument "generate" and a directory, the test program does this and nothing else.
+   It says which certificate it would show, or what went wrong. *)
+let names = [ "localhost"; "127.0.0.1" ]
+let which certificate = Digest.to_hex (Digest.string (fst (shown certificate)))
+
+let in_another_program directory =
+  print_string
+    (match Certificate.generate ~directory names with
+     | Ok certificate -> which certificate
+     | Error error -> problem error)
+
+(* What such programs say that run at the same time. The shell does [first] before. *)
+let other_programs ?(first = "") ~count directory =
+  let start _ =
+    Unix.open_process_args_in "/bin/sh"
+      [| "sh"; "-c"; first ^ {|exec "$0" generate "$1"|}; Sys.executable_name; directory |]
+  in
+  List.init count start
+  |> List.map (fun program ->
+       let said = In_channel.input_all program in
+       ignore (Unix.close_process_in program : Unix.process_status);
+       said)
+
+let several_programs directory =
+  let count = 8 in
+  let said = other_programs directory ~count in
+  let kept = which (loaded (Certificate.generate ~directory names)) in
+  Alcotest.(check (list string)) "all show the one that is kept" (List.init count (Fun.const kept))
+    said
+
+(* That program can write nothing into a file, as if the disk was full. *)
+let a_full_disk directory =
+  let make () = shown (loaded (Certificate.generate ~directory [ "localhost" ])) in
+  let first = make () in
+  Alcotest.(check (list string)) "it says so" [ "cannot write kirin-key.pem" ]
+    (other_programs directory ~count:1 ~first:"trap '' XFSZ; ulimit -f 0; ");
+  same "the files are as they were" first (make ())
+
 let case name fn = Alcotest.test_case name `Quick fn
 
 let tests =
@@ -299,6 +436,8 @@ let tests =
         case "two files" (with_directory files);
         case "files with problems" (with_directory files_with_problems);
         case "new files" (with_directory new_files);
+        case "readable later" (with_directory readable_later);
+        case "links" (with_directory links);
         case "nobody renews it" (with_directory ended);
       ] );
     ( "certificates made here",
@@ -307,7 +446,11 @@ let tests =
         case "names that are none" names_that_are_none;
         case "kept" (with_directory kept);
         case "cannot be kept" (with_directory cannot_be_kept);
+        case "cannot be replaced" (with_directory cannot_be_replaced);
         case "made again" (with_directory made_again);
         case "kept before it is shown" (with_directory kept_before_it_is_shown);
+        case "two servers" (with_directory two_servers);
+        case "several programs" (with_directory several_programs);
+        case "a full disk" (with_directory a_full_disk);
       ] );
   ]

@@ -290,6 +290,20 @@ let damaged_chunks =
       | Ok s -> String.length s <= String.length wire
       | Error _ -> true)
 
+let another_domain () =
+  Eio_mock.Backend.run @@ fun () ->
+  let b, _ = of_wire (Length 5) "hello" in
+  let read_elsewhere () =
+    Domain.join
+      (Domain.spawn (fun () ->
+         match Body.to_string b with
+         | text -> text
+         | exception Invalid_argument _ -> "refused"))
+  in
+  Alcotest.(check string) "that of the connection reads" "refused" (read_elsewhere ());
+  Alcotest.(check string) "nothing is lost" "hello" (Body.to_string b);
+  Alcotest.(check string) "what was read can go anywhere" "hello" (read_elsewhere ())
+
 let tests =
   [
     Alcotest.test_case "sized" `Quick (leaves_the_next_request (Length 5) "hello" "hello");
@@ -305,6 +319,7 @@ let tests =
     Alcotest.test_case "the same error again" `Quick same_error_again;
     Alcotest.test_case "an interrupted read" `Quick interrupted;
     Alcotest.test_case "read by several fibers" `Quick read_by_two_fibers;
+    Alcotest.test_case "read by another domain" `Quick another_domain;
     Alcotest.test_case "memory follows the data" `Quick memory_follows_the_data;
     Alcotest.test_case "discarding the rest" `Quick discards;
     Alcotest.test_case "statuses of the errors" `Quick error_statuses;

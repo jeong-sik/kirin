@@ -117,10 +117,19 @@ let malformed () =
   check "a value is missing" "40026162";
   check "a table that is too large" "3fe21f";
   check "a table that changes behind a field" "8220";
-  check "eight ones to fill up a byte" "0081ff";
-  check "zeros to fill up a byte" "008118";
-  check "half a character" "0081fe";
-  check "EOS in a text" "0084ffffffff"
+  let named code = Fmt.str "00%02x%s00" (0x80 + (String.length code / 2)) code in
+  Alcotest.check decoded "ones fill up a byte" (Ok [ "a", "" ])
+    (decode (Decoder.create ()) (of_hex (named "1f")));
+  check "zeros fill up a byte" (named "18");
+  (* This character has 8 bits. *)
+  check "a whole byte of ones" (named "f8ff");
+  check "half a character" (named "fe");
+  check "EOS in a text" (named "ffffffff");
+  (* The first of the length says 127, and all others nothing. *)
+  let with_length more = "0001617f" ^ more ^ String.concat "" (List.init 127 (fun _ -> "62")) in
+  Alcotest.check decoded "a long number" (Ok [ "a", String.make 127 'b' ])
+    (decode (Decoder.create ()) (of_hex (with_length "8080808000")));
+  check "a number that is too long" (with_length "808080808000")
 
 let cut_short () =
   let block = of_hex "828684418cf1e3c2e5f23a6ba0ab90f4ff" in
@@ -143,10 +152,12 @@ let too_large () =
   let three = [ "a", long; "b", long; "c", long ] in
   let size = List.fold_left (fun size field -> size + Hpack.size_of field) 0 three in
   Alcotest.(check int) "32 for each" (3 * 1033) size;
-  Alcotest.check decoded "too large" (Error "too large")
-    (decode decoder ~limit:(size - 1) (encode encoder three));
+  Alcotest.check decoded "the first field is too large" (Error "too large")
+    (decode decoder ~limit:1000 (encode encoder three));
   let again = encode encoder three in
   Alcotest.(check int) "nothing is sent twice" 3 (String.length again);
+  Alcotest.check decoded "a byte too much" (Error "too large")
+    (decode decoder ~limit:(size - 1) again);
   Alcotest.check decoded "just not too large" (Ok three) (decode decoder ~limit:size again)
 
 (* Each byte of this block stands for 4,000. *)
@@ -159,7 +170,39 @@ let bomb () =
   Alcotest.(check bool) "it does not cost much" true (Gc.allocated_bytes () -. before < 10e6);
   Alcotest.check decoded "it goes on" (Ok [ long ]) (decode decoder "\xbe")
 
+(* §4.1 and §4.4, to the byte. Only one side is asked: when both forget a field that they
+   should have, they still understand each other. *)
+let full_to_the_byte () =
+  let decoder = Decoder.create () in
+  let check name block expected = Alcotest.check decoded name expected (decode decoder block) in
+  let remembered (name, value) =
+    let text s = String.make 1 (Char.chr (String.length s)) ^ s in
+    "\x40" ^ text name ^ text value
+  in
+  let a = "a", "1" and b = "b", "2" and longer = "c", "34" in
+  Alcotest.(check int) "bytes for each" 34 (Hpack.size_of a);
+  check "a table of 68 bytes" ("\x3f\x25" ^ remembered a ^ remembered b) (Ok [ a; b ]);
+  check "has both" "\xbe\xbf" (Ok [ b; a ]);
+  check "a table of 34 bytes" "\x3f\x03\xbe" (Ok [ b ]);
+  check "one that is as large" (remembered a) (Ok [ a ]);
+  check "has a place" "\xbe" (Ok [ a ]);
+  check "one that is larger" (remembered longer) (Ok [ longer ]);
+  check "leaves nothing there" "\xbe" (Error "malformed")
+
 (* What is sent *)
+
+(* They would push out those that do. *)
+let values_that_do_not_come_again () =
+  let encoder = Encoder.create () in
+  let vary = "vary", "accept" in
+  ignore (encode encoder [ vary ]);
+  for i = 1 to 200 do
+    [ "age"; "content-length"; "content-range"; "date"; "etag"; "last-modified"; "location" ]
+    |> List.map (fun name -> name, string_of_int i)
+    |> encode encoder
+    |> (ignore : string -> unit)
+  done;
+  Alcotest.(check string) "one that does is still there" "be" (to_hex (encode encoder [ vary ]))
 
 let what_is_remembered () =
   let encoder = Encoder.create () in
@@ -286,7 +329,9 @@ let tests =
     Alcotest.test_case "cut short" `Quick cut_short;
     Alcotest.test_case "too large" `Quick too_large;
     Alcotest.test_case "a bomb" `Quick bomb;
+    Alcotest.test_case "full to the byte" `Quick full_to_the_byte;
     Alcotest.test_case "what is remembered" `Quick what_is_remembered;
+    Alcotest.test_case "values that do not come again" `Quick values_that_do_not_come_again;
     Alcotest.test_case "the size of the table" `Quick size_of_the_table;
     QCheck_alcotest.to_alcotest texts;
     QCheck_alcotest.to_alcotest both_sides;

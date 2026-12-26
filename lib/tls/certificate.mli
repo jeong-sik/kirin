@@ -19,7 +19,7 @@ type error =
       (** What is in the file is something else. *)
   | Unusable of string
       (** Each file is fine, but the key is that of another certificate, for
-          example, or one certificate has not signed the one before it. *)
+          example, or the certificates do not lead from the first to the last one. *)
   | Unwritable of { file : string; reason : string }
   | Ended of Ptime.t
       (** This certificate is over since then, and clients refuse it. Nobody has
@@ -31,7 +31,8 @@ val pp_error : Format.formatter -> error -> unit
     certificate of the server comes first, then the one of who has signed it, and
     so on. The one at the top, which clients know already, can be left out. The
     others cannot: a browser may find a missing one by itself, but other clients
-    then refuse the server. *)
+    then refuse the server. Clients get them in the order of the file, which is not
+    checked any further. *)
 val load : chain:string -> key:string -> (t, error) result
 
 (** [generate names] makes a key and a certificate for these host names and IP
@@ -48,8 +49,12 @@ val load : chain:string -> key:string -> (t, error) result
     - [kirin-authority.pem], what clients have to trust.
 
     They are replaced when they cannot be used, when the certificate lacks one of
-    the names, and in its last thirty days. Clients have to be told again then. The
-    directory is made when it is missing, but not the one above it.
+    the names, and in its last thirty days. Clients have to be told again then. If
+    that fails in these thirty days, the old ones go on. The directory is made when
+    it is missing, but not the one above it.
+
+    Several programs may use one directory for the same names. The first one makes
+    the files, and the others find them: [kirin.lock] keeps them apart.
 
     [now] is the time of the system, if it is not given.
     @raise Invalid_argument without names, and for one that is neither a host
@@ -72,9 +77,11 @@ val valid_until : t -> Ptime.t
     Once a minute it looks at the files of {!load}, and takes them when they have
     changed. When the new ones cannot be used, the old ones go on, and
     [on_problem] hears why, once for each change. So the two files need not be
-    replaced at the same moment. When the certificate has {!Ended}, [on_problem]
-    hears that as well.
+    replaced at the same moment. Files that cannot be read are tried again.
 
-    A certificate of {!generate} is made anew thirty days before its end. With a
-    directory it is kept first, and shown when that has worked. *)
+    A certificate of {!generate} is made anew thirty days before its end, unless
+    another program has done that in the same directory. It is kept there first, and
+    shown when that has worked.
+
+    When the certificate has {!Ended}, [on_problem] hears that as well. *)
 val watch : t -> clock:_ Eio.Time.clock -> on_problem:(error -> unit) -> 'a

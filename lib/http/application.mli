@@ -28,7 +28,8 @@ type request = {
       (** [fork fn] runs [fn] in a fiber that goes on when the handler has
           returned: the writer of a streamed body can wait for its result. It is
           cancelled when the response has been sent, and when the client leaves.
-          What it raises is in the promise, and nowhere else. *)
+          What it raises is in the promise, and nowhere else. After the end of the
+          request [fn] does not run, and the promise says so. *)
   timers : Timers.t option;
       (** The ones of the server. [None] when no server has read the request,
           but a test has made it. *)

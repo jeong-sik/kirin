@@ -190,11 +190,14 @@ let read_beginning t =
     | _ -> connection_error Protocol_error "the first frame is not SETTINGS"
   end
 
-let read t =
+(* What this side begins with (§3.4). *)
+let begin_connection t =
   let { Limits.streams; head_size; _ } = limits t in
   Outbox.add t.outbox (fun out ->
     Frame.settings out [ Max_concurrent_streams streams; Max_header_list_size head_size ];
-    Frame.window out ~stream:0 (Frame.max_number - Frame.default_window));
+    Frame.window out ~stream:0 (Frame.max_number - Frame.default_window))
+
+let read t =
   match read_beginning t with
   | Error error -> Broken error
   | Ok () ->
@@ -238,6 +241,8 @@ let serve (transport : Transport.t) =
     Eio.Switch.run ~name:"requests" @@ fun requests ->
     let streams = Streams.create transport outbox ~requests in
     let t = { transport; outbox; decoder = Hpack.Decoder.create (); streams; used = 0 } in
+    (* Before a server that stops can say so. *)
+    begin_connection t;
     let ending =
       Transport.told_to_stop shared (fun () -> Streams.stop streams) (fun () -> run t)
     in

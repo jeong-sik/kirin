@@ -218,9 +218,10 @@ let agreed protocol = secure (fun flow -> Ok { flow; protocol })
 
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
-   fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?secure
-    ?(http2 = false) respond fn =
+   fibers that outlive their request. [before] runs before the work on each
+   request, and may wait. *)
+let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(before = ignore)
+    ?secure ?(http2 = false) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -244,6 +245,7 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?secur
   in
   let shared =
     Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2 (fun ~peer:_ serve ->
+      before ();
       serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
@@ -274,12 +276,13 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?secur
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend ?secure ?http2 respond fn =
-  with_clients ?limits ?on_failure ?amend ?secure ?http2 respond (fun connect ->
+let with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_clients ?limits ?on_failure ?amend ?before ?secure ?http2 respond (fun connect ->
     fn (connect ()))
 
-let with_client ?limits ?on_failure ?amend ?secure ?http2 respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend ?secure ?http2 (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2
+    (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =
