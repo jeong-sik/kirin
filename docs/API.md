@@ -3669,7 +3669,8 @@ The `Kirin_react` module provides three levels of React integration.
 
 ### Level 1: Static Serving
 
-Serve Vite build output with SPA fallback.
+`static_routes` has the files that `vite build` has written, and their `index.html` for
+every other path. It reads them when the program starts.
 
 ```ocaml
 open Kirin_react
@@ -3680,6 +3681,10 @@ let () =
   ] in
   Kirin.start ~port:3000 @@ Kirin.router routes
 ```
+
+Browsers keep the files that the manifest lists for a year, because Vite puts a hash into
+their names. For the others they ask each time, such as the page and the files from
+`public/`. Vite writes the manifest with `build: { manifest: true }` in its configuration.
 
 ### Level 2: Hydration
 

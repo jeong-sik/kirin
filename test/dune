@@ -88,7 +88,7 @@
 
 (test
  (name test_react)
- (modules test_react)
+ (modules test_react temp_files)
  (libraries kirin kirin.react alcotest str unix))
 
 (test

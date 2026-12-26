@@ -2113,6 +2113,27 @@ The page does not have to ask for the STUN servers: they are in the first messag
 and there are none without `~ice_servers`. The other messages have changed as well,
 see the [API guide](docs/API.md#signaling).
 
+### `Kirin_react.static_routes` shows the build with `Kirin.Static`
+
+The files of `dist_dir` are read when the routes are made (#170). What is different:
+
+- A `dist_dir` that is not there raises `Failure`, and with `index_fallback` a missing
+  `index.html` raises `Invalid_argument`. Before, the server started and answered every
+  request with a 404. After a new build, start the program again.
+- Browsers keep only those files for a year that the manifest lists, because Vite puts a
+  hash into their names. They ask for the others each time. Before, everything was
+  `immutable`, also `index.html`: who had been there did not see a new release for a year.
+- Names that start with a dot, such as `.env` and `.vite/manifest.json`, are not shown, and
+  a link that leads out of the directory is not followed.
+- A path that ends like the name of a file, and is none, is a 404. Before, it got
+  `index.html`, so a browser took a page for a script.
+
+| Before | After |
+|---|---|
+| `Vite.mime_type_of path` | `Kirin.Media_type.(of_name default) path` |
+| `Vite.serve_file path` | `Kirin.file path req` |
+| `Vite.static_handler ~config ~manifest` | `Vite.static_routes ~config ()` |
+
 ### Pages of `Kirin_angular` are private unless the configuration says otherwise
 
 `Handler.default_config` said `public, max-age=3600` for every page that the engine

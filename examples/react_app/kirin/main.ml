@@ -41,8 +41,16 @@ let api_user req =
 
 (** Level 1: Static serving (SPA mode) *)
 let level1_routes () =
-  Printf.printf "Level 1: Static mode - serving Vite build from dist/\n%!";
-  Kirin_react.static_routes ()
+  let dist_dir = "../react/dist" in
+  Printf.printf "Level 1: Static mode - serving Vite build from %s\n%!" dist_dir;
+  let config =
+    {
+      Kirin_react.Vite.default_prod_config with
+      dist_dir;
+      manifest_path = Filename.concat dist_dir ".vite/manifest.json";
+    }
+  in
+  Kirin_react.static_routes ~config ()
 
 (** Level 2: Hydration with initial data *)
 let level2_handler manifest req =
