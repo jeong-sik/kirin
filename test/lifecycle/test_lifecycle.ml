@@ -390,6 +390,23 @@ let two_servers () =
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
 
+(* A run goes on to its end, alone in a domain or next to a server that has stopped. *)
+let schedule () =
+  List.iter
+    (fun mode ->
+      with_app ~mode [] @@ fun app ->
+      says app "working";
+      signal app Sys.sigterm;
+      ends app ~saying:[ "worked"; "stopped" ] "exit 0")
+    [ "schedule"; "server-and-schedule" ]
+
+let endless_schedule () =
+  with_app ~mode:"endless-schedule" [ "grace=0.2" ] @@ fun app ->
+  says app "working";
+  signal app Sys.sigterm;
+  ends app ~saying:[ "stopped" ] "exit 0";
+  await_log app "Cancelling what did not end within 0.2s: the work"
+
 (* No server is there, so the signal does what it does to every program. *)
 let no_server () =
   let other = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
@@ -483,6 +500,8 @@ let () =
           case "a switch that hangs" (hanging "hang-at-close");
           case "a cleanup that hangs in a container" hanging_in_a_container;
           case "two servers" two_servers;
+          case "a schedule" schedule;
+          case "a run that does not end" endless_schedule;
           case "a server that could not begin" no_server;
         ] );
       ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);

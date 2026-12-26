@@ -146,6 +146,19 @@ let redirect ?(status = `Found) location =
 let redirect_permanent location =
   redirect ~status:`Moved_permanently location
 
+(* Browsers read a backslash as a slash, and drop tabs and line breaks before they
+   look at an address. https://url.spec.whatwg.org/#concept-basic-url-parser *)
+let is_local target =
+  String.starts_with ~prefix:"/" target
+  && (not (String.starts_with ~prefix:"//" target))
+  && String.for_all (function '\\' | '\000' .. '\031' | '\127' -> false | _ -> true) target
+
+let redirect_local ?status ~default target =
+  redirect ?status
+    (match target with
+     | Some target when is_local target -> target
+     | Some _ | None -> default)
+
 let problem ?kind ?title ?detail ?members status =
   check_error ~fn:"problem" status;
   {

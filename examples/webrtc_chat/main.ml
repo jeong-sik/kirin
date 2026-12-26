@@ -6,12 +6,15 @@
 
 let relay = Kirin.WebRTC.Signaling.create ~max_peers:8 ()
 
+(* Everybody in the room gets it, so nobody may choose a long one. *)
+let name = Kirin.Schema.(field ~default:"somebody" "name" (string ~max_length:40 ()))
+
 (* Browsers in different networks need [~ice_servers] too. *)
-let join req =
-  let name = Option.value (Kirin.query "name" req) ~default:"somebody" in
-  Kirin.WebRTC.Signaling.join relay req
-    ~room:(Kirin.param "room" req)
-    ~about:(`Assoc [ ("name", `String name) ])
+let join =
+  Kirin.validated_query name (fun name req ->
+    Kirin.WebRTC.Signaling.join relay req
+      ~room:(Kirin.param "room" req)
+      ~about:(`Assoc [ ("name", `String name) ]))
 
 let page =
   {html|<!doctype html>

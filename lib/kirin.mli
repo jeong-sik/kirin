@@ -47,6 +47,8 @@ val json_string : ?status:Http.Status.t -> string -> Response.t
 val empty : Http.Status.t -> Response.t
 val redirect : ?status:Http.Status.t -> string -> Response.t
 val redirect_permanent : string -> Response.t
+val redirect_local :
+  ?status:Http.Status.t -> default:string -> string option -> Response.t
 
 (** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
 val problem :
@@ -261,7 +263,8 @@ val tls_error_string : Tls_config.error -> string
 
 (** [validated schema handler] reads the JSON body with [schema] and gives the
     value to [handler]. A request that does not fit gets the answer of
-    {!Input.response}, and [handler] does not run. *)
+    {!Input.response}, and [handler] does not run. The Content-Type has to be
+    [application/json], or to end in [+json]: see {!Input.json}. *)
 val validated :
   'a Schema.t -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 
@@ -288,6 +291,9 @@ module Static = Static
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
@@ -301,15 +307,13 @@ module Tls_config = Tls_config
 module Trace = Trace
 module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
 module Cluster = Cluster
+module Schedule = Schedule
 module Health = Health
 module Metrics = Metrics
 module Db = Db
@@ -325,7 +329,6 @@ module Secure_random = Kirin_secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
 module I18n = I18n
 module Schema = Schema
 module Input = Input

@@ -39,6 +39,7 @@ let () = Kirin.start ~port:8000
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
+- **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
 - **Static files** - With MIME type detection and caching
 - **Rate limiting** - So many requests in so many seconds for each client
@@ -50,10 +51,8 @@ let () = Kirin.start ~port:8000
 - **Streaming I/O** - Large file handling without memory overflow
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
-- **Backpressure** - Flow control to prevent producer overwhelming consumer
 - **LRU Cache** - In-memory caching with TTL support
-- **Background Jobs** - Priority job queue with retry support
-- **Parallel Processing** - OCaml 5 Domain-based true parallelism
+- **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
 ## Installation
 
@@ -195,7 +194,8 @@ let create_from_form = Kirin.validated_form user (fun user _req ->
 ```
 
 `Kirin.validated_query` reads the query string, and `Kirin.Schema.json_schema`
-writes the declaration as JSON Schema.
+writes the declaration as JSON Schema. `Kirin.validated` answers 415 unless the
+`Content-Type` says that the body is JSON, so a form on another site cannot use it.
 
 ## Response Helpers
 
@@ -348,8 +348,9 @@ let () = Kirin.start ~port:8000
   @@ Kirin.router (login @ routes)
 ```
 
-Each address may send 300 requests a minute, 5 of them to log in. After that it gets a
-429, with the seconds until the next one may come.
+Each address may send 300 requests at once, 5 of them to log in. After that they come
+back one by one: another login every 12 seconds, and all 5 after a minute. A request that
+comes too early gets a 429, with the seconds until the next one may come.
 
 ### Behind a Proxy
 
@@ -578,8 +579,48 @@ otherwise. For development over plain HTTP, declare them with `~secure:false` an
 a name that does not start with `__Host-`.
 
 A logout deletes the cookie in the browser. A copy that someone else made works
-until it expires. To end a login everywhere, keep it on the server, for example
-with `Kirin_auth.Session`.
+until it expires. To end a login everywhere, keep it on the server, in a session.
+
+## Sessions and Access
+
+The library `kirin.auth` keeps a login on the server. What a session stores has a type
+of your own, and a handler gets it as an argument. So the handler cannot run without the
+check:
+
+```ocaml
+open Kirin_auth
+
+type login = { user_id : int }
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())  (* or [Session_store.database db] *)
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (int ()) in
+         { user_id }))
+    "login"
+
+let log_in user_id req = Session.start logins req { user_id } (Kirin.redirect "/account")
+let log_out req = Session.stop logins req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text (Printf.sprintf "You are user %d" user_id)
+
+let app =
+  Kirin.Cross_origin.protect
+    (Kirin.router
+       [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check logins) account);
+         Kirin.post "/logout" log_out ])
+```
+
+`Cross_origin.protect` refuses what a page of another site makes the browser of a user
+send, so forms need no token.
+
+The library also has hashes for passwords, checks for API keys and JSON Web Tokens, and
+logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connect. See the
+[API reference](docs/API.md#sessions).
 
 ## Philosophy
 
