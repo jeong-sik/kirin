@@ -27,9 +27,10 @@ first the connection, then everything that stands on it.
 
 ```
 kirin.http   Target  Field  Head  Framing  Body  Response   bytes to values, and back
-             Hpack  Frame                                   the same for HTTP/2
-             Input  Output  Timers                          waiting for a client, but not forever
-             Connection  Listener                           the requests of a client; every client
+             Hpack  Frame  Field_section                    the same for HTTP/2
+             Input  Output  Inbox  Outbox  Timers           waiting for a client, but not forever
+             Answer                                         one request, whatever the version
+             Http1  Http2  Connection  Listener             the requests of a client; every client
 kirin.tls    Flow  Certificate                              between the socket and all of the above
 kirin        Request  Response  Router  Middleware          what an application sees
              Sse  Websocket  Static  Forms  ...             built from the line above
@@ -204,22 +205,30 @@ and that none of them may hold up the others.
    browser may leave one download alone and go on with the others. When it has left
    that one for too long, that one is reset. When the connection takes nothing at
    all, all of it ends, as with HTTP/1.1.
-4. **What a client may send without being asked is bounded twice**, by 256 KiB for a
-   request and by 1 MiB for a connection. A window opens again when a handler has read
-   the bytes, not when they have arrived.
-5. **A place is free when the work has ended.** A connection has 100 places for
-   requests. A client that resets a request gets its place back only after the
-   handler has really stopped. In this gap were the attacks of 2023 and 2025.
+4. **What a client may send without being asked is bounded for each request**: 64 KiB
+   until its handler reads the body, 256 KiB from then on. A window opens again when
+   the handler has read the bytes, not when they have arrived. For the connection there
+   is no tighter bound: a body that nobody reads would use it up and stop all others.
+5. **Work counts until it has ended.** A connection has 100 places for requests. A
+   client that resets a request has its place back at once: a browser that goes on to
+   the next page counts on that. But the handler may still be cleaning up, so there is a
+   second bound, for handlers, of twice as many. When it is reached, new requests are
+   refused. In this gap, where a stream is gone and its work is not, were the attacks of
+   2023 and 2025.
 6. **What costs the server work and brings nobody anything is counted**: resets, streams
    that the server has to reset or refuse, empty frames, settings again and again. A
-   client may do that a thousand times, and 100 times more each second. After that the
-   connection ends with ENHANCE_YOUR_CALM.
+   client may do that a thousand times, which is about what a browser does when somebody
+   leaves a page, and 100 times more each second. After that the connection ends with
+   ENHANCE_YOUR_CALM. A client that asks for answers, with pings, and takes none has to
+   wait: nothing more is read from it.
 7. **Header fields are always decoded to the end.** All requests share one table for
    the compression, and one block that is skipped would change the meaning of the next.
    So a head that is too large is decoded without being kept, and gets a 431. A block
    that is too large before it is decoded ends the connection.
 8. **An error of one request ends the request, an error in what they share ends the
-   connection.** Which is which is in RFC 9113, and h2spec checks it.
+   connection.** Which is which is in RFC 9113, and h2spec checks it. A request whose
+   fields break the rules gets a 400 before its stream ends with PROTOCOL_ERROR, so that
+   whoever wrote the client finds out what is wrong.
 9. **Stopping is announced twice.** First with a GOAWAY that refuses nothing: the
    client opens its next requests elsewhere. Then with one that names the last request
    that gets an answer. What came after that one, the client may safely repeat.
@@ -285,7 +294,7 @@ Every wait for a client has an end. All of these are settings.
 | Closing | 2 s | nginx 30 s, Go 0.5 s |
 | Open connections | 1,000 | |
 | HTTP/2: requests at a time | 100 | RFC 9113 advises 100 or more |
-| HTTP/2: unread, for a request and for a connection | 256 KiB, 1 MiB | |
+| HTTP/2: unread body of a request | 64 KiB, 256 KiB when it is being read | |
 
 - The idle limit is above 60 seconds because a load balancer that keeps
   connections open for 60 seconds must not be the one that finds them closed.
@@ -538,7 +547,8 @@ A bug is fixed together with a test that failed before.
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | | Signaling for WebRTC | [#173](https://github.com/jeong-sik/kirin/pull/173) |
 | 6 | TLS connections, certificates | [#177](https://github.com/jeong-sik/kirin/pull/177) |
-| | HTTP/2 connections | |
+| | HTTP/2: frames, compression, windows | [#180](https://github.com/jeong-sik/kirin/pull/180) |
+| | HTTP/2 connections | [#182](https://github.com/jeong-sik/kirin/pull/182) |
 | | A server with both | |
 | 7 | Test client on an in-memory connection | |
 
@@ -548,8 +558,11 @@ passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
 translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), the database
 pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)), the MCP
 server ([#167](https://github.com/jeong-sik/kirin/pull/167)), sessions and logins
-([#168](https://github.com/jeong-sik/kirin/pull/168)), and static files, caches and
-compression ([#170](https://github.com/jeong-sik/kirin/pull/170)).
+([#168](https://github.com/jeong-sik/kirin/pull/168)), static files, caches and
+compression ([#170](https://github.com/jeong-sik/kirin/pull/170)), work on a schedule
+([#178](https://github.com/jeong-sik/kirin/pull/178)), logs, metrics and traces
+([#179](https://github.com/jeong-sik/kirin/pull/179)), and an HTTP client
+([#181](https://github.com/jeong-sik/kirin/pull/181)).
 
 ## 13. Not decided
 
