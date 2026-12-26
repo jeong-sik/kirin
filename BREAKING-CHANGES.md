@@ -1975,7 +1975,7 @@ type. For a schema without a context it is `ignore`.
 
 `Graphql.introspection_handler` is gone. `handler` answers a GET with `query`,
 `operationName` and `variables` in the query string, in the context of its request.
-Only a POST runs a mutation; any other method gets 405 for one (#PR).
+Only a POST runs a mutation; any other method gets 405 for one (#174).
 
 ```ocaml
 (* Before *)
@@ -2000,7 +2000,7 @@ document has fragment spreads, and nothing in `info.fragments`.
 ### tRPC mutations need a POST
 
 A GET for a mutation gets 405, and one for a procedure that does not exist gets 404
-instead of 500 (#PR). The client library of tRPC sends mutations with a POST.
+instead of 500 (#174). The client library of tRPC sends mutations with a POST.
 
 ### `Graphql.execute` errors are GraphQL response objects
 
