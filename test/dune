@@ -33,7 +33,17 @@
 
 (test
  (name test_i18n)
- (libraries kirin alcotest str))
+ (libraries kirin alcotest eio eio.mock))
+
+(test
+ (name test_i18n_files)
+ (modules test_i18n_files)
+ (libraries kirin alcotest eio eio_main))
+
+(test
+ (name test_i18n_intl)
+ (modules test_i18n_intl intl_tables)
+ (libraries kirin alcotest))
 
 (test
  (name test_json)
