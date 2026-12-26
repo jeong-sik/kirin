@@ -283,8 +283,8 @@ let home _req =
     (Kirin.Static.url assets "app.css"))
 
 let () = Kirin.start
-  @@ Kirin.compress
   @@ Kirin.static assets
+  @@ Kirin.compress
   @@ Kirin.router [
        Kirin.get "/" home;
        Kirin.get "/robots.txt" (Kirin.file "robots.txt");
@@ -299,6 +299,10 @@ each time whether it is still the same.
 `load_exn` reads the directory once, when the program starts. In development use
 `Kirin.Static.live ~at:"/assets" "public"`, which looks at the disk for each
 request. Names that start with a dot, such as `.env`, are not shown.
+
+Files that not everybody may see need `~for_one_user:true`, or a CDN keeps them. For
+an application in one page there is `Kirin.get "/*" (Kirin.Static.page files
+"index.html")`. Both are in the [API reference](docs/API.md#static-files).
 
 ## Caching
 
@@ -317,21 +321,31 @@ a 304 without a body when it is the same. The handler still makes the page. One
 that knows the version first saves that work too:
 
 ```ocaml
+(* The layout is in the program, and each page names its style sheet. *)
+let release =
+  Digest.to_hex (Digest.file Sys.executable_name) ^ Kirin.Static.version assets
+
 let show_post req =
   let post = Posts.find (Kirin.param "id" req) in
-  Kirin.Conditional.respond req ~etag:(Kirin.Etag.weak post.revision) (fun () ->
-    Kirin.html (page post))
+  Kirin.Conditional.respond req
+    ~etag:(Kirin.Etag.weak [ string_of_int post.revision; release ])
+    (fun () -> Kirin.html (page post))
 ```
 
-`Kirin.Cache` keeps values in memory. When a hundred requests need the same one at
-once, one of them computes it and the others wait for the result:
+The tag names everything that the page is made of, so also the user and the language
+if the page depends on them. What it leaves out stays old for those who have the page.
+
+`Kirin.Cache` keeps values in memory. When a hundred requests need the same user at
+once, one of them asks the database and the others wait for the result:
 
 ```ocaml
-let posts = Kirin.Cache.create ~default_ttl:60. ()
+let users = Kirin.Cache.create ~default_ttl:60. ()
 
-let find_post id =
-  Kirin.Cache.get_or_set posts id (fun () -> Posts.find id)
+let find_user db id =
+  Kirin.Cache.get_or_set_result users id (fun () -> Users.find db id)
 ```
+
+An `Ok` is kept. An `Error` is not, so the next request asks the database again.
 
 [`examples/site`](examples/site/main.ml) has all of this in one program.
 

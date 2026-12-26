@@ -694,7 +694,7 @@ val file : ?content_type:string -> string -> Request.t -> Response.t
 ```ocaml
 (** The files in a directory and below it, for the URLs below [at] *)
 val Static.load_exn :
-  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) ->
+  ?types:Media_type.table -> ?cache:(string -> Cache_control.t) -> ?for_one_user:bool ->
   ?hidden:string list -> ?memory:int -> at:string -> string -> Static.t
 
 (** The URL of a file, for its name *)
@@ -705,7 +705,8 @@ val Static.url : Static.t -> string -> string
 let assets = Kirin.Static.load_exn ~at:"/assets" "public"
 let style = Kirin.Static.url assets "app.css"   (* "/assets/app.3f2a9c1d.css" *)
 
-let () = Kirin.start @@ Kirin.compress @@ Kirin.static assets @@ routes
+let () =
+  Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes
 ```
 
 `load_exn` reads, hashes and compresses the files once, so call it before the server
@@ -720,23 +721,80 @@ here, a misspelled name stops the start.
 | `/assets/docs/` | `docs/index.html` |
 | `/assets/docs` | A redirect to `/assets/docs/` |
 | `/assets/missing.css`, `/assets/.env`, `POST /assets/app.css` | What the next handler says |
-| `/assets/app.00000000.css` | The same, and a 404 gets `no-store` |
+| `/assets/app.00000000.css` | The same, with `no-store` if it has no policy of its own |
 
-Every file has a media type, an ETag and `Accept-Ranges`. Text also has a gzip form
-for the clients that take it. A client that has the file gets a 304, and one that
-asks for a part gets a 206.
+Every file has a media type, `X-Content-Type-Options: nosniff`, an ETag and
+`Accept-Ranges`. Text also has a gzip form for the clients that take it. A client that
+has the file gets a 304, and one that asks for a part gets a 206.
 
 | Argument | |
 |---|---|
-| `~cache` | The policy for the URL without the hash, for the name of a file. A build tool that puts hashes into names itself can have `~cache:(fun _ -> Kirin.Cache_control.immutable)`. |
+| `~cache` | The policy for the URL without the hash, for the name of a file (default: `no_cache`) |
+| `~for_one_user` | `true` when not everybody may see the files, see [below](#files-for-some-users) |
 | `~types` | [Media types](#media-types) |
 | `~hidden` | Names that are shown although they start with a dot, such as `[ ".well-known" ]` |
-| `~memory` | How many bytes of the files stay in memory, the small files first (default: 64 MiB). The others are read from the disk while they are sent. |
+| `~memory` | How many bytes stay in memory (default: 64 MiB): the gzip forms first, then the texts, then the other files, and of each the small ones first. What does not fit is read from the disk while it is sent, and the log says so. |
+
+Some build tools put a hash into the names themselves. Browsers may keep those files
+for a year too. A page such as `index.html` can never have this policy: it keeps its
+name when it changes.
+
+```ocaml
+let cache name =
+  if String.starts_with ~prefix:"assets/" name then Kirin.Cache_control.immutable
+  else Kirin.Cache_control.no_cache
+
+let files = Kirin.Static.load_exn ~cache ~at:"/" "dist"
+```
 
 **During a deployment** a page of the old release can ask a new server for a file
 that has another hash there. That is a 404. To avoid it, copy the files of the last
 release into the new directory under the names that they had in their URLs, such as
-`app.3f2a9c1d.css`. The hash is the first 8 digits of `sha256sum app.css`.
+`app.3f2a9c1d.css`. `Static.urls` lists them, and the hash is the first 8 digits of
+`sha256sum app.css`. A page that names the files changes with them, so
+`Static.version` belongs into its tag: see [Conditional Requests](#conditional-requests).
+
+### Files for Some Users
+
+```ocaml
+let papers = Kirin.Static.load_exn ~for_one_user:true ~at:"/members" "members"
+
+let members =
+  Kirin.scope "/members" [ only_members ]
+    [ Kirin.get "/*" (Kirin.Static.middleware papers (fun _ -> Kirin.not_found ())) ]
+```
+
+`~for_one_user:true` makes every policy private, so that only browsers keep the files.
+Without it a CDN keeps a file for a year after the first member has asked for it, and
+gives it to everybody who has the URL.
+
+### An Application in One Page
+
+```ocaml
+(** A handler that answers with this file, whatever the path is *)
+val Static.page : Static.t -> string -> Request.t -> Response.t
+```
+
+```ocaml
+let files = Kirin.Static.load_exn ~at:"/" "dist"
+
+let () =
+  Kirin.start @@ Kirin.static files
+  @@ Kirin.router
+       [
+         Kirin.get "/api/users" users;
+         Kirin.get "/*" (Kirin.Static.page files "index.html");
+       ]
+```
+
+The page has its tag, its gzip form and its policy. `page` raises `Invalid_argument`
+when there is no such file.
+
+A path that ends like the name of a file is a 404 with `no-store`, for example
+`/assets/app.3f2a9c1d.js` of the last release. With the page as the answer a browser
+would take HTML for a script, and a CDN would keep it under this name. A path of the
+application can look like that too, such as `/files/report.pdf`. It gets the page when
+the browser asks for `text/html`, as browsers do when somebody opens it.
 
 ### Files That Change
 
@@ -749,9 +807,10 @@ val Static.live :
 `live` looks at the disk for each request: in development, and for files that users
 upload. `url` returns the name without a hash, so the same pages work with both.
 
+A page or an SVG that a user uploads can run scripts, and they may do what every page
+of its host may do. So show uploads on a host of their own, or as downloads:
+
 ```ocaml
-(* As a download, because a page among the uploads could run its scripts as a page
-   of this site. *)
 let uploads = Kirin.Static.live ~at:"/uploads" "/var/lib/app/uploads"
 
 let download req =
@@ -1413,6 +1472,9 @@ let page req =
   |> Kirin.with_header "vary" "Accept-Language"
 ```
 
+A page with a tag of its own has the locale in the tag, and `Vary` in `~headers`: see
+[Conditional Requests](#conditional-requests).
+
 ### Numbers, Money and Dates
 
 ```ocaml
@@ -1779,7 +1841,8 @@ module Cache_control : sig
   val private_no_cache : t        (* the same, for the browser of one user *)
   val private_ : ?stale_while_revalidate:int -> int -> t
   val public : ?s_maxage:int -> ?stale_while_revalidate:int -> int -> t
-  val immutable : t               (* for a year *)
+  val immutable : t               (* for a year, for a URL that never shows anything else *)
+  val for_one_user : t -> t       (* no cache between the server and the browser *)
 end
 ```
 
@@ -1823,15 +1886,38 @@ work. Streams pass through.
 A handler that knows the version of what it shows saves the work too:
 
 ```ocaml
+(* When the program starts. The layout is in the program, and the page names the files. *)
+let release =
+  Digest.to_hex (Digest.file Sys.executable_name) ^ Kirin.Static.version assets
+
 let show db req =
   let post = Posts.find db (Kirin.param "id" req) in
-  Kirin.Conditional.respond req ~etag:(Kirin.Etag.weak post.revision) (fun () ->
-    Kirin.html (page post))
+  let accepted = Option.value (Kirin.header "accept-language" req) ~default:"" in
+  let locale = Kirin.I18n.detect_locale catalogue accepted in
+  Kirin.Conditional.respond req
+    ~etag:(Kirin.Etag.weak [ string_of_int post.revision; release; locale ])
+    ~headers:[ "Vary", "Accept-Language" ]
+    (fun () -> Kirin.html (page ~locale post))
 ```
 
-A tag is `Etag.strong` when it names the exact bytes, and `Etag.weak` when it names
-what the page says. `If-Match` works with a strong one only, and so does a download
-that goes on where it broke off.
+**The tag names everything that the page is made of.** What it leaves out stays old
+for those who have the page, and a reload does not help them:
+
+- the revision of what the page shows, and for a list the ones of all its entries,
+- the release, because the layout and the names of the style sheets change with it,
+- the user, when the page says who is logged in, or shows what this user may do,
+- the language, when there is more than one.
+
+**`~headers` has what the 304 has to say too.** A cache takes over what a 304 says
+about how long and for whom it may keep the page: `Cache-Control`, `Expires`, `Vary`
+and `Content-Location`. When the function returns one of them that is not in
+`~headers`, the page goes out without its tag, and the log says once which one it is.
+What `Kirin.cache_control` adds to a group of routes is no problem, because it sees the
+304 as well.
+
+`Etag.weak` says that two pages have the same meaning. `Etag.strong` promises the same
+bytes. `If-Match` works with a strong one only, and so does a download that goes on
+where it broke off.
 
 With PUT, PATCH and DELETE the function runs only if the client named the current
 version with `If-Match`, or no version at all. Otherwise the answer is a 412, and the
@@ -1858,6 +1944,12 @@ module Cache : sig
   val create :
     ?clock:_ Eio.Time.Mono.t -> ?max_size:int -> ?default_ttl:float -> unit -> ('k, 'v) t
   val get_or_set : ?ttl:float -> ('k, 'v) t -> 'k -> (unit -> 'v) -> 'v
+
+  (* Keeps an Ok, and no Error *)
+  val get_or_set_result :
+    ?ttl:float -> ('k, ('v, 'e) result) t -> 'k ->
+    (unit -> ('v, 'e) result) -> ('v, 'e) result
+
   val get : ('k, 'v) t -> 'k -> 'v option
   val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
   val remove : ('k, 'v) t -> 'k -> bool
@@ -1872,16 +1964,20 @@ end
 let users = Kirin.Cache.create ~max_size:10_000 ~default_ttl:300. ()
 
 let get_user db id =
-  Kirin.Cache.get_or_set users id (fun () -> Users.find db id)
+  Kirin.Cache.get_or_set_result users id (fun () -> Users.find db id)
 
 let rename_user db id name =
-  Users.rename db id name;
-  ignore (Kirin.Cache.remove users id : bool)
+  let renamed = Users.rename db id name in
+  ignore (Kirin.Cache.remove users id : bool);
+  renamed
 ```
 
 - Of all requests that need the same user at the same time, one asks the database.
-  The others wait for its result. If it raises, they get the exception, and nothing is
-  kept.
+  The others wait for its result.
+- `get_or_set_result` is for functions that return a `result`, as the ones of `Db` do.
+  When the database is away, everybody who waits gets the `Error`, and the next request
+  asks again. `get_or_set` keeps whatever its function returns, so an `Error` would stay
+  for five minutes here. When a function raises, both keep nothing.
 - When the cache is full, the entry goes that was not used for the longest time.
 - `remove` goes after the change. A `get_or_set` that read the old user just before
   does not put it back.
@@ -1899,7 +1995,8 @@ val compress : ?min_size:int -> middleware
 ```
 
 ```ocaml
-let () = Kirin.start @@ Kirin.compress @@ Kirin.etag @@ routes
+let () =
+  Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes
 ```
 
 It compresses text of 1 KiB and more (`~min_size`). Photos, sound, video and archives
@@ -1908,7 +2005,7 @@ Content-Encoding, and responses with `Cache-Control: no-transform`.
 
 The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
 does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
-`etag`.
+`etag`. The files of `Kirin.static` have their gzip form already, so they stay outside.
 
 `Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
 Without a pool it does so in steps, and other requests go on in between.
@@ -2560,7 +2657,7 @@ let handler db req = user db req
 ```ocaml
 (* When this expires, one request loads it, and the others wait for that *)
 let get_config key =
-  Kirin.Cache.get_or_set configs key (fun () -> load_config_from_db key)
+  Kirin.Cache.get_or_set_result configs key (fun () -> load_config_from_db key)
 ```
 
 ### Parallel for CPU-Bound Work

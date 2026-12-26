@@ -1396,6 +1396,8 @@ What a client gets is different too:
 - A link that leads out of the directory is not followed (#107).
 - Scripts are `text/javascript`, not `application/javascript` (RFC 9239), and `.woff`
   is `font/woff`.
+- Every file has `X-Content-Type-Options: nosniff`. So a file whose name does not say
+  that it is a script or a style sheet does not work as one any more.
 
 #### Migration
 
@@ -1410,9 +1412,16 @@ let app = Kirin.static files routes
 (* Before: public/uploads is a link to /var/lib/app/uploads, where files come and go *)
 let app = Kirin.static "/static" ~dir:"public" routes
 
-(* After *)
+(* After: as downloads, because a page among them could run scripts as a page of this
+   site. Pictures still show in the pages that name them. *)
 let uploads = Kirin.Static.live ~at:"/static/uploads" "/var/lib/app/uploads"
-let app = Kirin.static uploads @@ Kirin.static files routes
+
+let upload req =
+  Kirin.Static.middleware uploads (fun _ -> Kirin.not_found ()) req
+  |> Kirin.attachment "upload"
+
+let app =
+  Kirin.static files @@ Kirin.router (Kirin.get "/static/uploads/*" upload :: other_routes)
 ```
 
 | Before | After |
@@ -1435,8 +1444,17 @@ with a function of Eio (#170).
 | `Kirin.stream_file ~filename path`, `Stream.file_response ~filename path` | `Kirin.file path req \|> Kirin.attachment filename` |
 | `Kirin.save_upload`, `Stream.save_upload_with_progress` | `Eio.Flow.copy (Request.body_source req) file` |
 | `Kirin.read_chunks`, `Stream.read_with_progress` | `Eio.Flow.single_read (Request.body_source req) buffer` |
-| `Stream.of_lines lines`, `Stream.of_seq seq` | `List.iter send lines`, `Seq.iter send seq` |
+| `Stream.of_lines lines` | `fun send -> List.iter (fun line -> send (line ^ "\n")) lines` |
+| `Stream.of_seq seq` | `fun send -> Seq.iter send seq` |
+| `Stream.of_json_array items to_json` | ``Kirin.json (`List (List.map to_json items))``, or a function that sends one item after the other |
 | `Stream.with_header`, `Stream.status`, `Stream.headers` | The same functions of `Response` |
+| `Stream.with_content_type value` | `Response.with_header "content-type" value` |
+| `Stream.is_streaming response` | A `match` on `Response.body response` |
+| `Stream.mime_types` | `Media_type.default` |
+| `Stream.progress_callback`, `Stream.stderr_progress`, `Stream.silent_progress` | The function that sends or reads can count |
+| `Stream.default_chunk_size`, `Stream.max_chunk_size`, `~chunk_size` | Delete the argument. A file is sent in blocks of 64 KiB. |
+| `Stream.write_to_buffer`, `Stream.to_response`, `Stream.encode_chunk`, `Stream.final_chunk` | Delete the call. The first two did nothing, and the server frames every body. |
+| `Stream.producer`, `Stream.yielder` | `(string -> unit) -> unit`, `string -> unit` |
 
 `Kirin.file` needs the request, because the answer depends on it: a client that has the
 file gets a 304, and one that asks for a part gets a 206.
@@ -1465,24 +1483,28 @@ beginning of the upload. `examples/streaming` deletes it then.
 
 ### ETags are checked, and `deflate` is gone
 
-`Etag.t` is private, and `Etag.parse` returns an `option` (#170). `Etag.strong` and
-`Etag.weak` make a tag, and raise `Invalid_argument` for a text that no tag can have,
-such as one with a quotation mark.
+`Etag.t` is private, and `Etag.parse` returns an `option` (#170). `Etag.strong` makes a
+tag of a text, and raises `Invalid_argument` when no tag can have it, for example because
+of a quotation mark. `Etag.weak` takes the texts of everything that a page is made of,
+and the tag has their hash.
 
 `deflate` is two different formats on the wire (RFC 9110, 8.4.1.2). Browsers that take
 it take gzip as well.
 
 | Before | After |
 |---|---|
-| `Etag.Strong "7"`, `Etag.Weak "7"` as an expression | `Etag.strong "7"`, `Etag.weak "7"` |
-| `Kirin.generate_etag text` | `Etag.generate text` |
-| `Etag.generate ~weak:true text`, `Etag.generate_from_stats` | `Etag.weak version` |
+| `Etag.Strong "7"`, `Etag.Weak "7"` as an expression | `Etag.strong "7"`, `Etag.weak [ "7"; release ]` |
+| `Kirin.generate_etag text`, `Etag.generate ~weak:true text` | `Etag.generate text` |
+| `Etag.generate_from_stats ~mtime ~size` | `Kirin.file`, or `Etag.weak` with everything that the page depends on |
 | `Etag.parse_if_none_match value` | `Etag.parse_list value` |
 | `Etag.matches a b`, with `~weak_comparison:false` | `Etag.equal_weak a b`, `Etag.equal_strong a b` |
 | `Etag.any_match tags tag` | `List.exists (Etag.equal_weak tag) tags` |
 | `Etag.check_if_match req tag` | `Conditional.respond ~etag:tag req build` |
 | `Etag.middleware` | `Kirin.etag` or `Conditional.middleware` |
 | `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.gzip` |
+| `Compress.compress algorithm text`, `Compress.algorithm`, `Compress.content_encoding_of` | `Compress.gzip text`. There is one coding, and its name is `gzip`. |
+| `Kirin.compress_deflate`, `Compress.compress_deflate` | No replacement |
+| `Compress.min_compress_size` | `1024`, the default of `~min_size` |
 | `Compress.parse_accept_encoding value` | `Compress.accepts req` |
 | `Compress.skip_compression_for content_type` | `not Media_type.(compresses default content_type)` |
 
@@ -1492,6 +1514,8 @@ What clients see:
 - A page whose handler gives it no Content-Type is not compressed any more.
 - A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
   and DELETE never get one.
+- A compressed page has no `Content-Digest` and no `Repr-Digest`: the handler made them
+  for other bytes.
 
 #### Migration
 
@@ -1516,6 +1540,10 @@ Of all callers that need a key at the same time, one runs the function that it g
 `get_or_set`, and the others get its result (#170). So this function must not ask the
 same cache for the same key: it would wait for itself.
 
+As before, `get_or_set` keeps whatever the function returns, also an `Error`. Functions
+that return a `result`, such as the ones of `Db`, belong into the new
+`get_or_set_result`, which keeps an `Ok` only.
+
 | Before | After |
 |---|---|
 | `Cache.create ~cleanup_interval` | Delete the argument. Nothing read it. |
@@ -1534,6 +1562,13 @@ same cache for the same key: it would wait for itself.
 In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
 Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too
 when there is a file at the path, instead of `Invalid_argument`. `get_fs` is gone.
+
+`save` writes a new file, which then takes the place of the old one. Before, it emptied
+the old one and filled it again. So
+
+- the program has to be allowed to make files in this directory,
+- a file that is mounted into a container by itself cannot be saved: mount its directory,
+- a hard link to the old file keeps the old text. A symbolic link stays as it is.
 
 #### Migration
 
