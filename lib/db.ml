@@ -84,7 +84,7 @@ let check_config (config : config) =
     (fun (name, seconds) ->
       if not (seconds > 0.0) then invalid_arg ("Kirin.Db.connect: " ^ name ^ " must be positive"))
     [ ("idle_timeout", config.idle_timeout); ("max_age", config.max_age);
-      ("connect_timeout", config.connect_timeout);
+      ("acquire_timeout", config.acquire_timeout); ("connect_timeout", config.connect_timeout);
       ("statement_timeout", config.statement_timeout) ]
 
 (* [create] with a switch that ends together with [sw], or before that, when the
@@ -123,7 +123,7 @@ let connect ~sw ~env ?(config = default_config) uri =
     match server with
     | Sqlite -> 1, infinity, infinity, None
     | Postgresql | Other ->
-      config.max_size, config.idle_timeout, config.max_age, (ignore (Some env#domain_mgr); None)
+      config.max_size, config.idle_timeout, config.max_age, Some env#domain_mgr
   in
   let pool, close =
     on_own_switch ~sw (fun ~sw ->

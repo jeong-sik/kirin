@@ -86,6 +86,7 @@ let within clock limit f =
   else
     Eio.Fiber.first
       (fun () ->
+        Eio.Fiber.yield ();
         Eio.Time.Mono.sleep clock limit;
         Error `Timeout)
       (fun () -> Ok (f ()))
@@ -281,7 +282,7 @@ let limit_statements session seconds =
   | Postgresql, None ->
     (* Behind a proxy that shares server connections, the setting would stay on
        one of them and reach other clients. *)
-    for_session (set "SESSION")
+    for_session (if session.prepared_statements then set "SESSION" else Ok ())
   | Sqlite, (None | Some _) -> for_session (Ok ())
   | Other, (None | Some _) ->
     for_session
@@ -318,7 +319,7 @@ let objection session query =
       Some
         "kirin starts and ends transactions: use Kirin.Db.transaction, or start, commit and \
          rollback of the connection"
-    | One Savepoint, None -> None
+    | One Savepoint, None -> Some "a savepoint needs a transaction"
     | One Outside_transaction, Some _ ->
       Some "SQLite refuses or ignores this in a transaction: send it in Kirin.Db.use"
     | Several, (None | Some _) -> Some "a request holds one statement, and this one has several"
@@ -428,7 +429,7 @@ let forbid_reconnecting session =
     ~query:(fun () -> "BEGIN")
     ~within:session.connect_timeout
     (fun () ->
-      if session.prepared_statements || session.usable then
+      if session.prepared_statements then
         let* () = C.start () in
         run "COMMIT"
       else
