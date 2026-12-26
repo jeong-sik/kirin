@@ -74,7 +74,8 @@ let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
 let behind_proxies = Proxies.trust
 let canonical = Proxies.canonical
-let cors = Middleware.cors
+let cors = Cors.allow
+let security_headers = Security_headers.add
 let timing = Middleware.timing
 let pipeline = Middleware.pipeline
 
@@ -88,8 +89,6 @@ let run = Server.run
 type config = Server.config
 let default_config = Server.default_config
 module Limits = Kirin_http.Limits
-type cors_config = Middleware.cors_config
-let default_cors_config = Middleware.default_cors_config
 
 (** {1 Static Files} *)
 
@@ -184,6 +183,8 @@ module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
 module Proxies = Proxies
+module Cors = Cors
+module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace

@@ -283,7 +283,7 @@ let preflights () =
   check_ask "PUT" " (write)";
   check_ask "DELETE" "";
   check app ~headers:(ask "PUT") "/a" "200 GET /a (read)";
-  let app = Kirin.router (Kirin.scope "/api" [ Kirin.cors () ] [ put "/a" ]) in
+  let app = Kirin.router (Kirin.scope "/api" [ Kirin.cors `Any ] [ put "/a" ]) in
   let response = app (Request.make `OPTIONS "/api/a" ~headers:(ask "PUT")) in
   Alcotest.(check bool) "the middleware for CORS gets it" true
     (Option.is_some (Response.header "access-control-allow-origin" response))

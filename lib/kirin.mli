@@ -114,7 +114,14 @@ val behind_proxies :
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t
 
-val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
+(** Which pages of other sites may read the responses, see {!Cors.allow}. *)
+val cors :
+  ?credentials:bool -> ?expose:string list -> ?max_age:float -> Cors.origins -> Middleware.t
+
+(** What browsers should not do with the responses, see {!Security_headers.add}. *)
+val security_headers :
+  ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
+
 val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
 
@@ -154,8 +161,6 @@ val default_config : Server.config
 
 (** How long the server waits for a client, and how much it takes. *)
 module Limits = Kirin_http.Limits
-type cors_config = Middleware.cors_config
-val default_cors_config : Middleware.cors_config
 
 (** {1 Static Files} *)
 
@@ -286,6 +291,8 @@ module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
 module Proxies = Proxies
+module Cors = Cors
+module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace

@@ -215,7 +215,7 @@ let a_websocket () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/echo/:protocol" echo ])
   in
   let headers =
@@ -252,7 +252,7 @@ let an_event_stream () =
   in
   let handler =
     Kirin.pipeline
-      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      [ Kirin.logger; Kirin.timing; Kirin.cors `Any; Kirin.compress ~min_size:0; Kirin.etag ]
       (Kirin.router [ Kirin.get "/events" events ])
   in
   let headers =
