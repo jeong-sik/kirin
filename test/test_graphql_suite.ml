@@ -132,7 +132,7 @@ let test_graphql_batch_size_cap () =
   let queries = List.init 11 (fun _ -> `Assoc [("query", `String "{ hello }")]) in
   let body_json = Yojson.Safe.to_string (`List queries) in
   let req = make_test_request ~meth:`POST ~body:body_json "/graphql" in
-  let resp = Kirin.Graphql.batched_handler schema req in
+  let resp = Kirin.Graphql.batched_handler ~context:ignore schema req in
   check int "oversized batch returns 400" 400 (Kirin.Response.status_code resp)
 
 let test_graphql_batch_within_limit () =
@@ -146,7 +146,7 @@ let test_graphql_batch_within_limit () =
   let queries = List.init 3 (fun _ -> `Assoc [("query", `String "{ hello }")]) in
   let body_json = Yojson.Safe.to_string (`List queries) in
   let req = make_test_request ~meth:`POST ~body:body_json "/graphql" in
-  let resp = Kirin.Graphql.batched_handler schema req in
+  let resp = Kirin.Graphql.batched_handler ~context:ignore schema req in
   check int "valid batch returns 200" 200 (Kirin.Response.status_code resp)
 
 (* JSON nested one level past the 64-level conversion cap in
@@ -198,12 +198,12 @@ let check_depth_error what resp =
   | None -> fail (what ^ ": no GraphQL error message")
 
 let test_graphql_handler_deep_variables () =
-  match Kirin.Graphql.handler (hello_schema ()) (post_json deep_variables_request) with
+  match Kirin.Graphql.handler ~context:ignore (hello_schema ()) (post_json deep_variables_request) with
   | resp -> check_depth_error "handler" resp
   | exception e -> failf "exception escaped handler: %s" (Printexc.to_string e)
 
 let test_graphql_middleware_deep_variables () =
-  let mw = Kirin.Graphql.middleware (hello_schema ()) in
+  let mw = Kirin.Graphql.middleware ~context:ignore (hello_schema ()) in
   let fallback _req = Kirin.Response.text "fallback" in
   match mw fallback (post_json deep_variables_request) with
   | resp -> check_depth_error "middleware POST" resp
@@ -223,7 +223,7 @@ let test_graphql_execute_deep_variables () =
 
 let test_graphql_batched_deep_variables () =
   let batch = `List [deep_variables_request; hello_request] in
-  match Kirin.Graphql.batched_handler (hello_schema ()) (post_json batch) with
+  match Kirin.Graphql.batched_handler ~context:ignore (hello_schema ()) (post_json batch) with
   | exception e -> failf "exception escaped batched_handler: %s" (Printexc.to_string e)
   | resp ->
     check int "batch status" 200 (Kirin.Response.status_code resp);
@@ -256,7 +256,7 @@ let deep_result_data : Yojson.Safe.t =
 let deep_result_request : Yojson.Safe.t = `Assoc [("query", `String "{ deep }")]
 
 let test_graphql_handler_deep_result () =
-  match Kirin.Graphql.handler (deep_result_schema ()) (post_json deep_result_request) with
+  match Kirin.Graphql.handler ~context:ignore (deep_result_schema ()) (post_json deep_result_request) with
   | exception e -> failf "exception escaped handler: %s" (Printexc.to_string e)
   | resp ->
     check int "status" 200 (Kirin.Response.status_code resp);
@@ -266,7 +266,7 @@ let test_graphql_handler_deep_result () =
 
 let test_graphql_batched_deep_result () =
   let batch = `List [deep_result_request] in
-  match Kirin.Graphql.batched_handler (deep_result_schema ()) (post_json batch) with
+  match Kirin.Graphql.batched_handler ~context:ignore (deep_result_schema ()) (post_json batch) with
   | exception e -> failf "exception escaped batched_handler: %s" (Printexc.to_string e)
   | resp ->
     check int "status" 200 (Kirin.Response.status_code resp);
@@ -294,15 +294,15 @@ let boom_response : Yojson.Safe.t =
 let boom_request : Yojson.Safe.t = `Assoc [("query", `String "{ boom }")]
 
 let test_graphql_handler_field_error () =
-  let resp = Kirin.Graphql.handler (boom_schema ()) (post_json boom_request) in
+  let resp = Kirin.Graphql.handler ~context:ignore (boom_schema ()) (post_json boom_request) in
   check int "status" 400 (Kirin.Response.status_code resp);
   check string "body is the GraphQL response"
     (Yojson.Safe.to_string boom_response)
     (Yojson.Safe.to_string (response_json resp))
 
-let test_graphql_introspection_handler_field_error () =
+let test_graphql_get_field_error () =
   let req = make_test_request "/graphql?query=%7B%20boom%20%7D" in
-  let resp = Kirin.Graphql.introspection_handler (boom_schema ()) req in
+  let resp = Kirin.Graphql.handler ~context:ignore (boom_schema ()) req in
   check int "status" 400 (Kirin.Response.status_code resp);
   check string "body is the GraphQL response"
     (Yojson.Safe.to_string boom_response)
@@ -310,7 +310,7 @@ let test_graphql_introspection_handler_field_error () =
 
 let test_graphql_batched_field_error () =
   let batch = `List [boom_request] in
-  let resp = Kirin.Graphql.batched_handler (boom_schema ()) (post_json batch) in
+  let resp = Kirin.Graphql.batched_handler ~context:ignore (boom_schema ()) (post_json batch) in
   check int "status" 200 (Kirin.Response.status_code resp);
   check string "item is the GraphQL response"
     (Yojson.Safe.to_string (`List [boom_response]))
@@ -318,7 +318,7 @@ let test_graphql_batched_field_error () =
 
 let test_graphql_handler_parse_error () =
   let req = `Assoc [("query", `String "{ hello")] in
-  let resp = Kirin.Graphql.handler (hello_schema ()) (post_json req) in
+  let resp = Kirin.Graphql.handler ~context:ignore (hello_schema ()) (post_json req) in
   check int "status" 400 (Kirin.Response.status_code resp);
   match first_error_message (response_json resp) with
   | Some m -> check bool "names the parse error" true (string_contains m "Parse error")
@@ -337,8 +337,8 @@ let test_graphql_unreadable_json () =
         check int (Printf.sprintf "%s, body %d" what i) 400 (Kirin.Response.status_code response))
       bodies
   in
-  refused "handler" (Kirin.Graphql.handler (hello_schema ()));
-  refused "batched_handler" (Kirin.Graphql.batched_handler (hello_schema ()))
+  refused "handler" (Kirin.Graphql.handler ~context:ignore (hello_schema ()));
+  refused "batched_handler" (Kirin.Graphql.batched_handler ~context:ignore (hello_schema ()))
 
 let graphql_tests = [
   test_case "schema create" `Quick test_graphql_schema_create;
@@ -360,7 +360,7 @@ let graphql_tests = [
   test_case "handler deep result" `Quick test_graphql_handler_deep_result;
   test_case "batched deep result" `Quick test_graphql_batched_deep_result;
   test_case "handler field error" `Quick test_graphql_handler_field_error;
-  test_case "introspection handler field error" `Quick test_graphql_introspection_handler_field_error;
+  test_case "GET field error" `Quick test_graphql_get_field_error;
   test_case "batched field error" `Quick test_graphql_batched_field_error;
   test_case "handler parse error" `Quick test_graphql_handler_parse_error;
   test_case "unreadable JSON" `Quick test_graphql_unreadable_json;
@@ -378,7 +378,7 @@ let test_schema_for_introspection () =
 
 let test_introspection_enabled_get () =
   let schema = test_schema_for_introspection () in
-  let mw = Kirin.Graphql.middleware ~enable_introspection:true schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore ~enable_introspection:true schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let req = make_test_request ~meth:`GET "/graphql" in
   let resp = mw fallback req in
@@ -387,7 +387,7 @@ let test_introspection_enabled_get () =
 
 let test_introspection_disabled_get () =
   let schema = test_schema_for_introspection () in
-  let mw = Kirin.Graphql.middleware ~enable_introspection:false schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore ~enable_introspection:false schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let req = make_test_request ~meth:`GET "/graphql" in
   let resp = mw fallback req in
@@ -396,7 +396,7 @@ let test_introspection_disabled_get () =
 
 let test_introspection_disabled_post_schema_query () =
   let schema = test_schema_for_introspection () in
-  let mw = Kirin.Graphql.middleware ~enable_introspection:false schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore ~enable_introspection:false schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let body = Yojson.Safe.to_string
     (`Assoc [("query", `String "{ __schema { types { name } } }")]) in
@@ -409,7 +409,7 @@ let test_introspection_disabled_post_schema_query () =
 
 let test_introspection_disabled_post_type_query () =
   let schema = test_schema_for_introspection () in
-  let mw = Kirin.Graphql.middleware ~enable_introspection:false schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore ~enable_introspection:false schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let body = Yojson.Safe.to_string
     (`Assoc [("query", `String "{ __type(name: \"Query\") { name } }")]) in
@@ -422,7 +422,7 @@ let test_introspection_disabled_post_type_query () =
 
 let test_introspection_disabled_post_normal_query () =
   let schema = test_schema_for_introspection () in
-  let mw = Kirin.Graphql.middleware ~enable_introspection:false schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore ~enable_introspection:false schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let body = Yojson.Safe.to_string
     (`Assoc [("query", `String "{ hello }")]) in
@@ -437,7 +437,7 @@ let test_introspection_disabled_post_normal_query () =
 let test_introspection_default_enabled () =
   let schema = test_schema_for_introspection () in
   (* Default: introspection should be enabled *)
-  let mw = Kirin.Graphql.middleware schema in
+  let mw = Kirin.Graphql.middleware ~context:ignore schema in
   let fallback _req = Kirin.Response.text "fallback" in
   let req = make_test_request ~meth:`GET "/graphql" in
   let resp = mw fallback req in

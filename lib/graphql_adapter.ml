@@ -141,40 +141,25 @@ type graphql_request = {
   variables : Yojson.Safe.t option;
 }
 
-(** Parse GraphQL request from JSON body *)
-let parse_request body : graphql_request option =
-  match Json.parse body with
-  | Error _ -> None
-  | Ok json ->
-    let query =
-      match json with
-      | `Assoc assoc ->
-        (match List.assoc_opt "query" assoc with
-         | Some (`String q) -> Some q
-         | _ -> None)
-      | _ -> None
-    in
-    let operation_name =
-      match json with
-      | `Assoc assoc ->
-        (match List.assoc_opt "operationName" assoc with
-         | Some (`String name) -> Some name
-         | Some `Null -> None
-         | _ -> None)
-      | _ -> None
-    in
-    let variables =
-      match json with
-      | `Assoc assoc ->
-        (match List.assoc_opt "variables" assoc with
-         | Some `Null -> None
-         | Some vars -> Some vars
-         | None -> None)
-      | _ -> None
-    in
-    match query with
-    | Some q -> Some { query = q; operation_name; variables }
-    | None -> None
+let request_of_json : Yojson.Safe.t -> graphql_request option = function
+  | `Assoc fields -> (
+      match List.assoc_opt "query" fields with
+      | Some (`String query) ->
+        let operation_name =
+          match List.assoc_opt "operationName" fields with
+          | Some (`String name) -> Some name
+          | _ -> None
+        in
+        let variables =
+          match List.assoc_opt "variables" fields with
+          | Some `Null | None -> None
+          | Some _ as variables -> variables
+        in
+        Some { query; operation_name; variables }
+      | _ -> None)
+  | _ -> None
+
+let parse_request body = Option.bind (Result.to_option (Json.parse body)) request_of_json
 
 (** Maximum nesting depth of a variables value. GraphQL variables
     don't legitimately nest beyond 10-20; cap at 64 leaves headroom for
@@ -229,69 +214,62 @@ let convert_variables (vars : Yojson.Safe.t option) : (string * Graphql_parser.c
     into an error the executor had already produced without trouble. *)
 let basic_to_safe (v : Yojson.Basic.t) : Yojson.Safe.t = (v :> Yojson.Safe.t)
 
-(** Execute a GraphQL query
+let request_error message : Yojson.Basic.t =
+  `Assoc [("errors", `List [`Assoc [("message", `String message)]])]
 
-    @param schema The GraphQL schema
-    @param ctx Context value passed to resolvers
-    @param query GraphQL query string
-    @param variables Optional query variables
-    @param operation_name Optional operation name for multi-operation documents
+let run schema ctx ?variables operation =
+  match convert_variables variables with
+  | exception Yojson.Json_error message -> Error (request_error message)
+  | variables -> Schema.execute schema ctx ~variables [ Graphql_parser.Operation operation ]
 
-    Every [Error] is a GraphQL response object with an [errors] array, the
-    shape the graphql library uses for its own errors.  A handler sends it
-    as the response body.  Returns [Error] for a query that does not parse
-    and when [variables] nest deeper than [max_value_depth].
-*)
 let execute schema ~ctx ~query ?variables ?operation_name () =
-  let request_error message : Yojson.Basic.t =
-    `Assoc [("errors", `List [`Assoc [("message", `String message)]])]
+  match Graphql_document.read ?operation_name query with
+  | Error message -> Error (request_error message)
+  | Ok operation -> run schema ctx ?variables operation
+
+(* The parameters of a GET. One that is empty is as good as none. *)
+let request_in_query req =
+  let parameter name =
+    match Request.query name req with
+    | Some "" | None -> None
+    | Some _ as value -> value
   in
-  match Graphql_parser.parse query with
-  | Error err -> Error (request_error ("Parse error: " ^ err))
-  | Ok document ->
-    match convert_variables variables with
-    | exception Yojson.Json_error msg -> Error (request_error msg)
-    | variables' ->
-      Schema.execute schema ctx ?operation_name ~variables:variables' document
+  match parameter "query", Option.map Json.parse (parameter "variables") with
+  | None, _ | _, Some (Error _) -> None
+  | Some query, variables ->
+    Some
+      {
+        query;
+        operation_name = parameter "operationName";
+        variables = Option.map Result.get_ok variables;
+      }
 
-(** GraphQL HTTP handler
+let refuse ?(status = `Bad_request) message =
+  Response.json ~status (basic_to_safe (request_error message))
 
-    Creates a POST handler for /graphql endpoint that:
-    - Parses JSON request body
-    - Executes the query against the schema
-    - Returns JSON response
+let introspection_is_off () = refuse ~status:`Forbidden "Introspection is disabled"
 
-    {[
-      let routes = Kirin.router [
-        Kirin.post "/graphql" (Kirin.Graphql.handler schema);
-      ]
-    ]}
-*)
-let handler ?(make_ctx = fun _req -> ()) schema req =
-  let body = Request.body req in
-  match parse_request body with
-  | None ->
-    Response.json ~status:`Bad_request
-      (`Assoc [("errors", `List [
-        `Assoc [("message", `String "Invalid GraphQL request body")]
-      ])])
-  | Some gql_req ->
-    let ctx = make_ctx req in
-    let result = execute schema ~ctx ~query:gql_req.query
-      ?variables:gql_req.variables
-      ?operation_name:gql_req.operation_name
-      ()
-    in
-    match result with
-    | Ok (`Response data) ->
-      Response.json (basic_to_safe data)
-    | Ok (`Stream _) ->
-      (* Streaming responses need WebSocket/SSE - return error for HTTP *)
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [
-          `Assoc [("message", `String "Subscriptions require WebSocket connection")]
-        ])])
-    | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)
+let handler ?(enable_introspection = true) ~context schema req =
+  (* Every other method has to leave things as they are. A link or an image on another
+     site can send a GET with the cookies of a user. HEAD comes here too. *)
+  let may_change = Request.meth req = `POST in
+  let request = if may_change then parse_request (Request.body req) else request_in_query req in
+  match request with
+  | None -> refuse "Invalid GraphQL request"
+  | Some { query; operation_name; variables } -> (
+      match Graphql_document.read ?operation_name query with
+      | Error message -> refuse message
+      | Ok { optype = Mutation; _ } when not may_change ->
+        refuse ~status:`Method_not_allowed "A mutation needs a POST"
+        |> Response.with_header "allow" "POST"
+      | Ok operation
+        when (not enable_introspection) && Graphql_document.asks_about_schema operation ->
+        introspection_is_off ()
+      | Ok operation -> (
+          match run schema (context req) ?variables operation with
+          | Ok (`Response data) -> Response.json (basic_to_safe data)
+          | Ok (`Stream _) -> refuse "Subscriptions are not served over HTTP"
+          | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)))
 
 (** GraphQL Playground HTML handler
 
@@ -335,94 +313,20 @@ let playground_handler ?(endpoint = "/graphql") _req =
   in
   Response.html html
 
-(** Introspection handler (GET /graphql)
-
-    Handles introspection queries for schema discovery tools.
-*)
-let introspection_handler schema req =
-  (* Check for introspection query in URL params *)
-  match Request.query "query" req with
-  | None -> playground_handler req
-  | Some query ->
-    let ctx = () in
-    let result = execute schema ~ctx ~query () in
-    match result with
-    | Ok (`Response data) -> Response.json (basic_to_safe data)
-    | Ok (`Stream _) ->
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [
-          `Assoc [("message", `String "Streams not supported via GET")]
-        ])])
-    | Error response -> Response.json ~status:`Bad_request (basic_to_safe response)
-
 (** {1 Middleware} *)
 
-(** GraphQL middleware for adding GraphQL endpoints
-
-    Adds both POST and GET handlers at the specified path.
-
-    {[
-      let app =
-        Kirin.graphql_middleware ~path:"/graphql" schema
-        @@ Kirin.logger
-        @@ routes
-    ]}
-*)
-(** Return [true] when [query] contains an introspection field
-    ([__schema] or [__type]) at the operation level. *)
-let is_introspection_query query =
-  (* Lightweight substring check: avoids a full parse for the common case.
-     Introspection field names are reserved by the spec and cannot appear
-     as user-defined fields, so a substring match is sufficient.
-     Uses plain String operations instead of Str to avoid global state. *)
-  let contains_substring haystack needle =
-    let nlen = String.length needle in
-    let hlen = String.length haystack in
-    if nlen > hlen then false
-    else
-      let rec check i =
-        if i > hlen - nlen then false
-        else if String.sub haystack i nlen = needle then true
-        else check (i + 1)
-      in
-      check 0
-  in
-  contains_substring query "__schema" || contains_substring query "__type"
-
-let introspection_forbidden_response =
-  Response.json ~status:`Forbidden
-    (`Assoc [("errors", `List [
-      `Assoc [("message", `String "Introspection is disabled")]
-    ])])
-
-let middleware ?(path = "/graphql") ?(make_ctx = fun _req -> ()) ?(enable_introspection = true) schema =
-  let post_handler = handler ~make_ctx schema in
-  let get_handler = introspection_handler schema in
+let middleware ?(path = "/graphql") ?(enable_introspection = true) ~context schema =
+  let answer = handler ~enable_introspection ~context schema in
   fun next req ->
-    let req_path = Request.path req in
-    let method_ = Request.meth req in
-    if req_path = path then
-      match method_ with
-      | `POST ->
-        if (not enable_introspection) then
-          (* Check if the POST body contains an introspection query *)
-          let body = Request.body req in
-          match parse_request body with
-          | Some gql_req when is_introspection_query gql_req.query ->
-            introspection_forbidden_response
-          | _ -> post_handler req
-        else
-          post_handler req
-      | `GET ->
-        if enable_introspection then
-          get_handler req
-        else
-          introspection_forbidden_response
-      | _ ->
-        Response.empty `Method_not_allowed
-        |> Response.with_header "allow" "GET, POST"
+    if Request.path req <> path then next req
     else
-      next req
+      match Request.meth req with
+      | `POST -> answer req
+      | (`GET | `HEAD) when Option.is_some (Request.query "query" req) -> answer req
+      | `GET | `HEAD ->
+        if enable_introspection then playground_handler ~endpoint:path req
+        else introspection_is_off ()
+      | _ -> Response.empty `Method_not_allowed |> Response.with_header "allow" "GET, HEAD, POST"
 
 (** {1 Subscription Support (via WebSocket/SSE)} *)
 
@@ -471,63 +375,24 @@ let error_with_path message path =
 
 (** {1 Batched Queries} *)
 
-(** Handle batched GraphQL queries (array of requests)
-
-    Some clients (like Apollo) send multiple queries in a single request.
-*)
 (** Maximum number of queries in a single batched request.
     Prevents resource exhaustion from unbounded batch payloads. *)
 let max_batch_size = 10
 
-let batched_handler ?(max_batch = max_batch_size) ?(make_ctx = fun _req -> ()) schema req =
-  match Json.parse (Request.body req) with
-  | Error _ ->
-    Response.json ~status:`Bad_request
-      (`Assoc [("errors", `List [`Assoc [("message", `String "Invalid JSON")]])])
-  | Ok json ->
-    match json with
-    | `List requests when List.length requests > max_batch ->
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [`Assoc [
-          ("message", `String (Printf.sprintf "Batch size %d exceeds maximum of %d" (List.length requests) max_batch))
-        ]])])
-    | `List requests ->
-      (* Batched request *)
-      let results = List.map (fun request_json ->
-        let query_opt = match request_json with
-          | `Assoc assoc -> List.assoc_opt "query" assoc
-          | _ -> None
-        in
-        match query_opt with
-        | Some (`String query) ->
-          let variables = match request_json with
-            | `Assoc assoc ->
-              (match List.assoc_opt "variables" assoc with
-               | Some `Null -> None
-               | Some v -> Some v
-               | None -> None)
-            | _ -> None
-          in
-          let operation_name = match request_json with
-            | `Assoc assoc ->
-              (match List.assoc_opt "operationName" assoc with
-               | Some (`String n) -> Some n
-               | _ -> None)
-            | _ -> None
-          in
-          let ctx = make_ctx req in
-          let result = execute schema ~ctx ~query ?variables ?operation_name () in
-          (match result with
-           | Ok (`Response data) -> basic_to_safe data
-           | Ok (`Stream _) -> `Assoc [("errors", `List [`Assoc [("message", `String "Subscriptions not supported in batch")]])]
-           | Error response -> basic_to_safe response)
-        | _ ->
-          `Assoc [("errors", `List [`Assoc [("message", `String "Missing query field")]])]
-      ) requests in
-      Response.json (`List results)
-    | `Assoc _ ->
-      (* Single request - delegate to normal handler *)
-      handler ~make_ctx schema req
-    | _ ->
-      Response.json ~status:`Bad_request
-        (`Assoc [("errors", `List [`Assoc [("message", `String "Invalid request format")]])])
+let batched_handler ?(max_batch = max_batch_size) ~context schema req =
+  let answer json =
+    match request_of_json json with
+    | None -> basic_to_safe (request_error "Missing query field")
+    | Some { query; operation_name; variables } -> (
+        match execute schema ~ctx:(context req) ~query ?variables ?operation_name () with
+        | Ok (`Response data) -> basic_to_safe data
+        | Ok (`Stream _) -> basic_to_safe (request_error "Subscriptions not supported in batch")
+        | Error response -> basic_to_safe response)
+  in
+  match Request.meth req, Json.parse (Request.body req) with
+  | `POST, Ok (`List requests) ->
+    let count = List.length requests in
+    if count > max_batch then
+      refuse (Printf.sprintf "Batch size %d exceeds maximum of %d" count max_batch)
+    else Response.json (`List (List.map answer requests))
+  | _, (Ok _ | Error _) -> handler ~context schema req
