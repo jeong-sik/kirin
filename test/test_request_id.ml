@@ -140,6 +140,7 @@ let whoever_writes () =
     match Request.path req with
     | "/first" ->
       Request.background req (fun () -> sleep 10.; Logger.info "background");
+      Eio.Promise.await_exn (Request.fork req (fun () -> sleep 1.; Logger.info "fork"));
       view ();
       Domain.join (Domain.spawn (fun () -> Logger.info "another domain"));
       Kirin.text "ok"
@@ -154,7 +155,7 @@ let whoever_writes () =
     Alcotest.(list (pair string (option string)))
     "each line has the id of its request"
     [
-      ("view", Some "0"); ("another domain", None);
+      ("fork", Some "0"); ("view", Some "0"); ("another domain", None);
       ("Failed: GET /raises: Failure(\"a defect\")", Some "1"); ("fiber", Some "2");
       ("background", Some "0"); ("stream", Some "2");
       ("Response cut short: GET /stream: Failure(\"it breaks\")", Some "2");

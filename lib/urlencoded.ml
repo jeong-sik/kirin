@@ -47,3 +47,24 @@ let parse ?(max_fields = default_max_fields) text =
     | Seq.Cons (pair, rest) -> collect (count + 1) (pair :: pairs) rest
   in
   collect 0 [] (fields text)
+
+(* https://url.spec.whatwg.org/#urlencoded-serializing *)
+let encode pairs =
+  let text = Buffer.create 64 in
+  let add part =
+    String.iter
+      (function
+        | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '*' | '-' | '.' | '_') as c ->
+          Buffer.add_char text c
+        | ' ' -> Buffer.add_char text '+'
+        | c -> Printf.bprintf text "%%%02X" (Char.code c))
+      part
+  in
+  List.iteri
+    (fun i (name, value) ->
+      if i > 0 then Buffer.add_char text '&';
+      add name;
+      Buffer.add_char text '=';
+      add value)
+    pairs;
+  Buffer.contents text

@@ -146,6 +146,19 @@ let redirect ?(status = `Found) location =
 let redirect_permanent location =
   redirect ~status:`Moved_permanently location
 
+(* Browsers read a backslash as a slash, and drop tabs and line breaks before they
+   look at an address. https://url.spec.whatwg.org/#concept-basic-url-parser *)
+let is_local target =
+  String.starts_with ~prefix:"/" target
+  && (not (String.starts_with ~prefix:"//" target))
+  && String.for_all (function '\\' | '\000' .. '\031' | '\127' -> false | _ -> true) target
+
+let redirect_local ?status ~default target =
+  redirect ?status
+    (match target with
+     | Some target when is_local target -> target
+     | Some _ | None -> default)
+
 let problem ?kind ?title ?detail ?members status =
   check_error ~fn:"problem" status;
   {
@@ -166,6 +179,38 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
    | Some _ | None -> ());
   { (make ~status (`String "")) with body = Stream { length; write = (fun { send; _ } -> write send) } }
   |> with_headers headers
+
+(* An Eio sink over the [send] of a streamed body. *)
+module Body_sink = struct
+  type t = string -> unit
+
+  (* A buffer can be as long as a file. So each call takes one slice of it, and whoever writes
+     calls again for the rest. *)
+  let single_write send buffers =
+    match Cstruct.shiftv buffers 0 with
+    | [] -> send ""; 0
+    | buffer :: _ ->
+      let length = min (Cstruct.length buffer) Kirin_http.Output.slice_size in
+      send (Cstruct.to_string ~len:length buffer);
+      length
+
+  let copy send ~src = Eio.Flow.Pi.simple_copy ~single_write send ~src
+end
+
+let body_sink =
+  let operations = Eio.Flow.Pi.sink (module Body_sink) in
+  fun send -> Eio.Resource.T (send, operations)
+
+let stream_flow ?status ?headers ?length write =
+  stream ?status ?headers ?length (fun send -> write (body_sink send))
+
+let attachment name t =
+  if Http.Status.to_int t.status >= 400 then t
+  else
+    let headers =
+      Http.Header.replace t.headers "content-disposition" (Content_disposition.attachment name)
+    in
+    { t with headers }
 
 (** The answer to a request for another protocol *)
 let upgrade ~protocol ?(headers = []) run =

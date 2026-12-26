@@ -53,6 +53,10 @@ let whoever_runs () =
   let handler ~sleep req =
     let work name seconds = Trace.span name (fun () -> sleep seconds) in
     Kirin.Request.background req (fun () -> sleep 8.; work "background" 50.);
+    (* It goes on when the handler has returned. *)
+    let (_ : unit Eio.Promise.or_exn) =
+      Kirin.Request.fork req (fun () -> sleep 2.; work "fork" 6.)
+    in
     Trace.span "view" (fun () ->
       sleep 1.;
       work "query" 2.;
@@ -63,7 +67,7 @@ let whoever_runs () =
   in
   let spans = spans_of handler (last "/") in
   check Alcotest.string "each one finds its parent"
-    "GET[view[query a fiber another] stream background]" (tree spans);
+    "GET[view[query a fiber another] fork stream background]" (tree spans);
   let trace_ids = List.map (fun (span : Trace.span) -> span.trace_id) spans in
   check Alcotest.int "one trace" 1 (List.length (List.sort_uniq compare trace_ids));
   let request = named "GET" spans in
@@ -75,7 +79,7 @@ let whoever_runs () =
       check (Alcotest.float 1e-6) (name ^ ": lasts") lasts (seconds span))
     [
       ("GET", 0., 10.); ("view", 0., 6.); ("query", 1., 2.); ("a fiber", 4., 1.);
-      ("another", 5., 1.); ("stream", 7., 3.); ("background", 8., 50.);
+      ("another", 5., 1.); ("fork", 2., 6.); ("stream", 7., 3.); ("background", 8., 50.);
     ]
 
 let each_request () =

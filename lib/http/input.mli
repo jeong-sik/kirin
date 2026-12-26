@@ -3,9 +3,7 @@
     It differs from [Eio.Buf_read] in one point: a read can outlive the fiber
     that waits for it. A server listens for the end of the connection while a
     handler runs; when the handler is done, nobody waits for that read any
-    more, and it becomes the first read of the next request. With TLS every
-    read has to be like that: cancelling one inside a record makes the
-    connection unusable.
+    more, and it becomes the first read of the next request.
 
     Several fibers may wait at the same time; they share one read. *)
 
@@ -16,11 +14,10 @@ type t
     grows while reads fill it. It goes back to that size when everything was
     consumed and less than that arrives at a time.
 
-    With [~reads_in:sw] each read runs in a fiber of [sw] and goes on when the
-    fiber that asked for it is cancelled. Without it, only the reads of
-    {!read_ahead} do; that saves a fiber for each read of a socket, where
-    cancelling is harmless. *)
-val create : ?initial_size:int -> ?reads_in:Eio.Switch.t -> max_size:int -> _ Eio.Flow.source -> t
+    [source] must not lose anything when a read is cancelled. The one of a
+    socket does not, and that of a connection with TLS ([Kirin_tls.Flow])
+    neither. *)
+val create : ?initial_size:int -> max_size:int -> _ Eio.Flow.source -> t
 
 (** What has arrived. The view is valid until the next call of {!ensure} or
     {!read_ahead}. *)

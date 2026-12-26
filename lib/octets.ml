@@ -27,3 +27,12 @@ let escaped_byte text i =
     | Some high, Some low -> Some (Char.chr ((high * 16) + low))
     | None, _ | _, None -> None
   else None
+
+let escape ~plain text =
+  let escaped = Buffer.create (String.length text) in
+  String.iter
+    (fun c ->
+      if plain c then Buffer.add_char escaped c
+      else Printf.bprintf escaped "%%%02X" (Char.code c))
+    text;
+  Buffer.contents escaped

@@ -8,7 +8,6 @@ type last_read =
 
 type t = {
   source : Eio.Flow.source_ty Eio.Resource.t;
-  reads_in : Eio.Switch.t option;
   initial_size : int;
   mutable max_size : int;
   mutable buffer : Cstruct.t;
@@ -28,12 +27,11 @@ type t = {
 
 let default_initial_size = 4096
 
-let create ?(initial_size = default_initial_size) ?reads_in ~max_size source =
+let create ?(initial_size = default_initial_size) ~max_size source =
   if max_size <= 0 then invalid_arg "Input.create: max_size must be positive";
   let initial_size = min initial_size max_size in
   {
     source = (source :> Eio.Flow.source_ty Eio.Resource.t);
-    reads_in;
     initial_size;
     max_size;
     buffer = Cstruct.create initial_size;
@@ -121,7 +119,7 @@ let rec ensure t n =
   if t.length < n then begin
     if n > t.max_size then raise Full;
     if t.ended then raise End_of_file;
-    await_read t ~reads_in:t.reads_in;
+    await_read t ~reads_in:None;
     ensure t n
   end
 

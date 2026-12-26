@@ -4,9 +4,9 @@ let contents r = Cstruct.to_string (Input.peek r)
 
 let check_contents name expected r = Alcotest.(check string) name expected (contents r)
 
-let scripted ?reads_in ?(initial_size = 16) ?(max_size = 64) () =
+let scripted ?(initial_size = 16) ?(max_size = 64) () =
   let connection = Wire.scripted () in
-  connection, Input.create ~initial_size ?reads_in ~max_size (Wire.source connection)
+  connection, Input.create ~initial_size ~max_size (Wire.source connection)
 
 let event = Alcotest.of_pp (fun ppf -> function
   | `More -> Fmt.string ppf "More" | `End -> Fmt.string ppf "End" | `Full -> Fmt.string ppf "Full")
@@ -165,22 +165,14 @@ let the_reading_fiber_is_cancelled () =
   Alcotest.(check (option event)) "it goes on" (Some `More) !seen;
   check_contents "the bytes" "ab" r
 
-let where_reads_run () =
-  let cancelled_reads ~detached =
-    let connection = Wire.scripted () in
-    Eio_mock.Backend.run (fun () ->
-      Eio.Switch.run @@ fun sw ->
-      let reads_in = if detached then Some sw else None in
-      let r = Input.create ?reads_in ~max_size:64 (Wire.source connection) in
-      Wire.interrupt (fun () -> Input.ensure r 1);
-      let cancelled = connection.cancelled in
-      Wire.arrives connection "ab";
-      Input.ensure r 1;
-      check_contents "the bytes are there for the next one" "ab" r;
-      cancelled)
-  in
-  Alcotest.(check int) "in the fiber that asks" 1 (cancelled_reads ~detached:false);
-  Alcotest.(check int) "in the switch" 0 (cancelled_reads ~detached:true)
+let a_read_is_cancelled () =
+  Eio_mock.Backend.run @@ fun () ->
+  let connection, r = scripted () in
+  Wire.interrupt (fun () -> Input.ensure r 1);
+  Alcotest.(check int) "it runs in the fiber that asks" 1 connection.cancelled;
+  Wire.arrives connection "ab";
+  Input.ensure r 1;
+  check_contents "the bytes are there for the next one" "ab" r
 
 (* Whoever reads in whatever steps sees the bytes in their order. *)
 type step = Ensure of int | Consume of int | Read_ahead | Interrupted_read_ahead
@@ -255,6 +247,6 @@ let tests =
     Alcotest.test_case "a read outlives its fiber" `Quick a_read_outlives_its_fiber;
     Alcotest.test_case "waiting together" `Quick waiting_together;
     Alcotest.test_case "the reading fiber is cancelled" `Quick the_reading_fiber_is_cancelled;
-    Alcotest.test_case "where reads run" `Quick where_reads_run;
+    Alcotest.test_case "a read is cancelled" `Quick a_read_is_cancelled;
     QCheck_alcotest.to_alcotest any_steps;
   ]
