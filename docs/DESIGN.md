@@ -145,8 +145,8 @@ server, and a promise that tells it when the server wants to stop.
 
 ### WebSocket connections
 
-The application gets whole messages and sends whole messages. Four decisions are
-behind that.
+The application gets whole messages and sends whole messages. These decisions
+are behind that.
 
 1. **One fiber always reads.** It reads while the application is busy, so that
    pings get their answer. What it has read waits in a queue that is bounded in
@@ -160,6 +160,17 @@ behind that.
    seconds.
 4. **The first to end the connection decides the code.** There is one state that
    only goes forward, so two Close frames cannot be sent.
+5. **A frame that has begun leaves, whatever its sender does.** A `send` under a
+   timeout may be cancelled, and half a frame would end the connection. So a
+   fiber of the connection writes the frame, and the one that asked waits for it.
+   This differs from rules 7 and 8, because the frame after next may belong to
+   somebody else.
+6. **The connection does not wait for the function.** When both sides have said
+   goodbye, the TCP connection ends too. The function may finish what it is
+   doing, for as long as a handler may take.
+7. **A connection belongs to one domain.** Using it from another one raises. A
+   lock would make that safe, but would also let one domain wait for the clients
+   of another. Domains reach each other through a hub, see section 9.
 
 ## 5. Time and size limits
 
@@ -221,6 +232,9 @@ Deadlines use the monotonic clock. Tests move a mock clock.
 - Query parameters, forms and JSON bodies are described by a value, and the
   result is a typed record or a list of all problems. One description also feeds
   the OpenAPI document.
+- All JSON from outside is read by one function. It accepts what RFC 8259 defines
+  and nothing else, up to 128 values inside each other. A schema also refuses a
+  name that an object repeats: two readers would take different values.
 - The address, scheme and host of a client behind proxies come from forwarded
   headers only when the peer's address is in a declared range.
 
@@ -252,12 +266,37 @@ Deadlines use the monotonic clock. Tests move a mock clock.
 
 ### Many clients on one stream
 
-A hub sends each event to every subscriber and never waits for one. Each has a
-queue of fixed length. When it is full, that client is behind by more than the
-queue: its stream ends, it reconnects, and the hub replays what it missed from
-`Last-Event-ID`, or says that events are missing. A comment every 15 seconds
-keeps proxies from closing a quiet stream. A subscription ends with its
-response, whatever ended it.
+A hub keeps the last messages in one place, 1,000 unless told otherwise, and a
+subscription is a position in them. It works for WebSocket connections and event
+streams, and from every domain.
+
+The usual design is a queue for each subscriber. Then somebody has to decide what
+happens when one is full, and somebody has to remove the queue of a client that
+has left. With positions neither question comes up:
+
+- Publishing waits for nobody. It writes one entry, however many follow.
+- A subscriber that leaves has nothing to give back, so nothing can be forgotten.
+- Being too slow and coming back too late are the same case: the hub no longer
+  has the next message. The subscriber is told how many it has missed, and
+  decides what that means.
+
+What it costs: the memory for the last messages is taken also when nobody
+follows, and one busy topic moves the others in the same hub out sooner.
+
+An event stream on top of it (`Sse.follow`) needs two functions from the
+application: how things are now, and how one message changes that. A new client
+gets the first and then the second for each message. One that comes back with
+`Last-Event-ID` goes on where it was. One that has missed something gets the
+first again. The subscription begins before the state is read, so no change is
+lost in between.
+
+A line every 15 seconds keeps proxies from closing a quiet stream, and finds
+clients that are gone. When the server stops, the streams end and the browsers
+come back.
+
+A hub reaches one process. Several processes need a broker between them, such as
+`LISTEN`/`NOTIFY` of PostgreSQL, whose messages each process publishes in its own
+hub.
 
 ## 10. Security defaults
 
@@ -294,13 +333,14 @@ A bug is fixed together with a test that failed before.
 | 3 | Start, stop, readiness | |
 | 4 | Router, error rendering | |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
-| | Event hub | |
+| | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | 6 | TLS, HTTP/2 | |
 | 7 | Test client on an in-memory connection | |
 
-Cookies and passwords, templates and translations, database pool and
-migrations, typed input: these do not depend on the engine and are built next to
-it.
+Four parts do not depend on the engine and are built next to it: cookies and
+passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
+([#163](https://github.com/jeong-sik/kirin/pull/163)), templates and
+translations, and the database pool with migrations.
 
 ## 13. Not decided
 
