@@ -31,23 +31,23 @@ let routes =
         Kirin.text big_text
         |> Kirin.with_header "content-length" (string_of_int (String.length big_text)));
       Kirin.get "/chunks" (fun _ ->
-        Kirin.Stream.response (write_chunks [ "one,"; ""; "two,"; "three" ]));
+        Kirin.stream (write_chunks [ "one,"; ""; "two,"; "three" ]));
       Kirin.get "/sized" (fun _ ->
-        Kirin.Stream.response ~length:8 (write_chunks [ "one,"; "two." ]));
-      Kirin.get "/too-short" (fun _ -> Kirin.Stream.response ~length:8 (write_chunks [ "one," ]));
+        Kirin.stream ~length:8 (write_chunks [ "one,"; "two." ]));
+      Kirin.get "/too-short" (fun _ -> Kirin.stream ~length:8 (write_chunks [ "one," ]));
       Kirin.get "/too-long" (fun _ ->
-        Kirin.Stream.response ~length:8 (write_chunks [ "one,"; "two,three" ]));
+        Kirin.stream ~length:8 (write_chunks [ "one,"; "two,three" ]));
       Kirin.get "/fails" (fun _ ->
-        Kirin.Stream.response (fun send -> send "partial"; failwith secret));
+        Kirin.stream (fun send -> send "partial"; failwith secret));
       Kirin.get "/flow" (fun _ ->
-        Kirin.Stream.flow_response (fun sink ->
+        Kirin.Response.stream_flow (fun sink ->
           Eio.Flow.copy (Eio.Flow.string_source big_text) sink));
       Kirin.get "/no-content" (fun _ -> Kirin.empty `No_content);
       Kirin.get "/not-modified" (fun _ ->
         Kirin.empty `Not_modified |> Kirin.with_header "etag" {|"v1"|});
       Kirin.get "/bye" (fun _ -> Kirin.text "bye" |> Kirin.with_header "Connection" "close");
       Kirin.head "/chunks" (fun _ ->
-        Kirin.Stream.response (fun _ -> failwith "a HEAD request must not run the writer"));
+        Kirin.stream (fun _ -> failwith "a HEAD request must not run the writer"));
       Kirin.head "/text" (fun _ -> Kirin.text "hello");
       Kirin.head "/known" (fun _ ->
         Kirin.empty `OK |> Kirin.with_header "Content-Length" "12345") ]
@@ -77,22 +77,6 @@ let test_stale_length_is_replaced () =
   let answers = T.responses (exchange (get "/stale" ^ get ~headers:close "/ok")) in
   check_answers "the real body, then the next response" [ (200, "short"); (200, "ok") ] answers
 
-let gunzip s =
-  let input = De.bigstring_create De.io_buffer_size in
-  let output = De.bigstring_create De.io_buffer_size in
-  let pos = ref 0 in
-  let refill buf =
-    let len = min (String.length s - !pos) De.io_buffer_size in
-    Bigstringaf.blit_from_string s ~src_off:!pos buf ~dst_off:0 ~len;
-    pos := !pos + len;
-    len
-  in
-  let plain = Buffer.create (String.length s) in
-  let flush buf len = Buffer.add_string plain (Bigstringaf.substring buf ~off:0 ~len) in
-  match Gz.Higher.uncompress ~refill ~flush input output with
-  | Ok _ -> Buffer.contents plain
-  | Error (`Msg m) -> Alcotest.failf "gunzip: %s" m
-
 let test_compressed_body_has_its_own_length () =
   let answers =
     T.responses
@@ -102,7 +86,7 @@ let test_compressed_body_has_its_own_length () =
   let r = first answers in
   Alcotest.(check (option string)) "compressed" (Some "gzip") (T.header "content-encoding" r);
   Alcotest.(check bool) "smaller" true (String.length (T.body r) < String.length big_text);
-  Alcotest.(check string) "the whole text" big_text (gunzip (T.body r));
+  Alcotest.(check string) "the whole text" big_text (T.gunzip (T.body r));
   Alcotest.(check (list int)) "the connection goes on" [ 200; 200 ]
     (List.map (fun r -> r.T.status) answers)
 
@@ -157,7 +141,7 @@ let test_concurrent_sends_stay_whole () =
   let handler =
     Kirin.router
       [ Kirin.get "/" (fun _ ->
-          Kirin.Stream.response (fun send ->
+          Kirin.stream (fun send ->
             Eio.Fiber.both (fun () -> send_all send 'a') (fun () -> send_all send 'b'))) ]
   in
   let body = T.body (T.only_response (exchange ~handler (get ~headers:close "/"))) in
@@ -173,7 +157,7 @@ let test_send_after_the_end_is_refused () =
   let handler =
     Kirin.router
       [ Kirin.get "/escape" (fun _ ->
-          Kirin.Stream.response (fun send -> escaped := send; send "body"));
+          Kirin.stream (fun send -> escaped := send; send "body"));
         Kirin.get "/late" (fun _ ->
           match !escaped "stray" with
           | () -> Kirin.text "sent"
@@ -240,7 +224,7 @@ let flood_chunk = String.make (64 * 1024) 'x'
 let watched_stream produce =
   let released, release = Eio.Promise.create () in
   let handler _ =
-    Kirin.Stream.response (fun send ->
+    Kirin.stream (fun send ->
       Eio.Switch.run @@ fun sw ->
       Eio.Switch.on_release sw (fun () -> Eio.Promise.resolve release ());
       produce send)
@@ -309,50 +293,6 @@ let test_empty_send_sends_the_headers () =
   | Ok () -> ()
   | Error `Timeout -> Alcotest.fail "no headers before the first chunk"
 
-(* -- files --------------------------------------------------------------- *)
-
-let with_file content f =
-  let path = Filename.temp_file "kirin_framing" ".txt" in
-  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
-  Out_channel.with_open_bin path (fun oc -> output_string oc content);
-  f path
-
-let file_routes path =
-  Kirin.router
-    [ Kirin.get "/file" (fun _ -> Kirin.stream_file ~chunk_size:1000 path);
-      Kirin.get "/missing" (fun _ -> Kirin.stream_file (path ^ ".missing"));
-      Kirin.get "/directory" (fun _ -> Kirin.stream_file_inline (Filename.dirname path)) ]
-
-let check_files () =
-  with_file big_text @@ fun path ->
-  let answers =
-    T.responses
-      (exchange ~handler:(file_routes path)
-         (get "/file" ^ get "/missing" ^ get ~headers:close "/directory"))
-  in
-  check_answers "the file, then no file" [ (200, big_text); (404, not_found); (404, not_found) ] answers;
-  check_framing "the length is announced" "sized" (first answers)
-
-(* The path goes through a file, or has a name no file can have. *)
-let check_impossible_paths () =
-  with_file big_text @@ fun path ->
-  let below = path ^ "/below"
-  and long = Filename.concat (Filename.dirname path) (String.make 300 'a') in
-  List.iter
-    (fun path ->
-      Alcotest.(check int) "404" 404
-        (Kirin.Response.status_code (Kirin.stream_file path)))
-    [ below; long ]
-
-let check_all_files () = check_files (); check_impossible_paths ()
-let test_files_blocking () = check_all_files ()
-
-let test_files_eio () =
-  Eio_main.run (fun env ->
-    Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
-    check_impossible_paths ());
-  check_files ()
-
 let () =
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "Response framing"
@@ -365,7 +305,7 @@ let () =
           case "a declared length is sent" test_declared_length_is_sent;
           case "a wrong length cuts the connection" test_wrong_length_cuts;
           case "a writer that raises cuts the connection" test_failed_writer_cuts;
-          case "flow_response sends what the writer writes" test_flow_response;
+          case "stream_flow sends what the writer writes" test_flow_response;
           case "sends of two fibers do not mix" test_concurrent_sends_stay_whole;
           case "a send after the end is refused" test_send_after_the_end_is_refused ] );
       ( "HTTP/1.0",
@@ -377,7 +317,4 @@ let () =
       ( "client",
         [ case "a client that reads nothing is dropped" test_stalled_client_is_dropped;
           case "a client that leaves stops the writer" test_client_that_leaves_stops_the_writer;
-          case "an empty chunk sends the headers" test_empty_send_sends_the_headers ] );
-      ( "file",
-        [ case "blocking file system" test_files_blocking;
-          case "Eio file system" test_files_eio ] ) ]
+          case "an empty chunk sends the headers" test_empty_send_sends_the_headers ] ) ]

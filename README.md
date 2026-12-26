@@ -41,17 +41,18 @@ let () = Kirin.start ~port:8000
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
-- **Static files** - With MIME type detection and caching
+- **Static files** - URLs with the hash of the file, gzip, ranges
 - **Rate limiting** - So many requests in so many seconds for each client
 - **Behind a proxy** - Who asks, for which host and whether over HTTPS, from the proxies that you name
-- **Compression** - Gzip and deflate support
-- **ETag caching** - Automatic 304 responses
+- **Compression** - gzip for the clients that take it
+- **Conditional requests** - 304 for what a client has already, 412 for a lost update
+- **Cache-Control** - One policy for a group of routes
 
 ### Components
-- **Streaming I/O** - Large file handling without memory overflow
+- **Streaming** - Downloads and uploads that are never whole in memory
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
 - **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
-- **LRU Cache** - In-memory caching with TTL support
+- **Cache** - Values in memory with an expiry; requests that need the same one share the work
 - **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
 ## Installation
@@ -67,7 +68,7 @@ opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 - http 6.x
 - yojson, uri
 - digestif (for HMAC/hashing)
-- decompress (for gzip/deflate)
+- decompress (for gzip)
 
 ## Quick Start
 
@@ -299,8 +300,8 @@ let () = Kirin.start ~port:8000
   @@ Kirin.timing              (* X-Response-Time header *)
   @@ Kirin.security_headers    (* No frames of other sites, no guessing of types *)
   @@ Kirin.cors (`Only [ "https://app.example.com" ]) (* Pages that may read responses *)
-  @@ Kirin.compress            (* Gzip/deflate compression *)
-  @@ Kirin.etag                (* ETag caching *)
+  @@ Kirin.compress            (* gzip *)
+  @@ Kirin.etag                (* 304 for a page that the client has already *)
   @@ Kirin.on_problem error_page (* How errors look *)
   @@ Kirin.rate_limit 300 ~per:60. (* 300 requests a minute for each client *)
   @@ Kirin.router routes
@@ -323,7 +324,8 @@ let request_id : Kirin.middleware =
 An exception of a handler goes through the middlewares as through any other
 function. So a transaction around the handler is rolled back, and what comes after
 `let response = handler req in` is skipped. `Kirin.on_response` is for what belongs
-to every response. `logger`, `timing`, `cors` and `on_problem` are made with it.
+to every response. `logger`, `timing`, `cors`, `cache_control` and `on_problem` are
+made with it.
 
 ### Pages of Other Sites
 
@@ -373,14 +375,78 @@ limit counts for each client. `canonical` sends everybody to one address, also f
 ## Static Files
 
 ```ocaml
-let () = Kirin.start ~port:8000
-  @@ Kirin.logger
-  @@ Kirin.static "/assets" ~dir:"./public"
-  @@ routes
+let assets = Kirin.Static.load_exn ~at:"/assets" "public"
 
-(* GET /assets/style.css -> ./public/style.css *)
-(* GET /assets/js/app.js -> ./public/js/app.js *)
+let home _req =
+  Kirin.html (Printf.sprintf {|<link rel="stylesheet" href="%s">|}
+    (Kirin.Static.url assets "app.css"))
+
+let () = Kirin.start
+  @@ Kirin.static assets
+  @@ Kirin.compress
+  @@ Kirin.router [
+       Kirin.get "/" home;
+       Kirin.get "/robots.txt" (Kirin.file "robots.txt");
+     ]
 ```
+
+`url` returns `/assets/app.3f2a9c1d.css`. The name has the beginning of the hash
+of the file in it, so browsers keep it for a year without asking. When the file
+changes, the pages name another URL. `/assets/app.css` works too, and browsers ask
+each time whether it is still the same.
+
+`load_exn` reads the directory once, when the program starts. In development use
+`Kirin.Static.live ~at:"/assets" "public"`, which looks at the disk for each
+request. Names that start with a dot, such as `.env`, are not shown.
+
+Files that not everybody may see need `~for_one_user:true`, or a CDN keeps them. For
+an application in one page there is `Kirin.get "/*" (Kirin.Static.page files
+"index.html")`. Both are in the [API reference](docs/API.md#static-files).
+
+## Caching
+
+```ocaml
+(* Browsers may show a post for a minute without asking, a CDN for ten. *)
+let blog = Kirin.scope "/posts"
+  [ Kirin.cache_control (Kirin.Cache_control.public ~s_maxage:600 60) ]
+  [ Kirin.get "/:id" show_post ]
+```
+
+A page that sets a cookie is only for the browser that gets it, and an error is
+kept by nobody, whatever the policy says.
+
+`Kirin.etag` compares each page with what the client has already, and answers with
+a 304 without a body when it is the same. The handler still makes the page. One
+that knows the version first saves that work too:
+
+```ocaml
+(* The layout is in the program, and each page names its style sheet. *)
+let release =
+  Digest.to_hex (Digest.file Sys.executable_name) ^ Kirin.Static.version assets
+
+let show_post req =
+  let post = Posts.find (Kirin.param "id" req) in
+  Kirin.Conditional.respond req
+    ~etag:(Kirin.Etag.weak [ string_of_int post.revision; release ])
+    (fun () -> Kirin.html (page post))
+```
+
+The tag names everything that the page is made of, so also the user and the language
+if the page depends on them. What it leaves out stays old for those who have the page.
+
+`Kirin.Cache` keeps values in memory. When a hundred requests need the same user at
+once, one of them asks the database and the others wait for the result:
+
+```ocaml
+let users = Kirin.Cache.create ~default_ttl:60. ()
+
+let find_user db id =
+  Kirin.Cache.get_or_set_result users id (fun () -> Users.find db id)
+```
+
+An `Ok` is kept. An `Error` is not, so the next request asks the database again.
+
+[`examples/site`](examples/site/main.ml) has all of this in one program.
 
 ## Templates
 
@@ -545,7 +611,8 @@ while it arrives. Its documentation has an example that saves them, and deletes
 them again when the upload breaks off.
 
 The file name comes from the client. It has no directories, but store the file
-under a name of your own.
+under a name of your own. [`examples/streaming`](examples/streaming/main.ml) does
+so with files of up to 100 MiB, and shows them again as downloads.
 
 ## Cookies
 
