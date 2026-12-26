@@ -19,6 +19,14 @@
  (name test_auth)
  (libraries kirin kirin.auth alcotest str unix eio eio_main hmap))
 
+; Who sends a request, and whether they may. auth_support.ml is shared.
+
+(tests
+ (names test_signed)
+ (modules test_signed auth_support)
+ (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock fmt
+  http qcheck-core qcheck-alcotest yojson))
+
 (test
  (name test_password)
  (libraries kirin.auth base64 alcotest eio eio_main))
