@@ -148,6 +148,7 @@ let write channel line ~missing =
        t.missing <- Some { lines = 1; channel; say = missing };
        t.lost <- t.lost + 1
      | Some before ->
+       t.missing <- Some { before with lines = before.lines + 1 };
        t.lost <- t.lost + 1);
     Condition.signal t.changed;
     (t.size, t.threads > 0)

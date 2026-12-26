@@ -62,7 +62,7 @@ let shorten ~may_go members =
     else (member :: kept, too_much)
   in
   let too_much = String.length (String.concat "," members) - most_bytes in
-  List.rev (fst (List.fold_right leave_out (List.rev members) ([], too_much)))
+  fst (List.fold_right leave_out members ([], too_much))
 
 (* A field on several lines is one list. It can have empty members. *)
 let parse_state lines =

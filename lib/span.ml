@@ -112,7 +112,7 @@ let export tracer =
     count
   with exn ->
     let backtrace = Printexc.get_raw_backtrace () in
-    lose tracer 1;
+    lose tracer count;
     Printexc.raise_with_backtrace exn backtrace
 
 let give_up tracer = lose tracer (List.length (take tracer ~most:most_waiting))
@@ -122,12 +122,13 @@ let give_up tracer = lose tracer (List.length (take tracer ~most:most_waiting))
 let nanoseconds seconds = int_of_float (seconds *. 1e9)
 
 let clock ~clock ~mono_clock () =
-  ignore (Eio.Time.Mono.now mono_clock);
-  fun () -> nanoseconds (Eio.Time.now clock)
+  let began = nanoseconds (Eio.Time.now clock) and start = Eio.Time.Mono.now mono_clock in
+  fun () ->
+    began + Int64.to_int (Mtime.Span.to_uint64_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)))
 
 (* The part [sample] of all traces. Every program that looks at the same digits, as
    OpenTelemetry says, comes to the same result for a trace. *)
-let is_kept tracer trace_id = int_of_string ("0x" ^ String.sub trace_id 0 14) >= tracer.least
+let is_kept tracer trace_id = int_of_string ("0x" ^ String.sub trace_id 18 14) >= tracer.least
 
 let new_trace tracer =
   let trace_id = Random_id.long () in
@@ -191,7 +192,7 @@ let span ?(kind = Internal) ?(attributes = []) name fn =
       | result -> end_span None; result
       | exception exn ->
         let backtrace = Printexc.get_raw_backtrace () in
-        end_span None;
+        end_span (Some (why_it_failed exn));
         Printexc.raise_with_backtrace exn backtrace)
 
 let current () = Option.bind (here ()) (fun place -> place.span)

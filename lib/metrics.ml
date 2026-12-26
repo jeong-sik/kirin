@@ -214,10 +214,10 @@ let text_of_number x =
   else if x = infinity then "+Inf"
   else if x = neg_infinity then "-Inf"
   else
-    let is_exact text = text = Printf.sprintf "%g" x in
+    let is_exact text = float_of_string text = x in
     (* The first one that is the same number again. *)
     List.find is_exact
-      [ Printf.sprintf "%g" x; Printf.sprintf "%.17g" x ]
+      [ Printf.sprintf "%.15g" x; Printf.sprintf "%.16g" x; Printf.sprintf "%.17g" x ]
 
 (* What is not UTF-8 would make Prometheus refuse the whole answer. *)
 let add_escaped buffer ~in_quotes text =

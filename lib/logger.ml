@@ -48,7 +48,7 @@ let configure ?min_level ?format ?output ?errors () =
       format = or_else before.format format;
       output = Option.fold output ~none:before.output ~some:place;
       errors = or_else before.errors (Option.map place errors);
-      redirect = before.redirect;
+      redirect = (if Option.is_some output then None else before.redirect);
     });
   if is_elsewhere then Log_writer.flush ()
 

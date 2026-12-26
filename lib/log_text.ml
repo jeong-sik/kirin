@@ -15,6 +15,7 @@ let is_order = function
   | code -> 0x2066 <= code && code <= 0x2069
 
 let escape buffer ~in_quotes text =
+  let text = cut ~at:max_length text in
   let rec from i =
     if i < String.length text then begin
       let decoded = String.get_utf_8_uchar text i in
