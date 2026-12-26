@@ -80,21 +80,6 @@ val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> t
     @raise Invalid_argument if [seconds] is not more than 0. *)
 val time_limit : float -> t
 
-(** CORS configuration. *)
-type cors_config = {
-  origins : string list;
-  methods : string list;
-  headers : string list;
-  credentials : bool;
-  max_age : int option;
-}
-
-(** Default CORS configuration (allows all origins). *)
-val default_cors_config : cors_config
-
-(** [cors ?config ()] creates a CORS middleware. *)
-val cors : ?config:cors_config -> unit -> t
-
 (** [with_headers hs] adds headers [(name, value)] to every response, see
     {!on_response}. *)
 val with_headers : (string * string) list -> t

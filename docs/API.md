@@ -855,8 +855,21 @@ val logger : middleware
 (** Timing - adds X-Response-Time header *)
 val timing : middleware
 
-(** CORS - Cross-Origin Resource Sharing *)
-val cors : ?config:cors_config -> unit -> middleware
+(** Who asks, when there are proxies in front, see Behind a Proxy *)
+val behind_proxies : ?client:string -> ?scheme:string -> ?host:string -> string list -> middleware
+
+(** One address for a site, see Behind a Proxy *)
+val canonical : ?from:string list -> string -> middleware
+
+(** Pages of other sites that may read responses, see CORS *)
+val cors :
+  ?credentials:bool -> ?expose:string list -> ?max_age:float ->
+  [ `Only of string list | `Any ] -> middleware
+
+(** What browsers should not do, see Security Headers *)
+val security_headers :
+  ?frames:[ `Same_origin | `Nobody | `Only of string list | `Anybody ] ->
+  ?csp:string -> ?https_for:float -> middleware
 
 (** Changes every response, see Custom Middleware *)
 val on_response : (Request.t -> Response.t -> Response.t) -> middleware
@@ -959,31 +972,66 @@ Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 answer of yesterday. Requests for a host that is not named here are answered as they are,
 because a health check asks for the address of the machine.
 
-### CORS Configuration
+### CORS
+
+A browser lets a page read only what comes from its own origin. `cors` names the pages of
+other origins that may read the responses of this server:
 
 ```ocaml
-type cors_config = {
-  origins : string list;      (* Allowed origins, ["*"] for any *)
-  methods : string list;      (* Allowed HTTP methods *)
-  headers : string list;      (* Allowed headers *)
-  credentials : bool;         (* Allow credentials *)
-  max_age : int option;       (* Preflight cache duration *)
-}
-
-val default_cors_config : cors_config
+let () = Kirin.start
+  @@ Kirin.cors ~credentials:true (`Only [ "https://app.example.com" ])
+  @@ log_in
+  @@ Kirin.router (api @ Kirin.scope "/public" [ Kirin.cors `Any ] public)
 ```
 
-**Example:**
-```ocaml
-let cors_config = {
-  Kirin.default_cors_config with
-  origins = ["https://example.com"];
-  credentials = true;
-}
+| | |
+|---|---|
+| `` `Only origins`` | Pages from these. A port belongs to it, if it is not the usual one |
+| `` `Any`` | All pages, without the cookies of the user |
+| `~credentials:true` | A page may send the cookies of its user along. A page of another site also needs `SameSite=None` in the cookie |
+| `~expose` | Header fields of a response that a page may read, such as `[ "x-total" ]` |
+| `~max_age` | How many seconds a browser keeps the permission to send something, 7200 unless given |
 
-let () = Kirin.start ~port:8000
-  @@ Kirin.cors ~config:cors_config ()
-  @@ routes
+Before a page sends something that no form can send, such as a `DELETE` or a body with the
+type `application/json`, its browser asks the server. `cors` answers this question itself,
+and the handlers inside do not see it. It comes without cookies, so put `cors` around the
+middleware that wants to know who is there. The page may use the method and the header
+fields that it asks for; what a route does not have, the router answers with a 405.
+
+`cors` keeps no request away. A page that is not named can still send what a form can
+send, and only the response is kept from it. The log has a line for each such response.
+A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
+takes JSON is safe from the pages of others when it looks at the `Content-Type`.
+
+To let other pages read but change nothing, put `cors` around the `GET` routes only.
+
+### Security Headers
+
+```ocaml
+let one_year = 365. *. 24. *. 3600.
+
+let () = Kirin.start
+  @@ Kirin.security_headers ~https_for:one_year
+  @@ Kirin.router routes
+```
+
+All responses get these fields, also errors. A field that a handler has set stays. When it
+has set `X-Frame-Options`, there is no `frame-ancestors`, because browsers would ignore the
+other field then.
+
+| Field | What a browser does |
+|---|---|
+| `X-Content-Type-Options: nosniff` | Takes the `Content-Type` as it is, and does not run an uploaded text as a script |
+| `Content-Security-Policy: frame-ancestors 'self'` | Does not show the page in a frame of another site, where somebody could lay it under a button of theirs. `~frames` names others that may, or `` `Nobody`` |
+| `Content-Security-Policy` with the text of `~csp` | What the policy says |
+| `Strict-Transport-Security` with `~https_for` | Uses only HTTPS for this host, for so many seconds. There is no way back before they are over, so begin with an hour |
+
+A policy can allow the scripts inside of a page by their hash. Such a page is the same for
+everybody, and a cache can keep it:
+
+```ocaml
+let csp = "script-src 'self' " ^ Kirin.Security_headers.script_hash theme_js
+let page = "<script>" ^ theme_js ^ "</script>" ^ content
 ```
 
 ### Custom Middleware
@@ -2140,7 +2188,8 @@ let () = Kirin.start ~port:8000
 
 **Features:**
 - Automatic ETag generation using MD5
-- If-None-Match handling (304 Not Modified)
+- If-None-Match handling (304 Not Modified, with the header fields of the page, such as
+  `Cache-Control` and `Vary`)
 - Strong and weak ETag support
 
 ---

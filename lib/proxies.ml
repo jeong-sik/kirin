@@ -72,16 +72,12 @@ let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host ra
            ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None))
 
 let canonical ?(from = []) site =
-  let refuse text why = invalid_arg (Printf.sprintf "Kirin.canonical: %S %s" text why) in
-  let origin_of text =
-    match Origin.parse text with
-    | Some origin when not (Origin.equal origin Origin.null) -> origin
-    | Some _ | None -> refuse text "does not look like https://example.com"
-  in
+  let origin_of = Origin.named ~by:"Kirin.canonical" in
   let origin = origin_of site in
   let other host =
-    if Origin.names_host origin host then refuse host "would be sent to itself"
-    else origin_of ("https://" ^ host)
+    if Origin.names_host origin host then
+      invalid_arg (Printf.sprintf "Kirin.canonical: %S would be sent to itself" host);
+    origin_of ("https://" ^ host)
   in
   let others = List.map other from in
   let has_https = String.starts_with ~prefix:"https:" (String.lowercase_ascii site) in

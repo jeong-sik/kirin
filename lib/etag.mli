@@ -54,7 +54,9 @@ val any_match : t list -> t -> bool
 (** {1 Middleware} *)
 
 (** [middleware handler] adds ETag headers to 200 responses with string bodies
-    and returns 304 Not Modified when the client's If-None-Match matches. *)
+    and returns 304 Not Modified when the client's If-None-Match matches. The 304 has
+    the header fields of the 200, such as [Cache-Control], [Vary] and [Set-Cookie], but
+    not those about its content, such as [Content-Type]. *)
 val middleware : (Request.t -> Response.t) -> (Request.t -> Response.t)
 
 (** {1 Precondition Checks} *)

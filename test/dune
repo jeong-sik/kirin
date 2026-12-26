@@ -221,6 +221,16 @@
  (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
+ (name test_cors)
+ (modules test_cors)
+ (libraries kirin alcotest http test_responses))
+
+(test
+ (name test_security_headers)
+ (modules test_security_headers)
+ (libraries kirin alcotest http))
+
+(test
  (name test_problem)
  (modules test_problem)
  (libraries kirin kirin_http alcotest http test_responses yojson))
