@@ -510,6 +510,8 @@ The answer to a request that does not fit is a
   `custom_validation`, and `schema_too_deep` is `parse_error`.
 - A body that is not JSON gets a list of errors like any other, with the code
   `parse_error`, instead of `{"error":"Invalid JSON"}`.
+- A body whose `Content-Type` does not say that it is JSON gets a 415 with the code
+  `not_json`: see [below](#a-post-of-json-has-to-say-that-it-is-json).
 - The path of a parameter in the query string is its name, `page`, and not
   `query.page`.
 
@@ -2125,6 +2127,86 @@ io_field "users" ~typ:(non_null user_connection)
       connection_from_list users (get_args first after last before)
       |> Result.map_error connection_error_message))
 ```
+
+### GraphQL handlers take the context, and answer a GET
+
+`Graphql.handler`, `middleware` and `batched_handler` have `~context` in place of
+`?make_ctx`. It returns what the resolvers of the schema see as `info.ctx`, of any
+type. For a schema without a context it is `ignore`.
+
+`Graphql.introspection_handler` is gone. `handler` answers a GET with `query`,
+`operationName` and `variables` in the query string, in the context of its request.
+Only a POST runs a mutation; any other method gets 405 for one (#174).
+
+```ocaml
+(* Before *)
+Kirin.router
+  [ Kirin.post "/graphql" (Kirin.Graphql.handler schema);
+    Kirin.get "/graphql" (Kirin.Graphql.introspection_handler schema) ]
+
+(* After *)
+let answer = Kirin.Graphql.handler schema ~context:ignore in
+Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
+```
+
+`Graphql.execute` and the handlers refuse requests that were taken before:
+
+- two operations, or two fragments, with one name, and a fragment that is missing,
+- more than 5,000 fields and fragments, counted with the fragments written out, or more than
+  200 of them inside each other,
+- too many fields next to each other: 800 below a field are fine, and 300 inside of five
+  fragments,
+- more than 1,000,000 bytes. A long text belongs into a variable, and a large variable is used
+  once and not in every field,
+- `variables` that are neither an object nor `null`, and an `operationName` that is no text.
+  Before, they were ignored.
+
+A subscription gets its 400 before its resolver runs. `batched_handler` has
+`~enable_introspection` too.
+
+A resolver that looks at `info.field.selection_set` finds inline fragments where the
+document has fragment spreads, and nothing in `info.fragments`.
+
+### tRPC mutations need a POST
+
+A GET for a mutation gets 405, and one for a procedure that does not exist gets 404
+instead of 500 (#174). The client library of tRPC sends mutations with a POST.
+
+`Kirin_trpc.Handler.route` is gone: it made a route for GET only. `Kirin_trpc.routes` makes
+those for both methods.
+
+### A POST of JSON has to say that it is JSON
+
+`Kirin.validated`, `Kirin.Input.json`, `Kirin.Graphql` and `Kirin_trpc` look at the
+`Content-Type`, and answer 415 when it is something else or missing (#174). GraphQL and tRPC
+take `application/json`, the others also types that end in `+json`. A form on another site can
+send a text that is JSON, with the cookies of a user, but it cannot send this type.
+
+`curl -d` and `fetch` with a text send another type unless they are told:
+
+```sh
+# Before
+curl -d '{"name":"Mina"}' localhost:8000/users
+
+# After
+curl -H 'Content-Type: application/json' -d '{"name":"Mina"}' localhost:8000/users
+```
+
+```js
+// Before
+fetch('/users', { method: 'POST', body: JSON.stringify(user) })
+
+// After
+fetch('/users', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(user),
+})
+```
+
+Tests that make their requests with `Kirin.Request.make` need the header too.
+`Kirin.Testing` sends it with `post_json`. `Kirin.json_body` takes a body of any type, as
+before.
 
 ### `Graphql.execute` errors are GraphQL response objects
 

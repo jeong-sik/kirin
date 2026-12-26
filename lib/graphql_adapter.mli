@@ -8,7 +8,7 @@
 
     {b Features:}
     - Schema-first development
-    - HTTP endpoint (POST /graphql, GET for introspection)
+    - HTTP endpoint for GET and POST
     - Built-in error handling and batched queries
     - Context passing for auth/request data *)
 
@@ -126,7 +126,8 @@ type graphql_request = {
 }
 
 (** [parse_request body] parses a GraphQL request from a JSON body string.
-    Returns [None] if the body is invalid or missing a query field. *)
+    Returns [None] if the body is no JSON object, or its [query] or [operationName] is no
+    text. Only [query] has to be there. [null] is as good as nothing. *)
 val parse_request : string -> graphql_request option
 
 (** [yojson_to_const_value json] converts Yojson.Safe.t to Graphql_parser.const_value.
@@ -134,19 +135,32 @@ val parse_request : string -> graphql_request option
 val yojson_to_const_value : Yojson.Safe.t -> Graphql_parser.const_value
 
 (** [convert_variables vars] converts variables to Graphql format.
-    @raise Yojson.Json_error if a variable value nests deeper than 64 levels. *)
+    @raise Yojson.Json_error if [vars] is neither an object nor [null], or if a variable
+    value nests deeper than 64 levels. *)
 val convert_variables : Yojson.Safe.t option -> (string * Graphql_parser.const_value) list
 
 (** [basic_to_safe json] converts Yojson.Basic.t to Yojson.Safe.t. It is a
     type coercion and cannot fail. *)
 val basic_to_safe : Yojson.Basic.t -> Yojson.Safe.t
 
-(** [execute schema ~ctx ~query ?variables ?operation_name ()] executes a GraphQL query.
+(** [execute schema ~ctx ~query ?variables ?operation_name ()] executes the
+    operation of [query] with that name, or its only one, whether it is a query or a
+    mutation.
     Every [Error] is a GraphQL response object with an [errors] array:
     the graphql library's own errors (validation, and a resolver error
-    that nulls [data]), a query that does not parse, and [variables]
-    that nest deeper than 64 levels.  [handler], [middleware],
-    [introspection_handler] and [batched_handler] send it as the body. *)
+    that nulls [data]), [variables] that are no object or nest deeper than 64 levels, and a
+    document that cannot be used. That is one that does not parse, that is not clear
+    about its operation, that uses a fragment that is missing or contains itself, or that is
+    too large.
+
+    {b Too large} is a document with more than 1,000,000 bytes, and an operation with more
+    than 5,000 fields and fragments, or more than 200 of them inside each other, when its
+    fragments are written out. It is also one that keeps the library busy for too long,
+    because it has too many fields next to each other or uses a large variable too often.
+    5,000 fields of the operation itself are fine, and below one of them 800 next to each
+    other, or 300 inside of five fragments: that work is there again for each object of a
+    list. How often an expensive field is asked for, and how many lists are inside of each
+    other, only the schema can limit. *)
 val execute :
   'ctx Schema.schema ->
   ctx:'ctx ->
@@ -157,32 +171,46 @@ val execute :
   [ `Response of Yojson.Basic.t
   | `Stream of Yojson.Basic.t Schema.response Seq.t ] Schema.response
 
-(** [handler ?make_ctx schema req] creates a POST handler for /graphql endpoint.
-    Default [make_ctx] returns [unit], so the schema context type is [unit]. *)
+(** [handler ~context schema] answers GraphQL requests, for a route of POST and one
+    of GET:
+    {[
+      let answer = Kirin.Graphql.handler schema ~context:user_of_request in
+      Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" answer ]
+    ]}
+
+    [context req] is what the resolvers see as [info.ctx]. For a schema that needs
+    nothing it is [ignore].
+
+    A POST has the request as JSON in its body, a GET has [query], [operationName]
+    and [variables] in its query string. Only a POST can run a mutation, any other
+    method gets 405 for one. The [Content-Type] of a POST has to be [application/json],
+    everything else gets 415: a form on another site can send a text that is JSON, with the
+    cookies of a user, but it cannot say so. What cannot be executed gets 400, with the body
+    that {!execute} describes, and so does a subscription.
+
+    @param enable_introspection [false] answers a request for [__schema] or [__type]
+      with 403. Default: [true]. *)
 val handler :
-  ?make_ctx:(Request.t -> unit) ->
-  unit Schema.schema ->
+  ?enable_introspection:bool ->
+  context:(Request.t -> 'ctx) ->
+  'ctx Schema.schema ->
   Request.t ->
   Response.t
 
 (** [playground_handler ?endpoint req] serves GraphQL Playground IDE HTML. *)
 val playground_handler : ?endpoint:string -> Request.t -> Response.t
 
-(** [introspection_handler schema req] handles introspection queries via GET. *)
-val introspection_handler : unit Schema.schema -> Request.t -> Response.t
-
 (** {1 Middleware} *)
 
-(** [middleware ?path ?make_ctx ?enable_introspection schema] creates GraphQL middleware.
-    Adds both POST and GET handlers at the specified path (default: "/graphql").
-    @param enable_introspection When [false], GET requests to the GraphQL endpoint
-    return 403 instead of serving the Playground and introspection queries.
-    Default: [true]. *)
+(** [middleware ?path ?enable_introspection ~context schema] serves [schema] at [path]
+    (default: "/graphql") as {!handler} does, and passes on what is for other paths.
+    A GET without [query] gets the Playground.
+    @param enable_introspection [false] turns the Playground off too. *)
 val middleware :
   ?path:string ->
-  ?make_ctx:(Request.t -> unit) ->
   ?enable_introspection:bool ->
-  unit Schema.schema ->
+  context:(Request.t -> 'ctx) ->
+  'ctx Schema.schema ->
   (Request.t -> Response.t) ->
   Request.t ->
   Response.t
@@ -222,13 +250,15 @@ val error_with_path : string -> string list -> graphql_error
 
 (** {1 Batched Queries} *)
 
-(** [batched_handler ?max_batch ?make_ctx schema req] handles batched GraphQL queries.
-    Accepts both single requests and arrays of requests.
+(** [batched_handler ?max_batch ?enable_introspection ~context schema] is {!handler}, and
+    answers a POST with an array of requests with the array of their responses. One that
+    {!handler} would refuse has the errors in its place.
     @param max_batch Maximum number of queries in a single batch (default: 10).
       Returns 400 if exceeded. *)
 val batched_handler :
   ?max_batch:int ->
-  ?make_ctx:(Request.t -> unit) ->
-  unit Schema.schema ->
+  ?enable_introspection:bool ->
+  context:(Request.t -> 'ctx) ->
+  'ctx Schema.schema ->
   Request.t ->
   Response.t
