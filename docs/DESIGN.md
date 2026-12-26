@@ -339,6 +339,45 @@ One fiber per domain checks all deadlines, once per second or more often when a
 limit is short. A timer for every read and write would cost a fiber each time.
 Deadlines use the monotonic clock. Tests move a mock clock.
 
+### What a server takes on
+
+The limits above are for one client. These are for all of them together, in all domains:
+
+| Limit | Default |
+|---|---|
+| Requests that are not over | 10,000 |
+| Responses that wait for their clients | 256 MiB |
+
+With HTTP/1.1 there are never more requests than connections. HTTP/2 allows a hundred on
+each of them, so a bound on connections alone would mean little. A request above the first
+limit gets a 503 before its handler runs.
+
+A response is in the memory until its client has taken it. A thousand clients that ask for a
+large one and read nothing would hold a thousand of them, for a minute. So the server counts
+the bytes that wait:
+
+1. **Who does not read gets less time.** Up to a quarter of the limit a client has the usual
+   60 seconds for each slice of 64 KiB. From there on the time goes down, to 2 seconds at half
+   of the limit. So the ones that have waited the longest are cut first, and no more of them
+   than it takes.
+2. **Only when that is not enough, no new work begins.** At the limit a request gets a 503
+   before its handler runs.
+3. **A response that is ready is always sent.** The work is done, and may have changed
+   something. A client that got a 503 for it would do it again.
+4. **A text counts once, however many responses it is in.** A file, a page from a cache and a
+   message to all subscribers are in the memory once. The server compares addresses, in each
+   domain for itself, so nobody has to mark anything.
+
+The order matters. A server that refuses work as soon as much of it waits can be stopped by
+one client, which asks for as much as there is room for and reads nothing. Here that client
+would have to make the server produce 128 MiB of text in every second. The examples in the
+documentation of Envoy have the same order: when its memory gets short, it first shortens
+timeouts and resets the streams that hold the most, and then it stops accepting requests.
+
+Texts under 4 KiB do not count, because a request needs more than that itself. What a program
+reads from requests has no limit of its own. It is bounded by the number of requests and by
+the size of a body.
+
 ## 6. Listening and stopping
 
 - A connection is counted before it is accepted. At the limit new clients wait
@@ -609,7 +648,8 @@ A bug is fixed together with a test that failed before.
 | | Clients behind proxies, rate limits | [#171](https://github.com/jeong-sik/kirin/pull/171) |
 | | CORS, security headers | [#172](https://github.com/jeong-sik/kirin/pull/172) |
 | | Nothing changes by a GET: GraphQL, tRPC | [#174](https://github.com/jeong-sik/kirin/pull/174) |
-| | Response headers, redirects, content types | |
+| | Response headers, redirects, content types | [#184](https://github.com/jeong-sik/kirin/pull/184) |
+| | Host names, limits for a day, settings, XML | [#187](https://github.com/jeong-sik/kirin/pull/187) |
 | 5 | WebSocket | [#160](https://github.com/jeong-sik/kirin/pull/160) |
 | | Event hub, event streams | [#161](https://github.com/jeong-sik/kirin/pull/161) |
 | | Signaling for WebRTC | [#173](https://github.com/jeong-sik/kirin/pull/173) |
@@ -617,8 +657,9 @@ A bug is fixed together with a test that failed before.
 | | HTTP/2: frames, compression, windows | [#180](https://github.com/jeong-sik/kirin/pull/180) |
 | | HTTP/2 connections | [#182](https://github.com/jeong-sik/kirin/pull/182) |
 | | A server with both | [#183](https://github.com/jeong-sik/kirin/pull/183) |
-| 7 | Test client on an in-memory connection | |
-| 8 | HTML in the program, htmx | |
+| 7 | Test client on an in-memory connection | [#186](https://github.com/jeong-sik/kirin/pull/186) |
+| 8 | HTML in the program, htmx | [#185](https://github.com/jeong-sik/kirin/pull/185) |
+| 9 | What a server takes on | |
 
 Other parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
@@ -653,6 +694,10 @@ Read from 2026-12-25 to 27.
   ([CVE-2023-44487](https://www.cve.org/CVERecord?id=CVE-2023-44487)), CONTINUATION floods
   ([VU#421644](https://kb.cert.org/vuls/id/421644)), resets that the client makes the
   server send ([VU#767506](https://kb.cert.org/vuls/id/767506))
+- What Envoy does when its memory is short: its
+  [overload manager](https://www.envoyproxy.io/docs/envoy/v1.34.3/configuration/operations/overload_manager/overload_manager).
+  Clients that open their windows and do not read:
+  [CVE-2019-9517](https://github.com/Netflix/security-bulletins/blob/master/advisories/third-party/2019-002.md)
 - cohttp [6.3.0](https://github.com/mirage/ocaml-cohttp/tree/v6.3.0/cohttp-eio/src)
   and its [unreleased changes](https://github.com/mirage/ocaml-cohttp/blob/3195c99af261249b1e0c623d610d5d16d199316a/CHANGES.md)
 - What a browser does after a redirect: the
