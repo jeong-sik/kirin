@@ -17,7 +17,6 @@ server:
   - input-required-result-tampered-state
   - input-required-result-capability-check
   - input-required-result-ignore-extra-params
-  - input-required-result-validate-input
   # The same: these want a tool that needs the client for something.
   - server-stateless:sep-2575-server-rejects-undeclared-capability
   - server-stateless:sep-2575-missing-capability-http-400

@@ -29,7 +29,7 @@
 (** {1 Calls} *)
 
 (** What a function gets besides its input. ['p] is what the application knows
-    about the caller, see {!access}.
+    about the caller, see {!val-access}.
 
     The function runs in a fiber of its own, and may take as long as it needs.
     When the client leaves or cancels the call, it is cancelled the way Eio does
