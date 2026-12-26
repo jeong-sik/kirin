@@ -387,13 +387,16 @@ let fill_the_pipe () = for _ = 1 to 100 do Logger.info "%s" (String.make 8000 '.
 let check_the_pipe read =
   check Alcotest.int "what has filled the pipe" 100 (List.length (read 100))
 
-(* Without a thread, this one would write, and wait for ever. *)
+(* Without a thread, this one would write, and wait for ever. It is a single line: of many,
+   the thread of the other server could still take one, and be the one that waits. *)
 let the_end_of_another_server () =
   with_pipe @@ fun ~input:_ ~output:_ read ->
   while_a_thread_writes @@ fun () ->
   Eio.Switch.run Logger.start;
-  fill_the_pipe ();
-  check_the_pipe read
+  let count = 100 and value = String.make 8000 '.' in
+  Logger.info "a" ~ctx:(List.init count (fun n -> (string_of_int n, `String value)));
+  let line = List.hd (read 1) in
+  check Alcotest.bool "the whole line" true (String.length line > count * String.length value)
 
 let a_whole_server () =
   with_pipe @@ fun ~input:_ ~output:_ read ->
