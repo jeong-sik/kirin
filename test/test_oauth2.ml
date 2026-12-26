@@ -256,6 +256,28 @@ let test_google () =
       (List.sort compare (List.remove_assoc "code_verifier" sent))
   | requests -> failf "%d requests" (List.length requests)
 
+(* The database does not know the user, for example. The provider does not take the code
+   again, so the login has ended. *)
+let test_exception () =
+  let started = start google in
+  let http, _ = google_with started in
+  let handler req =
+    Oauth2.finish ~clock:(at (float_of_int now)) ~http google req (fun _ -> failwith "no database")
+  in
+  let target = "/login/done?" ^ Kirin.Urlencoded.encode (callback started) in
+  let resp = ref (Kirin.text "") in
+  let log =
+    logged (fun () ->
+      resp :=
+        Kirin.Server.answer handler
+          (Kirin.Request.make `GET target ~headers:(Cookie_jar.headers started.jar "/")))
+  in
+  check int "the answer" 500 (Response.status_code !resp);
+  check bool "the log says why" true (contains log "no database");
+  check bool "no cache keeps it" true (List.mem "no-store" (names "cache-control" !resp));
+  let jar = Cookie_jar.receive started.jar !resp in
+  check int "the cookie is gone" 0 (List.length (Cookie_jar.headers jar "/"))
+
 (* One login, one use. *)
 let test_twice () =
   let started = start google in
@@ -763,7 +785,7 @@ let test_routes () =
       | Error (Denied | Not_started) -> Kirin.redirect "/login"
       | Error error ->
         Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
-        Kirin.text ~status:`Bad_gateway "Google does not answer. Please try again later")
+        Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
   in
   let site ~http =
     Kirin.router
@@ -813,6 +835,7 @@ let () =
       ( "finish",
         [
           test_case "Google" `Quick test_google;
+          test_case "an exception" `Quick test_exception;
           test_case "twice" `Quick test_twice;
           test_case "callback" `Quick test_callback;
           test_case "id_token" `Quick test_id_token;

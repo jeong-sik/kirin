@@ -23,7 +23,7 @@
           | Error (Denied | Not_started) -> Kirin.redirect "/login"
           | Error error ->
             Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
-            Kirin.text ~status:`Bad_gateway "Google does not answer. Please try again later")
+            Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 
       let routes ~http =
         [ Kirin.get "/login/google" log_in;
@@ -217,8 +217,8 @@ val error_message : error -> string
     answer of the [userinfo_url] is about the same user. It does not check the signature,
     because the token comes directly from the provider (OpenID Connect Core, 3.1.3.7).
 
-    Every result but [Not_started] ends the login: the browser forgets the cookie.
-    No cache stores the response.
+    Every result but [Not_started] ends the login, also when [respond] raises: the
+    browser forgets the cookie. No cache stores the response.
 
     [clock] tells the time. The default is {!Kirin.Time_compat}, which the server
     sets. *)

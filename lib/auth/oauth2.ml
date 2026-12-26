@@ -154,11 +154,13 @@ let finish ?clock ~http provider req respond =
   match started provider req with
   | None -> Not_shared.always (respond (Error Not_started))
   | Some (secret, return_to) ->
-    log_in ~now http provider secret req
-    |> Result.map (fun (identity, tokens) -> { identity; tokens; return_to })
-    |> respond
-    |> Cookie.delete provider.cookie
-    |> Not_shared.always
+    let answer req =
+      log_in ~now http provider secret req
+      |> Result.map (fun (identity, tokens) -> { identity; tokens; return_to })
+      |> respond
+    (* Also after an exception of [respond]: the provider accepts a code only once. *)
+    and forget _req resp = Cookie.delete provider.cookie resp |> Not_shared.always in
+    Kirin.on_response forget answer req
 
 let refresh ~http provider refresh_token =
   let* tokens, _ =
