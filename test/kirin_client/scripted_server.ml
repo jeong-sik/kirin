@@ -2,7 +2,8 @@
    {!Kirin_client} opens.
 
    The clock moves on whenever everybody waits. So a test that lasts minutes for the
-   client takes no time, and one in which it waits for ever fails at once. *)
+   client takes no time, and one in which somebody waits for ever fails soon, see
+   {!longest_test}. *)
 
 module Client = Kirin_client
 
@@ -235,6 +236,10 @@ let open_connection t ~sw =
 
 let default_names = [ "server.test", [ "192.0.2.1" ] ]
 
+(* A week on the clock of the test. Something looks at the limits of a request every
+   second, so the clock goes on also when nothing else will ever happen. *)
+let longest_test = 7. *. 86_400.
+
 (* [run script fn] is [fn client t]. Each connection gets a fiber that runs [script] on
    it; a script ends quietly when the client closes the connection. [look_up] and
    [reach] are called for each name and for each attempt to connect. They may wait or
@@ -281,6 +286,9 @@ let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ ->
       `Stop_daemon);
     client_side
   in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    t.sleep longest_test;
+    failwith "somebody waits for ever");
   fn (t.new_client ~sw) t
 
 (* {1 For the tests} *)

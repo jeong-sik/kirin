@@ -10,8 +10,18 @@ let error = Alcotest.testable (Fmt.of_to_string Client.Error.to_string) ( = )
 let check_outcome name expected result =
   Alcotest.(check (result (pair int string) error)) name expected (Result.map plain_response result)
 
-(* [serve env socket] is the server. [fn env url] talks to it. *)
+let seconds_for_a_test = 60
+
+(* If a test hangs, the alarm ends the program: a cancellation would wait for the
+   connection that hangs. *)
+let in_time fn =
+  let alarm seconds = ignore (Unix.alarm seconds : int) in
+  alarm seconds_for_a_test;
+  Fun.protect fn ~finally:(fun () -> alarm 0)
+
+(* [serve env socket] is the server. [fn env port] talks to it. *)
 let with_server serve fn =
+  in_time @@ fun () ->
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let address = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
