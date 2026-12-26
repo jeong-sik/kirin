@@ -149,11 +149,16 @@ type rate_limit_config =
 
 val default_rate_limit_config : Ratelimit.config
 
-(** {1 ETag} *)
+(** {1 Caching} *)
 
 val etag : (Request.t -> Response.t) -> Request.t -> Response.t
 val generate_etag : ?weak:bool -> string -> Etag.t
 val with_etag : Etag.t -> Response.t -> Response.t
+
+(** [cache_control policy] says for a group of routes who may keep the answers, and
+    for how long. See {!Cache_control.middleware}. *)
+val cache_control :
+  Cache_control.t -> (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Streaming} *)
 
@@ -235,6 +240,7 @@ module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
 module Etag = Etag
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit

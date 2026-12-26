@@ -159,6 +159,11 @@
  (libraries kirin alcotest))
 
 (test
+ (name test_cache_control)
+ (modules test_cache_control)
+ (libraries kirin alcotest http))
+
+(test
  (name test_trace)
  (libraries kirin alcotest hmap eio eio_main))
 
