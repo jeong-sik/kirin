@@ -23,10 +23,15 @@ type route = Router.route
 
 (** {1 Request Helpers} *)
 
+(** What [:name] in the pattern of the route stands for, see {!Request.param}. *)
 val param : string -> Request.t -> string
-val param_opt : string -> Request.t -> string option
-val query : string -> Request.t -> string
-val query_opt : string -> Request.t -> string option
+
+(** What the star at the end of the pattern stands for, see {!Request.rest}. *)
+val rest : Request.t -> string list
+
+(** The first field with this name in the query string. *)
+val query : string -> Request.t -> string option
+
 val body : Request.t -> string
 val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
@@ -42,9 +47,19 @@ val json_string : ?status:Http.Status.t -> string -> Response.t
 val empty : Http.Status.t -> Response.t
 val redirect : ?status:Http.Status.t -> string -> Response.t
 val redirect_permanent : string -> Response.t
-val not_found : ?body:string -> unit -> Response.t
-val bad_request : ?body:string -> unit -> Response.t
-val server_error : ?body:string -> unit -> Response.t
+
+(** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
+val problem :
+  ?kind:string ->
+  ?title:string ->
+  ?detail:string ->
+  ?members:(string * Yojson.Safe.t) list ->
+  Http.Status.t ->
+  Response.t
+
+val not_found : ?detail:string -> unit -> Response.t
+val bad_request : ?detail:string -> unit -> Response.t
+val server_error : ?detail:string -> unit -> Response.t
 val htmx :
   ?status:Http.Status.t ->
   ?target:string -> ?swap:string -> string -> Response.t
@@ -57,26 +72,40 @@ val response_body : Response.t -> Response.body
 val response_status : Response.t -> int
 val response_header : string -> Response.t -> string option
 
-(** {1 Routing} *)
+(** {1 Routing}
 
-val router : Router.t -> Router.handler
-val dispatch : Router.t -> Request.t -> Response.t
-val get : string -> Router.handler -> Router.route
-val post : string -> Router.handler -> Router.route
-val put : string -> Router.handler -> Router.route
-val patch : string -> Router.handler -> Router.route
-val delete : string -> Router.handler -> Router.route
-val head : string -> Router.handler -> Router.route
-val options : string -> Router.handler -> Router.route
-val scope :
-  string ->
-  (Router.handler -> Router.handler) list ->
-  Router.route list -> Router.route list
+    {!Router} describes these. *)
+
+val router :
+  ?on_exception:(Request.t -> exn -> Printexc.raw_backtrace -> Response.t) ->
+  route list ->
+  handler
+
+val get : string -> handler -> route
+val post : string -> handler -> route
+val put : string -> handler -> route
+val patch : string -> handler -> route
+val delete : string -> handler -> route
+val head : string -> handler -> route
+val options : string -> handler -> route
+
+(** Routes below a prefix, and middlewares for everything there. *)
+val scope : string -> middleware list -> route list -> route list
+
+(** Middlewares for these routes. *)
+val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
 val logger : Middleware.t
-val catch : (exn -> Request.t -> Response.t) -> Middleware.t
+
+(** Decides how errors look, see {!Middleware.on_problem}. *)
+val on_problem :
+  (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> Middleware.t
+
+(** How many seconds the handlers have, see {!Middleware.time_limit}. *)
+val time_limit : float -> Middleware.t
+
 val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
 val timing : Middleware.t
 val pipeline : Middleware.t list -> Middleware.t
@@ -242,6 +271,7 @@ module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
+module Problem = Problem
 module Router = Router
 module Middleware = Middleware
 module Server = Server

@@ -43,8 +43,7 @@ val form : 'a Schema.fields -> Request.t -> ('a, error) result
     what {!Multipart.status} says for {!Bad_upload}. *)
 val status : error -> Http.Status.t
 
-(** The shape of {!Schema.Error.to_json} for every error. *)
-val to_json : error -> Yojson.Safe.t
-
-(** {!to_json} with {!status}. *)
+(** A {!Response.problem} with {!status}. Its member ["errors"] is a list like that
+    of {!Schema.Error.to_json} for every error, and [detail] says the first one in
+    words. *)
 val response : error -> Response.t

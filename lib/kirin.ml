@@ -23,19 +23,9 @@ type route = Router.route
 
 (** {1 Request Helpers} *)
 
-let param name req =
-  match Request.param name req with
-  | Some v -> v
-  | None -> failwith ("Missing parameter: " ^ name)
-
-let param_opt = Request.param
-
-let query name req =
-  match Request.query name req with
-  | Some v -> v
-  | None -> failwith ("Missing query parameter: " ^ name)
-
-let query_opt = Request.query
+let param = Request.param
+let rest = Request.rest
+let query = Request.query
 let body = Request.body
 let json_body = Request.json_body
 let form_body = Request.form_body
@@ -50,6 +40,7 @@ let json_string = Response.json_string
 let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
+let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
 let server_error = Response.server_error
@@ -66,7 +57,6 @@ let response_header = Response.header
 (** {1 Routing} *)
 
 let router = Router.router
-let dispatch = Router.dispatch
 let get = Router.get
 let post = Router.post
 let put = Router.put
@@ -75,11 +65,13 @@ let delete = Router.delete
 let head = Router.head
 let options = Router.options
 let scope = Router.scope
+let through = Router.through
 
 (** {1 Middleware} *)
 
 let logger = Middleware.logger
-let catch = Middleware.catch
+let on_problem = Middleware.on_problem
+let time_limit = Middleware.time_limit
 let cors = Middleware.cors
 let timing = Middleware.timing
 let pipeline = Middleware.pipeline
@@ -182,6 +174,7 @@ module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
+module Problem = Problem
 module Router = Router
 module Middleware = Middleware
 module Server = Server

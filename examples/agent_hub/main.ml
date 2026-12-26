@@ -154,10 +154,8 @@ let create_post ~agent_id ~agent_name:_ req =
     ])
 
 let get_posts req =
-  let limit = Kirin.query_opt "limit" req 
-              |> Option.map int_of_string_opt 
-              |> Option.join
-              |> Option.value ~default:25 in
+  let limit =
+    Option.bind (Kirin.query "limit" req) int_of_string_opt |> Option.value ~default:25 in
   let posts = Store.get_posts ~limit () in
   let posts_json = List.map (fun (id, _agent_id, title, content, created_at, score) ->
     `Assoc [

@@ -16,8 +16,9 @@ let home_handler _req =
     </html>
   |}
 
+(* The name can be any text: "/hello/%3Cscript%3E" is <script>. *)
 let hello_handler req =
-  let name = Kirin.param "name" req in
+  let name = Kirin.html_escape (Kirin.param "name" req) in
   Kirin.html (Printf.sprintf {|
     <html>
     <head><title>Hello %s</title></head>
@@ -37,12 +38,14 @@ let json_handler _req =
   ])
 
 let user_handler req =
-  let id = Kirin.param "id" req in
-  Kirin.json (`Assoc [
-    ("id", `Int (int_of_string id));
-    ("name", `String ("User " ^ id));
-    ("email", `String (Printf.sprintf "user%s@example.com" id));
-  ])
+  match int_of_string_opt (Kirin.param "id" req) with
+  | None -> Kirin.not_found ()
+  | Some id ->
+    Kirin.json (`Assoc [
+      ("id", `Int id);
+      ("name", `String (Printf.sprintf "User %d" id));
+      ("email", `String (Printf.sprintf "user%d@example.com" id));
+    ])
 
 let routes = Kirin.router [
   Kirin.get "/" home_handler;

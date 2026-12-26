@@ -484,7 +484,7 @@ let test_handler () =
     let body =
       match Kirin.Response.body response with
       | Kirin.Response.String text -> text
-      | Kirin.Response.(Stream _ | Upgrade _) -> failwith "expected a string body"
+      | Kirin.Response.(Stream _ | Upgrade _ | Problem _) -> failwith "expected a string body"
     in
     Printf.sprintf "%d %s" (Kirin.Response.status_code response) body
   in

@@ -205,7 +205,13 @@
 
 (test
  (name test_router)
- (libraries kirin alcotest eio eio_main))
+ (modules test_router)
+ (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
+
+(test
+ (name test_problem)
+ (modules test_problem)
+ (libraries kirin kirin_http alcotest http test_responses yojson))
 
 (test
  (name test_middleware)

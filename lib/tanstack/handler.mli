@@ -5,9 +5,8 @@ type config = {
 }
 val default_not_found : 'a -> Kirin.Response.t
 
-(** Logs the exception server-side and returns a fixed-body 500
-    ({!Kirin.Middleware.default_error_handler}). The exception text is not
-    sent to the client. *)
+(** {!Kirin.Router.on_exception}: the exception goes to the log, and the client
+    gets a 500 that says nothing about it. *)
 val default_error_handler : exn -> Kirin.Request.t -> Kirin.Response.t
 
 val default_config : Manifest.t -> config

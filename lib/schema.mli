@@ -227,8 +227,8 @@ module Error : sig
       ["must be at least 3 characters"]. *)
   val message : t -> string
 
-  (** [{"errors": [{"path": "items.3.price", "message": ..., "code": ...}]}]. The
-      path of the whole value is ["root"]. *)
+  (** [[{"path": "items.3.price", "message": ..., "code": ...}]]. The path of the
+      whole value is ["root"]. *)
   val to_json : t list -> Yojson.Safe.t
 end
 

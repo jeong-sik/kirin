@@ -49,7 +49,7 @@ module AppSync = Kirin.Sync.Make(MemDb)
 
 let push_handler req =
   match Kirin.json_body req with
-  | Error _ -> Kirin.bad_request ~body:"Invalid JSON" ()
+  | Error error -> Kirin.bad_request ~detail:(Kirin.Json.error_message error) ()
   | Ok json ->
     let client_id = Yojson.Safe.Util.(json |> member "clientID" |> to_string) in
     let mutations_json = Yojson.Safe.Util.(json |> member "mutations" |> to_list) in
@@ -63,10 +63,11 @@ let push_handler req =
     
     match AppSync.handle_push { client_id; mutations } with
     | Ok () -> Kirin.json (`Assoc [("ok", `Bool true)])
-    | Error e -> Kirin.bad_request ~body:e ()
+    | Error e -> Kirin.bad_request ~detail:e ()
+
 let pull_handler req =
   match Kirin.json_body req with
-  | Error _ -> Kirin.bad_request ~body:"Invalid JSON" ()
+  | Error error -> Kirin.bad_request ~detail:(Kirin.Json.error_message error) ()
   | Ok json ->
     let client_id = Yojson.Safe.Util.(json |> member "clientID" |> to_string) in
     let cookie = Yojson.Safe.Util.(json |> member "cookie" |> to_int) |> Int64.of_int in
@@ -86,14 +87,21 @@ let pull_handler req =
         ("lastMutationID", `Int res.last_mutation_id);
         ("patch", `List patch_json)
       ])
-    | Error e -> Kirin.server_error ~body:e ()
-let poke_handler req = 
-  let client_id = Kirin.query "clientID" req in
-  let version = Kirin.query "version" req |> int_of_string |> Int64.of_int in
-  
-  (* Long polling - wait for version to change *)
-  let new_version = AppSync.handle_poke client_id version in
-  Kirin.json (`Assoc [("version", `Int (Int64.to_int new_version))])
+    | Error e ->
+      Kirin.Logger.error "Pull failed: %s" e;
+      Kirin.server_error ()
+
+let poke_query =
+  Kirin.Schema.(
+    let+ client_id = field "clientID" (string ())
+    and+ version = field "version" (int ()) in
+    (client_id, version))
+
+(* Long polling: waits until the version is another one *)
+let poke_handler =
+  Kirin.validated_query poke_query (fun (client_id, version) _req ->
+    let new_version = AppSync.handle_poke client_id (Int64.of_int version) in
+    Kirin.json (`Assoc [ ("version", `Int (Int64.to_int new_version)) ]))
 
 let routes = Kirin.router [
   Kirin.get "/" (fun _ -> Kirin.html "<h1>Kirin Sync Server</h1>");

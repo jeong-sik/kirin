@@ -99,7 +99,7 @@ type origins = [ `Same_host | `Only of string list | `Any ]
     WebSocket connection, and then calls [run] with it.
 
     When [req] does not ask for one, or not correctly, [run] is not called and
-    the response says why: 426 without a WebSocket handshake or for another
+    the response is a {!Response.problem} that says why: 426 without a WebSocket handshake or for another
     version than 13, 400 for a malformed key or list of subprotocols, 403 for a
     page that [origins] does not allow.
 

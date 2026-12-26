@@ -3,7 +3,7 @@
     @since 1.0.0
     @status stable *)
 
-(** Path parameters extracted from route matching. *)
+(** What the parameters of the pattern stand for in the path. *)
 type params = (string * string) list
 
 (** What a request knows about the server that took it. See the functions
@@ -14,6 +14,9 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
+(** The answer of {!route}, which the copies of a request share. *)
+type found
+
 (** A request. Copies made by the [with_] functions share its body, whose bytes
     can be taken off the connection only once. *)
 type t = private {
@@ -23,8 +26,10 @@ type t = private {
   body : Kirin_http.Body.t;
   peer : Eio.Net.Sockaddr.stream;
   server : server;
-  set_time_limit : float -> unit;
+  time : Kirin_http.Connection.time;
+  found : found;
   params : params;
+  rest : string list;
   ctx : Hmap.t;
 }
 
@@ -91,9 +96,18 @@ val body_source : t -> Eio.Flow.source_ty Eio.Resource.t
     body is read. *)
 val set_body_limit : int -> t -> unit
 
+(** {1 Time} *)
+
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
-    response, instead of what {!Kirin_http.Limits.t.handler} has left. *)
+    response, instead of what {!Kirin_http.Limits.t.handler} has left. For a
+    whole route there is {!Middleware.time_limit}. *)
 val set_time_limit : float -> t -> unit
+
+(** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
+    not done in the time that was left and was cancelled. {!Router.router} runs
+    every handler with it, so that a handler that takes too long still gives a
+    response to the middlewares around it. *)
+val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result
 
 (** {1:server The server} *)
 
@@ -124,14 +138,33 @@ val stopping : t -> unit Eio.Promise.t
     stop. It may still take new clients for a while, see {!Server.config}. *)
 val server_is_leaving : t -> bool
 
-(** {1 Parameters} *)
+(** {1 The route} *)
 
-(** [param name req] returns the path parameter [name], if present. *)
-val param : string -> t -> string option
+(** [param name req] is what [:name] in the pattern of the route stands for:
+    ["a b"] for ["/files/:name"] and the path ["/files/a%20b"]. It is never
+    empty, but it can be any text, also one with a slash (["%2F"]).
+    @raise Invalid_argument if the pattern has no [:name]. No client can bring
+    that about. *)
+val param : string -> t -> string
 
-(** [param_exn name req] returns the path parameter [name].
-    Raises [Failure] if [name] is not found. *)
-val param_exn : string -> t -> string
+(** [rest req] is what the star at the end of the pattern stands for, one text
+    for each segment: [["css"; "a b.css"]] for ["/assets/*"] and the path
+    ["/assets/css/a%20b.css"]. None of them is ["."] or [".."], but one can have a
+    slash (["%2F"]): look at each before you put a file name together. *)
+val rest : t -> string list
+
+(** [route req] is the pattern of the route that {!Router.router} has found for
+    [req], such as ["/users/:id"], and [None] when it has found none. A
+    middleware around the router sees it when the handler has returned: a
+    counter for each route needs a name that is the same for all users. *)
+val route : t -> string option
+
+(** [on_route ~pattern ~params ~rest req] is [req] for the handler of a route.
+    {!route} is [pattern] for all copies of [req] from now on. For the router. *)
+val on_route :
+  pattern:string option -> params:params -> rest:string list -> t -> t
+
+(** {1 The query} *)
 
 (** [query name req] is the first value sent under [name] in the query string,
     or [None] if the name was not sent. [?a] and [?a=] both send [""].
@@ -156,7 +189,8 @@ val query_fields : t -> ((string * string) list, Urlencoded.error) result
     the handler of GET for example. *)
 val with_meth : Http.Method.t -> t -> t
 
-(** [with_params params req] returns a copy of [req] with new path parameters. *)
+(** [with_params params req] is [req] with other parameters, to call a handler
+    without a router in a test. *)
 val with_params : params -> t -> t
 
 (** [ctx req] returns the middleware context map. *)

@@ -33,20 +33,36 @@ let logger : t = fun handler req ->
 
   response
 
-(** Error catcher middleware *)
-let catch (error_handler : exn -> Request.t -> Response.t) : t = fun handler req ->
-  try handler req
-  with
-  | Eio.Cancel.Cancelled _ as exn -> raise exn
-  | exn -> error_handler exn req
+let time_limit seconds : t =
+  (* This way round, NaN is refused too. *)
+  if not (seconds > 0.) then invalid_arg "Kirin.time_limit: the time is not more than 0";
+  fun handler req ->
+    Request.set_time_limit seconds req;
+    handler req
 
-(** Default error handler *)
-let default_error_handler exn _req =
-  Logger.error "Unhandled: %s" (Printexc.to_string exn);
-  Response.server_error ()
+(* There may be several of these, and each says something of its own. *)
+let is_kept name =
+  match String.lowercase_ascii name with
+  | "set-cookie" | "vary" -> true
+  | _ -> false
 
-(** Catch with default error handler *)
-let catch_default : t = catch default_error_handler
+let on_problem page : t = fun handler req ->
+  let response = handler req in
+  match Response.body response with
+  | String _ | Stream _ | Upgrade _ -> response
+  | Problem problem ->
+    let page : Response.t = page req (Response.status response) problem in
+    (* What the handler and the middlewares have said stays: Allow, Retry-After,
+       the headers of CORS. *)
+    let is_said_again name = Http.Header.mem page.headers name && not (is_kept name) in
+    let before =
+      List.filter
+        (fun (name, _) -> not (is_said_again name))
+        (Http.Header.to_list (Response.headers response))
+    in
+    { response with
+      headers = Http.Header.of_list (before @ Http.Header.to_list page.headers);
+      body = page.body }
 
 (** CORS middleware *)
 type cors_config = {

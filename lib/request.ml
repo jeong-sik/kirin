@@ -2,6 +2,7 @@
 
 module Body = Kirin_http.Body
 module Target = Kirin_http.Target
+module Connection = Kirin_http.Connection
 
 type params = (string * string) list
 
@@ -11,6 +12,8 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
+type found = { mutable route : string option }
+
 type t = {
   meth : Http.Method.t;
   target : Target.t;
@@ -18,8 +21,10 @@ type t = {
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
   server : server;
-  set_time_limit : float -> unit;
+  time : Connection.time;
+  found : found;
   params : params;
+  rest : string list;
   ctx : Hmap.t;
 }
 
@@ -27,7 +32,7 @@ let no_server =
   let never () = fst (Eio.Promise.create ()) in
   { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
 
-let of_connection ?(server = no_server) (r : Kirin_http.Connection.request) =
+let of_connection ?(server = no_server) (r : Connection.request) =
   {
     meth = r.head.meth;
     target = r.target;
@@ -35,8 +40,10 @@ let of_connection ?(server = no_server) (r : Kirin_http.Connection.request) =
     body = r.body;
     peer = r.peer;
     server;
-    set_time_limit = r.set_time_limit;
+    time = r.time;
+    found = { route = None };
     params = [];
+    rest = [];
     ctx = Hmap.empty;
   }
 
@@ -53,8 +60,10 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
       body = Body.of_string body;
       peer;
       server;
-      set_time_limit = ignore;
+      time = Connection.no_limit;
+      found = { route = None };
       params = [];
+      rest = [];
       ctx = Hmap.empty;
     }
 
@@ -81,16 +90,32 @@ let background t fn = t.server.background fn
 let body t = Body.to_string t.body
 let body_source t = Body.source t.body
 let set_body_limit n t = Body.set_limit t.body n
-let set_time_limit seconds t = t.set_time_limit seconds
 
-(* Parameters *)
+(* Time *)
 
-let param name t = List.assoc_opt name t.params
+let set_time_limit seconds t = t.time.set seconds
+let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
-let param_exn name t =
-  match param name t with
-  | Some v -> v
-  | None -> failwith ("Missing path parameter: " ^ name)
+(* The route *)
+
+let route t = t.found.route
+let rest t = t.rest
+
+let param name t =
+  match List.assoc_opt name t.params with
+  | Some value -> value
+  | None ->
+    invalid_arg
+      (Printf.sprintf "Kirin.param: there is no parameter %S in %s" name
+         (match route t with
+          | Some pattern -> Printf.sprintf "the pattern %S" pattern
+          | None -> "this request, because no router has found a route for it"))
+
+let on_route ~pattern ~params ~rest t =
+  t.found.route <- pattern;
+  { t with params; rest }
+
+(* The query *)
 
 let query_string t = Option.value t.target.query ~default:""
 
