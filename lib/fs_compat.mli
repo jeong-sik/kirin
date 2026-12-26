@@ -40,8 +40,9 @@ val load : string -> string
 val load_binary : string -> string
 
 (** [save ?append path content] writes string content to a file.
-    Creates parent directories if needed.
-    @param append If [true], appends instead of overwriting (default: [false]). *)
+    Creates the file and its parent directories if they are missing.
+    @param append If [true], adds to the end of the file instead of replacing
+      its content (default: [false]). *)
 val save : ?append:bool -> string -> string -> unit
 
 (** {1 File Queries} *)
