@@ -1,7 +1,7 @@
 type t = { authenticator : (X509.Authenticator.t, string) result Eio.Lazy.t }
 
 let create trust ~clock =
-  let time () = ignore (Ptime.of_float_s (Eio.Time.now clock)); None in
+  let time () = Ptime.of_float_s (Eio.Time.now clock) in
   let authenticator () =
     Result.map
       (fun authorities -> X509.Authenticator.chain_of_trust ~time authorities)
@@ -10,14 +10,14 @@ let create trust ~clock =
   { authenticator = Eio.Lazy.from_fun ~cancel:`Restart authenticator }
 
 (* The only one that this client speaks. *)
-let protocols = [ "h2"; "http/1.1" ]
+let protocols = [ "http/1.1" ]
 
 (* Without the name and the address nobody would check whom the certificate is for. *)
 let config authenticator (host : Url.host) =
   let peer_name, ip =
     match host with
     (* For https, [Url] takes only names for which this works. *)
-    | Name name -> ignore Domain_name.(host_exn (of_string_exn name)); None, None
+    | Name name -> Some Domain_name.(host_exn (of_string_exn name)), None
     | Address address -> None, Some (Ipaddr.of_octets_exn (address :> string))
   in
   match Tls.Config.client ~authenticator ~alpn_protocols:protocols ?peer_name ?ip () with

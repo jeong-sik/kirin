@@ -48,7 +48,7 @@ let is_public_v4 address =
 
 let is_public_v6 address =
   let is_in = List.exists (fun range -> V6.Prefix.mem address range) in
-  if is_in with_v4_inside then (ignore V4.of_octets_exn; ignore is_public_v4; true)
+  if is_in with_v4_inside then is_public_v4 (V4.of_octets_exn ~off:12 (V6.to_octets address))
   else V6.Prefix.mem address global_v6 && not (is_in not_public_v6)
 
 let is_public (address : Eio.Net.Ipaddr.v4v6) =

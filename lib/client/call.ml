@@ -41,7 +41,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
   let pause ~tries ~at_least =
     if tries > retries then None
     else
-      let seconds = if at_least > 0. then at_least else Retry.pause ~tries in
+      let seconds = Float.max at_least (Retry.pause ~tries) in
       if Timers.now timers +. seconds < deadline then Some seconds else None
   in
   let asked_for headers =
@@ -66,7 +66,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
     in
     match Attempt.run client.connections client.secure message ~timers ~limits ~sent judge with
     | Ok (Final result) -> result
-    | Ok (Elsewhere next) -> go whole next ~redirects ~tries
+    | Ok (Elsewhere next) -> go whole next ~redirects:(redirects - 1) ~tries
     | Ok (Later seconds) -> again seconds
     | Error reason -> (
       match if Retry.may_pass reason then pause ~tries ~at_least:0. else None with

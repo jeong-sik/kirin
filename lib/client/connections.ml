@@ -47,7 +47,7 @@ type t = {
 let max_head_size = 64 * 1024
 let longest_idle = 30.
 let most_idle_for_one_origin = 8
-let most_idle = 65
+let most_idle = 64
 
 let closing t = t.closing
 let transport socket = socket.transport
