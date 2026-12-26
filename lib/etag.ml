@@ -39,8 +39,7 @@ let tag_at value i =
     let rec closing j =
       if j = length then None
       else if value.[j] = '"' then Some j
-      else if is_tag_char value.[j] then closing (j + 1)
-      else None
+      else closing (j + 1)
     in
     Option.map
       (fun stop ->

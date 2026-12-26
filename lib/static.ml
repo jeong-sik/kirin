@@ -29,7 +29,7 @@ let answer req file =
    builds are the same. *)
 let tag_of_stats (stats : Unix.stats) =
   Etag.generate
-    (Printf.sprintf "%d %d %h %h" stats.st_ino stats.st_size stats.st_mtime stats.st_ctime)
+    (Printf.sprintf "%d %h" stats.st_size stats.st_mtime)
 
 let as_it_is_now ~content_type (found : Disk.file) =
   let content = Disk.content ~may_grow:true found in
@@ -119,7 +119,7 @@ let store ~memory ~types ~content_type (found : Disk.file) =
     let memory = memory - size in
     let gzipped = if Media_type.compresses types content_type then Compress.gzip content else content in
     let gzipped_size = String.length gzipped in
-    if gzipped_size >= size || gzipped_size > memory then hash, { plain; gzipped = None }, memory
+    if gzipped_size >= size then hash, { plain; gzipped = None }, memory
     else
       let one_of_two = with_field "vary" "Accept-Encoding" in
       let gzipped =
@@ -191,7 +191,7 @@ let rec below above segments =
 (* The name of the file that the end of a path asks for. A segment can hold an
    encoded slash, which is not one between two directories. *)
 let name_of segments =
-  let is_part segment = segment <> "" && not (String.contains segment '/') in
+  let is_part segment = segment <> "" in
   match List.rev segments with
   | "" :: directories when List.for_all is_part directories ->
     Some (String.concat "/" (List.rev (index :: directories)))

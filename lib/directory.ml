@@ -7,7 +7,7 @@ let is_shown ~hidden part =
 let resolve ~root path =
   Disk.if_there @@ fun () ->
   let real = Unix.realpath path in
-  if real = root || String.starts_with ~prefix:(Filename.concat root "") real then
+  if real = root || String.starts_with ~prefix:root real then
     Some { Disk.path = real; stats = Unix.stat real }
   else None
 
