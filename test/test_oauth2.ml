@@ -676,6 +676,21 @@ let test_return_to () =
   let syllables = "/" ^ String.concat "" (List.init 600 (fun _ -> "가")) in
   check_page "600 syllables" (Some syllables) (Some syllables)
 
+(* The page was in the browser meanwhile. *)
+let test_changed_page () =
+  let started = start google ~return_to:"/a" in
+  let http, _ = google_with started in
+  let return_to page =
+    let change (cookie : Cookie_jar.stored) =
+      { cookie with value = List.hd (String.split_on_char '.' cookie.value) ^ "." ^ page }
+    in
+    let jar = { started.jar with Cookie_jar.stored = List.map change started.jar.stored } in
+    (expect_login (come_back ~http jar (callback started)).result).return_to
+  in
+  check (option string) "a page of this site" (Some "/b") (return_to (base64url "/b"));
+  check (option string) "another site" None (return_to (base64url "https://evil.example/"));
+  check (option string) "not in base64url" None (return_to "/b")
+
 (* Without HTTPS a browser drops a cookie that is [Secure]. *)
 let test_development () =
   let provider = Oauth2.google { client with redirect_uri = "http://localhost:8000/done" } in
@@ -823,6 +838,7 @@ let () =
       ( "after it",
         [
           test_case "return_to" `Quick test_return_to;
+          test_case "a changed page" `Quick test_changed_page;
           test_case "development" `Quick test_development;
           test_case "refresh" `Quick test_refresh;
         ] );
