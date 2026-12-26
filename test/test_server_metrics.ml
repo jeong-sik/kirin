@@ -209,6 +209,7 @@ let check_descriptors now =
   ignore (Unix.close_process (input, output) : Unix.process_status)
 
 let the_process () =
+  let before_it = Unix.gettimeofday () in
   let metrics = M.create () in
   S.with_server ~config:(config metrics) (fun ~sleep:_ _ -> Kirin.text "ok") @@ fun _ ->
   let now name =
@@ -217,8 +218,10 @@ let the_process () =
     | None -> Alcotest.failf "there is no %s" name
   in
   let check_true name is_true = check Alcotest.bool name true is_true in
-  let age = Unix.gettimeofday () -. now "process_start_time_seconds" in
-  check_true (Printf.sprintf "it started %g seconds ago" age) (age >= 0. && age < 3600.);
+  (* A worker of a cluster begins later than its master, which has loaded the program. *)
+  let start = now "process_start_time_seconds" in
+  check_true (Printf.sprintf "%f: when it began to serve" start)
+    (before_it <= start && start <= Unix.gettimeofday ());
   let grows name fn =
     let before = now name in
     fn ();
