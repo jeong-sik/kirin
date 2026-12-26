@@ -198,16 +198,24 @@ let taken_back () =
   let session = start connect in
   let other = start connect in
   let cancel session id = status (send connect (in_session session (M.cancelled id))) in
-  let c = send connect (call_in session ~id:(`Int 5) "wait" (seconds 20.)) in
-  Alcotest.(check int) "somebody else has a call with this id, too" 202 (cancel other (`Int 5));
-  Alcotest.(check int) "there is none with this one" 202 (cancel session (`String "5"));
-  c.sleep 1.;
-  check_ended "it still runs" None ended;
-  Alcotest.(check int) "the client takes it back" 202 (cancel session (`Int 5));
-  c.sleep 0.1;
-  check_ended "it was cancelled" (Some "cancelled") ended;
-  Alcotest.(check bool) "the response ends" true (has_ended c);
-  Alcotest.(check int) "without an answer" 0 (List.length (events c));
+  let check after =
+    ended := None;
+    let c = send connect (call_in session ~id:(`Int 5) "wait" (seconds 100.)) in
+    c.sleep after;
+    Alcotest.(check int) "somebody else has a call with this id, too" 202 (cancel other (`Int 5));
+    Alcotest.(check int) "there is none with this one" 202 (cancel session (`String "5"));
+    c.sleep 0.1;
+    check_ended "it still runs" None ended;
+    Alcotest.(check int) "the client takes it back" 202 (cancel session (`Int 5));
+    c.sleep 0.1;
+    check_ended "it was cancelled" (Some "cancelled") ended;
+    Alcotest.(check bool) "the response ends" true (has_ended c);
+    Alcotest.(check (option string)) "as a stream" (Some "text/event-stream") (content_type c);
+    Alcotest.(check int) "without an answer" 0 (List.length (events c))
+  in
+  (* Before the answer has become an event stream, and after that. *)
+  check 1.;
+  check 20.;
   ended := None;
   let c = send connect (call_in session ~id:(`Int 5) "wait" (seconds 1.)) in
   c.sleep 1.;
@@ -273,23 +281,27 @@ let a_day_later () =
   c.sleep (24.1 *. hour);
   Alcotest.(check int) "later" 404 (snd (ping ()))
 
-(* Requests come in on several domains. *)
+(* Requests come in on several domains, also those of the same session. *)
 let on_several_domains () =
   let handler = serve [ Mcp.tool "a" ~description:"" (Schema.return ()) (fun _ () -> Ok []) ] in
   let send meth headers body = handler (Kirin.Request.make meth "/mcp" ~headers ~body) in
+  let is_there session =
+    let response = send `POST (M.session_headers session) (M.message ~id:(`Int 1) "ping" []) in
+    Kirin.Response.status_code response = 200
+  in
+  let start () =
+    Option.get (Kirin.Response.header "mcp-session-id" (send `POST [ M.content_type ] (M.initialize ())))
+  in
+  let ends session =
+    Kirin.Response.status_code (send `DELETE [ ("Mcp-Session-Id", session) ] "") = 204
+  in
+  let shared = start () in
   let client () =
-    let is_there session =
-      let response = send `POST (M.session_headers session) (M.message ~id:(`Int 1) "ping" []) in
-      Kirin.Response.status_code response = 200
-    in
-    let start () =
-      Option.get (Kirin.Response.header "mcp-session-id" (send `POST [ M.content_type ] (M.initialize ())))
-    in
-    let ends session =
-      Kirin.Response.status_code (send `DELETE [ ("Mcp-Session-Id", session) ] "") = 204
-    in
     let sessions = List.init 1000 (fun _ -> start ()) in
-    List.for_all is_there sessions && List.for_all ends sessions && not (List.exists is_there sessions)
+    List.for_all is_there sessions
+    && List.for_all (fun _ -> is_there shared) sessions
+    && List.for_all ends sessions
+    && not (List.exists is_there sessions)
   in
   let clients = List.init 4 (fun _ -> Domain.spawn client) in
   Alcotest.(check (list bool)) "nobody loses a session" [ true; true; true; true ]
