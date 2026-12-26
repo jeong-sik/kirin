@@ -170,14 +170,17 @@ let asks_for media_type (req : Request.t) =
   |> List.exists (fun (named, weight) -> weight > 0 && Header_value.main named = media_type)
 
 let page t name =
-  ignore (name_in_url ~by:"page" t name);
+  ignore (name_in_url ~by:"page" t name : string);
   let media_type = Header_value.main (Media_type.of_name t.types name) in
+  let is_of_a_file name =
+    has_hash name
+    || Option.fold (Media_type.find t.types name) ~none:false ~some:(fun other ->
+         Header_value.main other <> media_type)
+  in
   let is_like_a_file (req : Request.t) =
     match List.rev (Request.target req).segments with
+    | last :: _ -> is_of_a_file last
     | [] -> false
-    | last :: _ ->
-      Media_type.find t.types last
-      |> Option.fold ~none:false ~some:(fun other -> Header_value.main other <> media_type)
   in
   let for_nobody_else = Cache_control.(set no_store) in
   fun req ->

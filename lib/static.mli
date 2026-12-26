@@ -201,16 +201,17 @@ val middleware : t -> (Request.t -> Response.t) -> Request.t -> Response.t
              ]
     ]}
 
-    {b Files that are not there.} A path like [/assets/app.3f2a9c1d.js], of another
-    release, must not get the page: a browser would run it as a script, and a CDN would
-    keep it under this name. So the answer is a 404 when the path ends like a file: when
-    the table of [t] has another media type for this ending than for the page.
+    {b Files that are not there.} A path such as [/assets/app.3f2a9c1d.js], of another
+    release, must not get the page: a browser would take it for the script, and a CDN
+    would keep it under this name. So the answer is a 404 when the path ends like the
+    name of a file. That is an ending for which the table of [t] has another media type
+    than for the page, or a hash in the place where {!url} has it.
 
-    An application can also have such paths, for example [/files/report.pdf] when it
-    shows documents. When somebody opens one, the browser names the type of a page in
-    the Accept field. For a script or a picture it does not. Then the answer is the page
-    after all. Both answers have [Cache-Control: no-store], because the next release may
-    have a file there.
+    An application can have such a path too, for example [/files/report.pdf] when it
+    shows documents. When somebody opens it, the browser names the media type of the page
+    in the Accept field, and gets the page. For the scripts and pictures of a page
+    browsers do not do that. Both answers have [Cache-Control: no-store], because it
+    depends on this field which one it is.
     @raise Invalid_argument if there is no such file when the handler is made. *)
 val page : t -> string -> Request.t -> Response.t
 
