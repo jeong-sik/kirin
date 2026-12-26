@@ -57,7 +57,7 @@ let with_site ?(domains = 1) routes fn () =
       X509.Authenticator.chain_of_trust [ authority () ]
         ~time:(fun () -> Some (Ptime_clock.now ()))
     in
-    let peer_name = Domain_name.(host_exn (of_string_exn host)) in
+    let peer_name = Domain_name.host_exn (Domain_name.of_string_exn host) in
     let config =
       match Tls.Config.client ~authenticator ~peer_name () with
       | Ok config -> config
