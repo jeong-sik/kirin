@@ -9,11 +9,11 @@ let trust pem = Result.get_ok (Client.Trust.only pem)
 let trusted = trust Certificates.trusted.pem
 
 (* [script] on the inside of TLS. [on_end] hears how the client has left. *)
-let with_tls ?version ?(shows = Certificates.certificate) ?(on_end = ignore) script c =
+let with_tls ?version ?ciphers ?(shows = Certificates.certificate) ?(on_end = ignore) script c =
   let chain, key = shows in
   let config =
     Certificates.get
-      (Tls.Config.server ?version ~certificates:(`Single ([ chain ], key))
+      (Tls.Config.server ?version ?ciphers ~certificates:(`Single ([ chain ], key))
          ~alpn_protocols:[ "h2"; "http/1.1" ] ())
   in
   match Tls_flow.server config c.flow with
@@ -123,7 +123,9 @@ let no_tls () =
     (function Tls_flow.Not_tls -> true | Ended | Failed _ -> false);
   check "it leaves" finish (function Tls_flow.Ended -> true | Not_tls | Failed _ -> false);
   check "only an old version"
-    (with_tls ~version:(`TLS_1_0, `TLS_1_1) (always hello))
+    (with_tls (always hello)
+       ~version:(`TLS_1_0, `TLS_1_1)
+       ~ciphers:[ `ECDHE_ECDSA_WITH_AES_128_CBC_SHA ])
     (function Tls_flow.Failed _ -> true | Not_tls | Ended -> false);
   run reset (fun client _ ->
     match Client.get client url with
@@ -162,13 +164,16 @@ let cut_or_closed () =
    for one later, so it would arrive. *)
 let no_goodbye_in_a_request () =
   let ending = ref None in
-  let script =
+  let answer_early =
     with_tls ~on_end:(fun how -> ending := how) (fun c ->
-      take_only c 10_000;
       ignore (Eio.Buf_read.line c.reader : string);
       respond c ~status:"413 Too Large" "no";
       c.sleep 0.5;
       ignore (Eio.Buf_read.take_all c.reader : string))
+  in
+  let script c =
+    take_only c 10_000;
+    answer_early c
   in
   run script @@ fun client server ->
   let body = { Client.content_type = "a/b"; bytes = String.make 1_000_000 'x' } in
