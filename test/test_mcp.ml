@@ -126,14 +126,14 @@ let failures () =
 let contents () =
   let all =
     Mcp.
-      [ text "넷"; image ~mime:"image/png" "\x00\xff"; audio ~mime:"audio/wav" "RIFF";
+      [ text "넷"; image ~mime:"image/png" "\xfb\xff"; audio ~mime:"audio/wav" "RIFF";
         embed ~uri:"a://b" (document ~mime:"text/plain" "c"); embed ~uri:"a://b" (binary "\x00");
         link ~name:"n" "a://b"; link ~title:"t" ~description:"d" ~mime:"m/m" ~name:"n" "a://b" ]
   in
   let tool = Mcp.tool "all" ~description:"" (Schema.return ()) (fun _ () -> Ok all) in
   check_json "every kind"
     {|[ { "type": "text", "text": "넷" },
-        { "type": "image", "data": "AP8=", "mimeType": "image/png" },
+        { "type": "image", "data": "+/8=", "mimeType": "image/png" },
         { "type": "audio", "data": "UklGRg==", "mimeType": "audio/wav" },
         { "type": "resource", "resource": { "uri": "a://b", "mimeType": "text/plain", "text": "c" } },
         { "type": "resource", "resource": { "uri": "a://b", "blob": "AA==" } },
