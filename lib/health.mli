@@ -1,90 +1,71 @@
-(** Kirin Health Check Module
+(** Answers for whoever asks how the server is: a load balancer, Kubernetes or a
+    person.
 
-    Kubernetes-style health checks (Liveness/Readiness probes).
+    {[
+      let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+      Kirin.router (Kirin.Health.routes health @ routes)
+    ]}
 
     @since 1.0.0
-    @status stable
+    @status stable *)
 
-    {b Example:}
-    {[
-      let health = Health.create () in
-      Health.register health "db" db_check;
-      Health.register health "redis" redis_check;
-
-      let routes = Health.routes health
-    ]} *)
-
-(** {1 Types} *)
-
-(** Health check status. *)
 type status =
   | Healthy
+  | Degraded of string  (** It works, but somebody should have a look. *)
   | Unhealthy of string
-  | Degraded of string
 
-(** Health check function. *)
 type check = unit -> status
-
-(** Health checker instance. *)
 type t
 
-(** {1 Creation} *)
+(** [create checks] has a name and a function for each thing that the server
+    depends on. The checks run at the same time, for every question again. One that
+    has no answer [within] seconds (0.5 unless given) is [Unhealthy]: Kubernetes
+    waits one second for the whole response. So is one that raises. Its exception
+    is logged and not sent, because anybody may ask.
 
-(** [create ()] creates a new health checker with no registered checks. *)
-val create : unit -> t
+    The texts of [Degraded] and [Unhealthy] are sent.
+    @raise Invalid_argument when a name is there twice. *)
+val create : ?within:float -> (string * check) list -> t
 
-(** {1 Registration} *)
-
-(** [register t name check] registers a named health check.
-    Replaces any existing check with the same name. *)
-val register : t -> string -> check -> unit
-
-(** [set_ready t ready] sets the manual readiness flag. *)
+(** [set_ready t false] says that the server is not ready, whatever the checks
+    say, for example until it has filled its caches. *)
 val set_ready : t -> bool -> unit
 
-(** [is_ready t] returns [true] if the manual readiness flag is set. *)
-val is_ready : t -> bool
+(** Why the server wants no requests now. *)
+type not_ready =
+  | Leaving  (** It was told to stop, see {!Request.server_is_leaving}. *)
+  | Held_back  (** By {!set_ready}. *)
+  | Failing  (** A check is [Unhealthy]. *)
 
-(** {1 Check Logic} *)
+(** [ready t req] is what {!ready_handler} answers with. The checks run only when
+    nothing else is in the way. *)
+val ready : t -> Request.t -> (unit, not_ready) result
 
-(** [check t] runs all registered checks and returns the aggregated status
-    along with a JSON object containing status, uptime, and per-check details.
-    Status is [Unhealthy] if any check is unhealthy, [Degraded] if any is
-    degraded, [Healthy] otherwise.
-
-    A check that raises becomes [Unhealthy "check \"<name>\" raised an
-    exception"] and the other checks still run. The exception text is
-    logged with {!Logger.error} and is not part of the status, because
-    [handler] serves it to clients. [Eio.Cancel.Cancelled] is re-raised. *)
-val check : t -> status * Yojson.Safe.t
-
-(** [ready_status t] is the verdict that [ready_handler] uses,
-    exposed as a pure value:
-    - [`Ready] when [is_ready t] is [true] *and* [check t] is not
-      [Unhealthy];
-    - [`Not_ready_drain] when [is_ready t] is [false] (operator
-      drain in progress);
-    - [`Not_ready_unhealthy] when [check t] is [Unhealthy]. *)
-val ready_status : t -> [ `Ready | `Not_ready_drain | `Not_ready_unhealthy ]
-
-(** {1 HTTP Handlers} *)
-
-(** [handler t] returns a handler for [/health] that runs all checks
-    and returns JSON with 200 (healthy/degraded) or 503 (unhealthy). *)
-val handler : t -> Router.handler
-
-(** [live_handler t] returns a handler for [/live] that always returns 200.
-    Used as a Kubernetes liveness probe. *)
-val live_handler : t -> Router.handler
-
-(** [ready_handler t] returns a handler for [/ready] that returns 200
-    when {!ready_status} is [`Ready] and 503 otherwise (manual drain via
-    [set_ready t false], or an unhealthy check).
-    Used as a Kubernetes readiness probe. *)
-val ready_handler : t -> Router.handler
+(** [check t] runs all checks. The result has the worst status, and one for each
+    check in the order of {!create}. *)
+val check : t -> status * (string * status) list
 
 (** {1 Routes} *)
 
-(** [routes t] creates standard health routes:
-    [/health], [/live], [/ready], [/healthz], [/livez], [/readyz]. *)
+(** [routes t] is
+    - [/live], [/livez]: {!live_handler}
+    - [/ready], [/readyz]: {!ready_handler}
+    - [/health], [/healthz]: {!handler} *)
 val routes : t -> Router.route list
+
+(** Always 200. A process that cannot answer has to be started again. A database
+    that is gone is no reason for that. *)
+val live_handler : Request.t -> Response.t
+
+(** 200, or 503 when the server should get no requests:
+    [{"status":"not_ready","reason":"stopping"}]. The other reasons are
+    ["held_back"] and ["unhealthy"]. *)
+val ready_handler : t -> Request.t -> Response.t
+
+(** What each check says, and for how many seconds the server has been running.
+    503 when a check is [Unhealthy].
+    {v
+      {"status":"degraded","uptime":12.5,
+       "details":{"disk":{"status":"degraded","error":"90% full"}}}
+    v} *)
+val handler : t -> Request.t -> Response.t
