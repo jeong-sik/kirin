@@ -18,10 +18,16 @@ type check = unit -> status
 type t
 
 (** [create checks] has a name and a function for each thing that the server
-    depends on. The checks run at the same time, for every question again. One that
-    has no answer [within] seconds (0.5 unless given) is [Unhealthy]: Kubernetes
-    waits one second for the whole response. So is one that raises. Its exception
-    is logged and not sent, because anybody may ask.
+    depends on. The checks run at the same time, for every question again, but each
+    of them only once at a time: whoever asks while it runs gets the same answer.
+
+    One that has no answer [within] seconds (0.5 unless given) is [Unhealthy]:
+    Kubernetes waits one second for the whole response. It is cancelled then. If
+    that does not end it, as with a statement that a database does not answer, it
+    stays [Unhealthy] until it has ended.
+
+    One that raises is [Unhealthy] too. Its exception is logged and not sent,
+    because anybody may ask.
 
     The texts of [Degraded] and [Unhealthy] are sent.
     @raise Invalid_argument when a name is there twice. *)
@@ -41,9 +47,9 @@ type not_ready =
     nothing else is in the way. *)
 val ready : t -> Request.t -> (unit, not_ready) result
 
-(** [check t] runs all checks. The result has the worst status, and one for each
-    check in the order of {!create}. *)
-val check : t -> status * (string * status) list
+(** [check t req] runs all checks, in the {!Request.background} of [req]. The result
+    has the worst status, and one for each check in the order of {!create}. *)
+val check : t -> Request.t -> status * (string * status) list
 
 (** {1 Routes} *)
 
