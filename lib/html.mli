@@ -360,7 +360,7 @@ val a_width : int -> attribute
 
 (** {2 Texts}
 
-    The standard says which texts each of them can have. [a_style] is CSS. *)
+    The standard says which texts each of them can have. *)
 
 val a_abbr : string -> attribute
 val a_accept : string -> attribute
@@ -445,7 +445,11 @@ val a_spellcheck : string -> attribute
 val a_srclang : string -> attribute
 val a_srcset : string -> attribute
 val a_step : string -> attribute
+
+(** CSS, which is a part of the program: what a user has typed could add more of it, and cover
+    the page with the element. *)
 val a_style : string -> attribute
+
 val a_target : string -> attribute
 val a_title : string -> attribute
 val a_translate : string -> attribute
