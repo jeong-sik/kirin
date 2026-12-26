@@ -219,9 +219,6 @@ let send stream ~ends data =
 
 (* Writing *)
 
-let nothing_added t =
-  t.leaving_from = String.length t.leaving && Buffer.length t.added = 0
-
 (* Fills [slice] with frames that need no window, as far as there are any. *)
 let take_added t slice =
   let rec take used =
@@ -288,13 +285,11 @@ let write_slice t =
   let without_window = ref 0 and finished = ref [] in
   Output.send_slice t.output (fun slice ->
     without_window := take_added t slice;
-    (* The data of a stream must not overtake its head. *)
-    if nothing_added t then begin
-      let used, streams = take_turns t slice !without_window [] in
-      finished := streams;
-      used
-    end
-    else !without_window);
+    (* The data of a stream cannot overtake its head: when that is not in the slice, the
+       slice is full. *)
+    let used, streams = take_turns t slice !without_window [] in
+    finished := streams;
+    used);
   t.count_left <- t.count_left + !without_window;
   answer_flushes t;
   List.iter
@@ -302,7 +297,7 @@ let write_slice t =
       (* It is gone when the stream was closed meanwhile. *)
       Option.iter (fun item -> Eio.Promise.resolve item.set_outcome (Ok ())) stream.item;
       stream.item <- None)
-    (List.rev !finished)
+    !finished
 
 let rec write t =
   if not (Eio.Promise.is_resolved t.failed) then begin

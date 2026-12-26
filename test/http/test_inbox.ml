@@ -85,6 +85,13 @@ let somebody_reads () =
   add "all that the window lets now" inbox (xs (window - Frame.default_window + 50_000));
   add "one more" inbox "x" ~expected:"stream: FLOW_CONTROL_ERROR"
 
+let read_after_its_end () =
+  with_inbox @@ fun inbox check_given ->
+  add "all that the window lets" inbox (xs Frame.default_window);
+  check_allowed "the end" (Inbox.finish inbox);
+  Alcotest.(check int) "read" Frame.default_window (String.length (read (body inbox)));
+  check_given "nobody needs a window any more" []
+
 let no_larger_window_than_needed () =
   let begin_to_read ~length expected =
     with_inbox ~length @@ fun inbox check_given ->
@@ -212,6 +219,7 @@ let tests =
     Alcotest.test_case "read as it arrives" `Quick read_as_it_arrives;
     Alcotest.test_case "nobody reads" `Quick nobody_reads;
     Alcotest.test_case "somebody reads" `Quick somebody_reads;
+    Alcotest.test_case "read after its end" `Quick read_after_its_end;
     Alcotest.test_case "no larger window than needed" `Quick no_larger_window_than_needed;
     Alcotest.test_case "padding" `Quick padding;
     Alcotest.test_case "announced" `Quick announced;

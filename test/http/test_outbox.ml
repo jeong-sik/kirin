@@ -127,6 +127,19 @@ let turns () =
     ];
   List.iter (check_state "all of them" "done") states
 
+let two_at_once () =
+  with_outbox @@ fun ~sw client outbox ->
+  first_window outbox 3;
+  let stream = Outbox.open_stream outbox 1 in
+  let first = sends ~sw ~ends:false stream "abcd" in
+  let second = sends ~sw stream "efgh" in
+  check "a part of the first" client [ {|1: data "abc"|} ];
+  check_allowed "more" (Outbox.allow_stream stream 100);
+  check "the rest of it, and then the second" client
+    [ {|1: data "d"|}; {|1: data "efgh", the end|} ];
+  check_state "the first" "done" first;
+  check_state "the second" "done" second
+
 (* RFC 9113 §6.9.2 *)
 let window_of_a_stream () =
   with_outbox @@ fun ~sw client outbox ->
@@ -451,6 +464,7 @@ let tests =
   [
     Alcotest.test_case "responses" `Quick responses;
     Alcotest.test_case "turns" `Quick turns;
+    Alcotest.test_case "two at once" `Quick two_at_once;
     Alcotest.test_case "the window of a stream" `Quick window_of_a_stream;
     Alcotest.test_case "the window of the connection" `Quick window_of_the_connection;
     Alcotest.test_case "as slow as the client" `Quick as_slow_as_the_client;
