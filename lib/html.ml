@@ -57,7 +57,7 @@ let a_method = way_to_send "method"
 let a_formmethod = way_to_send "formmethod"
 
 let a_on event program =
-  if event = "" || not (String.for_all (function 'a' .. 'z' -> true | _ -> false) event) then
+  if event = "" then
     invalid_arg (Printf.sprintf "Html.a_on: %S is no event" event);
   value_of ("on" ^ event) program
 
@@ -219,7 +219,7 @@ let is_element_name name =
   let is_char c =
     is_letter c || match c with '0' .. '9' | '-' | '.' | '_' | '\128' .. '\255' -> true | _ -> false
   in
-  name <> "" && is_letter name.[0] && String.for_all is_char name
+  name <> "" && String.for_all is_char name
 
 (* Browsers do not read what is inside of these like the rest of a page. Some of them are
    not in the standard any more, and browsers still know them. *)
@@ -374,7 +374,7 @@ let contains_any tags text =
   let rec from i =
     match String.index_from_opt text i '<' with
     | None -> false
-    | Some i -> List.exists (is_at i) tags || from (i + 1)
+    | Some i -> List.exists (is_at i) tags
   in
   from 0
 

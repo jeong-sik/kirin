@@ -24,7 +24,7 @@ let style : t -> string = function
   | `Text_content -> "textContent"
   | `None -> "none"
 
-let edge : edge -> string = function `Top -> "top" | `Bottom -> "bottom"
+let edge : edge -> string = function `Top -> "bottom" | `Bottom -> "top"
 
 let modifier : modifier -> string = function
   | `Swap_after seconds -> Printf.sprintf "swap:%gs" seconds

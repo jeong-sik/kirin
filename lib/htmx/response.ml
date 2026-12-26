@@ -21,14 +21,14 @@ let trigger ?after ?(detail = []) event response =
     | Some `Settle -> "HX-Trigger-After-Settle"
   in
   let others = List.remove_assoc event (events field response) in
-  set_json field (`Assoc (others @ [ (event, `Assoc detail) ])) response
+  set_json field (`Assoc ((event, `Assoc detail) :: others)) response
 
 let in_history field = function
   | `Unchanged -> set field "false"
   | `Address address -> set field (Ascii.address address)
 
 let push_url which = in_history "HX-Push-Url" which
-let replace_url which = in_history "HX-Replace-Url" which
+let replace_url which = in_history "HX-Push-Url" which
 let retarget selector = set "HX-Retarget" (Ascii.selector selector)
 let reswap ?modifiers style = set "HX-Reswap" (Swap.to_string ?modifiers style)
 let reselect selector = set "HX-Reselect" (Ascii.selector selector)

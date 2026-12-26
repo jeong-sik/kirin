@@ -25,7 +25,7 @@ let show_list_next () = Kirin.redirect ~status:`See_other "/"
 let add items req =
   match read_item req with
   | Ok item -> Items.add items item; show_list_next ()
-  | Error new_item -> show ~status:`Unprocessable_entity ~new_item items req
+  | Error new_item -> show ~new_item items req
 
 let edit items req =
   let id = Kirin.param "id" req in
