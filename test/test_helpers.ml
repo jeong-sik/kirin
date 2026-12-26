@@ -29,10 +29,9 @@ let string_contains haystack needle =
 
     Sets the global [Time_compat] clock from [Eio.Stdenv.clock env] so any
     [Kirin.Time_compat.sleep] / [.now] call inside the test resolves. Without
-    this, tests that exercise TTL / sleep paths (Cache, Metrics histogram
-    time, ...) fail with `Time_compat: clock not initialized` because
-    [set_clock] is normally only called inside [Kirin.run], which the test
-    runner never invokes. *)
+    this, tests that exercise TTL / sleep paths (Cache, ...) fail with
+    `Time_compat: clock not initialized` because [set_clock] is normally only
+    called inside [Kirin.run], which the test runner never invokes. *)
 let with_eio f () = Eio_main.run @@ fun env ->
   Kirin.Time_compat.set_clock (Eio.Stdenv.clock env);
   f ()

@@ -4,8 +4,12 @@ module Connection = Kirin_http.Connection
 
 type t
 
-(** [on_finished] gets every request that is over. *)
-val create : on_finished:(Finished.t -> unit) -> t
+(** One is for a whole server, with all its domains. [on_finished] gets every request that
+    is over, and [metrics] what {!Server_metrics} counts. *)
+val create : on_finished:(Finished.t -> unit) -> metrics:Metrics.t option -> t
+
+(** [while_open t ~max_connections fn] is around the whole life of the server. *)
+val while_open : t -> max_connections:int -> (unit -> 'a) -> 'a
 
 (** [for_request t ~respond ~on_failure] is for {!Connection.share}. It knows of each
     request what the others find out about it, see {!Exchange}, and puts the id into the
@@ -20,3 +24,6 @@ val for_request :
 
 (** For {!Kirin_http.Listener.run}. *)
 val on_event : t -> Kirin_http.Listener.event -> unit
+
+(** Around the work of {!Request.background}. *)
+val during_background : t -> (unit -> 'a) -> 'a

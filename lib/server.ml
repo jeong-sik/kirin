@@ -16,6 +16,7 @@ type config = {
   grace : float;
   cleanup : float;
   on_finished : Finished.t -> unit;
+  metrics : Metrics.t option;
 }
 
 let default_config =
@@ -31,6 +32,7 @@ let default_config =
     grace = 8.;
     cleanup = 5.;
     on_finished = Logger.finished;
+    metrics = None;
   }
 
 let check config =
@@ -59,22 +61,31 @@ let on_failure head failure =
 
 (* Serving *)
 
-(* What all domains of a server count together. *)
+(* What all domains of a server share. *)
 type counts = {
   slots : Listener.slots;
   in_the_background : int Atomic.t;
+  observer : Observer.t;
 }
 
-let counts config =
-  { slots = Listener.slots config.max_connections; in_the_background = Atomic.make 0 }
+let counts { max_connections; on_finished; metrics; _ } =
+  {
+    slots = Listener.slots max_connections;
+    in_the_background = Atomic.make 0;
+    observer = Observer.create ~on_finished ~metrics;
+  }
 
-let what_is_left { slots; in_the_background } =
+let while_open { observer; _ } { max_connections; _ } fn =
+  Observer.while_open observer ~max_connections fn
+
+let what_is_left { slots; in_the_background; _ } =
   Printf.sprintf "Open connections: %d, work in the background: %d"
     (Listener.open_connections slots) (Atomic.get in_the_background)
 
 (* Runs [fn] as long as it needs, but not longer than the server. *)
-let background ~sw { in_the_background; _ } fn =
+let background ~sw { in_the_background; observer; _ } fn =
   let run () =
+    Observer.during_background observer @@ fun () ->
     Atomic.incr in_the_background;
     Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)
   in
@@ -95,7 +106,7 @@ let background ~sw { in_the_background; _ } fn =
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let observer = Observer.create ~on_finished:config.on_finished in
+  let { slots; observer; _ } = counts in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond exchange request =
@@ -105,8 +116,7 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
     Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
       (Observer.for_request observer ~respond ~on_failure)
   in
-  Listener.run share socket ~stop ~slots:counts.slots ~mono_clock
-    ~on_event:(Observer.on_event observer)
+  Listener.run share socket ~stop ~slots ~mono_clock ~on_event:(Observer.on_event observer)
 
 (* Pool and Health measure time on this global clock. *)
 let set_clock env =
@@ -116,7 +126,9 @@ let never () = fst (Eio.Promise.create ())
 
 let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
   set_clock env;
-  listen ~config ~leaving:stop ~stop ~counts:(counts config) ~env socket handler
+  let counts = counts config in
+  while_open counts config (fun () ->
+    listen ~config ~leaving:stop ~stop ~counts ~env socket handler)
 
 (* Listening *)
 
@@ -200,6 +212,7 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
   let leaving, leave = Eio.Promise.create () in
   let closed, close = Eio.Promise.create () in
   let serve () =
+    while_open counts config @@ fun () ->
     Eio.Switch.run ~name:"server" @@ fun server ->
     let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
     (* A client that comes later is refused, and does not wait in the queue of a

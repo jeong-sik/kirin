@@ -6,7 +6,7 @@
           test_template_suite test_tls_suite test_grpc_suite
           test_graphql_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
-          test_metrics_suite test_webrtc_suite test_query_suite test_secure_random_suite)
+          test_webrtc_suite test_query_suite test_secure_random_suite)
  (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str unix))
 
 (test
@@ -253,6 +253,16 @@
  (name test_finished)
  (modules test_finished)
  (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
+
+(test
+ (name test_metrics)
+ (modules test_metrics)
+ (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_served))
+
+(test
+ (name test_server_metrics)
+ (modules test_server_metrics)
+ (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
  (name test_provide)

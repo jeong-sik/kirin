@@ -1,220 +1,183 @@
-(** Kirin Metrics Module
+(** Numbers about a program, for Prometheus and whatever reads its format.
 
-    Prometheus-compatible metrics for monitoring.
+    {[
+      let metrics = Kirin.Metrics.create ()
+
+      let signups =
+        Kirin.Metrics.counter metrics "app_signups_total" ~help:"Accounts that were opened."
+
+      type payment = Paid | Refused
+
+      let payments =
+        Kirin.Metrics.counter_by metrics "app_payments_total" ~help:"Payments."
+          [ ("result", function Paid -> "paid" | Refused -> "refused") ]
+
+      let sign_up _req =
+        Kirin.Metrics.inc signups ();
+        Kirin.Metrics.inc payments Paid;
+        Kirin.text "Welcome"
+
+      let () =
+        Kirin.start ~config:{ Kirin.default_config with metrics = Some metrics }
+        @@ Kirin.router
+             [ Kirin.post "/signup" sign_up;
+               Kirin.get "/metrics" (Kirin.Metrics.handler metrics) ]
+    ]}
+
+    Metrics are made when the program starts, also before there is an event loop. Any
+    domain can count, and nobody waits for a lock.
+
+    {1:labels Labels}
+
+    A label splits a number: payments by their result. Every combination of values is a
+    series of its own, which takes memory here and in Prometheus as long as the program
+    runs. So a label has few values, and they come from the program: the route and never
+    the path, the kind of an error and never its text. That is why a function makes the
+    label out of a value of the program, and not out of a string.
+
+    A series is there from its first use on. [inc payments Refused ~by:0] shows a 0 before
+    somebody was refused.
+
+    {1:server What the server counts}
+
+    With [metrics] in its {!Server.config}, a server has these:
+    - [http_server_request_duration_seconds], a histogram of the requests that are over, by
+      [http_request_method], [http_route], [http_response_status_code] and [error_type].
+      The time is that of {!Finished.t}, so a stream of an hour is in here with an hour.
+      [error_type] is empty when all is well, or else the status of a 5xx, or why the
+      response is not whole: [cut], [stalled], [client_left] or [stopped].
+    - [http_server_active_requests]: the requests that are not over yet.
+    - [kirin_connections_total], [kirin_active_connections]: accepted since the start, and
+      open now.
+    - [kirin_connections_limit], [kirin_connections_limit_reached_total]: how many may be
+      open, and how often all of these places were taken.
+    - [kirin_accept_errors_total] by [error_type]: [no_resources], when the program had no
+      descriptors or no memory left, and [connection_lost], when the client was gone
+      before it was accepted.
+    - [kirin_upgraded_connections], [kirin_event_streams]: WebSockets, and event streams,
+      that are open.
+    - [kirin_background_tasks]: what {!Request.background} is doing.
+    - [kirin_log_lines_lost_total], see {!Logger.lost}.
+    - [process_cpu_seconds_total], [process_start_time_seconds], [process_open_fds],
+      [process_resident_memory_bytes] (on Linux), [ocaml_gc_heap_bytes],
+      [ocaml_gc_minor_collections_total], [ocaml_gc_major_collections_total].
+
+    The names of the first two are those of OpenTelemetry, and the names of the process are
+    those that the libraries of Prometheus have.
 
     @since 1.0.0
-    @status stable
+    @status stable *)
 
-    {b Metric Types:}
-    - Counter: Monotonically increasing value
-    - Gauge: Value that can go up or down
-    - Histogram: Distribution of values in buckets
-    - Summary: Quantile-based summary
-
-    {b Example:}
-    {[
-      let metrics = Metrics.create () in
-
-      (* Register metrics *)
-      let requests = Metrics.counter metrics "http_requests_total"
-        ~help:"Total HTTP requests" ~labels:["method"; "path"; "status"] () in
-
-      let latency = Metrics.histogram metrics "http_request_duration_seconds"
-        ~help:"Request latency"
-        ~buckets:[| 0.01; 0.05; 0.1; 0.5; 1.0; 5.0 |] () in
-
-      (* Record values *)
-      Metrics.Counter.inc requests
-        ~labels:[("method", "GET"); ("path", "/"); ("status", "200")];
-      Metrics.Histogram.observe latency 0.042;
-
-      (* Expose endpoint *)
-      Kirin.get "/metrics" (Metrics.handler metrics)
-    ]}
-*)
-
-(** {1 Label Types} *)
-
-(** A label is a key-value pair for metric dimensions. *)
-type label = string * string
-
-(** {1 Counter} *)
-
-(** Counter metric - monotonically increasing value. *)
-module Counter : sig
-  (** Abstract counter type. *)
-  type t
-
-  (** [create ~name ~help ?labels ()] creates a new counter.
-      [labels] defines the label dimensions for this metric. *)
-  val create : name:string -> help:string -> ?labels:string list -> unit -> t
-
-  (** [inc ?by ?labels t] increments the counter by [by] (default 1.0)
-      for the given label combination. *)
-  val inc : ?by:float -> ?labels:label list -> t -> unit
-
-  (** [get ?labels t] returns the current value for the given labels. *)
-  val get : ?labels:label list -> t -> float
-
-  (** [reset t] clears all recorded values. *)
-  val reset : t -> unit
-end
-
-(** {1 Gauge} *)
-
-(** Gauge metric - value that can go up or down. *)
-module Gauge : sig
-  (** Abstract gauge type. *)
-  type t
-
-  (** [create ~name ~help ?labels ()] creates a new gauge. *)
-  val create : name:string -> help:string -> ?labels:string list -> unit -> t
-
-  (** [set ?labels t value] sets the gauge to [value]. *)
-  val set : ?labels:label list -> t -> float -> unit
-
-  (** [inc ?by ?labels t] increments the gauge by [by] (default 1.0). *)
-  val inc : ?by:float -> ?labels:label list -> t -> unit
-
-  (** [dec ?by ?labels t] decrements the gauge by [by] (default 1.0). *)
-  val dec : ?by:float -> ?labels:label list -> t -> unit
-
-  (** [get ?labels t] returns the current value. *)
-  val get : ?labels:label list -> t -> float
-end
-
-(** {1 Histogram} *)
-
-(** Histogram metric - distribution of values in buckets. *)
-module Histogram : sig
-  (** Abstract histogram type. *)
-  type t
-
-  (** Default bucket boundaries for histograms. *)
-  val default_buckets : float array
-
-  (** [create ~name ~help ?labels ?buckets ()] creates a new histogram.
-      [buckets] defines the upper bounds for each bucket (default: standard Prometheus buckets). *)
-  val create :
-    name:string ->
-    help:string ->
-    ?labels:string list ->
-    ?buckets:float array ->
-    unit ->
-    t
-
-  (** [observe ?labels t value] records a value in the histogram. *)
-  val observe : ?labels:label list -> t -> float -> unit
-
-  (** [time ?labels t f] measures the execution time of [f] and records it.
-      Returns the result of [f]. *)
-  val time : ?labels:label list -> t -> (unit -> 'a) -> 'a
-end
-
-(** {1 Summary} *)
-
-(** Summary metric - quantile-based summary. *)
-module Summary : sig
-  (** Abstract summary type. *)
-  type t
-
-  (** [create ~name ~help ?labels ?max_samples ()] creates a new summary.
-      [max_samples] is the maximum number of samples to retain (default: 1000). *)
-  val create :
-    name:string ->
-    help:string ->
-    ?labels:string list ->
-    ?max_samples:int ->
-    unit ->
-    t
-
-  (** [observe t value] records a value. *)
-  val observe : t -> float -> unit
-
-  (** [quantile t q] returns the value at quantile [q] (0.0 to 1.0). *)
-  val quantile : t -> float -> float
-end
-
-(** {1 Metric Variants} *)
-
-(** Metric type discriminator. *)
-type metric_type =
-  | Counter
-  | Gauge
-  | Histogram
-  | Summary
-
-(** A registered metric (tagged union). *)
-type metric =
-  | MCounter of Counter.t
-  | MGauge of Gauge.t
-  | MHistogram of Histogram.t
-  | MSummary of Summary.t
-
-(** {1 Registry} *)
-
-(** Metrics registry - holds all registered metrics. *)
+(** A set of metrics. A program has one, and a test makes one for itself. *)
 type t
 
-(** [create ()] creates a new empty metrics registry. *)
 val create : unit -> t
 
-(** [counter t name ~help ?labels ()] registers and returns a new counter. *)
-val counter :
-  t -> string -> help:string -> ?labels:string list -> unit -> Counter.t
+(** Making a metric raises [Invalid_argument]
+    - for a name that is not made of letters, digits and [_], or begins with a digit;
+    - for a counter whose name does not end in [_total], and for another metric whose name
+      does;
+    - for a name that is taken. A histogram takes three more: [x_bucket], [x_sum] and
+      [x_count];
+    - for a label that is there twice, begins with [__], or is called [le] in a histogram. *)
 
-(** [gauge t name ~help ?labels ()] registers and returns a new gauge. *)
-val gauge :
-  t -> string -> help:string -> ?labels:string list -> unit -> Gauge.t
+(** {1 Counters} *)
 
-(** [histogram t name ~help ?labels ?buckets ()] registers and returns
-    a new histogram. *)
-val histogram :
+(** What only goes up: how often something has happened. *)
+type 'a counter
+
+val counter : t -> string -> help:string -> unit counter
+
+(** [counter_by t name ~help labels] counts for each value of the {{!labels}labels}. *)
+val counter_by : t -> string -> help:string -> (string * ('a -> string)) list -> 'a counter
+
+(** [inc counter value] adds 1, or [by].
+    @raise Invalid_argument if [by] is negative. *)
+val inc : ?by:int -> 'a counter -> 'a -> unit
+
+(** [counter_of t name ~help read] is for a number that somebody counts already: [read]
+    is asked whenever somebody reads the metrics. When it raises, the metric is missing in
+    the answer, and the log says why. *)
+val counter_of : t -> string -> help:string -> (unit -> float) -> unit
+
+(** {1 Gauges} *)
+
+(** What goes up and down: how much there is now. *)
+type 'a gauge
+
+val gauge : t -> string -> help:string -> unit gauge
+val gauge_by : t -> string -> help:string -> (string * ('a -> string)) list -> 'a gauge
+val set : 'a gauge -> 'a -> float -> unit
+
+(** [add gauge value x] adds [x], which can be negative. *)
+val add : 'a gauge -> 'a -> float -> unit
+
+(** As {!counter_of}:
+    [gauge_of metrics "app_queue_length" ~help:"Mails to send."
+       (fun () -> float (Queue.length mails))]. *)
+val gauge_of : t -> string -> help:string -> (unit -> float) -> unit
+
+(** {1 Histograms} *)
+
+(** How values are distributed, such as the time that something takes. Prometheus computes
+    quantiles from it, also over several servers. *)
+type 'a histogram
+
+(** [buckets] are the upper bounds to count for, in ascending order. The next one, for
+    everything, is always there. Unless given they fit the seconds of a request: 0.005,
+    0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5 and 10.
+    @raise Invalid_argument also when they do not ascend, or one is not finite. *)
+val histogram : ?buckets:float list -> t -> string -> help:string -> unit histogram
+
+val histogram_by :
+  ?buckets:float list ->
   t ->
   string ->
   help:string ->
-  ?labels:string list ->
-  ?buckets:float array ->
-  unit ->
-  Histogram.t
+  (string * ('a -> string)) list ->
+  'a histogram
 
-(** [summary t name ~help ?labels ()] registers and returns a new summary. *)
-val summary :
-  t -> string -> help:string -> ?labels:string list -> unit -> Summary.t
+val observe : 'a histogram -> 'a -> float -> unit
 
-(** {1 Prometheus Export} *)
+(** [time histogram value ~clock fn] is [fn ()], and observes how many seconds that takes,
+    also when it raises. *)
+val time : 'a histogram -> 'a -> clock:_ Eio.Time.Mono.t -> (unit -> 'b) -> 'b
 
-(** [export t] returns all registered metrics in Prometheus text exposition format. *)
-val export : t -> string
+(** {1 Reading} *)
 
-(** {1 HTTP Handler} *)
+type value =
+  | Number of float
+  | Distribution of { buckets : (float * int) list; sum : float; count : int }
+      (** How many values were not greater than each bound: a value counts for all bounds
+          above it. [count] is all of them. *)
 
-(** [handler t] returns a request handler that serves metrics in Prometheus format.
-    Responds with [Content-Type: text/plain; version=0.0.4]. *)
-val handler : t -> (Request.t -> Response.t)
-
-(** {1 Built-in HTTP Metrics} *)
-
-(** Standard HTTP metrics bundle for use with {!middleware}. *)
-type http_metrics = {
-  requests_total : Counter.t;
-  request_duration : Histogram.t;
-  requests_in_flight : Gauge.t;
+type family = {
+  name : string;
+  help : string;
+  kind : [ `Counter | `Gauge | `Histogram ];
+  series : ((string * string) list * value) list;  (** The labels of each value. *)
 }
 
-(** [http_metrics t] creates and registers a standard set of HTTP metrics:
-    - [http_requests_total] (counter with method/path/status labels)
-    - [http_request_duration_seconds] (histogram with method/path labels)
-    - [http_requests_in_flight] (gauge) *)
-val http_metrics : t -> http_metrics
+(** The metrics in the order in which they were made. What is counted meanwhile is there
+    or not. *)
+val read : t -> family list
 
-(** [middleware ?normalize_path http_metrics handler req] wraps a handler with automatic
-    HTTP metrics collection. Tracks request count, latency, and in-flight requests.
-    [normalize_path] replaces dynamic path segments (UUIDs, numbers) with [:id]
-    to prevent Prometheus label cardinality explosion. *)
-val middleware :
-  ?normalize_path:(string -> string) ->
-  http_metrics ->
-  (Request.t -> Response.t) ->
-  Request.t ->
-  Response.t
+(** The same in the {{:https://prometheus.io/docs/instrumenting/exposition_formats/}text
+    format} of Prometheus. *)
+val export : t -> string
+
+(** Answers with {!export}. Who may ask is a matter of the route: these numbers tell a lot
+    about a program. *)
+val handler : t -> Request.t -> Response.t
+
+(**/**)
+
+(** For the library. *)
+module Private : sig
+  (** [once make] is [make], but calls it only once for each set of metrics. The next one
+      who asks gets the same. *)
+  val once : (t -> 'a) -> t -> 'a
+
+  (** {!gauge_of} for what not every system can tell. The metric is missing then. *)
+  val gauge_of_some : t -> string -> help:string -> (unit -> float option) -> unit
+end

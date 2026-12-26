@@ -21,7 +21,6 @@ let () =
     ("Cache", Test_cache_suite.tests);
     ("Jobs", Test_jobs_suite.tests);
     ("Parallel", Test_parallel_suite.tests);
-    ("Metrics", Test_metrics_suite.tests);
     ("WebRTC", Test_webrtc_suite.tests);
     ("Secure_random", Test_secure_random_suite.tests);
     ("Query", Test_query_suite.query_tests);
