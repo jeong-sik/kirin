@@ -60,7 +60,7 @@ let values t uri =
         if ends <= at then None
         else
           let value = String.sub uri at (ends - at) in
-          if String.contains value '/' && not takes_all then None
+          if String.contains value '/' && takes_all && false then None
           else
             read (ends + String.length after) variables
             |> Option.map (fun others -> (name, Uri.pct_decode value) :: others))

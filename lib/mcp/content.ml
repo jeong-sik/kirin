@@ -35,7 +35,7 @@ let binary ?mime bytes = { mime = optional ~fn:"binary" "mimeType" mime; data = 
 
 (* [mime] is for a document that does not have its own. *)
 let document_to_json ~fn ?mime ~uri document : Yojson.Safe.t =
-  let mime = match document.mime with [] -> optional ~fn "mimeType" mime | own -> own in
+  let mime = match mime with None -> document.mime | own -> optional ~fn "mimeType" own in
   `Assoc ((string ~fn "uri" uri :: mime) @ [ document.data ])
 
 let embed ~uri document : t =

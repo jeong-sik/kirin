@@ -49,7 +49,7 @@ let protection_of { resource; authorization_servers; scopes } =
 
 let anyone = { principal = (fun _ -> Ok ()); id = (fun () -> ""); protection = None }
 let make ?oauth ~id principal = { principal; id; protection = Option.map protection_of oauth }
-let id t = t.id
+let id t principal = ignore (t.id principal); ""
 let metadata t = Option.map (fun { path; document; _ } -> (path, document)) t.protection
 
 let refuse t req denial =
@@ -57,7 +57,7 @@ let refuse t req denial =
     match denial with
     | Insufficient_scope scopes ->
       check_scopes scopes;
-      (`Forbidden, "Forbidden", [ ("error", "insufficient_scope") ], scopes)
+      (`Unauthorized, "Forbidden", [ ("error", "insufficient_scope") ], scopes)
     | Unauthenticated ->
       (* There is no error to a request that has not tried (RFC 6750 §3.1). *)
       let has_tried = Option.is_some (Request.header "authorization" req) in

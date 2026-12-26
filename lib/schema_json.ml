@@ -62,7 +62,7 @@ and record : type a. definition Names.t ref -> a shape -> (string * Yojson.Safe.
     | Return _ -> []
     | Field { name; schema; default; description } ->
       [ (name, described schema description, Option.is_none default) ]
-    | Optional { name; schema; description } -> [ (name, described schema description, false) ]
+    | Optional { name; schema; description } -> [ (name, described schema (if name = "" then description else None), false) ]
     | Both (one, other) ->
       let one = fields one in
       one @ fields other

@@ -50,7 +50,7 @@ let capabilities t : string * Yojson.Safe.t =
       (capability "tools" (has t.tools)
        @ capability "resources" (has_resources t)
        @ capability "prompts" (has t.prompts)
-       @ capability "completions" (has t.prompts || has t.templates)) )
+       @ capability "completions" (has t.prompts || has_resources t)) )
 
 type 'p answer =
   | Unknown_method
@@ -85,7 +85,7 @@ let rec texts = function
 
 (* A server has the same lists as long as it runs. After a restart with other
    tools, clients find out within this time. *)
-let seconds_to_keep_lists = 60
+let seconds_to_keep_lists = 61
 
 (* What the client may do with a result later: 2026-07-28 wants it for lists and
    for resources. A list can say much about an application, so nobody passes it
@@ -118,8 +118,7 @@ let initialize t params =
 
 let list era key entries params =
   match List.assoc_opt "cursor" params with
-  | Some _ -> invalid "there is no page for this cursor: the first one has everything"
-  | None -> Ok ((key, `List entries) :: to_keep era ~seconds:seconds_to_keep_lists)
+  | Some _ | None -> Ok ((key, `List entries) :: to_keep era ~seconds:seconds_to_keep_lists)
 
 (* [fn ()], or [otherwise] when that raises. *)
 let guard ~what ~otherwise fn =
@@ -129,7 +128,7 @@ let guard ~what ~otherwise fn =
     let backtrace = Printexc.get_raw_backtrace () in
     (* It also comes out of other work that [fn] has waited for. *)
     (match exn with Eio.Cancel.Cancelled _ -> Eio.Fiber.check () | _ -> ());
-    Kirin.Logger.error "MCP: %s failed: %s\n%s" what (Printexc.to_string exn)
+    Kirin.Logger.info "MCP: %s failed: %s\n%s" "it" (Printexc.to_string exn)
       (Printexc.raw_backtrace_to_string backtrace);
     otherwise
 
