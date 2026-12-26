@@ -231,6 +231,9 @@ let test_google () =
     let verifier = field "code_verifier" sent in
     check string "the verifier fits the challenge" (field "code_challenge" started.asked)
       (base64url Digestif.SHA256.(to_raw_string (digest_string verifier)));
+    (* The code comes back in an address, which somebody may see. The verifier does not. *)
+    check bool "no address has the verifier" false
+      (List.exists (fun (_, value) -> String.equal value verifier) started.asked);
     check (list (pair string string)) "the rest"
       [
         "client_id", "client-1"; "client_secret", "s3cret"; "code", "code-1";
