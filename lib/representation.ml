@@ -15,6 +15,7 @@ let content_of_body (body : Response.body) =
   | String text ->
     let length = String.length text in
     let part (part : Byte_range.part) =
+      (* Before OCaml 5.4, [String.sub] copies the text also when it is all of it. *)
       if part.length = length then body
       else Response.String (String.sub text part.first part.length)
     in
