@@ -78,7 +78,9 @@ jobs:
         echo "KIRIN_TEST_NAMESPACES=yes" >> "$GITHUB_ENV"
 
     # In transaction mode it gives every transaction another server connection.
-    # The tests find their tables with search_path, which it passes on.
+    # With max_prepared_statements = 0 it does not translate the names of prepared
+    # statements, like the versions before 1.21. The tests find their tables with
+    # search_path, which it passes on.
     - name: Start PgBouncer for the tests (Linux)
       if: runner.os == 'Linux'
       run: |
@@ -97,6 +99,7 @@ jobs:
         auth_file = $dir/users.txt
         pool_mode = transaction
         default_pool_size = 3
+        max_prepared_statements = 0
         track_extra_parameters = IntervalStyle, search_path
         logfile = $dir/log
         pidfile = $dir/pid
