@@ -400,7 +400,29 @@ let protocol_tests = [
 
 (* ========== Worker Tests ========== *)
 
+(* A program that only renders pages may have no event loop. This process takes a
+   moment to end, as one of Node.js does. *)
+let closing_a_worker () =
+  let stdin, out = Unix.pipe ~cloexec:true () in
+  let answers, stdout = Unix.pipe ~cloexec:true () in
+  let pid =
+    Unix.create_process "/bin/sh" [| "sh"; "-c"; "exec >&-; cat >/dev/null; sleep 0.2" |] stdin stdout Unix.stderr
+  in
+  Unix.close stdin;
+  Unix.close stdout;
+  let process =
+    { Node_worker.pid; in_ch = Unix.in_channel_of_descr answers; out_ch = Unix.out_channel_of_descr out }
+  in
+  Node_worker.close
+    { Node_worker.process = Some process; config = Worker.default_config; stats = Worker.empty_stats;
+      status = Worker.Idle; request_count = 0; error_count = 0; start_time = 0.; on_event = Worker.null_handler };
+  match Unix.waitpid [ Unix.WNOHANG ] pid with
+  | exception Unix.Unix_error (Unix.ECHILD, _, _) -> ()
+  | _ -> Alcotest.fail "nobody has waited for its end"
+
 let worker_tests = [
+  "closing without an event loop", `Quick, closing_a_worker;
+
   "status_to_string", `Quick, (fun () ->
     Alcotest.(check string) "idle" "idle" (Worker.status_to_string Worker.Idle);
     Alcotest.(check string) "busy" "busy" (Worker.status_to_string Worker.Busy);

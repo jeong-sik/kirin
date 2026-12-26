@@ -223,6 +223,18 @@ let taken_back () =
   | [ answer ] -> M.check_json "there is an answer to the other one" "2" (M.at "id" answer)
   | messages -> Alcotest.failf "%d messages" (List.length messages)
 
+(* A client should not do that, but nothing stops it. *)
+let the_same_id_twice () =
+  let ended = ref [] in
+  let call after = call ~id:(`Int 1) "wait" (seconds after) in
+  let written, _ =
+    talk (fun ~sleep -> [ wait ~sleep ended ])
+      [ call 1.; call 5.; call 5.; Wait 2.; line (M.cancelled (`Int 1)); Wait 10. ]
+  in
+  Alcotest.(check (list string)) "it takes back all that are still running" [ "done"; "cancelled"; "cancelled" ]
+    (List.rev !ended);
+  Alcotest.(check int) "and has the answer of the other one" 1 (List.length (messages written))
+
 (* The other program takes the answer in parts, and has cancelled the call after
    the first one. *)
 let in_the_middle_of_a_line () =
@@ -334,6 +346,7 @@ let () =
         [ case "both eras" both_eras; case "what goes wrong" what_goes_wrong;
           case "what goes wrong before a call" what_goes_wrong_before_a_call;
           case "at the same time" at_the_same_time; case "a slow choice" a_slow_choice;
-          case "taken back" taken_back; case "in the middle of a line" in_the_middle_of_a_line;
+          case "taken back" taken_back; case "the same id twice" the_same_id_twice;
+          case "in the middle of a line" in_the_middle_of_a_line;
           case "the end" the_end; case "over pipes" over_pipes; case "without a clock" without_a_clock;
           case "who is calling" who_is_calling; case "what has become of calls" what_has_become_of_calls ] ) ]

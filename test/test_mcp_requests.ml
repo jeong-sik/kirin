@@ -216,6 +216,20 @@ let nothing_is_kept () =
   Alcotest.(check (option string)) "what there is" (Some "POST") (Response.header "allow" deleted);
   check_json "so the client can go on" "{}" (result "after it" (ping [ version; session one ]))
 
+(* Nobody ends a session. So what a call left behind would be there for good. *)
+let after_many_calls () =
+  let handler = on [ greet ] in
+  let call id =
+    ignore (ask_in "one" handler ~id:(`Int id) "tools/call" (M.call "greet" [ ("name", `String "Ada") ]) : Response.t)
+  in
+  let words () = Gc.full_major (); (Gc.stat ()).live_words in
+  let many = 2000 in
+  call 0;
+  let before = words () in
+  for id = 1 to many do call id done;
+  let left = words () - before in
+  Alcotest.(check bool) (Printf.sprintf "%d words are left of %d calls" left many) true (left < many)
+
 (* -- who may call ----------------------------------------------------------- *)
 
 type user = { name : string }
@@ -360,7 +374,8 @@ let a_server_for_each_caller () =
   let for_ada = server [ who; refund; secrets ] and for_others = server [ who ] in
   let chosen = ref 0 in
   let choose user = incr chosen; if user.name = "ada" then for_ada else for_others in
-  let handler = serve (Mcp.server_for choose) in
+  (* One choice may lead to another. *)
+  let handler = serve (Mcp.server_for (fun _ -> Mcp.server_for choose)) in
   let ask who meth params = ask handler ~headers:(authorization (Some who)) meth params in
   let tools who = names_in "tools" (result who (ask who "tools/list" [])) in
   Alcotest.(check (list string)) "ada sees both" [ {|"who"|}; {|"refund"|} ] (tools "ada");
@@ -619,7 +634,8 @@ let () =
           case "other versions" other_versions; case "unknown methods" unknown_methods ] );
       ( "older revisions",
         [ case "handshake" (in_a_loop handshake); case "in a session" (in_a_loop in_a_session);
-          case "nothing is kept" (in_a_loop nothing_is_kept) ] );
+          case "nothing is kept" (in_a_loop nothing_is_kept);
+          case "after many calls" (in_a_loop after_many_calls) ] );
       ( "callers",
         [ case "who is calling" callers; case "where tokens come from" where_tokens_come_from;
           case "the way to log in" the_way_to_log_in ] );

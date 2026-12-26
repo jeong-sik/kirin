@@ -838,7 +838,7 @@ dune exec examples/high_performance/main.exe
 | 5 | gRPC | 8 |
 | 6 | GraphQL | 8 |
 | 7 | Browser | 0 |
-| 8 | MCP | 64 |
+| 8 | MCP | 66 |
 | 9 | High-Performance | 44 |
 | 10 | Production | 21 |
 | 11 | WebRTC | 12 |
@@ -848,7 +848,7 @@ dune exec examples/high_performance/main.exe
 | 15 | i18n | 36 |
 | 16 | Typed input | 25 |
 | 17 | Testing | 44 |
-| 18 | React | 58 |
+| 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
 | 21 | TanStack Router | 90 |
@@ -857,7 +857,7 @@ dune exec examples/high_performance/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1059** |
+| **Total** | | **1062** |
 
 ---
 
