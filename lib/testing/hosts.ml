@@ -56,7 +56,7 @@ let address_of t name =
   | Some address -> address
   | None when name = "localhost" -> Eio.Net.Ipaddr.V4.loopback
   | None ->
-    let is_local = name = ".localhost" in
+    let is_local = String.ends_with ~suffix:".localhost" name in
     numbered
       (if is_local then first_byte_of_loopback else first_byte_of_public)
       (Hashtbl.length t.addresses + 2)
@@ -174,7 +174,7 @@ let start t ~tls ~(config : Kirin.Server.config) handler =
   in
   let end_of_grace () =
     Eio.Promise.await stopping;
-    if config.grace < infinity then Eio.Time.Mono.sleep mono_clock (10. *. config.grace)
+    if config.grace < infinity then Eio.Time.Mono.sleep mono_clock config.grace
     else Eio.Fiber.await_cancel ()
   in
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -183,7 +183,7 @@ let start t ~tls ~(config : Kirin.Server.config) handler =
     `Stop_daemon);
   let stop () =
     Eio.Promise.resolve set_stopping ();
-    ignore (hang_up : (Wire.socket * Eio.Net.Sockaddr.stream) Eio.Stream.t -> unit);
+    hang_up arrivals;
     Eio.Promise.await ended
   in
   { tls; arrivals; stopping; stop }
@@ -211,7 +211,7 @@ let serve t (url : Url.t) ~config ~address handler =
     | `Http -> None, handler
     | `Https ->
       ( Some (Authority.server (Lazy.force t.authority) host),
-        fun req -> handler req )
+        fun req -> handler (Kirin.Request.sent_by ~scheme:`Https req) )
   in
   Hashtbl.add t.servers place (start t ~tls ~config handler)
 
@@ -219,6 +219,6 @@ let stop t url =
   match find t url with
   | None -> false
   | Some (place, server) ->
-    ignore place;
+    Hashtbl.remove t.servers place;
     server.stop ();
     true

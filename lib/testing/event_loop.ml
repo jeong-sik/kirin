@@ -69,9 +69,9 @@ let with_an_end fn =
   in
   match !result, failures with
   | Some (Ok value), [] -> value
-  | Some (Error (exn, backtrace)), [] | (None | Some _), [ (exn, backtrace) ] ->
+  | Some (Error (exn, backtrace)), _ | (None | Some (Ok _)), [ (exn, backtrace) ] ->
     Printexc.raise_with_backtrace exn backtrace
-  | (None | Some _), several -> raise (Eio.Exn.Multiple several)
+  | (None | Some (Ok _)), several -> raise (Eio.Exn.Multiple several)
 
 (* Servers do some things again and again, so the clock always goes on. It tells that a
    test waits for nothing when it has gone on for so long. *)
@@ -91,7 +91,7 @@ let rec watch clock ~patient_until =
 let an_instant = Mtime.Span.ns
 
 let run ~now fn =
-  Fun.protect ~finally:ignore @@ fun () ->
+  Fun.protect ~finally:Kirin.Time_compat.clear_clock @@ fun () ->
   without_the_lines_of_the_clock @@ fun () ->
   Eio_mock.Backend.run_full @@ fun env ->
   let mono_clock = (Eio.Stdenv.mono_clock env :> Eio.Time.Mono.ty Eio.Resource.t) in
@@ -101,7 +101,7 @@ let run ~now fn =
   let patient_until = ref (now +. patience) in
   let sleep seconds =
     let until = Eio.Time.now clock +. seconds in
-    patient_until := Float.max !patient_until (until +. (patience /. 2.));
+    patient_until := Float.max !patient_until (until +. patience);
     Eio.Time.sleep_until clock until;
     Eio.Time.Mono.sleep_span mono_clock an_instant
   in

@@ -100,7 +100,7 @@ let rec read t =
     Eio.Stream.add t.inbox
       (Some (match kind with Text -> Text payload | Binary -> Binary payload));
     read t
-  | Ping _ when not t.has_said_goodbye -> read t
+  | Ping _ when t.has_said_goodbye -> read t
   | Ping payload -> (
     match send_frame t Pong (Bigstringaf.to_string payload) with
     | () -> read t
@@ -112,7 +112,7 @@ let rec read t =
     Option.value code ~default:no_code, reason
   | Fail { code = _; reason } ->
     no_goodbye, "the server does not keep to the protocol: " ^ reason
-  | exception (End_of_file | Eio.Io _) -> no_code, ""
+  | exception (End_of_file | Eio.Io _) -> no_goodbye, ""
 
 let receive t =
   match Eio.Stream.take t.inbox with
@@ -125,7 +125,7 @@ let closed t = Eio.Promise.await t.closed
 
 let close ?(code = 1000) ?(reason = "") t =
   say_goodbye t (close_payload code reason);
-  ignore (closed : t -> int * string)
+  ignore (closed t : int * string)
 
 let vanish t = ignore (Eio.Promise.try_resolve t.set_vanished () : bool)
 
@@ -214,7 +214,7 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   let flow = with_tls url client in
   let input = Input.create ~max_size flow in
   let cookies =
-    Option.fold visitor ~none:[] ~some:(fun visitor -> ignore (Client.cookies visitor url); [])
+    Option.fold visitor ~none:[] ~some:(fun visitor -> Client.cookies visitor url)
   in
   Eio.Flow.copy_string (request url ~cookies ~protocols headers) flow;
   match Response_head.read input with

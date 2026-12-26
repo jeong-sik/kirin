@@ -64,9 +64,10 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
   in
   let rec go whole (message : Message.t) ~redirects ~tries =
     let judge (response : Body.t Response.t) =
+      keep_cookies client response;
       match if redirects > 0 then Redirect.next message response else None with
       | Some next -> Elsewhere next
-      | None -> keep_cookies client response; (
+      | None -> (
         match
           if Retry.is_for_now response.status then
             pause ~tries ~at_least:(asked_for response.headers)

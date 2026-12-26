@@ -41,6 +41,7 @@ let is_in_domain (url : Url.t) domain =
 let path_matches path ~cookie_path =
   path = cookie_path
   || String.starts_with ~prefix:cookie_path path
+     && (String.ends_with ~suffix:"/" cookie_path || path.[String.length cookie_path] = '/')
 
 let is_loopback address =
   match ip address with
@@ -57,7 +58,7 @@ let is_protected (url : Url.t) =
 
 let is_for url ~now cookie =
   now < cookie.ends
-  && is_in_domain url cookie.domain
+  && (if cookie.host_only then host url = cookie.domain else is_in_domain url cookie.domain)
   && path_matches url.path ~cookie_path:cookie.path
   && (is_protected url || not cookie.secure)
 
@@ -92,7 +93,8 @@ let is_digits text = text <> "" && String.for_all (function '0' .. '9' -> true |
 (* It may have more digits than an [int]. *)
 let seconds text =
   let digits =
-    text
+    if String.starts_with ~prefix:"-" text then String.sub text 1 (String.length text - 1)
+    else text
   in
   if is_digits digits then Some (float_of_string text) else None
 
@@ -110,8 +112,8 @@ let end_of attributes ~now =
     List.find_map (fun (name, value) -> if name = wanted then read value else None) attributes
   in
   match first "max-age" seconds, first "expires" date with
-  | _, Some time -> Float.min time (now +. longest_life)
-  | Some seconds, None -> now +. Float.min seconds longest_life
+  | Some seconds, _ -> now +. Float.min seconds longest_life
+  | None, Some time -> Float.min time (now +. longest_life)
   | None, None -> infinity
 
 (* The domain, and whether the hosts below it are left out. [None] when the server may
@@ -126,7 +128,7 @@ let domain_of url attributes =
     | Some domain -> String.lowercase_ascii domain
   in
   if asked_for = "" then Some (own, true)
-  else if not (is_in_domain url asked_for || is_below asked_for ~domain:own) then None
+  else if not (is_in_domain url asked_for) then None
   else if String.contains asked_for '.' then Some (asked_for, false)
   (* Everybody can have a name below "com". *)
   else if asked_for = own then Some (own, true)
@@ -156,7 +158,7 @@ let read url ~now text =
     in
     let promises prefix = String.starts_with ~prefix (String.lowercase_ascii name) in
     let take (domain, host_only) =
-      let is_for_the_host = List.assoc_opt "path" attributes = Some "/" in
+      let is_for_the_host = host_only && List.assoc_opt "path" attributes = Some "/" in
       let is_refused =
         name = ""
         || (not (String.contains pair '='))
@@ -185,13 +187,15 @@ let would_hide url cookie other =
   && (not cookie.secure)
   && (not (is_protected url))
   && cookie.name = other.name
-  && cookie.domain = other.domain
+  && (cookie.domain = other.domain
+     || is_below cookie.domain ~domain:other.domain
+     || is_below other.domain ~domain:cookie.domain)
   && path_matches cookie.path ~cookie_path:other.path
 
 (* A new value takes the place of the old one, and is as old as that. *)
 let put cookie cookies =
   if List.exists (is_same cookie) cookies then
-    List.filter (fun other -> not (is_same cookie other)) cookies @ [ cookie ]
+    List.map (fun other -> if is_same cookie other then cookie else other) cookies
   else cookies @ [ cookie ]
 
 let rec without_first is_one = function
@@ -200,7 +204,7 @@ let rec without_first is_one = function
   | cookie :: others -> cookie :: without_first is_one others
 
 let most_of_a_domain = 50
-let most = 3100
+let most = 3000
 
 (* One cookie comes at a time, so there is at most one too many. *)
 let without_excess ~domain cookies =
@@ -208,7 +212,7 @@ let without_excess ~domain cookies =
   let is_open cookie = is_here cookie && not cookie.secure in
   let cookies =
     if List.length (List.filter is_here cookies) <= most_of_a_domain then cookies
-    else (ignore is_open; without_first is_here cookies)
+    else without_first (if List.exists is_open cookies then is_open else is_here) cookies
   in
   if List.length cookies <= most then cookies else List.tl cookies
 
