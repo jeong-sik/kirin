@@ -81,7 +81,7 @@ val error_to_string : error -> string
     @param for_one_user [true] when not everybody may see these files (default:
       [false]). Without it a CDN in front of the server keeps them, and gives them
       to anybody who has the URL. With it only browsers may keep them: every policy
-      is the one of {!Cache_control.for_one_user}. See {!middleware}.
+      is the one of {!Cache_control.for_one_user}. See {!val-middleware}.
     @param hidden names such as [".well-known"] that are shown although they
       start with a dot
     @raise Invalid_argument if [at] is not a path that starts with a slash. *)
@@ -118,7 +118,7 @@ val load_exn :
 
     To avoid it, keep the files of the last release: copy each one into the
     directory of the new release under the name that it had in its URL, such as
-    [app.3f2a9c1d.css]. {!urls} has all of them. The hash is the first 8 digits that
+    [app.3f2a9c1d.css]. {!val-urls} has all of them. The hash is the first 8 digits that
     [sha256sum app.css] prints.
 
     A reload only helps when the page is made again, and is not a 304 for what the
