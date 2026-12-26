@@ -956,22 +956,21 @@ let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "
 
 `Session_store.memory` keeps the sessions in the process. They end with it, and other
 processes do not know them. `Session_store.database` keeps them in PostgreSQL or SQLite.
-Its table is one of the migrations of the application:
+Its table is one of the [migrations](#migrations) of the application:
 
 ```ocaml
 let migrations = [ Session_store.migration ~version:1 ]
 
-(* [db] comes from [Kirin.Db.connect], and [app] makes the routes. *)
+(* [db] comes from [Kirin.Db.connect], [migrate] is the function below "Migrations",
+   and [app] makes the routes. *)
 let serve ~sw ~env db =
-  match Kirin.Migrate.up db migrations with
-  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
-  | Ok _ ->
-    let sessions =
-      Session.create
-        ~store:(Session_store.database db)
-        ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema
-    in
-    Kirin.run ~sw ~env (app sessions)
+  migrate db;
+  let sessions =
+    Session.create
+      ~store:(Session_store.database db)
+      ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema
+  in
+  Kirin.run ~sw ~env (app sessions)
 ```
 
 For another place, make a `Session_store.t`. It is a record of four functions.
