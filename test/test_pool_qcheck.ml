@@ -1,235 +1,146 @@
-(** Property-based tests for Pool module using QCheck.
+(** Kirin.Pool under random callers.
 
-    Tests invariants that unit tests may miss by generating random
-    acquire/release sequences: capacity bounds, release correctness,
-    and use/stats consistency. *)
+    Each caller comes at some time, holds its connection for a while and then
+    returns, raises or is cancelled. The clock of the mock backend moves on when
+    nothing else can happen, so a run takes no real time, and a caller that is
+    never woken shows up as [Deadlock_detected]. *)
 
-(* -- Mock connections --------------------------------------------- *)
+module Pool = Kirin.Pool
 
-let next_id = ref 0
+type ending = Returns | Raises | Cancelled_after of int
 
-let mock_create () =
-  incr next_id;
-  !next_id
+type caller = { comes_at : int; holds_for : int; ending : ending }
 
-let mock_destroy _conn = ()
+type plan = {
+  own_domain : bool;
+  min_size : int;
+  max_size : int;
+  idle_timeout : int;
+  acquire_timeout : int;
+  connect_takes : int;
+  connect_fails : int -> bool;  (* by number of the attempt *)
+  callers : caller list;
+}
 
-let make_pool ?(max_size = 5) () =
-  Kirin.Pool.create
-    ~min_size:0
-    ~max_size
-    ~idle_timeout:300.0
-    ~max_wait_time:1.0
-    ~create:mock_create
-    ~destroy:mock_destroy
-    ()
+let show_caller { comes_at; holds_for; ending } =
+  Printf.sprintf "at %d for %d, %s" comes_at holds_for
+    (match ending with
+     | Returns -> "returns"
+     | Raises -> "raises"
+     | Cancelled_after t -> Printf.sprintf "cancelled after %d" t)
 
-(* -- Pool operations for sequence testing ------------------------- *)
+let show_plan plan =
+  Printf.sprintf
+    "own domain %b, min %d, max %d, idle %d, acquire %d, connect takes %d, fails %s\n%s"
+    plan.own_domain plan.min_size plan.max_size plan.idle_timeout plan.acquire_timeout
+    plan.connect_takes
+    (String.concat "," (List.filter_map (fun n -> if plan.connect_fails n then Some (string_of_int n) else None) (List.init 20 succ)))
+    (String.concat "\n" (List.map show_caller plan.callers))
 
-type pool_op =
-  | Acquire
-  | ReleaseOldest
+let plan =
+  let open QCheck.Gen in
+  let caller =
+    let* comes_at = int_range 0 20 and* holds_for = int_range 0 10 in
+    let* ending =
+      oneof_weighted
+        [ (4, return Returns); (1, return Raises);
+          (2, map (fun t -> Cancelled_after t) (int_range 0 15)) ]
+    in
+    return { comes_at; holds_for; ending }
+  in
+  let gen =
+    let* own_domain = bool and* max_size = int_range 1 4 in
+    let* min_size = int_range 0 max_size in
+    let* idle_timeout = int_range 1 10 and* acquire_timeout = int_range 1 10 in
+    let* connect_takes = int_range 0 3 and* bad = list_size (int_range 0 4) (int_range 1 12) in
+    let* callers = list_size (int_range 1 25) caller in
+    return
+      { own_domain; min_size; max_size; idle_timeout; acquire_timeout; connect_takes;
+        connect_fails = (fun attempt -> List.mem attempt bad); callers }
+  in
+  QCheck.make gen ~print:show_plan
 
-let pool_op_gen =
-  QCheck.Gen.(
-    oneof_weighted [
-      (3, return Acquire);
-      (2, return ReleaseOldest);
-    ]
-  )
+exception Borrower_failed
 
-let show_pool_op = function
-  | Acquire -> "Acquire"
-  | ReleaseOldest -> "ReleaseOldest"
+type seen = {
+  mutable open_now : int;
+  mutable most_open : int;
+  mutable shared : bool;  (* a connection was lent to two callers at once *)
+  mutable answered : int;  (* callers that got a result or their own exception *)
+}
 
-(* -- Properties --------------------------------------------------- *)
+let run plan =
+  let seen = { open_now = 0; most_open = 0; shared = false; answered = 0 } in
+  let attempts = ref 0 in
+  let left_over =
+    Eio_mock.Backend.run_full @@ fun env ->
+    let clock = Eio.Stdenv.mono_clock env in
+    let sleep seconds = Eio.Time.Mono.sleep clock (float_of_int seconds) in
+    let connect ~sw =
+      incr attempts;
+      let attempt = !attempts in
+      seen.open_now <- seen.open_now + 1;
+      seen.most_open <- max seen.most_open seen.open_now;
+      Eio.Switch.on_release sw (fun () -> seen.open_now <- seen.open_now - 1);
+      sleep plan.connect_takes;
+      if plan.connect_fails attempt then Error "refused" else Ok (ref false)
+    in
+    let domain_mgr =
+      if plan.own_domain then Some (Eio_mock.Domain_manager.create ()) else None
+    in
+    Eio.Switch.run @@ fun sw ->
+    let pool =
+      Pool.create ~sw ~clock ?domain_mgr ~min_size:plan.min_size ~max_size:plan.max_size
+        ~idle_timeout:(float_of_int plan.idle_timeout)
+        ~acquire_timeout:(float_of_int plan.acquire_timeout) connect
+    in
+    let borrow caller in_use =
+      if !in_use then seen.shared <- true;
+      in_use := true;
+      Fun.protect ~finally:(fun () -> in_use := false) (fun () -> sleep caller.holds_for);
+      if caller.ending = Raises then raise Borrower_failed
+    in
+    let use caller =
+      match Pool.use pool (borrow caller) with
+      | Ok () | Error (Pool.Timeout | Pool.Connect _) -> seen.answered <- seen.answered + 1
+      | Error Pool.Closed -> ()
+      | exception Borrower_failed -> seen.answered <- seen.answered + 1
+    in
+    Eio.Fiber.all
+      (List.map
+         (fun caller () ->
+           sleep caller.comes_at;
+           match caller.ending with
+           | Returns | Raises -> use caller
+           | Cancelled_after limit ->
+             let limit = Eio.Time.Timeout.seconds clock (float_of_int limit) in
+             (match Eio.Time.Timeout.run limit (fun () -> Ok (use caller)) with
+              | Ok () -> ()
+              | Error `Timeout -> seen.answered <- seen.answered + 1))
+         plan.callers);
+    Pool.stats pool
+  in
+  (seen, left_over)
 
-(** P1: Active connections never exceed max_size.
-    Run a sequence of acquire/release operations; after each step
-    the number of active connections must be <= max_size. *)
-let test_active_never_exceeds_max =
-  QCheck.Test.make ~count:500 ~name:"pool: active never exceeds max_size"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           let* ops = list_size (int_range 1 30) pool_op_gen in
-           return (max_sz, ops))
-      ~shrink:QCheck.Shrink.(pair int list)
-      ~print:(fun (max_sz, ops) ->
-        Printf.sprintf "max_size=%d, ops=[%s]"
-          max_sz (String.concat "; " (List.map show_pool_op ops))))
-    (fun (max_sz, ops) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = ref [] in
-       let invariant_ok = ref true in
-       List.iter (fun op ->
-         (match op with
-          | Acquire ->
-            (* Only acquire if under max_size to avoid blocking *)
-            if List.length !held < max_sz then begin
-              let pooled = Kirin.Pool.acquire pool in
-              held := pooled :: !held
-            end
-          | ReleaseOldest ->
-            (match List.rev !held with
-             | [] -> ()
-             | oldest :: rest ->
-               Kirin.Pool.release pool oldest;
-               held := List.rev rest));
-         let active = Kirin.Pool.active_count pool in
-         if active > max_sz then invariant_ok := false
-       ) ops;
-       (* Release all remaining *)
-       List.iter (Kirin.Pool.release pool) !held;
-       !invariant_ok)
-
-(** P2: After releasing all acquired connections, active_count = 0. *)
-let test_release_all_zeroes_active =
-  QCheck.Test.make ~count:300 ~name:"pool: release all then active = 0"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           let* n_acq = int_range 1 max_sz in
-           return (max_sz, n_acq))
-      ~shrink:QCheck.Shrink.(pair int int)
-      ~print:(fun (max_sz, n) ->
-        Printf.sprintf "max_size=%d, n_acquire=%d" max_sz n))
-    (fun (max_sz, n_acq) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = List.init n_acq (fun _ -> Kirin.Pool.acquire pool) in
-       List.iter (Kirin.Pool.release pool) held;
-       Kirin.Pool.active_count pool = 0)
-
-(** P3: acquire then release increases idle count.
-    After acquiring N connections and releasing them all, idle
-    connections should be >= 0 and <= max_size. *)
-let test_release_increases_idle =
-  QCheck.Test.make ~count:300 ~name:"pool: release adds to idle pool"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           let* n_acq = int_range 1 max_sz in
-           return (max_sz, n_acq))
-      ~shrink:QCheck.Shrink.(pair int int)
-      ~print:(fun (max_sz, n) ->
-        Printf.sprintf "max_size=%d, n_acquire=%d" max_sz n))
-    (fun (max_sz, n_acq) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = List.init n_acq (fun _ -> Kirin.Pool.acquire pool) in
-       let idle_before = Kirin.Pool.idle_count pool in
-       List.iter (Kirin.Pool.release pool) held;
-       let idle_after = Kirin.Pool.idle_count pool in
-       idle_after >= idle_before && idle_after <= max_sz)
-
-(** P4: Pool.use acquires and releases automatically.
-    After use completes, active count returns to pre-use level. *)
-let test_use_auto_releases =
-  QCheck.Test.make ~count:300 ~name:"pool: use auto-releases on completion"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           return max_sz)
-      ~shrink:QCheck.Shrink.int
-      ~print:string_of_int)
-    (fun max_sz ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let active_before = Kirin.Pool.active_count pool in
-       Kirin.Pool.use pool (fun _conn -> ());
-       let active_after = Kirin.Pool.active_count pool in
-       active_after = active_before)
-
-(** P5: Pool.use auto-releases even on exception. *)
-let test_use_releases_on_exception =
-  QCheck.Test.make ~count:200 ~name:"pool: use releases on exception"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           return max_sz)
-      ~shrink:QCheck.Shrink.int
-      ~print:string_of_int)
-    (fun max_sz ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let active_before = Kirin.Pool.active_count pool in
-       (try Kirin.Pool.use pool (fun _conn -> failwith "boom")
-        with Failure _ -> ());
-       let active_after = Kirin.Pool.active_count pool in
-       active_after = active_before)
-
-(** P6: Shutdown clears all connections. *)
-let test_shutdown_clears =
-  QCheck.Test.make ~count:200 ~name:"pool: shutdown clears all connections"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           let* n_acq = int_range 1 max_sz in
-           return (max_sz, n_acq))
-      ~shrink:QCheck.Shrink.(pair int int)
-      ~print:(fun (max_sz, n) ->
-        Printf.sprintf "max_size=%d, n_acquire=%d" max_sz n))
-    (fun (max_sz, n_acq) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = List.init n_acq (fun _ -> Kirin.Pool.acquire pool) in
-       List.iter (Kirin.Pool.release pool) held;
-       Kirin.Pool.shutdown pool;
-       Kirin.Pool.idle_count pool = 0)
-
-(** P7: has_available is true when active < max_size. *)
-let test_has_available_consistent =
-  QCheck.Test.make ~count:300 ~name:"pool: has_available when active < max_size"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 2 8 in
-           let* n_acq = int_range 0 (max_sz - 1) in
-           return (max_sz, n_acq))
-      ~shrink:QCheck.Shrink.(pair int int)
-      ~print:(fun (max_sz, n) ->
-        Printf.sprintf "max_size=%d, n_acquire=%d" max_sz n))
-    (fun (max_sz, n_acq) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = List.init n_acq (fun _ -> Kirin.Pool.acquire pool) in
-       let available = Kirin.Pool.has_available pool in
-       List.iter (Kirin.Pool.release pool) held;
-       available)
-
-(** P8: stats.total_acquisitions matches number of successful acquires. *)
-let test_stats_acquisitions_count =
-  QCheck.Test.make ~count:300 ~name:"pool: stats.total_acquisitions matches acquires"
-    QCheck.(make
-      Gen.(let* max_sz = int_range 1 8 in
-           let* n_acq = int_range 1 max_sz in
-           return (max_sz, n_acq))
-      ~shrink:QCheck.Shrink.(pair int int)
-      ~print:(fun (max_sz, n) ->
-        Printf.sprintf "max_size=%d, n_acquire=%d" max_sz n))
-    (fun (max_sz, n_acq) ->
-       Eio_main.run @@ fun _env ->
-       next_id := 0;
-       let pool = make_pool ~max_size:max_sz () in
-       let held = List.init n_acq (fun _ -> Kirin.Pool.acquire pool) in
-       let s = Kirin.Pool.stats pool in
-       List.iter (Kirin.Pool.release pool) held;
-       s.Kirin.Pool.total_acquisitions = n_acq)
-
-(* -- Test Runner -------------------------------------------------- *)
+let holds name property =
+  QCheck.Test.make ~count:500 ~name plan (fun plan ->
+    let seen, left_over = run plan in
+    property plan seen left_over)
 
 let () =
-  let suite =
-    List.map QCheck_alcotest.to_alcotest [
-      test_active_never_exceeds_max;
-      test_release_all_zeroes_active;
-      test_release_increases_idle;
-      test_use_auto_releases;
-      test_use_releases_on_exception;
-      test_shutdown_clears;
-      test_has_available_consistent;
-      test_stats_acquisitions_count;
+  Alcotest.run "Pool QCheck"
+    [
+      ( "random callers",
+        List.map
+          (QCheck_alcotest.to_alcotest ~speed_level:`Quick)
+          [
+            holds "never more than max_size connections" (fun plan seen _ ->
+              seen.most_open <= plan.max_size);
+            holds "one borrower at a time" (fun _ seen _ -> not seen.shared);
+            holds "every caller gets an answer" (fun plan seen _ ->
+              seen.answered >= List.length plan.callers);
+            holds "nothing stays lent and nobody waits" (fun _ _ (left : Pool.stats) ->
+              left.lent = 0 && left.waiting = 0);
+            holds "every connection is closed in the end" (fun _ seen _ -> seen.open_now = 0);
+          ] );
     ]
-  in
-  Alcotest.run "Pool QCheck" [ ("properties", suite) ]

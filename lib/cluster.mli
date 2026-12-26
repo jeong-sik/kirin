@@ -104,6 +104,8 @@ val next_recent_crashes :
     @param min_restart_interval Minimum gap before respawn (default 1.0s)
     @param max_consecutive_crashes Cap on fast-crash loop (default 10)
     @raise Crash_loop when a slot exceeds [max_consecutive_crashes]
+    @raise Failure if this process has started a domain, as {!Db.connect} does
+    for PostgreSQL: OCaml cannot fork it then
     @raise Unix.Unix_error with [ECHILD] when no child is left to wait for,
     for example because SIGCHLD is ignored and children are reaped
     automatically

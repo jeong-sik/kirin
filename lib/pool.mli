@@ -1,160 +1,133 @@
-(** Kirin Connection Pool
+(** A pool of connections that several fibers and domains share.
 
-    Generic, high-performance connection pool for managing expensive resources
-    like database connections, HTTP clients, or any reusable connections.
+    A pool opens connections when they are needed, up to a limit, lends each
+    one to one caller at a time and keeps it open for the next caller.
 
-    @since 1.0.0
-    @status stable *)
+    {[
+      let connect_to net address ~sw =
+        match Eio.Net.connect ~sw net address with
+        | socket -> Ok socket
+        | exception (Eio.Io _ as error) -> Error error
 
-(** {1 Types} *)
+      let ask_upstream sockets question =
+        Kirin.Pool.use sockets (fun socket ->
+          Eio.Flow.copy_string (question ^ "\n") socket;
+          Eio.Buf_read.(line (of_flow socket ~max_size:4096)))
 
-(** Pool configuration. *)
-type config = {
-  min_size : int;
-  max_size : int;
-  idle_timeout : float;
-  max_wait_time : float;
-  health_check_interval : float;
-}
+      (* In the main function of the server: *)
+      let sockets =
+        Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
+          (connect_to (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 9000)))
+    ]}
 
-(** Pool statistics. *)
-type stats = {
-  total_connections : int;
-  active_connections : int;
-  idle_connections : int;
-  waiting_requests : int;
-  total_acquisitions : int;
-  total_timeouts : int;
-  total_errors : int;
-}
+    {b Who opens and closes.} Each connection has a fiber and a switch of its
+    own. [connect] runs there, and the connection is closed by ending that
+    switch. A caller only borrows.
 
-(** Pooled connection wrapper with metadata. *)
-type 'a pooled = {
-  conn : 'a;
-  created_at : float;
-  mutable last_used : float;
-  mutable use_count : int;
-}
+    {b Domains.} These fibers run in the domain that called {!create}, or with
+    [domain_mgr] in one that the pool starts for them. {!use} and {!stats} may
+    be called from every domain. A connection is used by one domain at a time,
+    but not always by the one that opened it. *)
 
-(** Connection pool. *)
-type 'a t
+type ('conn, 'err) t
+(** A pool of ['conn]. ['err] is what [connect] returns when it fails. *)
 
-(** Pool errors. *)
-type error =
-  | Timeout
-  | Pool_exhausted
-  | Connection_failed of string
-  | Validation_failed
-  | Clock_not_set
-      (** [acquire] had to wait for a connection, but no Eio clock is set to
-          measure [max_wait_time].  Call
-          [Time_compat.set_clock (Eio.Stdenv.clock env)] first, or run under
-          [Kirin.run] or [Kirin.start], which set it. *)
+type 'err error =
+  | Timeout  (** No connection came free within [acquire_timeout] seconds. *)
+  | Closed  (** The switch of the pool has ended. *)
+  | Connect of 'err
+      (** [connect] returned this error while the caller waited. When a
+          connection cannot be opened, everybody who waits at that moment gets
+          the error. *)
 
-(** Exception raised on pool errors. *)
-exception Pool_error of error
-
-(** {1 Configuration} *)
-
-(** Default pool configuration. *)
-val default_config : config
-
-(** {1 Pool Creation} *)
-
-(** [create ~create ~destroy ?validate ()] creates a new connection pool.
-    @param min_size Minimum connections to maintain (default: 1)
-    @param max_size Maximum connections allowed (default: 10)
-    @param idle_timeout Seconds before closing idle connection (default: 300)
-    @param max_wait_time Max seconds to wait when pool exhausted (default: 30)
-    @param health_check_interval Seconds between health checks (default: 60)
-    @param create Function to create a new connection
-    @param destroy Function to close a connection
-    @param validate Optional function to check connection health *)
 val create :
+  sw:Eio.Switch.t ->
+  clock:_ Eio.Time.Mono.t ->
+  ?domain_mgr:_ Eio.Domain_manager.t ->
   ?min_size:int ->
   ?max_size:int ->
   ?idle_timeout:float ->
-  ?max_wait_time:float ->
-  ?health_check_interval:float ->
-  create:(unit -> 'a) ->
-  destroy:('a -> unit) ->
-  ?validate:('a -> bool) ->
-  unit ->
-  'a t
+  ?max_age:float ->
+  ?acquire_timeout:float ->
+  ?check:('conn -> bool) ->
+  ?pp_connect_error:(Format.formatter -> 'err -> unit) ->
+  (sw:Eio.Switch.t -> ('conn, 'err) result) ->
+  ('conn, 'err) t
+(** [create ~sw ~clock connect] is a pool that lives as long as [sw].
 
-(** {1 Pool Operations} *)
+    [connect ~sw:connection_sw] opens a connection and ties it to
+    [connection_sw], which is not [sw]: the pool ends it to close the
+    connection. A resource that takes no switch is tied with
+    [Eio.Switch.on_release]. If [connect] raises, the callers that wait get the
+    exception. If a fiber that [connect] started on [connection_sw] fails later,
+    the connection is not lent again.
 
-(** [stats pool] returns current pool statistics. *)
-val stats : 'a t -> stats
+    When [sw] ends, idle connections are closed, and callers that wait or come
+    later get [Closed]. [sw] waits for the connections that are lent and closes
+    each one when it comes back. The fibers of the pool are daemons: a pool does
+    not keep [sw] from ending.
 
-(** [size pool] returns [(active, idle, max_size)]. *)
-val size : 'a t -> int * int * int
+    All times are seconds on [clock], and [infinity] means never.
 
-(** [acquire pool] gets a connection from the pool.
-    Blocks while the pool is exhausted, for at most [max_wait_time] seconds
-    on the {!Time_compat} clock, and wakes as soon as a connection is
-    released.  Raises [Pool_error Timeout] when the time runs out, and
-    [Pool_error Clock_not_set] at once if it has to wait but no clock is
-    set.  A call that does not have to wait needs no clock.
-    An exception from [create], or from [validate] other than [Eio.Io] and
-    [Failure], propagates after the slot is given back (and the connection
-    being checked is destroyed). *)
-val acquire : 'a t -> 'a pooled
+    @param domain_mgr For a [connect] that blocks its domain, as some C
+      libraries do. The pool starts a domain, which ends with the pool.
+      [connect] runs there, and so does what it ties to its switch; both must
+      not touch what belongs to another domain, [sw] for example. Connections
+      are opened one after another, and [sw] waits for a [connect] that is
+      running. Without [domain_mgr], [connect] runs in this domain, several
+      times at once when several callers wait.
+    @param min_size Connections that stay open without a caller. They are
+      opened at once, and one that is closed is replaced. If that fails the
+      pool tries again every second. Default 0.
+    @param max_size The most connections that exist at one time, those that are
+      being opened or closed included. Default 10.
+    @param idle_timeout A connection that nobody borrowed for this long is
+      closed, unless it is one of the last [min_size]. Default 300.
+    @param max_age A connection that was opened this long ago is closed as soon
+      as it is idle. Default [infinity].
+    @param acquire_timeout How long {!use} waits for a connection, unless
+      [check] takes longer. Default 30.
+    @param check Called in the fiber of the borrower before an idle connection
+      is lent, to find out whether it still works. If it returns [false] or
+      raises, the connection is closed. After [false] the borrower waits for a
+      new connection, or for one that comes back; it does not check a second
+      one. Default: always [true].
+    @param pp_connect_error Prints an error of [connect] that no caller was
+      there to get, for the log. Without it, the log only says that there was
+      one.
+    @raise Invalid_argument if [max_size < 1], if [min_size] is not between 0
+      and [max_size], or if one of the times is not positive. *)
 
-(** [release pool pooled] returns a connection to the pool, or destroys it
-    when [validate] rejects it.  An exception from [validate] other than
-    [Eio.Io] and [Failure] propagates after the connection is destroyed.
-    A failing [destroy] is counted in [total_errors] and logged, not
-    raised. *)
-val release : 'a t -> 'a pooled -> unit
+val use :
+  ?acquire_timeout:float -> ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
+(** [use pool f] borrows a connection, calls [f] with it and returns [Ok] with
+    the result of [f]. Callers that have to wait are served in the order in
+    which they came. On [Error], [f] was not called.
 
-(** [use pool f] acquires a connection, applies [f], and releases it.
-    The connection is released even if [f] raises an exception.  It can
-    raise what {!release} raises even when [f] returned; when both raise,
-    the exceptions are combined with [Eio.Exn.combine]. *)
-val use : 'a t -> ('a -> 'b) -> 'b
+    When [f] returns, the connection goes back to the pool. When [f] raises or
+    its fiber is cancelled, the connection is closed, because it may have
+    stopped in the middle of an exchange, and the exception is raised again.
+    That is also the way to get rid of a connection that turned out to be
+    broken. A caller that is cancelled before [f] starts leaves the connection
+    to the next one.
 
-(** [use_pooled pool f] like [use] but passes the pooled wrapper with metadata. *)
-val use_pooled : 'a t -> ('a pooled -> 'b) -> 'b
+    [f] must not keep the connection, nor call [use] on the same pool: with
+    every connection lent to callers that wait for a second one, all of them
+    wait until [acquire_timeout].
 
-(** {1 Pool Maintenance} *)
+    @param acquire_timeout For this call, in place of the one of the pool.
+    @raise Invalid_argument if it is not positive. *)
 
-(** [cleanup_idle pool] removes connections that have exceeded idle timeout.
-    Returns the number of connections removed. *)
-val cleanup_idle : 'a t -> int
+(** How many connections are in which state, at one moment. One that is being
+    closed is in none of them. *)
+type stats = {
+  idle : int;  (** Open and not lent. *)
+  lent : int;  (** In use by a caller of {!use}. *)
+  opening : int;  (** [connect] is running. *)
+  waiting : int;  (** Callers of {!use} that have no connection yet. *)
+}
 
-(** [ensure_minimum pool] creates connections to meet the minimum pool size.
-    Returns the number of connections created. *)
-val ensure_minimum : 'a t -> int
+val stats : ('conn, 'err) t -> stats
 
-(** [validate_all pool] validates all idle connections, removing invalid ones.
-    Returns the number of connections removed. *)
-val validate_all : 'a t -> int
-
-(** {1 Pool Lifecycle} *)
-
-(** [init pool] initializes the pool with minimum connections. *)
-val init : 'a t -> unit
-
-(** [shutdown pool] closes all idle connections.  Connections in use are not
-    closed; [release] returns them to the idle list as usual. *)
-val shutdown : 'a t -> unit
-
-(** {1 Error Handling} *)
-
-(** [error_to_string error] converts a pool error to a human-readable string. *)
-val error_to_string : error -> string
-
-(** {1 Utilities} *)
-
-(** [connection_info pooled] returns [(age, idle_time, use_count)]. *)
-val connection_info : 'a pooled -> float * float * int
-
-(** [has_available pool] returns [true] if the pool can provide a connection. *)
-val has_available : 'a t -> bool
-
-(** [idle_count pool] returns the number of idle connections. *)
-val idle_count : 'a t -> int
-
-(** [active_count pool] returns the number of active (in-use) connections. *)
-val active_count : 'a t -> int
+val pp_error : (Format.formatter -> 'err -> unit) -> Format.formatter -> 'err error -> unit
+(** [pp_error pp_connect_error] prints an error for a log. *)

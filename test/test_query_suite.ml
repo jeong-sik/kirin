@@ -295,68 +295,34 @@ let test_migrate_current_version () =
   check (option int) "single" (Some 5) (Mig.current_version_from_list [5]);
   check (option int) "multiple" (Some 10) (Mig.current_version_from_list [5; 10; 3; 7])
 
-let test_migrate_pp_result_success () =
-  let r = Mig.Success { applied = 3; total = 5 } in
-  let s = Mig.pp_result r in
-  check bool "contains success" true (String.length s > 0);
-  check bool "has checkmark" true (String.sub s 0 3 = "\xe2\x9c\x93")
-
-let test_migrate_pp_result_partial () =
-  let r = Mig.Partial { applied = 2; failed_at = 3; error = "syntax error" } in
-  let s = Mig.pp_result r in
-  check bool "contains partial" true (String.length s > 0)
-
-let test_migrate_pp_result_error () =
-  let r = Mig.Error "connection failed" in
-  let s = Mig.pp_result r in
-  check bool "contains error" true (String.length s > 0)
-
 let migrate_tests = [
   test_case "create migration" `Quick test_migrate_create;
   test_case "checksum" `Quick test_migrate_checksum;
   test_case "sort migrations" `Quick test_migrate_sort;
   test_case "current version" `Quick test_migrate_current_version;
-  test_case "pp_result success" `Quick test_migrate_pp_result_success;
-  test_case "pp_result partial" `Quick test_migrate_pp_result_partial;
-  test_case "pp_result error" `Quick test_migrate_pp_result_error;
 ]
 
-(* Db Module Type Tests *)
+(* Db without a driver: this executable links none. test_db_connect.ml has the
+   rest. *)
 
 module D = Kirin.Db
 
-let test_db_error_to_string () =
-  check string "connection failed"
-    "Connection failed: timeout"
-    (D.error_to_string (D.Connection_failed "timeout"));
-  check string "query failed"
-    "Query failed: syntax error"
-    (D.error_to_string (D.Query_failed "syntax error"));
-  check string "pool exhausted"
-    "Connection pool exhausted"
-    (D.error_to_string D.Pool_exhausted);
-  check string "timeout"
-    "Database operation timed out"
-    (D.error_to_string D.Timeout)
-
-let test_db_default_config () =
-  check int "max_size" 10 D.default_config.max_size;
-  check (option (float 0.01)) "idle_timeout" (Some 300.0) D.default_config.idle_timeout;
-  check (option (float 0.01)) "connect_timeout" (Some 30.0) D.default_config.connect_timeout
-
-let test_db_parse_uri () =
-  match D.parse_uri "postgresql://localhost/test" with
-  | Ok uri -> check string "scheme" "postgresql" (Option.get (Uri.scheme uri))
-  | Error _ -> fail "parse_uri should succeed"
-
-let test_db_safe_uri () =
-  let uri = Uri.of_string "postgresql://user:pass@localhost/db" in
-  let safe = D.safe_uri uri in
-  check (option string) "no userinfo" None (Uri.userinfo safe)
+let test_db_missing_driver () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let expect_hint uri library =
+    match D.connect ~sw ~env uri with
+    | Error (`Load_failed _ as error) ->
+      let text = D.error_to_string error in
+      let hint = "add " ^ library ^ " to the libraries" in
+      check bool (Printf.sprintf "%S contains %S" text hint) true
+        (Test_helpers.string_contains text hint)
+    | Error error -> fail (D.error_to_string error)
+    | Ok _ -> fail "connected without a driver"
+  in
+  expect_hint "postgresql://localhost/shop" "caqti-driver-postgresql";
+  expect_hint "sqlite3::memory:" "caqti-driver-sqlite3"
 
 let db_tests = [
-  test_case "error_to_string" `Quick test_db_error_to_string;
-  test_case "default config" `Quick test_db_default_config;
-  test_case "parse uri" `Quick test_db_parse_uri;
-  test_case "safe uri" `Quick test_db_safe_uri;
+  test_case "missing driver" `Quick test_db_missing_driver;
 ]

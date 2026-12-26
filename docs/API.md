@@ -22,6 +22,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
 - [ETag](#etag)
+- [Database](#database)
 - [React Integration](#react-integration)
 
 ---
@@ -1793,6 +1794,238 @@ let etag = Kirin.Etag.generate "content"
 
 ---
 
+## Database
+
+`Kirin.Db` runs statements on PostgreSQL and SQLite through
+[Caqti](https://github.com/paurkedal/ocaml-caqti).
+
+kirin links no database driver. Add the one you need to your executable and to
+your opam file:
+
+```dune
+(executable
+ (name main)
+ (libraries kirin caqti-driver-postgresql)) ; or caqti-driver-sqlite3
+```
+
+### Connect
+
+Connect once, when the program starts, and pass the database to the handlers:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  | Error error -> failwith (Kirin.Db.error_to_string error)
+  | Ok db ->
+    migrate db;
+    Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/users/:id" (user db) ])
+```
+
+`connect` opens one connection, so a wrong address or password shows at the
+start. Further connections are opened when requests need them, and all are closed
+when `sw` ends. Every domain may use the database.
+
+Special characters in the user name and the password have to be percent-encoded.
+`connect` refuses an address in which a part of the password would be read as a
+host, a port or a path.
+
+| Field of `Db.config` | Default | Meaning |
+|---|---|---|
+| `max_size` | 10 | The most connections open at one time |
+| `idle_timeout` | 300 s | A connection that nobody used for this long is closed |
+| `max_age` | 1800 s | A connection that was opened this long ago is closed when nobody uses it |
+| `acquire_timeout` | 10 s | How long a request waits for a free connection |
+| `connect_timeout` | 5 s | How long the server may take to accept a connection |
+| `statement_timeout` | 15 s | How long one statement may run |
+| `prepared_statements` | `true` | Set it to `false` behind PgBouncer in transaction mode |
+
+Without prepared statements kirin does not tell the server about
+`statement_timeout`. Set it on the role instead:
+`ALTER ROLE app SET statement_timeout = '15s'`.
+
+PostgreSQL's client library blocks the domain in which it connects. So kirin
+opens and closes these connections in a domain of its own, and the server goes on
+answering while the database is down. When a connection cannot be opened, all
+requests that wait at that moment get the error.
+
+OCaml cannot fork a process that has started a domain. So with `Kirin.Cluster`,
+connect in the function that every worker runs, and not before `Cluster.start`.
+
+SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
+data until `sw` ends. `statement_timeout` is then the time a statement waits for
+another process that has locked the file. SQLite checks foreign keys only after
+`PRAGMA foreign_keys = ON`, which you send with `Db.use` after `connect`.
+
+### Statements
+
+A request is an SQL text with the types of its parameters and of its rows.
+Define it once, outside of the handler:
+
+```ocaml
+let user_name =
+  Kirin.Db.find_opt_req Kirin.Db.Type.int Kirin.Db.Type.string
+    "SELECT name FROM users WHERE id = ?"
+
+let unavailable error =
+  Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
+  Kirin.Response.make ~status:`Service_unavailable
+    (`String (Kirin.Db.public_message error))
+
+let show_user db id =
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  | Ok (Some name) -> Kirin.text name
+  | Ok None -> Kirin.not_found ()
+  | Error error -> unavailable error
+
+let user db req =
+  match int_of_string_opt (Kirin.param "id" req) with
+  | Some id -> show_user db id
+  | None -> Kirin.not_found ()
+```
+
+`error_to_string` names the host and the statement and belongs in the log.
+`public_message` is one fixed sentence for each kind of error and may go into a
+response.
+
+`Caqti_error.cause` says which constraint a statement has violated:
+
+```ocaml
+let insert_user =
+  Kirin.Db.Infix.(Kirin.Db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
+
+let register db name =
+  match Kirin.Db.use db (fun (module C) -> C.exec insert_user name) with
+  | Ok () -> Kirin.text "Welcome"
+  | Error ((`Request_failed _ | `Response_failed _) as error)
+    when Caqti_error.cause error = `Unique_violation ->
+    Kirin.Response.make ~status:`Conflict (`String "This name is taken")
+  | Error error -> unavailable error
+```
+
+A request holds one statement. Several of them, and statements such as `BEGIN`
+and `COMMIT`, are an error, and nothing is sent.
+
+A statement that was sent runs to its end, also when the request is cancelled.
+The cancellation takes effect before the next statement.
+
+### Transactions
+
+```ocaml
+(* Takes the amount only if it is there. *)
+let withdraw =
+  Kirin.Db.(find_opt_req Type.(t3 int int int) Type.int)
+    "UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ? RETURNING id"
+
+let deposit =
+  Kirin.Db.Infix.(Kirin.Db.Type.(t2 int int ->. unit))
+    "UPDATE accounts SET balance = balance + ? WHERE id = ?"
+
+let transfer db ~from ~into amount =
+  Kirin.Db.transaction db (fun (module C) ->
+    match C.find_opt withdraw (amount, from, amount) with
+    | Error error -> Error error
+    | Ok None -> Error `Not_enough_money
+    | Ok (Some _) -> C.exec deposit (amount, into))
+
+let pay db ~from ~into amount =
+  match transfer db ~from ~into amount with
+  | Ok () -> Kirin.text "Paid"
+  | Error `Not_enough_money ->
+    Kirin.Response.make ~status:`Conflict (`String "Not enough money")
+  | Error (#Kirin.Db.error as error) -> unavailable error
+```
+
+`Ok` commits. An `Error`, an exception and a cancellation roll back. The function
+may return errors of its own, here `` `Not_enough_money ``, next to the ones of
+`Db.error`, which `#Kirin.Db.error` stands for in a pattern.
+
+`~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
+runs every transaction like that. PostgreSQL may refuse such a transaction
+because of another one, and the app has to run it again. `Kirin_postgresql` in the
+library `kirin.postgresql` tells these errors from others. The pauses give the
+other transaction time to end. Until then PostgreSQL would refuse this one again:
+
+```ocaml
+let rec serializable ?(pause = 0.01) db f =
+  match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
+  | Error error
+    when pause < 1.
+         && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
+    Eio_unix.sleep (Random.float pause);
+    serializable ~pause:(2. *. pause) db f
+  | result -> result
+```
+
+### Migrations
+
+`Kirin.Migrate` makes each change to the schema once, in the order of the
+versions, and records it in the table `_kirin_migrations`:
+
+```ocaml
+let migrations =
+  Kirin.Migrate.[
+    migration ~version:1 ~name:"create_users"
+      ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+           CREATE INDEX users_by_name ON users (name);"
+      ~down:"DROP TABLE users";
+    migration ~version:2 ~name:"add_email"
+      ~up:"ALTER TABLE users ADD COLUMN email TEXT"
+      ~down:"ALTER TABLE users DROP COLUMN email";
+  ]
+
+let migrate db =
+  match Kirin.Migrate.up db migrations with
+  | Ok versions -> Kirin.Logger.info "%d migrations applied" (List.length versions)
+  | Error { error = Newer_version version; _ } ->
+    Kirin.Logger.warn "The database is at version %d already" version
+  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+```
+
+Call it after `Db.connect` and before `Kirin.run`.
+
+- A script and its record are one transaction. A script that fails leaves nothing
+  behind, and the next `up` starts with it again.
+- Several instances of an app may start at the same time. One of them migrates,
+  and the others wait and then find the work done.
+- Do not change a script that was applied somewhere, not even its indentation:
+  `up` then returns `Changed_script`. Add another migration instead.
+- An instance of the old release can start after the new one has migrated. It gets
+  `Newer_version` and can go on, as above, if the change left it what it needs.
+  So a release adds what it needs, and removes only what the release before it
+  does not use any more.
+- `Unknown_version` means that the list and the database have different
+  histories. Give a new migration a version above all others, or the old release
+  gets this error too.
+- A database that has its tables already is taken over with
+  `Migrate.mark_applied db ~up_to:3 migrations`. Do this once and by hand.
+- A script cannot contain `BEGIN` or `COMMIT`, and on SQLite neither `VACUUM` nor
+  `PRAGMA foreign_keys`, which do not work in a transaction. The error says what
+  to do instead.
+- Behind PgBouncer in transaction mode, migrate over a connection to the server
+  itself. A `SET` in a script would otherwise reach other clients.
+- `Migrate.down db migrations (Last 1)` rolls the last migration back;
+  `Down_to version` and `All` go further. `Migrate.status` lists every version.
+- PostgreSQL refuses a few statements in a transaction, such as
+  `CREATE INDEX CONCURRENTLY`. For them there is `without_transaction`:
+
+```ocaml
+let index_email =
+  Kirin.Migrate.(
+    without_transaction
+      (migration ~version:3 ~name:"index_email"
+         ~up:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email;
+              CREATE INDEX CONCURRENTLY users_by_email ON users (email)"
+         ~down:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email"))
+```
+
+If such a script stops halfway, a part of it stays in the database and the next
+`up` runs it from the start. The `DROP INDEX` removes the broken index of a build
+that failed.
+
+---
+
 ## High-Performance Modules
 
 ### Streaming
@@ -1866,73 +2099,70 @@ let stream_handler _req =
 
 ### Pool
 
-Generic connection pooling with health checks and automatic resource management.
+A pool of connections that several fibers and domains share. It opens
+connections when they are needed, up to a limit, and lends each one to one
+caller at a time.
 
 ```ocaml
-(** Pool configuration *)
-type config = {
-  min_size : int;           (** Minimum connections to keep (default: 1) *)
-  max_size : int;           (** Maximum connections allowed (default: 10) *)
-  idle_timeout : float;     (** Seconds before idle connection is closed (default: 300.0) *)
-  max_wait_time : float;    (** Max seconds to wait for connection (default: 30.0) *)
-  health_check_interval : float;  (** Seconds between health checks (default: 60.0) *)
-}
+(** A pool of ['conn]. ['err] is what [connect] returns when it fails. *)
+type ('conn, 'err) t
 
-(** Pool statistics *)
-type stats = {
-  total_connections : int;
-  active_connections : int;
-  idle_connections : int;
-  waiting_requests : int;
-  total_acquisitions : int;
-  total_timeouts : int;
-  total_errors : int;
-}
+type 'err error =
+  | Timeout          (** No connection came free within acquire_timeout *)
+  | Closed           (** The switch of the pool has ended *)
+  | Connect of 'err  (** Opening a connection failed while the caller waited *)
 
-(** Pool type *)
-type 'a t
-```
-
-#### Pool Operations
-
-```ocaml
-(** Create pool with labeled arguments *)
+(** Times are seconds *)
 val create :
-  ?min_size:int ->
-  ?max_size:int ->
-  ?idle_timeout:float ->
-  ?max_wait_time:float ->
-  ?health_check_interval:float ->
-  ~create:(unit -> 'a) ->
-  ~destroy:('a -> unit) ->
-  ?validate:('a -> bool) ->
-  unit -> 'a t
+  sw:Eio.Switch.t ->
+  clock:_ Eio.Time.Mono.t ->
+  ?domain_mgr:_ Eio.Domain_manager.t ->  (** For a connect that blocks its domain *)
+  ?min_size:int ->             (** Stay open without a caller (default: 0) *)
+  ?max_size:int ->             (** Most connections at one time (default: 10) *)
+  ?idle_timeout:float ->       (** Close after this long without a caller (default: 300.0) *)
+  ?max_age:float ->            (** Close this long after opening (default: infinity) *)
+  ?acquire_timeout:float ->    (** Longest wait for a connection (default: 30.0) *)
+  ?check:('conn -> bool) ->    (** Does an idle connection still work? (default: yes) *)
+  ?pp_connect_error:(Format.formatter -> 'err -> unit) ->  (** For the log *)
+  (sw:Eio.Switch.t -> ('conn, 'err) result) ->
+  ('conn, 'err) t
 
-(** Use resource with automatic release *)
-val use : 'a t -> ('a -> 'b) -> 'b
+(** Borrow a connection for the length of the call *)
+val use :
+  ?acquire_timeout:float -> ('conn, 'err) t -> ('conn -> 'a) -> ('a, 'err error) result
 
-(** Get pool statistics *)
-val stats : 'a t -> stats
-
-(** Drain and shutdown pool *)
-val drain : 'a t -> unit
+(** Connections that are idle, lent and being opened, and callers that wait *)
+val stats : ('conn, 'err) t -> stats
 ```
+
+- The pool lives as long as `sw`. When `sw` ends, idle connections are closed,
+  lent ones are closed when they come back, and callers get `Closed`.
+- Callers that have to wait are served in the order in which they came.
+- When the function given to `use` raises, or its fiber is cancelled, the
+  connection is closed: nobody knows where the exchange stopped.
+- `connect ~sw` ties the connection to the switch it gets. The pool ends that
+  switch to close the connection.
+- When a connection cannot be opened, all callers that wait at that moment get the
+  error.
+- Some C libraries block the domain in which they connect. With `~domain_mgr` the
+  pool opens and closes its connections in a domain that it starts for this.
 
 **Example:**
 ```ocaml
-(* Database connection pool *)
-let db_pool = Kirin.Pool.create
-  ~max_size:10
-  ~create:(fun () -> Db.connect ~host:"localhost" ~db:"myapp")
-  ~destroy:Db.close
-  ~validate:Db.ping
-  ()
+let connect_to net address ~sw =
+  match Eio.Net.connect ~sw net address with
+  | socket -> Ok socket
+  | exception (Eio.Io _ as error) -> Error error
 
-let query_handler req =
-  Kirin.Pool.use db_pool (fun conn ->
-    let results = Db.query conn "SELECT * FROM users" in
-    Kirin.json (users_to_json results)
-  )
+let ask_upstream sockets question =
+  Kirin.Pool.use sockets (fun socket ->
+    Eio.Flow.copy_string (question ^ "\n") socket;
+    Eio.Buf_read.(line (of_flow socket ~max_size:4096)))
+
+(* In the main function of the server *)
+let sockets =
+  Kirin.Pool.create ~sw ~clock:(Eio.Stdenv.mono_clock env) ~max_size:20
+    (connect_to (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 9000)))
 ```
 
 ---
@@ -2251,17 +2481,14 @@ Kirin.Streaming.file_source "huge.csv"
 ### Connection Pooling
 ```ocaml
 (* BAD: New connection per request *)
-let handler req =
-  let conn = Db.connect () in
-  let result = Db.query conn "..." in
-  Db.close conn;
-  result
+let handler env req =
+  Eio.Switch.run @@ fun sw ->
+  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  | Ok db -> user db req
+  | Error error -> unavailable error
 
-(* GOOD: Use connection pool *)
-let handler req =
-  Kirin.Pool.with_resource db_pool (fun conn ->
-    Db.query conn "..."
-  )
+(* GOOD: Connect once, and borrow one of the open connections *)
+let handler db req = user db req
 ```
 
 ### Caching Hot Data
