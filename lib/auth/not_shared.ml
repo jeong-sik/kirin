@@ -18,4 +18,4 @@ let vary names resp =
     List.filter (fun name -> not (List.mem (String.lowercase_ascii name) present)) names
   with
   | [] -> resp
-  | missing -> Kirin.Response.set_header "vary" (String.concat ", " missing) resp
+  | missing -> Kirin.Response.add_header "vary" (String.concat ", " missing) resp

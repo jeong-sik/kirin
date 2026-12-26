@@ -10,7 +10,7 @@ let is_allowed trusted req =
     Option.fold (Origin.parse text) ~none:false ~some:(fun origin ->
       List.exists (Origin.equal origin) trusted)
   and names_host text =
-    match Origin.parse text, Request.header "host" req with
+    match Origin.parse text, Request.host req with
     | Some origin, Some host -> Origin.names_host origin host
     | Some _, None | None, (Some _ | None) -> false
   in
@@ -32,7 +32,7 @@ let refuse req =
            ("sec-fetch-site", Request.header "sec-fetch-site" req);
            ("host", Request.host req);
          ]);
-  Response.text ~status:`Forbidden "A page of another site sent this request."
+  Response.problem `Forbidden ~detail:"A page of another site sent this request."
 
 let protect ?(trusted = []) handler =
   let trusted = List.map (Origin.named ~by:"Cross_origin.protect") trusted in

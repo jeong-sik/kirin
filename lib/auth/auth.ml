@@ -122,14 +122,14 @@ let login_address login req =
 
 let refuse ?login check req = function
   | Answer resp -> resp
-  | Forbidden -> Response.text ~status:`Forbidden "You may not do this."
+  | Forbidden -> Response.problem `Forbidden ~detail:"You may not do this."
   | Unknown -> (
     match login with
     | Some login when opens_a_page req ->
       Response.redirect ~status:`See_other (login_address login req)
     | Some _ | None ->
       List.fold_left
-        (fun resp challenge -> Response.set_header "www-authenticate" challenge resp)
+        (fun resp challenge -> Response.add_header "www-authenticate" challenge resp)
         (Response.problem `Unauthorized ~detail:"You have to log in first.")
         (check.challenges req))
 
@@ -141,9 +141,7 @@ let keep_from_others check change =
 let require ?login check handler =
   if not (Option.fold login ~none:true ~some:Response.is_local) then
     invalid_arg "Auth.require: login has to be a path of this site";
-  (if String.starts_with ~prefix:"5.4" Sys.ocaml_version then
-     fun handler req -> handler req |> Not_shared.unless_stated |> Not_shared.vary check.reads
-   else keep_from_others check Not_shared.unless_stated) (fun req ->
+  keep_from_others check Not_shared.unless_stated (fun req ->
     match check.run req with
     | Ok principal -> handler principal req
     | Error refusal -> refuse ?login check req refusal)
@@ -155,9 +153,7 @@ let optional check handler req =
     | Error (Answer resp) -> (Not_shared.unless_stated, fun _req -> resp)
     | Error (Unknown | Forbidden) -> (Not_shared.unless_set, handler None)
   in
-  if String.starts_with ~prefix:"5.2" Sys.ocaml_version then
-    handler req |> change |> Not_shared.vary check.reads
-  else keep_from_others check change handler req
+  keep_from_others check change handler req
 
 let everyone handler = handler
 let run check req = check.run req

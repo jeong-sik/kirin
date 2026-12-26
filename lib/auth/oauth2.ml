@@ -65,7 +65,7 @@ let cookie_value secret page =
 
 let secret_and_page value =
   match String.split_on_char '.' value with
-  | [ secret; page ] -> (secret, Jwt_text.decode page)
+  | [ secret; page ] -> (secret, Option.bind (Jwt_text.decode page) page_of_this_site)
   | _ -> (value, None)
 
 let start ?return_to ?(scopes = []) ?(parameters = []) provider =
@@ -160,7 +160,7 @@ let finish ?clock ~http provider req respond =
       |> respond
     (* Also after an exception of [respond]: the provider accepts a code only once. *)
     and forget _req resp = Cookie.delete provider.cookie resp |> Not_shared.always in
-    forget req (answer req)
+    Kirin.on_response forget answer req
 
 let refresh ~http provider refresh_token =
   let* tokens, _ =
