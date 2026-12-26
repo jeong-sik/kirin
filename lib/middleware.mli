@@ -96,8 +96,9 @@ val with_headers : (string * string) list -> t
       let app = Kirin.provide language language_of @@ Kirin.router routes
     ]}
     The value is there in the handler, in the function of a streamed body or of an
-    upgrade, which runs when the handler has returned, and in {!Request.background}. It is
-    not there in the middlewares outside of this one, and not in another domain.
+    upgrade, which runs when the handler has returned, in {!Request.fork} and in
+    {!Request.background}. It is not there in the middlewares outside of this one, and not
+    in another domain.
 
     A value that is gone when the handler has returned, such as a connection that somebody
     lends it, does not belong here. And what a handler needs itself is easier to find in

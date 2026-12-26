@@ -309,9 +309,9 @@ Kirin.Logger.info "Signed up" ~ctx:[ ("user", `Int 42) ]
 ```
 
 Every line that is written while a request is served has its id: in a view, in the function
-of a stream, in `Request.background`. The response has it as `X-Request-Id`, so somebody
-who reports a problem can name it. `Request.id req` is random, or it is the one that a
-[proxy](#behind-a-proxy) has given.
+of a stream, in `Request.fork` and `Request.background`. The response has it as
+`X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
+or it is the one that a [proxy](#behind-a-proxy) has given.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many.
@@ -1233,9 +1233,9 @@ let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
 let app = Kirin.provide language language_of @@ Kirin.router routes
 ```
 
-The value is there in handlers, in the function of a stream or an upgrade, and in
-`Request.background`. It is not there in another domain. `Eio.Fiber.get` works only
-inside of an event loop, so a test of `greeting` needs one.
+The value is there in handlers, in the function of a stream or an upgrade, in
+`Request.fork` and in `Request.background`. It is not there in another domain.
+`Eio.Fiber.get` works only inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
 

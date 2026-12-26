@@ -30,7 +30,9 @@ let everywhere () =
     | "/a" ->
       Request.background req (fun () -> sleep 1.; look "background");
       Kirin.text "ok"
-    | "/b" -> Response.stream (fun send -> look "stream"; send "b")
+    | "/b" ->
+      let later = Request.fork req (fun () -> sleep 2.; look "fork") in
+      Response.stream (fun send -> look "stream"; Eio.Promise.await_exn later; send "b")
     | _ -> Response.upgrade ~protocol:"c" (fun _ -> sleep 2.; look "upgrade")
   in
   check_seen
@@ -39,8 +41,8 @@ let everywhere () =
     [
       ("handler", Some "/a"); ("outside", None);
       ("handler", Some "/b"); ("outside", None); ("stream", Some "/b");
-      ("handler", Some "/c"); ("outside", None);
-      ("background", Some "/a"); ("upgrade", Some "/c");
+      ("background", Some "/a"); ("fork", Some "/b");
+      ("handler", Some "/c"); ("outside", None); ("upgrade", Some "/c");
     ]
 
 (* The inner one counts, and only inside. *)
