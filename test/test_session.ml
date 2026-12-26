@@ -20,8 +20,11 @@ let schema =
 
 let to_json { name; count } = `Assoc [ "name", `String name; "count", `Int count ]
 let ann = { name = "ann"; count = 0 }
-let one_more login = { login with count = login.count + 1 }
 let show { name; count } = Kirin.text (Printf.sprintf "%s %d" name count)
+
+(* A change for [Session.update] whose result is what it stores. *)
+let changed login = login, login
+let one_more login = changed { login with count = login.count + 1 }
 
 (* An application with one kind of session, and the clock of its server. *)
 type app = {
@@ -35,7 +38,7 @@ let start_time = 1_800_000_000.
 
 let make_app ?(store = Store.memory ()) ?(idle = 600) ?(lifetime = 3600) () =
   let clock = at start_time in
-  let logins = Session.create ~clock ~store ~idle ~lifetime ~to_json schema in
+  let logins = Session.create ~clock ~store ~idle ~lifetime ~to_json schema "login" in
   let greet login _req = Option.fold login ~none:(Kirin.text "hello") ~some:show in
   let handle =
     Kirin.router
@@ -87,6 +90,9 @@ let id_of jar =
   | headers -> failf "%d Cookie headers" (List.length headers)
 
 let with_id id = Kirin.Request.make `GET "/account" ~headers:[ "cookie", "__Host-session=" ^ id ]
+
+(* The key of its session in the store: the purpose and the id, each after its length. *)
+let key_of jar = Digestif.SHA256.(to_hex (digest_string ("5:login43:" ^ id_of jar)))
 
 (* {1 The cookie} *)
 
@@ -158,11 +164,11 @@ let test_only_a_hash () =
     { memory with add = (fun ~now key entry -> copy := (key, entry) :: !copy; memory.add ~now key entry) }
   in
   let app = make_app ~store () in
-  let id = id_of (log_in app) in
+  let jar = log_in app in
   match !copy with
   | [ (key, { value; _ }) ] ->
-    check string "SHA-256" Digestif.SHA256.(to_hex (digest_string id)) key;
-    check bool "the id is not in the data" false (contains value id);
+    check string "SHA-256" (key_of jar) key;
+    check bool "the id is not in the data" false (contains value (id_of jar));
     check int "it opens nothing" 401 (Response.status_code (app.handle (with_id key)))
   | entries -> failf "%d entries" (List.length entries)
 
@@ -308,7 +314,7 @@ let test_overtaken () =
   let change login =
     incr calls;
     if !calls = 1 then ignore (post app jar "/count");
-    { login with count = login.count + 10 }
+    changed { login with count = login.count + 10 }
   in
   let resp =
     Session.update app.logins (request jar "/") change (fun login ->
@@ -318,6 +324,24 @@ let test_overtaken () =
   check string "both changes" "ann 11" (text resp);
   check int "computed again" 2 !calls;
   check int "answered once" 1 !answers
+
+(* Two requests take something out at the same time: the second one runs while the first one
+   computes its change. *)
+let test_taken_once () =
+  let app = make_app () in
+  let jar = log_in app in
+  ignore (post app jar "/count");
+  let take ~meanwhile =
+    let taken = ref None in
+    let change login = meanwhile (); { login with count = 0 }, login.count in
+    let respond count = taken := count; Kirin.text "" in
+    ignore (Session.update app.logins (request jar "/") change respond);
+    !taken
+  in
+  let second = ref None in
+  let first = take ~meanwhile:(fun () -> if !second = None then second := take ~meanwhile:ignore) in
+  check (option int) "the second one got it" (Some 1) !second;
+  check (option int) "and the first one did not" (Some 0) first
 
 let test_ended_meanwhile () =
   let check_end what target =
@@ -367,7 +391,7 @@ type releases = {
 let two_releases () =
   let store = Store.memory () and time = at start_time in
   let release to_json schema =
-    Session.create ~clock:time ~store ~idle:600 ~lifetime:3600 ~to_json schema
+    Session.create ~clock:time ~store ~idle:600 ~lifetime:3600 ~to_json schema "login"
   in
   {
     time;
@@ -441,9 +465,9 @@ let test_damaged () =
     (fun value ->
       let app = make_app () in
       let jar = log_in app in
-      let key = Digestif.SHA256.(to_hex (digest_string (id_of jar))) in
       check bool "changed" true
-        (app.store.replace key ~version:1 { value; version = 1; expires_at = max_int } = Ok true);
+        (app.store.replace (key_of jar) ~version:1 { value; version = 1; expires_at = max_int }
+         = Ok true);
       let log = logged (fun () -> check_account app value "401" jar) in
       check bool "a warning" true (contains log "does not fit"))
     [
@@ -465,7 +489,7 @@ let test_wrong_codec () =
          { name; count }))
   in
   let logins =
-    Session.create ~clock ~store ~idle:600 ~lifetime:3600 ~to_json negative_is_refused
+    Session.create ~clock ~store ~idle:600 ~lifetime:3600 ~to_json negative_is_refused "login"
   in
   let start req count = Session.start logins req { ann with count } (Kirin.text "") in
   let jar = Cookie_jar.receive new_browser (start (request new_browser "/") 3) in
@@ -476,10 +500,19 @@ let test_wrong_codec () =
   in
   raises "start" (fun () -> start (request jar "/") (-1));
   raises "update" (fun () ->
-    Session.update logins (request jar "/") (fun login -> { login with count = -1 })
+    Session.update logins (request jar "/")
+      (fun login -> changed { login with count = -1 })
       (fun _ -> Kirin.text ""));
   let resp = Auth.require (Session.check logins) (fun login _ -> show login) (request jar "/") in
-  check string "the session is as before" "ann 3" (text resp)
+  check string "the session is as before" "ann 3" (text resp);
+  let shares =
+    Session.create ~clock ~store ~idle:600 ~lifetime:3600
+      ~to_json:(fun share -> `Float share)
+      Schema.(float ())
+      "share"
+  in
+  raises "a number that JSON does not have" (fun () ->
+    Session.start shares (request new_browser "/") Float.nan (Kirin.text ""))
 
 (* {1 The store cannot answer} *)
 
@@ -532,15 +565,17 @@ let test_note_fails () =
 let test_two_kinds () =
   let app = make_app () in
   let carts =
-    Session.create ~clock:app.clock ~store:(Store.memory ()) ~idle:600 ~lifetime:3600
+    Session.create ~clock:app.clock ~store:app.store ~idle:600 ~lifetime:3600
       ~cookie:(Kirin.Cookie.make "__Host-cart")
       ~to_json:(fun items -> `List (List.map (fun item -> `String item) items))
       Schema.(list (string ()))
+      "cart"
   in
   let add item jar =
     let resp =
-      Session.update carts (request jar "/") ~initial:[] (fun items -> item :: items)
-        (Option.fold ~none:(Kirin.text "") ~some:(fun items -> Kirin.text (String.concat "," items)))
+      Session.update carts (request jar "/") ~initial:[]
+        (fun items -> item :: items, String.concat "," (item :: items))
+        (Option.fold ~none:(Kirin.text "") ~some:Kirin.text)
     in
     text resp, Cookie_jar.receive jar resp
   in
@@ -570,7 +605,7 @@ let test_development () =
   let clock = at start_time in
   let logins =
     Session.create ~clock ~store:(Store.memory ()) ~idle:600 ~lifetime:3600
-      ~cookie:(Kirin.Cookie.make ~secure:false "session") ~to_json schema
+      ~cookie:(Kirin.Cookie.make ~secure:false "session") ~to_json schema "login"
   in
   let jar = Cookie_jar.empty ~https:false in
   let jar = Cookie_jar.receive jar (Session.start logins (request jar "/") ann (Kirin.text "")) in
@@ -579,7 +614,7 @@ let test_development () =
 
 let test_declaration () =
   let refused what ~idle ~lifetime =
-    match Session.create ~store:(Store.memory ()) ~idle ~lifetime ~to_json schema with
+    match Session.create ~store:(Store.memory ()) ~idle ~lifetime ~to_json schema "login" with
     | exception Invalid_argument _ -> ()
     | (_ : login Session.t) -> failf "%s was accepted" what
   in
@@ -614,6 +649,7 @@ let () =
           test_case "starts a session" `Quick test_update_starts;
           test_case "two domains" `Quick test_two_domains;
           test_case "overtaken" `Quick test_overtaken;
+          test_case "taken once" `Quick test_taken_once;
           test_case "ended meanwhile" `Quick test_ended_meanwhile;
           test_case "a late note" `Quick test_late_note;
         ] );

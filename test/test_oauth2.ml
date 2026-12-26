@@ -701,6 +701,7 @@ let test_routes () =
         obj
           (let+ user_id = field "user_id" (string ()) in
            { user_id }))
+      "login"
   in
   let find_or_add_user identity = identity.Oauth2.issuer ^ " " ^ identity.subject in
   let log_in req = Oauth2.start ?return_to:(Kirin.query_opt "next" req) google in

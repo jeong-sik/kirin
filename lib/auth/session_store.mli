@@ -17,8 +17,8 @@ type entry = {
 
 (** The functions of a store. Several domains may call them at the same time.
 
-    A key is the SHA-256 of what the browser has, in 64 hexadecimal digits. So
-    nobody can open a session with a copy of the store.
+    A key is 64 hexadecimal digits, a SHA-256 of what the sessions are for and what
+    the browser has. So nobody can open a session with a copy of the store.
 
     [Error why] means that the store cannot answer. The client then gets a 503,
     and [why] goes to the log. *)
@@ -51,9 +51,20 @@ type t = {
 val memory : ?max_sessions:int -> unit -> t
 
 (** [database db] keeps the sessions in the table [kirin_sessions] of [db], which
-    {!migration} makes. They survive a restart, and all processes with this
-    database share them. Every new session removes some of those that have
-    expired. *)
+    {!migration} makes. They survive a restart. Every new session removes some of
+    those that have expired.
+
+    All programs with this database share the table, so no two kinds of sessions
+    among them may have the same purpose. Their servers need the right time: if the
+    clock of one is wrong, sessions of all of them end too early or too late.
+
+    Do not call the functions of {!Session} inside {!Kirin.Db.use} or
+    {!Kirin.Db.transaction} on the same [db]. Each of them takes a connection of its
+    own, and would wait for it while yours is taken.
+
+    If the server of PostgreSQL has a higher [default_transaction_isolation] than its
+    own default, [read committed], a request that changes a session at the same time
+    as another one can get a 503. *)
 val database : Kirin.Db.t -> t
 
 (** [migration ~version] makes the table for {!database}. [version] is its place

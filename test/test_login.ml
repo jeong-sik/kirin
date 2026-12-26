@@ -20,30 +20,48 @@ let check_password name password =
 let api_key = Kirin_auth.Jwt.hs256 (String.make 32 'k')
 let issuer = "https://example.com"
 let audience = "https://example.com/api"
+let day = 24 * 60 * 60
 
 let make_site ~clock ~publish =
   let open Kirin in
   let open Kirin_auth in
+  let store = Session_store.memory () in
+  let to_json { user_id } = `Assoc [ ("user_id", `Int user_id) ] in
+  let schema =
+    Schema.(
+      obj
+        (let+ user_id = field "user_id" (int ()) in
+         { user_id }))
+  in
   let sessions =
-    Session.create ~clock
-      ~store:(Session_store.memory ())
-      ~idle:(30 * 60)
-      ~lifetime:(12 * 60 * 60)
-      ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
-      Schema.(
-        obj
-          (let+ user_id = field "user_id" (int ()) in
-           { user_id }))
+    Session.create ~clock ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
+  in
+  let remembered =
+    Session.create ~clock ~store ~idle:(30 * day) ~lifetime:(90 * day)
+      ~cookie:(Cookie.make ~max_age:(90 * day) "__Host-remembered")
+      ~to_json schema "remembered login"
+  in
+  let messages =
+    Session.create ~clock ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60)
+      ~cookie:(Cookie.make "__Host-messages")
+      ~to_json:(fun texts -> `List (List.map (fun text -> `String text) texts))
+      Schema.(list (string ()))
+      "messages"
   in
   let known user_id = Option.to_result (find_user user_id) ~none:Auth.Unknown in
-  let user = Session.check sessions |> Auth.and_then (fun { user_id } -> known user_id) in
+  let user =
+    Auth.first [ Session.check sessions; Session.check remembered ]
+    |> Auth.and_then (fun { user_id } -> known user_id)
+  in
   let by_token =
     Auth.bearer (fun token ->
       match
         Jwt.verify ~clock [ api_key ] ~issuer ~audience Schema.(obj (field "user_id" (int ()))) token
       with
       | Ok user_id -> known user_id
-      | Error _ -> Error Auth.Unknown)
+      | Error error ->
+        Logger.info "A token was refused: %s" (Jwt.error_message error);
+        Error Auth.Unknown)
   in
   let admin = Auth.only (fun user -> user.role = Admin) (Auth.first [ user; by_token ]) in
   let login_page message =
@@ -52,17 +70,22 @@ let make_site ~clock ~publish =
   let credentials =
     Schema.(
       let+ name = field "name" (string ())
-      and+ password = field "password" (string ()) in
-      (name, password))
+      and+ password = field "password" (string ())
+      and+ remember = field ~default:false "remember" bool in
+      (name, password, remember))
   in
-  let log_in (name, password) req =
+  let log_in (name, password, remember) req =
     match check_password name password with
     | Some user ->
+      let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
       redirect_local ~status:`See_other ~default:"/account" (query_opt "next" req)
-      |> Session.start sessions req { user_id = user.id }
+      |> Session.stop other req
+      |> Session.start wanted req { user_id = user.id }
     | None -> login_page "Wrong name or password."
   in
-  let log_out req = Session.stop sessions req (redirect ~status:`See_other "/") in
+  let log_out req =
+    redirect ~status:`See_other "/" |> Session.stop sessions req |> Session.stop remembered req
+  in
   let home user _req =
     text (Option.fold user ~none:"Hello" ~some:(fun user -> "Hello " ^ user.name))
   in
@@ -72,6 +95,16 @@ let make_site ~clock ~publish =
   let add_article user _req =
     publish user.name;
     empty `Created
+  in
+  let save_settings _user req =
+    Session.update messages req ~initial:[]
+      (fun texts -> ("Saved" :: texts, ()))
+      (fun _ -> redirect ~status:`See_other "/settings")
+  in
+  let settings _user req =
+    Session.update messages req
+      (fun texts -> ([], texts))
+      (fun texts -> text (String.concat ", " (Option.value texts ~default:[])))
   in
   let get path rule handler = get path (rule handler)
   and post path rule handler = post path (rule handler) in
@@ -83,6 +116,8 @@ let make_site ~clock ~publish =
          post "/login" Auth.everyone (validated_form credentials log_in);
          post "/logout" Auth.everyone log_out;
          get "/account" (Auth.require ~login:"/login" user) account;
+         get "/settings" (Auth.require ~login:"/login" user) settings;
+         post "/settings" (Auth.require user) save_settings;
          post "/articles" (Auth.require admin) add_article;
        ])
 
@@ -176,6 +211,39 @@ let test_end () =
   Eio_mock.Clock.set_time clock (start_time +. 3599.);
   check_redirect "half an hour later" "/login?next=%2Faccount" (fst (open_page user "/account"))
 
+(* Whoever ticks "remember me" is still logged in when the browser was closed. *)
+let test_remember () =
+  with_site @@ fun ~clock ~published:_ visitor ->
+  let close browser = { browser with jar = Cookie_jar.close browser.jar } in
+  let check_account what wanted browser =
+    let resp, _ = open_page browser "/account" in
+    check string what wanted
+      (if resp.status = 200 then Test_responses.body resp else string_of_int resp.status)
+  in
+  check_account "not ticked" "303" (close (log_in visitor "ann"));
+  let _, ann = send_form visitor "/login" (("remember", "on") :: form "ann") in
+  check_account "ticked" "ann, tab 1" (close ann);
+  (* The next one uses the same browser, and does not tick it. *)
+  let bob = log_in ann "bob" in
+  check_account "the last login counts" "bob, tab 1" bob;
+  check_account "the one of before has ended" "303" (close bob);
+  let _, ann = send_form visitor "/login" (("remember", "on") :: form "ann") in
+  let days n = Eio_mock.Clock.set_time clock (start_time +. float_of_int (n * day)) in
+  days 29;
+  check_account "a month later" "ann, tab 1" ann;
+  check_account "logged out" "303" (snd (send_form ann "/logout" []));
+  check_account "a copy of the cookie" "303" ann
+
+(* What a form says to the next page is there once. *)
+let test_message () =
+  with_site @@ fun ~clock:_ ~published:_ visitor ->
+  let user = log_in visitor "ann" in
+  let resp, user = send_form user "/settings" [ "color", "blue" ] in
+  check_redirect "after the form" "/settings" resp;
+  let resp, user = open_page user "/settings" in
+  check_page "the next page" (200, "Saved") resp;
+  check_page "the one after it" (200, "") (fst (open_page user "/settings"))
+
 let test_roles () =
   with_site @@ fun ~clock ~published visitor ->
   let add_article browser = fst (send_form browser "/articles" [ "title", "x" ]) in
@@ -222,6 +290,8 @@ let () =
         [
           test_case "log in and out" `Quick test_login;
           test_case "the session ends" `Quick test_end;
+          test_case "remember me" `Quick test_remember;
+          test_case "a message for the next page" `Quick test_message;
           test_case "roles" `Quick test_roles;
           test_case "other sites" `Quick test_other_sites;
         ] );

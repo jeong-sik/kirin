@@ -96,28 +96,37 @@ module Session = Kirin_auth.Session
 (* Two kinds of sessions with the same data. A client can send the id of one in the cookie
    of the other. *)
 let test_two_kinds store =
-  let kind cookie =
+  let kind ?(cookie = "__Host-session") purpose =
     Session.create ~clock:(at 1000.) ~store ~idle:600 ~lifetime:3600
       ~cookie:(Kirin.Cookie.make cookie)
       ~to_json:(fun name -> `String name)
       Kirin.Schema.(string ())
+      purpose
   in
-  let logins = kind "__Host-session" and resets = kind "__Host-reset" in
+  let with_id cookie id = Kirin.Request.make `POST "/" ~headers:[ "cookie", cookie ^ "=" ^ id ] in
   let text = Kirin.Response.body_to_string and answer name = Kirin.text (Option.value name ~default:"nobody") in
   let who sessions req = text (Auth.optional (Session.check sessions) (fun name _ -> answer name) req) in
-  let resp = Session.start resets (Kirin.Request.make `POST "/") "ann" (Kirin.text "") in
-  let own = Cookie_jar.headers (Cookie_jar.receive (Cookie_jar.empty ~https:true) resp) "/" in
-  let id = match own with [ (_, cookie) ] -> List.nth (String.split_on_char '=' cookie) 1 | _ -> fail "no cookie" in
-  let own = Kirin.Request.make `POST "/" ~headers:own
-  and moved = Kirin.Request.make `POST "/" ~headers:[ "cookie", "__Host-session=" ^ id ] in
+  let resets = kind ~cookie:"__Host-reset" "reset" in
+  let id =
+    let resp = Session.start resets (Kirin.Request.make `POST "/") "ann" (Kirin.text "") in
+    match Cookie_jar.headers (Cookie_jar.receive (Cookie_jar.empty ~https:true) resp) "/" with
+    | [ (_, cookie) ] -> List.nth (String.split_on_char '=' cookie) 1
+    | headers -> failf "%d Cookie headers" (List.length headers)
+  in
+  let own = with_id "__Host-reset" id in
   check string "where it belongs" "ann" (who resets own);
+  let logins = kind "login" and moved = with_id "__Host-session" id in
   let checked = who logins moved in
-  let updated = text (Session.update logins moved (fun name -> name ^ "!") answer) in
+  let updated = text (Session.update logins moved (fun name -> name ^ "!", name) answer) in
   ignore (Session.stop logins moved (Kirin.text ""));
   let afterwards = who resets own in
   check (list (pair string string)) "the id of another kind"
     [ "check", "nobody"; "update", "nobody"; "after a stop, where it belongs", "ann" ]
-    [ "check", checked; "update", updated; "after a stop, where it belongs", afterwards ]
+    [ "check", checked; "update", updated; "after a stop, where it belongs", afterwards ];
+  (* The two purposes and ids are the same text when they are put together. *)
+  let longer = kind ("reset" ^ String.sub id 0 1) in
+  check string "a purpose that is longer by a letter" "nobody"
+    (who longer (with_id "__Host-session" (String.sub id 1 (String.length id - 1))))
 
 (* {1 In memory} *)
 
@@ -228,6 +237,7 @@ let test_sessions =
       Session.create ~clock:(at 1000.) ~store:(Store.database db) ~idle:600 ~lifetime:3600
         ~to_json:(fun name -> `String name)
         Kirin.Schema.(string ())
+        "login"
     in
     let here = sessions db and there = sessions (connect ()) in
     let name = "앤 \"O'Neil\"" in
@@ -240,8 +250,7 @@ let test_sessions =
     in
     check_name "here" name here;
     check_name "there" name there;
-    let renamed = Session.update there req (fun name -> name ^ "!") in
-    ignore (renamed (fun _ -> Kirin.text ""));
+    ignore (Session.update there req (fun name -> name ^ "!", ()) (fun _ -> Kirin.text ""));
     check_name "changed there" (name ^ "!") here;
     ignore (Session.stop here req (Kirin.text ""));
     check_name "ended here" "You have to log in first" there)
