@@ -746,20 +746,24 @@ let room_after_a_response () =
   let respond ~sleep:_ (r : Application.request) =
     C.text (if r.target.path = "/long" then String.make 60_000 'x' else "ok")
   in
-  let third_after name first expected =
+  let third_after name ~ends expected =
     with_client ~limits:{ patient with streams = 2 } respond @@ fun t ->
     C.take_only t.c 1000;
-    first t;
-    request t 3 "/long";
+    (* Both at once, so that their responses leave together too. *)
+    send t (fun out ->
+      Frame.fields out ~stream:1 ~ends_stream:ends (encoded t (a_request ~meth:"POST" "/"));
+      Frame.fields out ~stream:3 ~ends_stream:true (encoded t (a_request "/long")));
     Test_outbox.settle ();
+    Alcotest.(check bool) "the first response has arrived" true
+      (Test_responses.contains (C.received t.c) (data_frame ~ends:true 1 "ok"));
     request t 5 "/";
     Test_outbox.settle ();
     C.take t.c max_int;
     Alcotest.(check (list string)) name expected
       (List.filter (String.starts_with ~prefix:"5: ") (news t))
   in
-  third_after "both sides are done" (fun t -> request t 1 "/") (answered 5 "ok");
-  third_after "the client is not" (fun t -> post t 1) [ "5: reset REFUSED_STREAM" ]
+  third_after "both sides are done" ~ends:true (answered 5 "ok");
+  third_after "the client is not" ~ends:false [ "5: reset REFUSED_STREAM" ]
 
 (* The first body is not wanted any more when its end arrives. *)
 let thousands_of_streams () =
