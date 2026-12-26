@@ -2793,14 +2793,16 @@ let type_of_file ~env path =
   String.trim (output_of ~env ~max_size:1000 [ "file"; "--brief"; "--mime-type"; "--"; path ])
 ```
 
-- A program that writes `max_size` bytes or more is killed, and this raises.
-  `Eio.Process.parse_out` is shorter, but keeps all that a program writes.
+- This raises when the program ends with an error, and when it writes `max_size` bytes or
+  more; then it is killed. `Eio.Process.parse_out` is shorter, but keeps all that a program
+  writes.
 - `command` is a list, and no shell reads it: a name with a space or a `;` is one argument.
   One that begins with `-` is an option, hence the `"--"` before a name that comes from a
   visitor.
 - Without `~env` the program gets the environment of the server, with its passwords.
 - Without `~stdin` it reads that of the server. `Eio.Flow.string_source text` gives it a
   text; if it ends before it has read all of that, as `head` does, this raises.
+- What it writes to its standard error goes to that of the server.
 - It is killed with SIGKILL when the request is cancelled. Programs that it has started
   itself go on.
 

@@ -149,7 +149,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
-- **Schedule**: `Kirin.Schedule` runs a function every so many seconds, or once a day. No run begins before the last one has ended, and each has a time limit. After a failure it tries again in a minute, then after twice as long each time, up to an hour. When the server stops, what runs has the time that a request has.
+- **Schedule**: `Kirin.Schedule` runs a function every so many seconds, or once a day. No run begins before the last one has ended, and each has a time limit. After a failure it tries again in a minute, then after twice as long each time, up to an hour. When the server stops, what runs has the time that a request has. (#178)
 - **WebRTC signaling**: `Kirin.WebRTC.Signaling.join` brings a browser into a room, where it learns who else is there and can send to each of them. The application chooses the path, who may come, and what the others see of somebody. `examples/webrtc_chat` is a chat over data channels. (#173)
 - **Schema**: `Schema.Error.summary` is one line about a list of errors. (#173)
 - **Security headers**: `Kirin.security_headers` tells browsers not to guess types and not to show a page in a frame of another site, for all responses, also errors. It also sends a `Content-Security-Policy` and `Strict-Transport-Security`. (#172)
@@ -202,7 +202,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Sse.Broadcaster`, `Sse.handler`, `Sse.response` and `Sse.response_legacy`, in favour of `Hub`, `Sse.follow` and `Sse.stream`; `Sse.middleware`, which did nothing; `Kirin.sse` and `Kirin.sse_*`, which are functions of `Kirin.Sse`. (#161)
 - **Removed**: `Db_events`. Its listener never connected to a database: it made up a notification every five seconds. (#165)
 - **Removed**: `Shutdown`, whose work the server does now; `Health.register`, `is_ready` and `ready_status`; `Cluster.spawn_worker`, `create_socket` and the types `t` and `worker`. (#166)
-- **Removed**: `Jobs`, which lost its queue when the program ended and kept every result; `Parallel`, which stopped the other requests of its core; `Backpressure` and `Sync`. `docs/API.md` has the code for long computations, functions that block and other programs, with a limit for each.
+- **Removed**: `Jobs`, which lost its queue when the program ended and kept every result; `Parallel`, which stopped the other requests of its core; `Backpressure` and `Sync`. `docs/API.md` has the code for long computations, functions that block and other programs, with a limit for each. (#178)
 - **Dependencies**: Kirin serves HTTP/1.1 with its own library `kirin.http`. `cohttp` and `cohttp-eio` are gone; `http` stays for methods, status codes and headers. (#159)
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: Kirin requires OCaml >= 5.2 and `caqti` / `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)

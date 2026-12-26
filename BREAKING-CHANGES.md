@@ -1188,8 +1188,8 @@ It answered with an event stream on which nothing ever came (#161). MCP
 
 ### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
 
-Eio and other parts of Kirin do what they did. `Kirin.Schedule` is new, for work that is
-done again and again. The code for the rest is in
+Eio and other parts of Kirin do what they did (#178). `Kirin.Schedule` is new, for work that
+is done again and again. The code for the rest is in
 [API.md](docs/API.md#background-work), and the tests of Kirin run it.
 
 **`Jobs`** kept its queue in memory, so the jobs in it were lost whenever the program
