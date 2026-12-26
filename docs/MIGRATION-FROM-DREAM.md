@@ -402,6 +402,37 @@ let show_user db _req =
   ...
 ```
 
+## 응답 뒤에 할 일과 되풀이하는 일
+
+### Dream
+
+```ocaml
+let sign_up request =
+  let%lwt user = create_user request in
+  Lwt.async (fun () -> send_welcome_mail user);
+  Dream.redirect request "/welcome"
+
+let rec keep_reading_scores () =
+  let%lwt () = read_scores () in
+  let%lwt () = Lwt_unix.sleep 600. in
+  keep_reading_scores ()
+```
+
+### Kirin
+
+```ocaml
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () -> send_welcome_mail user);
+  Kirin.redirect "/welcome"
+
+let schedule =
+  [ Kirin.Schedule.every 600. ~name:"read the scores" ~time_limit:60. read_scores ]
+```
+
+서버는 멈출 때 하던 일이 끝나기를 기다립니다. 실패는 로그에 남습니다. `schedule`을 서버와
+함께 돌리는 방법은 [API 문서의 Background Work 장](./API.md#background-work)에 있습니다.
+
 ## 마이그레이션 체크리스트
 
 - [ ] `dream` → `kirin` 의존성 변경
@@ -416,6 +447,7 @@ let show_user db _req =
 - [ ] 폼의 `csrf_tag` 제거, `Kirin.Cross_origin.protect` 추가
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
+- [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
 
 ## 점진적 마이그레이션
 

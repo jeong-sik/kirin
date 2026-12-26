@@ -39,10 +39,8 @@ lib/
 ├── High-Performance (Phase 9)
 │   ├── stream.ml      - Streaming I/O
 │   ├── pool.ml        - Connection pooling
-│   ├── backpressure.ml- Flow control
 │   ├── cache.ml       - LRU cache with TTL
-│   ├── jobs.ml        - Background job queue
-│   └── parallel.ml    - OCaml 5 Domain parallelism
+│   └── schedule.ml    - Work that is done again and again
 │
 ├── Production (Phase 10)
 │   ├── health.ml      - Kubernetes health checks
@@ -285,10 +283,8 @@ lib/
 
 - [x] Streaming I/O (chunked transfer)
 - [x] Connection Pool (generic resource pooling)
-- [x] Backpressure (token bucket, bounded channels)
 - [x] LRU Cache (TTL, stats)
-- [x] Background Jobs (priority queue, workers)
-- [x] Parallel Processing (OCaml 5 Domains)
+- [x] Schedule (every so many seconds, once a day)
 - [x] 44 tests for Phase 9 modules
 
 ### Phase 10: Production Hardening ✅ Complete
@@ -793,7 +789,7 @@ Key Qwik Concepts:
 ├─────────────────────────────────────────────────────────────┤
 │                High-Performance Layer                        │
 │  ┌─────────┬─────────┬─────────┬─────────┐                 │
-│  │Streaming│  Pool   │  Cache  │  Jobs   │                 │
+│  │Streaming│  Pool   │  Cache  │Schedule │                 │
 │  └─────────┴─────────┴─────────┴─────────┘                 │
 ├─────────────────────────────────────────────────────────────┤
 │                Production Layer                              │
@@ -824,7 +820,7 @@ dune exec examples/hello_world/main.exe
 dune exec examples/blog/main.exe
 dune exec examples/graphql_api/main.exe
 dune exec examples/grpc_service/main.exe
-dune exec examples/high_performance/main.exe
+dune exec examples/background_work/main.exe
 ```
 
 ---
