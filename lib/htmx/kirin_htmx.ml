@@ -16,7 +16,7 @@ let depends_on_request response =
   |> Kirin.Cache_control.(set private_no_cache)
 
 let respond ?status ~layout part req =
-  Kirin.Cache_control.(set private_no_cache)
+  depends_on_request
     (if Request.wants_fragment req then Kirin.fragment ?status part
      else Kirin.page ?status (layout part))
 
@@ -25,7 +25,7 @@ let redirect address req =
     (if Request.is_htmx req then
        (* htmx gives the address to the browser, which would run a script in it. *)
        Kirin.empty `No_content
-       |> Kirin.Response.set_header "HX-Redirect" (Ascii.address address)
+       |> Kirin.Response.set_header "HX-Redirect" (Ascii.address (Kirin.Url.block_script address))
      else Kirin.redirect ~status:`See_other address)
 
 let response_handling = "responseHandling"

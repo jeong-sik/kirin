@@ -122,7 +122,7 @@ let html ?(status = `OK) ?(doctype = false) body =
   make ~status (`String body)
   |> with_header "content-type" "text/html; charset=utf-8"
 
-let page ?status whole = html ?status (Html.to_string whole)
+let page ?status whole = html ?status ~doctype:true (Html.to_string whole)
 let fragment ?status part = html ?status (Html.to_string part) |> set_header "x-robots-tag" "noindex"
 
 (** JSON response *)

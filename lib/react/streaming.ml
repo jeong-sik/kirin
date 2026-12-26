@@ -43,7 +43,7 @@ let html_start ~title ~head_extra ~styles =
 %s
 </head>
 <body>
-<div id="root">|} ("<title>" ^ title ^ "</title>") head_extra style_tags
+<div id="root">|} (Meta.title title) head_extra style_tags
 
 let html_end ~scripts ~initial_data =
   let script_tags = List.map (fun src ->
@@ -136,7 +136,7 @@ module Progressive = struct
     Printf.sprintf {|<script>
 window.__HYDRATE_QUEUE__ = window.__HYDRATE_QUEUE__ || [];
 window.__HYDRATE_QUEUE__.push(%s);
-</script>|} (Yojson.Safe.to_string (`Assoc [ ("id", `String id); ("props", props) ]))
+</script>|} (Kirin.Json.for_script (`Assoc [ ("id", `String id); ("props", props) ]))
 end
 
 (** SSE (Server-Sent Events) streaming *)

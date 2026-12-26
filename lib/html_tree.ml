@@ -19,7 +19,7 @@ let rec one_per_name = function
     let later = one_per_name rest in
     match List.partition (fun (other, _) -> same_name name other) later with
     | [], _ -> (name, value) :: later
-    | (_, more) :: _, others when same_name name "class" -> (name, more) :: others
+    | (_, more) :: _, others when same_name name "class" -> (name, value ^ " " ^ more) :: others
     | _ :: _, _ -> later)
 
 let write_attribute out (name, value) =

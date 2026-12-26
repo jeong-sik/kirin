@@ -17,7 +17,7 @@ let trigger ?after ?(detail = []) event response =
   let field =
     match after with
     | None -> "HX-Trigger"
-    | Some `Swap -> "HX-Trigger-After-Settle"
+    | Some `Swap -> "HX-Trigger-After-Swap"
     | Some `Settle -> "HX-Trigger-After-Settle"
   in
   let others = List.remove_assoc event (events field response) in
