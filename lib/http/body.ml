@@ -186,6 +186,7 @@ type t = {
   mutable kept_length : int;
   (* Fibers of one handler may read at the same time, and a read waits. *)
   lock : Eio.Mutex.t;
+  domain : Domain.id;  (* of the connection *)
 }
 
 let nothing = { view = (fun ~limit:_ -> Cstruct.empty); consume = ignore }
@@ -202,6 +203,7 @@ let of_string s =
     kept = Bytes.unsafe_of_string s;
     kept_length = length;
     lock = Eio.Mutex.create ();
+    domain = Domain.self ();
   }
 
 let read_by decoder ~length ~limit =
@@ -214,6 +216,7 @@ let read_by decoder ~length ~limit =
     kept = Bytes.empty;
     kept_length = 0;
     lock = Eio.Mutex.create ();
+    domain = Domain.self ();
   }
 
 let of_connection r framing ~ensure ~limit =
@@ -229,6 +232,9 @@ let set_limit t n = t.limit <- n
 
 (* The next bytes of an open body; at its end, empty. *)
 let view t =
+  (* With HTTP/2, to read is also to write: it opens the window for more. *)
+  if Domain.self () <> t.domain then
+    invalid_arg "Kirin_http.Body: a body is read in another domain than that of its connection";
   match t.decoder.view ~limit:t.limit with
   | data ->
     if Cstruct.length data = 0 then t.progress <- Ended;

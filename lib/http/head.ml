@@ -1,4 +1,4 @@
-type version = [ `HTTP_1_0 | `HTTP_1_1 ]
+type version = [ Head_text.version | `HTTP_2 ]
 
 type target = Resource of Target.t | Whole_server
 
@@ -21,6 +21,7 @@ type error =
   | Fields_too_long
   | Unsupported_method
   | Unsupported_version
+  | Malformed of string
 
 let pp_error ppf = function
   | Bad_line_end -> Format.pp_print_string ppf "a line does not end with CR LF"
@@ -33,9 +34,11 @@ let pp_error ppf = function
   | Fields_too_long -> Format.pp_print_string ppf "the header fields are too long"
   | Unsupported_method -> Format.pp_print_string ppf "CONNECT is not supported"
   | Unsupported_version -> Format.pp_print_string ppf "unsupported HTTP version"
+  | Malformed why -> Format.pp_print_string ppf why
 
 let error_status : error -> Http.Status.t = function
-  | Bad_line_end | Bad_request_line | Bad_target _ | Bad_field | Bad_host -> `Bad_request
+  | Bad_line_end | Bad_request_line | Bad_target _ | Bad_field | Bad_host | Malformed _ ->
+    `Bad_request
   | Target_too_long -> `Request_uri_too_long
   | Too_many_fields | Fields_too_long -> `Request_header_fields_too_large
   | Unsupported_method -> `Not_implemented
@@ -88,26 +91,27 @@ let host = "host"
 (* RFC 9112 §3.2: exactly one Host, which may be empty. HTTP/1.0 had none. *)
 let host_field (version : version) headers =
   match version, Http.Header.get_multi headers host with
-  | `HTTP_1_0, [] | (`HTTP_1_0 | `HTTP_1_1), [ "" ] -> Ok None
-  | (`HTTP_1_0 | `HTTP_1_1), [ h ] when Target.is_authority h -> Ok (Some h)
-  | (`HTTP_1_0 | `HTTP_1_1), _ -> Error Bad_host
+  | `HTTP_1_0, [] | (`HTTP_1_0 | `HTTP_1_1 | `HTTP_2), [ "" ] -> Ok None
+  | (`HTTP_1_0 | `HTTP_1_1 | `HTTP_2), [ h ] when Target.is_authority h -> Ok (Some h)
+  | (`HTTP_1_0 | `HTTP_1_1 | `HTTP_2), _ -> Error Bad_host
 
 (* RFC 9110 §7.8: in an HTTP/1.0 request the field has to be ignored. *)
-let without_ignored_upgrade (version : version) headers =
+let without_ignored_upgrade (version : Head_text.version) headers =
   match version with
   | `HTTP_1_0 -> Http.Header.remove headers "upgrade"
   | `HTTP_1_1 -> headers
 
 let parse text =
-  let* meth, target_authority, target, version = request_line (Head_text.first_line text) in
+  let* meth, target_authority, target, http1 = request_line (Head_text.first_line text) in
+  let version = (http1 : Head_text.version :> version) in
   let* headers = fields text in
-  let headers = without_ignored_upgrade version headers in
+  let headers = without_ignored_upgrade http1 headers in
   let* host_authority = host_field version headers in
   match target_authority with
-  | None -> Ok { meth; target; authority = host_authority; version; headers }
+  | None -> Ok (http1, { meth; target; authority = host_authority; version; headers })
   | Some authority ->
     let headers = Http.Header.replace headers host authority in
-    Ok { meth; target; authority = Some authority; version; headers }
+    Ok (http1, { meth; target; authority = Some authority; version; headers })
 
 let read_text r =
   Head_text.read r
@@ -121,9 +125,30 @@ let read r =
   let* text = read_text r in
   parse text
 
-let wants_connection_kept t = Head_text.keeps_connection t.version t.headers
+(* The host comes with the fields. There is no other place for it, so a path that begins
+   with one names nothing. *)
+let of_fields fields =
+  let* { Field_section.meth; path; headers } =
+    Result.map_error (fun why -> Malformed why) (Field_section.request fields)
+  in
+  let* () =
+    (* Not of [fields], where each cookie may be one. *)
+    if List.compare_length_with (Http.Header.to_list headers) max_fields > 0 then
+      Error Too_many_fields
+    else Ok ()
+  in
+  let meth = Http.Method.of_string meth in
+  let* target_authority, target =
+    match path with
+    | Some path -> request_target meth path
+    | None -> Error Unsupported_method
+  in
+  let* authority = host_field `HTTP_2 headers in
+  match target_authority with
+  | None -> Ok { meth; target; authority; version = `HTTP_2; headers }
+  | Some _ -> Error (Bad_target Unknown_form)
 
 let expects_continue t =
   match t.version with
-  | `HTTP_1_1 -> List.mem "100-continue" (Field.members t.headers "expect")
+  | `HTTP_1_1 | `HTTP_2 -> List.mem "100-continue" (Field.members t.headers "expect")
   | `HTTP_1_0 -> false

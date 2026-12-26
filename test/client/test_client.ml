@@ -5,6 +5,7 @@
    for the server takes no time, and one in which the server waits for
    something that never comes fails at once. *)
 
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Response = Kirin_http.Response
@@ -25,7 +26,7 @@ type t = {
   mutable was_reset : bool;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
-  mutable finished : (Kirin_http.Head.t option * Connection.finished) list;
+  mutable finished : (Kirin_http.Head.t option * Application.finished) list;
   (* When the server was done with the connection. *)
   closed : float Eio.Promise.t * float Eio.Promise.u;
   server_leaves : unit -> unit;  (* says that it will stop *)
@@ -193,10 +194,10 @@ let stream ?length ?(headers = []) write : Response.t =
   { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
 
 let on_failure _ failure =
-  text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
+  text (Fmt.str "%a" Application.pp_failure failure) ~status:(Application.failure_status failure)
 
 (* An application that has nothing to say about itself. *)
-let application ?(on_failure = on_failure) respond : Connection.application =
+let application ?(on_failure = on_failure) respond : Application.t =
   {
     respond;
     on_failure;
@@ -207,8 +208,10 @@ let application ?(on_failure = on_failure) respond : Connection.application =
 
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
-   fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respond fn =
+   fibers that outlive their request. [before] runs before the work on each
+   request, and may wait. *)
+let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(before = ignore)
+    ?(protocol = Connection.Http1) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -223,15 +226,16 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
       application with
       on_failure =
         (fun head failure ->
-          note failures Connection.pp_failure failure;
+          note failures Application.pp_failure failure;
           application.on_failure head failure);
       amend;
-      report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
+      report = (fun _ trouble -> note troubles Application.pp_trouble trouble);
       on_finished = (fun head one -> finished := (head, one) :: !finished);
     }
   in
   let shared =
     Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
+      before ();
       serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
@@ -245,7 +249,7 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
     Eio.Fiber.fork_daemon ~sw (fun () ->
       Eio.Fiber.first
         (fun () ->
-          Connection.serve shared ~peer
+          Connection.serve shared ~peer ~protocol
             ~reset:(fun () -> t.was_reset <- true)
             (Eio.Resource.T (t, flow_ops)))
         (fun () -> Eio.Promise.await cancelled);
@@ -258,15 +262,16 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend respond fn =
-  with_clients ?limits ?on_failure ?amend respond (fun connect -> fn (connect ()))
+let with_client_and_switch ?limits ?on_failure ?amend ?before ?protocol respond fn =
+  with_clients ?limits ?on_failure ?amend ?before ?protocol respond (fun connect ->
+    fn (connect ()))
 
-let with_client ?limits ?on_failure ?amend respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend ?before ?protocol respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend ?before ?protocol (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =
-  let describe (head, { Connection.status; ending; _ }) =
+  let describe (head, { Application.status; ending; _ }) =
     let request =
       match head with
       | Some { Kirin_http.Head.meth; target = Resource { path; _ }; _ } ->
