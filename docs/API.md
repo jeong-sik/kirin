@@ -4423,6 +4423,10 @@ that waits for ever.
 
 - `Unix.gettimeofday ()` is the time of the computer. `Kirin.Time_compat.now ()` is the one
   of the test, and in a server the real one.
+- A `Kirin.Cache` has the clock of the computer too, unless it is made with
+  `~clock:(T.env t)#mono_clock`.
+- No signal comes in `run`, so `Kirin.Schedule.run ~env:(T.env t)` needs its `~stop` there.
+  In a daemon of `T.switch t` it ends with the test.
 - What an application keeps in a global variable is still there in the next test. What
   `routes ()` makes is new for each.
 - Other domains do not exist in `run`: what `T.env t` runs in one runs in this one.

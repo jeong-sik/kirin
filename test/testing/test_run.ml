@@ -178,6 +178,37 @@ let without_a_server () =
   let answer = T.run (fun _ -> Kirin.Server.answer slow (Kirin.Request.make `GET "/")) in
   Alcotest.(check string) "its answer" "a minute later" (Kirin.Response.body_to_string answer)
 
+(* What an application has besides its handlers takes the clocks of the test. *)
+let next_to_the_server () =
+  T.run @@ fun t ->
+  let env = T.env t in
+  let read = ref 0 in
+  let cache = Kirin.Cache.create ~clock:env#mono_clock ~default_ttl:minute () in
+  let page _req =
+    Kirin.text (Kirin.Cache.get_or_set cache "scores" (fun () -> string_of_int !read))
+  in
+  let every_ten_minutes =
+    Kirin.Schedule.every (10. *. minute) ~name:"read the scores" ~time_limit:minute (fun () ->
+      incr read;
+      Ok ())
+  in
+  let never, _ = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw:(T.switch t) (fun () ->
+    Kirin.Schedule.run ~stop:never ~env [ every_ten_minutes ];
+    `Stop_daemon);
+  T.serve t "http://localhost" page;
+  let check name expected =
+    let page = T.ok (Client.get (T.client t) "http://localhost") in
+    Alcotest.(check string) name expected page.body
+  in
+  check "nothing was read" "0";
+  T.sleep t (minute -. 1.);
+  check "a page is kept for a minute" "0";
+  T.sleep t 2.;
+  check "then it is new" "1";
+  T.sleep t (60. *. minute);
+  check "an hour later" "7"
+
 (* Kirin reads files without Eio when there is none. *)
 let files () =
   let path = Filename.temp_file "kirin" ".txt" in
@@ -218,6 +249,7 @@ let tests =
     "the clock is silent", `Quick, silence;
     "other domains", `Quick, other_domains;
     "without a server", `Quick, without_a_server;
+    "next to the server", `Quick, next_to_the_server;
     "files", `Quick, files;
     "what is not there", `Quick, not_there;
   ]

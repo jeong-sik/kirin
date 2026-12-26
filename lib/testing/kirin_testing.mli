@@ -159,9 +159,12 @@ val from_another_site : (string * string) list
 (** Lives as long as the test, for what an application starts next to its server. *)
 val switch : t -> Eio.Switch.t
 
-(** The clocks of the test. [net] is not the network of [t], and fails when it is used: it
-    is here because {!Kirin_client.create} asks for one. What is run in another domain runs
-    in this one. *)
+(** The clocks of the test, for [Kirin.Cache.create ~clock:(env t)#mono_clock ()] and
+    [Kirin.Schedule.run ~stop ~env:(env t)]. No signal comes in {!run}, so a schedule needs
+    its [stop] there.
+
+    [net] is not the network of [t], and fails when it is used: it is here because
+    {!Kirin_client.create} asks for one. What is run in another domain runs in this one. *)
 val env :
   t ->
   < clock : float Eio.Time.clock_ty Eio.Resource.t
