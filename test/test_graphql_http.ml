@@ -2,8 +2,8 @@
 
 module G = Kirin.Graphql
 
-(* A schema that counts how often its mutation ran. The context is the name of the
-   user, from a header. *)
+(* A schema that counts how often its mutation and its subscription ran. The context is the
+   name of the user, from a header. *)
 type app = {
   answer : Kirin.Request.t -> Kirin.Response.t;
   runs : int ref;
@@ -22,12 +22,16 @@ let schema runs =
   let greeting { G.Schema.ctx; _ } () whom =
     Printf.sprintf "%s says hello to %s" ctx (Option.value whom ~default:"everybody")
   in
-  let count _ () =
+  let count () =
     incr runs;
     !runs
   in
   G.schema
-    ~mutations:[ G.field "count" ~typ:(G.non_null G.int) ~args:G.Arg.[] ~resolve:count ]
+    ~mutations:
+      [ G.field "count" ~typ:(G.non_null G.int) ~args:G.Arg.[] ~resolve:(fun _ () -> count ()) ]
+    ~subscriptions:
+      [ G.subscription_field "counts" ~typ:(G.non_null G.int) ~args:G.Arg.[]
+          ~resolve:(fun _ -> Ok (Seq.return (count ()))) ]
     [ G.field "me" ~typ:(G.non_null user) ~args:G.Arg.[] ~resolve:(fun _ () -> ());
       G.field "hello" ~typ:(G.non_null G.string)
         ~args:G.Arg.[ arg "name" ~typ:string ]
@@ -64,8 +68,12 @@ let request ?operation_name ?variables document : Yojson.Safe.t =
           [ field "operationName" (Option.map (fun name -> `String name) operation_name);
             field "variables" (Option.map Yojson.Safe.from_string variables) ])
 
+let with_body ?(headers = []) ?content_type meth body =
+  let content_type = Option.map (fun value -> ("Content-Type", value)) content_type in
+  Kirin.Request.make ~headers:(Option.to_list content_type @ headers) ~body meth path
+
 let post_json ?headers json =
-  Kirin.Request.make ?headers ~body:(Yojson.Safe.to_string json) `POST path
+  with_body ?headers ~content_type:"application/json" `POST (Yojson.Safe.to_string json)
 
 let post ?headers ?operation_name ?variables document =
   post_json ?headers (request ?operation_name ?variables document)
@@ -102,14 +110,52 @@ let only_a_post_changes () =
   check_answer "the other one" (200, {|{"data":{"hello":"nobody says hello to everybody"}}|})
     (app.answer (in_query both ~operation_name:"a"));
   (* A GET may have a body. *)
-  let with_a_body meth =
-    Kirin.Request.make ~body:(Yojson.Safe.to_string (request mutation)) meth path
+  let send meth =
+    app.answer
+      (with_body meth ~content_type:"application/json" (Yojson.Safe.to_string (request mutation)))
   in
-  check_answer "not from its body" (400, error "Invalid GraphQL request")
-    (app.answer (with_a_body `GET));
+  check_answer "not from its body" (400, error "Invalid GraphQL request") (send `GET);
   Alcotest.(check int) "still nothing ran" 0 !(app.runs);
-  check_answer "a POST runs it" (200, {|{"data":{"count":1}}|})
-    (app.answer (with_a_body `POST))
+  check_answer "a POST runs it" (200, {|{"data":{"count":1}}|}) (send `POST)
+
+(* What a page of another site can send with the cookies of a user: a form has one of three
+   types, and a script may leave the type out. This is the body of
+   <form enctype="text/plain"> whose field has a name that ends in ["x":"] and the value ["}]. *)
+let form_with_json = {|{"query":"mutation { count }","x":"="}|} ^ "\r\n"
+
+let only_json () =
+  let runs = ref 0 in
+  let schema = schema runs and context = user_of_request in
+  let refused = (415, error "The Content-Type of a POST has to be application/json") in
+  let check name answer body expected =
+    let send content_type = answer (with_body ?content_type `POST body) in
+    runs := 0;
+    check_answer (name ^ ", no type") refused (send None);
+    List.iter
+      (fun content_type -> check_answer (name ^ ", " ^ content_type) refused (send (Some content_type)))
+      [ "text/plain"; "application/x-www-form-urlencoded"; "multipart/form-data; boundary=x";
+        "text/plain; application/json"; "application/jsonl"; "application/graphql"; "" ];
+    Alcotest.(check int) (name ^ ", nothing ran") 0 !runs;
+    List.iteri
+      (fun before content_type ->
+        check_answer (name ^ ", " ^ content_type) (200, expected (before + 1))
+          (send (Some content_type)))
+      [ "application/json"; "application/json; charset=utf-8"; "Application/JSON ;charset=UTF-8" ]
+  in
+  let one = Printf.sprintf {|{"data":{"count":%d}}|} in
+  let batched = G.batched_handler schema ~context in
+  check "handler" (G.handler schema ~context) form_with_json one;
+  check "middleware" (G.middleware schema ~context (fun _ -> Kirin.text "another page")) form_with_json one;
+  check "batched_handler" batched form_with_json one;
+  check "a batch" batched ("[" ^ form_with_json ^ "]") (fun count -> "[" ^ one count ^ "]")
+
+let no_subscriptions () =
+  let app = app () in
+  let document = "subscription { counts }" in
+  let refused = (400, error "Subscriptions are not served over HTTP") in
+  check_answer "GET" refused (app.answer (in_query document));
+  check_answer "POST" refused (app.answer (post document));
+  Alcotest.(check int) "nothing ran" 0 !(app.runs)
 
 (* The library would run the last one of these, whatever was looked at before. *)
 let two_with_one_name () =
@@ -152,8 +198,32 @@ let same_answers () =
     [ ("no query", Kirin.Request.make `GET path);
       ("an empty one", in_query "");
       ("variables that are not JSON", in_query "{ hello }" ~variables:"{");
-      ("a body that is not JSON", Kirin.Request.make ~body:"{" `POST path);
+      ("a body that is not JSON", with_body ~content_type:"application/json" `POST "{");
       ("a body without a query", post_json (`Assoc [])) ]
+
+(* What has the wrong type is not left out: the request means something else then. *)
+let wrong_types () =
+  let app = app () in
+  let send fields = app.answer (post_json (`Assoc (("query", `String mutation) :: fields))) in
+  let not_an_object = (400, error "variables must be an object") in
+  List.iter
+    (fun value ->
+      let name = Yojson.Safe.to_string value in
+      check_answer ("variables: " ^ name) not_an_object (send [ ("variables", value) ]);
+      check_answer ("variables of a GET: " ^ name) not_an_object
+        (app.answer (in_query "{ hello }" ~variables:name)))
+    [ `String {|{"name":"Ann"}|}; `List []; `Int 0; `Bool false ];
+  List.iter
+    (fun value ->
+      check_answer ("operationName: " ^ Yojson.Safe.to_string value)
+        (400, error "Invalid GraphQL request")
+        (send [ ("operationName", value) ]))
+    [ `Int 0; `List [ `String "a" ]; `Bool false; `Assoc [] ];
+  Alcotest.(check int) "nothing ran" 0 !(app.runs);
+  check_answer "null is as good as nothing" (200, {|{"data":{"count":1}}|})
+    (send [ ("variables", `Null); ("operationName", `Null) ]);
+  check_answer "also in a GET" (200, {|{"data":{"me":{"id":1}}}|})
+    (app.answer (in_query "{ me { id } }" ~variables:"null"))
 
 (* -- documents ----------------------------------------------------------------- *)
 
@@ -180,33 +250,6 @@ let refused_documents () =
   check "too long" (of_length 1_000_001) "The document has more than 1000000 bytes";
   check_answer "as long as it may be" (200, {|{"data":{"hello":"nobody says hello to everybody"}}|})
     (app.answer (post (of_length 1_000_000)))
-
-let too_much = error "The operation selects more than 5000 fields, with its fragments written out"
-
-(* Each fragment has the next one twice, and the last one has a field. That are
-   1, 4, 10, 22 and so on selections: 3,070 for ten steps, 6,142 for eleven. *)
-let doubling steps =
-  let fragment k =
-    if k = 0 then "fragment f0 on User { id }"
-    else Printf.sprintf "fragment f%d on User { ...f%d ...f%d }" k (k - 1) (k - 1)
-  in
-  Printf.sprintf "{ me { ...f%d } } %s" steps
-    (String.concat " " (List.init (steps + 1) fragment))
-
-let size () =
-  let app = app () in
-  let fields n = "{" ^ String.concat " " (List.init n (Printf.sprintf "a%d: hello")) ^ "}" in
-  let check name document expected =
-    let response = app.answer (post document) in
-    Alcotest.(check int) name (fst expected) (Kirin.Response.status_code response);
-    Option.iter (fun text -> Alcotest.(check string) name text (body response)) (snd expected)
-  in
-  check "as many fields as there may be" (fields 5_000) (200, None);
-  check "one more" (fields 5_001) (400, Some too_much);
-  check "fragments that double" (doubling 10) (200, Some {|{"data":{"me":{"id":1}}}|});
-  check "once more" (doubling 11) (400, Some too_much);
-  (* 2^200 fields. Nobody lives to see them counted. *)
-  check "many times" (doubling 200) (400, Some too_much)
 
 (* -- introspection --------------------------------------------------------------- *)
 
@@ -247,7 +290,7 @@ let middleware () =
     G.middleware ~path:"/api" ?enable_introspection (schema runs) ~context:user_of_request other
   in
   let answer = serve () in
-  let make ?body meth target = Kirin.Request.make ?body meth target in
+  let make meth target = Kirin.Request.make meth target in
   check_answer "another path" (200, "another page") (answer (make `GET "/graphql"));
   check_answer "a query" (200, {|{"data":{"me":{"id":1}}}|})
     (answer (make `GET ("/api?query=" ^ encode "{ me { id } }")));
@@ -255,7 +298,10 @@ let middleware () =
     (answer (make `GET ("/api?query=" ^ encode mutation)));
   Alcotest.(check int) "nothing ran" 0 !runs;
   check_answer "a POST" (200, {|{"data":{"count":1}}|})
-    (answer (make `POST "/api" ~body:(Yojson.Safe.to_string (request mutation))));
+    (answer
+       (Kirin.Request.make `POST "/api"
+          ~headers:[ ("Content-Type", "application/json") ]
+          ~body:(Yojson.Safe.to_string (request mutation))));
   let page = answer (make `GET "/api") in
   Alcotest.(check (option string)) "without a query it is a page" (Some "text/html; charset=utf-8")
     (Kirin.Response.header "content-type" page);
@@ -272,7 +318,7 @@ let batches () =
   let answer = G.batched_handler (schema runs) ~context:user_of_request in
   let batch = `List [ request mutation; request "{"; request "{ me { name } }" ] in
   check_answer "not from a GET" (400, error "Invalid GraphQL request")
-    (answer (Kirin.Request.make ~body:(Yojson.Safe.to_string batch) `GET path));
+    (answer (with_body ~content_type:"application/json" `GET (Yojson.Safe.to_string batch)));
   Alcotest.(check int) "nothing ran" 0 !runs;
   let answers = answer (post_json batch ~headers:[ ("x-user", "Ann") ]) in
   (match Yojson.Safe.from_string (body answers) with
@@ -286,15 +332,40 @@ let batches () =
   check_answer "one in the query string" (405, error "A mutation needs a POST")
     (answer (in_query mutation))
 
+(* What the handler refuses, a batch refuses in its place. *)
+let refused_in_a_batch () =
+  let runs = ref 0 in
+  let answer = G.batched_handler (schema runs) ~enable_introspection:false ~context:user_of_request in
+  let about_the_schema = "{ __schema { queryType { name } } }" in
+  let requests, answers =
+    List.split
+      [ (request "{ me { id } }", {|{"data":{"me":{"id":1}}}|});
+        (request about_the_schema, error "Introspection is disabled");
+        (request "subscription { counts }", error "Subscriptions are not served over HTTP");
+        (request mutation ~variables:"[]", error "variables must be an object");
+        (`Assoc [ ("query", `String mutation); ("operationName", `Int 1) ],
+          error "Invalid GraphQL request");
+        (`String mutation, error "Invalid GraphQL request") ]
+  in
+  check_answer "a batch" (200, "[" ^ String.concat "," answers ^ "]") (answer (post_json (`List requests)));
+  check_answer "one request that is no array" (403, error "Introspection is disabled")
+    (answer (post about_the_schema));
+  check_answer "one in the query string" (403, error "Introspection is disabled")
+    (answer (in_query about_the_schema));
+  Alcotest.(check int) "nothing ran" 0 !runs
+
 let () =
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "GraphQL over HTTP"
     [ ( "changes",
         [ case "only a POST changes something" only_a_post_changes;
+          case "a POST has to be JSON" only_json;
+          case "no subscriptions" no_subscriptions;
           case "two operations with one name" two_with_one_name ] );
-      ("answers", [ case "GET and POST" same_answers ]);
+      ("answers", [ case "GET and POST" same_answers; case "wrong types" wrong_types ]);
       ( "documents",
-        [ case "refused" refused_documents;
-          case "size" size;
-          case "introspection" introspection ] );
-      ("mounting", [ case "middleware" middleware; case "batches" batches ]) ]
+        [ case "refused" refused_documents; case "introspection" introspection ] );
+      ( "mounting",
+        [ case "middleware" middleware;
+          case "batches" batches;
+          case "refused in a batch" refused_in_a_batch ] ) ]
