@@ -592,6 +592,20 @@ let test_page_with_gzip () =
   check (option string) "coding" (Some "gzip") (header "content-encoding" response);
   check string "the page" home (Test_responses.gunzip (body response))
 
+(* The page is behind the router, so both middlewares see it. *)
+let test_page_inside_compress () =
+  with_files dist @@ fun dir ->
+  let files = Static.load_exn ~at:"/" dir in
+  let app =
+    Kirin.static files @@ Kirin.compress @@ Kirin.etag
+    @@ Kirin.router [ Kirin.get "/*" (Static.page files "index.html") ]
+  in
+  let ask headers = app (Kirin.Request.make ~headers:(headers @ with_gzip) `GET "/users/7") in
+  let first = ask [] in
+  check string "compressed once" home (Test_responses.gunzip (body first));
+  let tag = Option.get (header "etag" first) in
+  check int "still good" 304 (status (ask [ "If-None-Match", tag ]))
+
 (* An old page asks for a script that the new release does not have. *)
 let test_no_page_for_a_file () =
   with_files dist @@ fun dir ->
@@ -777,6 +791,7 @@ let () =
         [
           case "with its version and policy" test_page;
           case "with gzip" test_page_with_gzip;
+          case "inside of compress and etag" test_page_inside_compress;
           case "not for a file" test_no_page_for_a_file;
           case "that is not there" test_page_that_is_not_there;
         ] );
