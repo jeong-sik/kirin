@@ -83,6 +83,18 @@ let on_problem page : t = on_response @@ fun req response ->
 (** Set custom headers middleware *)
 let with_headers hs : t = on_response (fun _ response -> Response.with_headers hs response)
 
+let provide key value_of : t = fun handler req ->
+  let value = value_of req in
+  let inside fn = Eio.Fiber.with_binding key value fn in
+  let response : Response.t = inside (fun () -> handler req) in
+  (* These run later, in the fiber of the connection. *)
+  match response.body with
+  | Stream { length; write } ->
+    let write streamed = inside (fun () -> write streamed) in
+    { response with body = Stream { length; write } }
+  | Upgrade run -> { response with body = Upgrade (fun upgraded -> inside (fun () -> run upgraded)) }
+  | String _ | Problem _ -> response
+
 (** Timing header middleware *)
 let timing : t = fun handler req ->
   let start = Unix.gettimeofday () in

@@ -33,6 +33,10 @@ type level = Debug | Info | Warn | Error
     gives orders to a terminal is escaped too. So nothing that a client sends can look
     like a line of its own. Of a text that is longer than 8 KiB, the beginning is kept.
 
+    What is said while a request is served has its id, wherever that is: in a view, in the
+    function of a stream, in {!Request.background}. Only code that runs in another domain
+    or in a thread of its own does not know it.
+
     When the level is not written, the message is not made. *)
 val info :
   ?ctx:(string * Yojson.Safe.t) list ->
@@ -100,6 +104,8 @@ type entry = {
   message : string;  (** As it was given: neither escaped nor cut. *)
   context : (string * Yojson.Safe.t) list;
   backtrace : string option;
+  request_id : string option;
+      (** The {!Request.id}, when this was said while a request was served. *)
 }
 
 (** [redirect fn] gives every entry from [min_level] on to [fn], and nothing is written

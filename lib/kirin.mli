@@ -109,10 +109,19 @@ val on_problem :
 (** How many seconds the handlers have, see {!Middleware.time_limit}. *)
 val time_limit : float -> Middleware.t
 
+(** What code deep in a view can ask for without being passed it, see
+    {!Middleware.provide}. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> Middleware.t
+
 (** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
     it around everything that asks for {!Request.client}. *)
 val behind_proxies :
-  ?client:string -> ?scheme:string -> ?host:string -> string list -> Middleware.t
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  ?id:string ->
+  string list ->
+  Middleware.t
 
 (** One address for a site, see {!Proxies.canonical}. *)
 val canonical : ?from:string list -> string -> Middleware.t

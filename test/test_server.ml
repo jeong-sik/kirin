@@ -223,9 +223,10 @@ let an_upgrade () =
   let handler _ = Kirin.Response.upgrade ~protocol:"shout" ~headers:[ ("x-a", "b") ] shout in
   let out = T.exchange handler (get ~headers:"Connection: Upgrade\r\nUpgrade: shout\r\n" "/" ^ "hello\n") in
   let expected =
-    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nconnection: upgrade\r\n"
+    "HTTP/1.1 101 Switching Protocols\r\nupgrade: shout\r\nx-a: b\r\nx-request-id: "
   in
-  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true (String.starts_with ~prefix:expected out);
+  Alcotest.(check bool) (Printf.sprintf "the head: %S" out) true
+    (String.starts_with ~prefix:expected out && T.contains out "\r\nconnection: upgrade\r\n");
   Alcotest.(check bool) "the protocol" true (String.ends_with ~suffix:"\r\n\r\nHELLO" out)
 
 (* Through the router and the middlewares, which must leave the response as it

@@ -860,7 +860,8 @@ val logger : middleware
 val timing : middleware
 
 (** Who asks, when there are proxies in front, see Behind a Proxy *)
-val behind_proxies : ?client:string -> ?scheme:string -> ?host:string -> string list -> middleware
+val behind_proxies :
+  ?client:string -> ?scheme:string -> ?host:string -> ?id:string -> string list -> middleware
 
 (** One address for a site, see Behind a Proxy *)
 val canonical : ?from:string list -> string -> middleware
@@ -884,6 +885,9 @@ val on_problem : (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> midd
 (** How many seconds the handlers inside have *)
 val time_limit : float -> middleware
 
+(** What code deep in a view can ask for, see Values for Views *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> middleware
+
 (** Compose middlewares into pipeline *)
 val pipeline : middleware list -> middleware
 ```
@@ -899,6 +903,7 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
+  ?id:string ->       (* X-Request-Id *)
   string list -> middleware
 ```
 
@@ -920,6 +925,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
+| `Request.id` | random | the one of the proxy, or random when it has sent none |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -930,11 +936,12 @@ RFC 7239 is not read.
 Two things have to be right outside of the program:
 
 - The proxy next to the server writes each of the fields itself, or removes them. nginx
-  passes on what its configuration does not name, so it needs both lines:
+  passes on what its configuration does not name, so it needs all of these lines:
   ```nginx
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Request-Id $request_id;
   ```
 - With a CDN, the server cannot be reached past your part of it. Its addresses serve all
   its customers, and [any of them can send requests from
@@ -956,6 +963,28 @@ let () = Kirin.start
 Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 `https://example.com/a?b`. Requests for a host that is not named here are answered as
 they are, because a health check asks for the address of the machine.
+
+### Values for Views
+
+A view that needs to know who is logged in, or the language of the page, would get it
+through every function on the way there. `provide` puts it next to the request instead:
+
+```ocaml
+let language : string Eio.Fiber.key = Eio.Fiber.create_key ()
+
+(* Deep in a view *)
+let greeting () =
+  match Eio.Fiber.get language with
+  | Some "ko" -> "안녕하세요"
+  | Some _ | None -> "Hello"
+
+let language_of req = Option.value (Kirin.query "lang" req) ~default:"en"
+let app = Kirin.provide language language_of @@ Kirin.router routes
+```
+
+The value is there in handlers, in the function of a stream or an upgrade, and in
+`Request.background`. It is not there in another domain. `Eio.Fiber.get` works only
+inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
 

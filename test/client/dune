@@ -2,4 +2,4 @@
 ; no time.
 (library
  (name test_client)
- (libraries kirin_http http eio eio.mock eio.unix cstruct fmt mtime))
+ (libraries kirin_http http eio eio.mock eio.unix cstruct fmt mtime unix))

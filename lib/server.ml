@@ -43,6 +43,7 @@ let check config =
   refuse_if (not (config.cleanup > 0.)) "cleanup <= 0"
 
 let accept_field = "accept"
+let id_field = "x-request-id"
 
 let answer = Failures.answered
 
@@ -115,12 +116,20 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
-    let respond request =
-      let req = Request.of_connection ~server request in
+    let respond exchange request =
+      let req = Request.of_connection ~server ~exchange request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve { respond; on_failure; amend = Fun.id; report; on_finished = (fun _ _ -> ()) })
+    let for_request ~peer serve =
+      let exchange = Exchange.make (Ip.of_peer peer) in
+      let amend (response : Kirin_http.Response.t) =
+        { response with headers = Http.Header.replace response.headers id_field exchange.id }
+      in
+      Exchange.inside exchange (fun () ->
+        serve
+          { respond = respond exchange; on_failure; amend; report; on_finished = (fun _ _ -> ()) })
+    in
+    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock for_request
   in
   Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
 

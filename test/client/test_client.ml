@@ -119,6 +119,51 @@ let connection ~fd t : [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t =
   in
   Eio.Resource.T (t, Eio.Resource.handler bindings)
 
+let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
+
+(* What a listener gets from its socket: a new client, or an error. *)
+type arrival =
+  | Client of t
+  | Fails of exn
+  | At of float * arrival
+  | After of unit Eio.Promise.t * arrival
+
+module Scripted_socket = struct
+  type tag = [ `Generic ]
+
+  type nonrec t = {
+    arrivals : arrival Eio.Stream.t;
+    connection : t -> tag Eio.Net.stream_socket_ty Eio.Resource.t * Eio.Net.Sockaddr.stream;
+    wait : float -> unit;
+  }
+
+  let rec await t = function
+    | Client c -> t.connection c
+    | Fails exn -> raise exn
+    | At (seconds, arrival) -> t.wait seconds; await t arrival
+    | After (promise, arrival) -> Eio.Promise.await promise; await t arrival
+
+  let accept t ~sw:_ = await t (Eio.Stream.take t.arrivals)
+  let close _ = ()
+  let listening_addr _ = `Unix "script"
+
+  (* Eio 1.6 asks for these, and has types for them that 1.3 has not. *)
+  let setsockopt _ _ _ = failwith "setsockopt"
+  let getsockopt _ _ = failwith "getsockopt"
+end
+
+let scripted_socket_ops = Eio.Net.Pi.listening_socket (module Scripted_socket)
+
+(* A socket to listen on, and what makes somebody arrive there. *)
+let socket ~sw ~mono_clock ?(peer = peer)
+    ?(descriptor = fun () -> Unix.socket PF_INET SOCK_STREAM 0) () =
+  let arrivals = Eio.Stream.create max_int in
+  let connection t =
+    (connection t ~fd:(Eio_unix.Fd.of_unix ~sw ~close_unix:true (descriptor ())), peer)
+  in
+  let socket = { Scripted_socket.arrivals; connection; wait = Eio.Time.Mono.sleep mono_clock } in
+  (Eio.Resource.T (socket, scripted_socket_ops), Eio.Stream.add arrivals)
+
 let send t s = Eio.Stream.add t.incoming (`Bytes s)
 let leave t = Eio.Stream.add t.incoming `End
 let break t =
@@ -139,8 +184,6 @@ let is_closed t = Eio.Promise.is_resolved (fst t.closed)
 
 (* Waits until the server is done with the connection; the time of that. *)
 let await_closed t = Eio.Promise.await (fst t.closed)
-
-let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
 
 let text ?(status = `OK) ?(headers = []) s : Response.t =
   { status; headers = Http.Header.of_list headers; body = String s }

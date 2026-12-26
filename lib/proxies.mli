@@ -34,6 +34,11 @@
     ["X-Forwarded-Host"]. It is not read unless given, because many proxies pass on
     the one of a client unseen. It is better when the proxy leaves [Host] as it is.
 
+    [id] is the field with the id that the proxy has given to the request,
+    ["X-Request-Id"] unless given. It becomes the {!Request.id}, so that the log of the
+    proxy and that of the server call a request the same. It has to be 1 to 128 letters,
+    digits and [-_.:;=/+@]: another one is not taken.
+
     {b Each field that is read has to be written, or removed, by the proxy next to
     the server.} nginx, for one, passes on every field that its configuration does
     not name.
@@ -51,6 +56,7 @@ val trust :
   ?client:string ->
   ?scheme:string ->
   ?host:string ->
+  ?id:string ->
   string list ->
   (Request.t -> Response.t) ->
   Request.t ->

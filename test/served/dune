@@ -1,0 +1,4 @@
+; A server of Kirin with the clients of test_client.
+(library
+ (name test_served)
+ (libraries kirin test_client test_responses eio eio.mock mtime))

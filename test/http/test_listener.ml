@@ -17,43 +17,11 @@ type t = {
   cancel : unit -> unit;
 }
 
-(* What the listener gets from its socket: a new client, or an error. *)
-type arrival =
+type arrival = C.arrival =
   | Client of C.t
   | Fails of exn
   | At of float * arrival
   | After of unit Eio.Promise.t * arrival
-
-module Scripted_socket = struct
-  type tag = [ `Generic ]
-
-  type t = {
-    script : arrival Queue.t;
-    connection : C.t -> tag Eio.Net.stream_socket_ty Eio.Resource.t * Eio.Net.Sockaddr.stream;
-    sleep : float -> unit;
-  }
-
-  let rec await t = function
-    | Client c -> t.connection c
-    | Fails exn -> raise exn
-    | At (seconds, arrival) -> t.sleep seconds; await t arrival
-    | After (promise, arrival) -> Eio.Promise.await promise; await t arrival
-
-  let accept t ~sw:_ =
-    match Queue.take_opt t.script with
-    | Some arrival -> await t arrival
-    | None -> Eio.Fiber.await_cancel ()
-
-  let close _ = ()
-  let listening_addr _ = `Unix "script"
-
-  (* Eio 1.6 asks for these, and has types for them that 1.3 has not. *)
-  let setsockopt _ _ _ = failwith "setsockopt"
-  let getsockopt _ _ = failwith "getsockopt"
-end
-
-let scripted_socket_ops = Eio.Net.Pi.listening_socket (module Scripted_socket)
-let tcp = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000)
 
 let ignore_trouble _ _ = ()
 
@@ -71,20 +39,14 @@ let watch () =
 
 (* [arrivals client] makes the script; [client ()] is a new client. *)
 let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_trouble)
-    ?(peer = tcp) ?(descriptor = fun () -> Unix.socket PF_INET SOCK_STREAM 0) ~arrivals respond fn =
+    ?peer ?descriptor ~arrivals respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let sleep = Eio.Time.Mono.sleep mono_clock in
   let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9 in
-  let connection c =
-    let fd = Eio_unix.Fd.of_unix ~sw ~close_unix:true (descriptor ()) in
-    (C.connection ~fd c, peer)
-  in
-  let script = Queue.of_seq (List.to_seq (arrivals (fun () -> C.create mono_clock))) in
-  let socket =
-    Eio.Resource.T ({ Scripted_socket.script; connection; sleep }, scripted_socket_ops)
-  in
+  let socket, arrive = C.socket ~sw ~mono_clock ?peer ?descriptor () in
+  List.iter arrive (arrivals (fun () -> C.create mono_clock));
   let on_event, events, connections = watch () in
   let leaving, leave = Eio.Promise.create () in
   let stop, set_stop = Eio.Promise.create () in
@@ -358,8 +320,8 @@ let socket_options () =
   in
   let cut = C.stream (fun send -> send "a"; failwith "cut") in
   let whole = C.stream (fun send -> send "a") in
-  check "TCP" ~peer:tcp ~domain:PF_INET ~no_delay:true ~reset:false whole;
-  check "TCP, cut" ~peer:tcp ~domain:PF_INET ~no_delay:true ~reset:true cut;
+  check "TCP" ~peer:C.peer ~domain:PF_INET ~no_delay:true ~reset:false whole;
+  check "TCP, cut" ~peer:C.peer ~domain:PF_INET ~no_delay:true ~reset:true cut;
   check "a Unix socket" ~peer:(`Unix "") ~domain:PF_UNIX ~no_delay:false ~reset:false whole
 
 (* -- over the network ---------------------------------------------------- *)

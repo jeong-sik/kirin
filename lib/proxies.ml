@@ -30,7 +30,8 @@ let scheme_of = function
   | "http" | "ws" -> Some `Http
   | _ -> None
 
-let trust ?(client = "x-forwarded-for") ?(scheme = "x-forwarded-proto") ?host ranges =
+let trust ?(client = "x-forwarded-for") ?(scheme = "x-forwarded-proto") ?host
+    ?(id = "x-request-id") ranges =
   let ranges = List.map Ip.range ranges in
   let is_proxy = function
     | Some ip -> Ip.is_in ranges ip
@@ -43,11 +44,13 @@ let trust ?(client = "x-forwarded-for") ?(scheme = "x-forwarded-proto") ?host ra
       let last_first name = List.rev (Field.members (Request.headers req) name) in
       let last name = List.nth_opt (last_first name) 0 in
       let host = Option.bind host last in
+      let id = Request.header id req in
       handler
         (Request.sent_by req
            ?client:(farthest ~is_proxy peer (last_first client))
            ?scheme:(Option.bind (last scheme) scheme_of)
-           ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None))
+           ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None)
+           ?id:(if Option.fold id ~none:false ~some:Exchange.may_be_id then id else None))
 
 let canonical ?(from = []) site =
   let origin_of = Origin.named ~by:"Kirin.canonical" in

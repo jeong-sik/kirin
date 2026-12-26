@@ -7,6 +7,7 @@ type entry = {
   message : string;
   context : (string * Yojson.Safe.t) list;
   backtrace : string option;
+  request_id : string option;
 }
 
 (* -- Settings --------------------------------------------------------------- *)
@@ -66,6 +67,8 @@ let timestamp time =
   Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (t.tm_year + 1900) (t.tm_mon + 1)
     t.tm_mday t.tm_hour t.tm_min t.tm_sec milliseconds
 
+let text name value = Option.to_list (Option.map (fun text -> (name, `String text)) value)
+
 let add_text buffer entry =
   Printf.bprintf buffer "%s %-5s " (timestamp entry.time) (name_of_level entry.level);
   Option.iter (fun source -> Log_text.add buffer (source ^ ": ")) entry.source;
@@ -74,7 +77,7 @@ let add_text buffer entry =
     (fun (name, value) ->
       Log_text.add buffer (" " ^ name ^ "=");
       Log_text.add_value buffer value)
-    entry.context;
+    (entry.context @ text "request" entry.request_id);
   let add_below line =
     Buffer.add_string buffer "\n  ";
     Log_text.add buffer line
@@ -84,7 +87,6 @@ let add_text buffer entry =
     entry.backtrace
 
 let add_json buffer entry =
-  let text name value = Option.to_list (Option.map (fun text -> (name, `String text)) value) in
   let context = if entry.context = [] then [] else [ ("context", `Assoc entry.context) ] in
   Log_text.add_json buffer
     (`Assoc
@@ -94,6 +96,7 @@ let add_json buffer entry =
             text "source" entry.source;
             [ ("message", `String entry.message) ];
             context;
+            text "request_id" entry.request_id;
             text "backtrace" entry.backtrace ]))
 
 let line format entry =
@@ -118,10 +121,13 @@ let entry ?source ?(ctx = []) ?backtrace level message =
     message;
     context = ctx;
     backtrace = Option.bind backtrace text_of_backtrace;
+    request_id = Option.map (fun { Exchange.id; _ } -> id) (Exchange.current ());
   }
 
+(* This is about nobody's request, although one may have to write it. *)
 let missing lines =
-  entry Warn (Printf.sprintf "%d lines are missing here: nobody has read the log" lines)
+  let message = Printf.sprintf "%d lines are missing here: nobody has read the log" lines in
+  { (entry Warn message) with request_id = None }
 
 let write { format; output; errors; _ } entry =
   let { channel; is_terminal } =
