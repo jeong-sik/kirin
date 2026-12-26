@@ -2,7 +2,9 @@
 
     The fiber that sends is the fiber that waits. There is no queue: {!send}
     returns when the operating system has taken the bytes, so whoever produces
-    a response is as slow as its client, and learns of a failure at once. *)
+    a response is as slow as its client, and learns of a failure at once. A
+    sink that has a queue, as TLS does for one write, changes nothing: what it
+    could not pass on in time has not been sent. *)
 
 type t
 

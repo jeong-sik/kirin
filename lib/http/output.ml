@@ -36,29 +36,44 @@ let create ~timers ~slices ~limit sink =
 
 let failure t = t.failure
 
-(* Runs one step on the connection, and remembers how it failed. *)
+(* Runs one step on the connection, and remembers how it failed.
+
+   A step that is cancelled does not always raise [Cancelled]. TLS keeps the text that it has
+   encrypted, and returns as if the connection had taken it. And when the connection breaks
+   in the same moment, the [posix] backend of Eio raises that. *)
 let attempt t fn =
   let fail failure =
     t.failure <- Some failure;
     raise (Failed failure)
   in
-  match Timers.within t.timers t.limit (fun _ -> fn t.sink) with
-  | Ok result -> result
+  let step _ =
+    let result = fn t.sink in
+    result, Eio.Fiber.is_cancelled ()
+  in
+  match Timers.within t.timers t.limit step with
+  | Ok (_, true) when not (Eio.Fiber.is_cancelled ()) -> fail Stalled
+  | Ok (result, _) -> result
   | Error `Timeout -> fail Stalled
-  | exception exn when Eio.Fiber.is_cancelled () -> raise exn
-  | exception exn -> fail (Lost exn)
+  | exception exn ->
+    Eio.Fiber.check ();
+    fail (Lost exn)
+
+(* When this returns, the connection has taken all of [buffer]. *)
+let hand_over t buffer =
+  attempt t (fun sink -> Eio.Flow.write sink [ buffer ]);
+  Eio.Fiber.check ()
 
 (* Joins the pieces in [slice], and hands it over whenever it is full. *)
 let send_through t slice pieces =
   let used = ref 0 in
-  let hand_over () =
-    attempt t (fun sink -> Eio.Flow.write sink [ Cstruct.sub slice 0 !used ]);
+  let hand_over_slice () =
+    hand_over t (Cstruct.sub slice 0 !used);
     used := 0
   in
   let rec put piece from =
     let left = String.length piece - from in
     if left > 0 then begin
-      if !used = slice_size then hand_over ();
+      if !used = slice_size then hand_over_slice ();
       let n = min left (slice_size - !used) in
       Cstruct.blit_from_string piece from slice !used n;
       used := !used + n;
@@ -66,7 +81,7 @@ let send_through t slice pieces =
     end
   in
   List.iter (fun piece -> put piece 0) pieces;
-  if !used > 0 then hand_over ()
+  if !used > 0 then hand_over_slice ()
 
 let locked t fn =
   Eio.Mutex.use_ro t.lock (fun () ->
