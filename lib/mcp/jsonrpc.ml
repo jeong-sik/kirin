@@ -53,7 +53,7 @@ let message_of members =
   | Some (`String meth), id -> (
     let id = Option.bind id id_of in
     match member "jsonrpc", member "params" with
-    | (Some (`String "2.0") | None), None -> Ok (named id meth [])
+    | Some (`String "2.0"), None -> Ok (named id meth [])
     | Some (`String "2.0"), Some (`Assoc params) -> Ok (named id meth params)
     | Some (`String "2.0"), Some _ -> refuse id "params has to be an object"
     | _, _ -> refuse id "jsonrpc has to be \"2.0\"")

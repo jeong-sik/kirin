@@ -26,7 +26,7 @@ let notification token { Call.value; total; message } =
   in
   Jsonrpc.notification "notifications/progress"
     ([ ("progressToken", (token : Jsonrpc.id :> Yojson.Safe.t)); ("progress", `Float value) ]
-     @ message)
+     @ total @ message)
 
 (* The protocol wants every report to say more than the one before. *)
 let rec next t =

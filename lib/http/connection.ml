@@ -381,7 +381,7 @@ let deliver c ~head ~send outcome =
 let fork ~sw fn =
   let result, finish = Eio.Promise.create () in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Promise.resolve finish (Ok (fn ()));
+    Eio.Promise.resolve finish (match fn () with value -> Ok value | exception exn -> Error exn);
     `Stop_daemon);
   result
 

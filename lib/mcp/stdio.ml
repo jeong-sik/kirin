@@ -70,6 +70,6 @@ let serve ~principal ~stdin ~stdout server =
     | Too_long ->
       send (Jsonrpc.failure None (Jsonrpc.error Invalid_request "Invalid request: the line is too long"));
       go_on ()
-    | End -> ignore end_input
+    | End -> Eio.Promise.resolve end_input ()
   in
   go_on ()

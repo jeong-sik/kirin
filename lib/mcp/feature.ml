@@ -65,7 +65,7 @@ let is_name_character = function
 
 let check_name name =
   let length = String.length name in
-  if length = 0 || length > longest_name + 1 || not (String.for_all is_name_character name) then
+  if length = 0 || length > longest_name || not (String.for_all is_name_character name) then
     invalid_arg
       (Printf.sprintf "Mcp.tool: %S: a name has 1 to %d letters, digits, _, - and ." name longest_name)
 
@@ -105,7 +105,7 @@ let tool ?title ?read_only ?destructive ?idempotent ?open_world ~description nam
 let structured_tool ?title ?read_only ?destructive ?idempotent ?open_world ~description ~output name input run =
   let output = Schema.obj output in
   let result json =
-    match Ok (Schema.decode output json) with
+    match Schema.decode output json with
     (* [std]: it raises when there is a number in it that JSON does not have. *)
     | Ok _ ->
       contents [ Content.text (Yojson.Safe.to_string ~std:true json) ] @ [ ("structuredContent", json) ]

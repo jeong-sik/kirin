@@ -36,7 +36,7 @@ let run req ~principal id params work =
   in
   match soon with
   | Ok (Last json) -> Response.json json
-  | Ok (Progress _ | Cancelled) -> stream (fun () -> Running.next running)
+  | Ok ((Progress _ | Cancelled) as message) -> stream (fun () -> message)
   | Error `Timeout -> stream (fun () -> Running.next running)
 
 (* 2026-07-28 *)
@@ -84,13 +84,14 @@ let modern t req principal : Jsonrpc.message -> Response.t = function
     | Error error -> refuse `Bad_request (Some id) error
     | Ok () -> (
       match Server.answer t.server Modern meth params with
-      | Unknown_method -> refuse `OK (Some id) (unknown meth)
+      | Unknown_method -> refuse `Not_found (Some id) (unknown meth)
       | At_once reply -> respond id reply
       | Work work -> run req ~principal id params (fun call -> Some (work call))))
 
 (* 2025-11-25 and 2025-06-18 *)
 
 let in_session t req principal calls : Jsonrpc.message -> Response.t = function
+  | Notification { meth = "notifications/cancelled"; params } -> Calls.cancel calls params; accepted ()
   | Notification _ -> accepted ()
   | Request { id; meth; params } -> (
     match Server.answer t.server Legacy meth params with
@@ -99,7 +100,7 @@ let in_session t req principal calls : Jsonrpc.message -> Response.t = function
     | Work work -> run req ~principal id params (fun call -> Calls.run calls id (fun () -> work call)))
 
 (* Only a request on a connection has a clock. *)
-let now req = Option.fold (Request.timers req) ~none:0. ~some:(fun timers -> Timers.now timers /. 2.)
+let now req = Option.fold (Request.timers req) ~none:0. ~some:Timers.now
 
 let no_session id = refuse `Not_found id (invalid "There is no such session")
 
@@ -115,7 +116,7 @@ let legacy t req principal (message : Jsonrpc.message) =
   | Request _ | Notification _ -> (
     let id = match message with Request { id; _ } -> Some id | Notification _ -> None in
     match Request.header version_header req, Request.header session_header req with
-    | Some version, _ when version = "" && not (List.mem version Revision.legacy) ->
+    | Some version, _ when not (List.mem version Revision.legacy) ->
       refuse `Bad_request id (invalid ("Unsupported protocol version: " ^ version))
     | _, None ->
       refuse `Bad_request id
@@ -140,7 +141,7 @@ let is_json req =
   | None -> false
   | Some value ->
     (match String.split_on_char ';' value with
-     | media_type :: _ -> String.starts_with ~prefix:"application/json" (String.lowercase_ascii (String.trim media_type))
+     | media_type :: _ -> String.equal (String.lowercase_ascii (String.trim media_type)) "application/json"
      | [] -> false)
 
 let post t req =

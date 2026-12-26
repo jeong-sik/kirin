@@ -52,7 +52,7 @@ let guard t handler req =
       Response.json ~status:`Forbidden
         (Jsonrpc.failure None (Jsonrpc.error Invalid_request "This web page may not call the server"))
   in
-  if Response.status_code answer = 403 then answer else Response.with_header "vary" "Origin" answer
+  Response.with_header "vary" "Origin" answer
 
 (* For so many seconds the browser does not ask again. *)
 let preflight_is_valid_for = "3600"

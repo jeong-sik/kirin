@@ -24,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        ocaml-compiler: ['5.4']
+        os: [ubuntu-latest, macos-latest]
+        ocaml-compiler: ['5.2', '5.4']
 
     runs-on: ${{ matrix.os }}
 
@@ -97,17 +97,7 @@ jobs:
         echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
 
     - name: Run tests
-      env:
-        ALCOTEST_SHOW_ERRORS: 'true'
       run: opam exec -- dune runtest -p kirin
-
-    - name: Build the commit before this one with every warning
-      if: ${{ !cancelled() }}
-      run: |
-        git fetch --depth 1 origin 761bd4d51e1a8094d917a90bc1bc93638f1ef9b1
-        git worktree add _before 761bd4d51e1a8094d917a90bc1bc93638f1ef9b1
-        opam exec -- dune build --root _before ./test/test_mcp.exe ./test/test_mcp_requests.exe ./test/test_mcp_http.exe ./test/test_mcp_stdio.exe ./test/test_schema.exe ./test/http/test_http.exe ./examples/mcp_server/main.exe ./test/mcp_conformance/everything_server.exe
-        _before/test/mcp_conformance/run.sh
 
     - name: Build documentation
       run: opam exec -- dune build -p kirin @doc
