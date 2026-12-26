@@ -372,10 +372,14 @@ let one_address () =
   check "a site without HTTPS" "here" (without_https ~scheme:`Http (Some "localhost:8000") "/");
   check "the other name" "http://localhost:8000/" (without_https ~scheme:`Http (Some "127.0.0.1:8000") "/");
   check "with HTTPS all the same" "here" (without_https ~scheme:`Https (Some "localhost:8000") "/");
+  let no_site site =
+    refused (site ^ " for moved_to") (fun () -> Kirin.moved_to site);
+    refused site (fun () -> app site [])
+  in
+  no_site "example.com";
+  no_site "https://example.com/";
+  no_site "null";
   let refused site from = refused (String.concat " " (site :: from)) (fun () -> app site from) in
-  refused "example.com" [];
-  refused "https://example.com/" [];
-  refused "null" [];
   refused "https://example.com" [ "https://www.example.com" ];
   refused "https://example.com" [ "Example.com" ];
   refused "https://example.com" [ "example.com:443" ]

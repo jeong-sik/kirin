@@ -139,7 +139,9 @@ let failures () =
     in
     check_counts "afterwards" (fun other -> if other = kind then 1. else 0.);
     check strings "the log" [ "No TLS with 127.0.0.1: " ^ why ]
-      (List.map (fun { Logger.message; _ } -> message) entries)
+      (List.map (fun { Logger.message; _ } -> message) entries);
+    check Alcotest.bool "without any setting" true
+      (List.for_all (fun { Logger.level; _ } -> level = Logger.Info) entries)
   in
   see Not_secure ~kind:"not_tls" ~why:"the client does not speak TLS";
   see Ended ~kind:"connection_lost" ~why:"the client left during the handshake";
