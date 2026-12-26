@@ -193,7 +193,13 @@
 (test
  (name test_websocket)
  (modules test_websocket)
- (libraries kirin alcotest base64 eio fmt test_client test_responses))
+ (libraries kirin alcotest base64 eio fmt test_client test_frames test_responses))
+
+(test
+ (name test_webrtc_signaling)
+ (modules test_webrtc_signaling)
+ (libraries kirin alcotest eio eio_main fmt qcheck-core qcheck-alcotest str test_client
+  test_frames yojson))
 
 (test
  (name test_hub)

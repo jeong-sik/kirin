@@ -1,12 +1,12 @@
-(** Kirin WebRTC Adapter.
+(** WebRTC: connections from browser to browser.
 
-    Thin wrapper around ocaml-webrtc providing Kirin-style APIs for
-    WebRTC peer-to-peer communication: signaling, ICE, DataChannels,
-    and STUN/TURN integration.
+    {!Signaling} lets browsers find each other, and is all that a page with calls or
+    shared documents needs from its server.
 
-    Protocol modules ({!Sdp}, {!Ice}, {!Dcep}, etc.) are re-exported
-    from ocaml-webrtc. The {!Peer} module provides the full Eio-based
-    WebRTC stack. Kirin helpers bridge Kirin types with protocol types.
+    The rest is for a program that is one of the two ends itself. It wraps
+    ocaml-webrtc: the modules of the protocols ({!Sdp}, {!Ice}, {!Dcep}) and
+    {!Peer}, which puts them together. {!Peer} is for experiments between two
+    programs of your own, see there.
 
     @since 1.0.0
     @status experimental
@@ -16,13 +16,11 @@
 
     All types from {!Webrtc_config} are included here. *)
 
-include module type of Webrtc_config
+include module type of struct include Webrtc_config end
 
-(** {1 Signaling}
+(** {1 Signaling} *)
 
-    Re-export of {!Webrtc_signaling} for signaling server operations. *)
-
-module Signaling : module type of Webrtc_signaling
+module Signaling = Webrtc_signaling
 
 (** {1 Protocol Module Re-exports}
 
@@ -34,11 +32,14 @@ module Stun = Webrtc.Stun
 module Turn = Webrtc.Turn
 module Dcep = Webrtc.Dcep
 
-(** {1 Full WebRTC Stack}
+(** {1 An end of a connection}
 
-    Eio-based full WebRTC stack integrating ICE, DTLS, SCTP,
-    and DataChannels.
-    See {!Webrtc.Webrtc_eio} for the full API. *)
+    ICE, DTLS, SCTP and data channels on Eio, see {!Webrtc.Webrtc_eio}.
+
+    It does not know whom it talks to: it has no certificate of its own, and does not
+    compare that of the other end with the fingerprint in the session description. So
+    whoever is on the way between the two can read and change everything, and a
+    browser, which does compare, refuses the connection. *)
 
 module Peer = Webrtc.Webrtc_eio
 
@@ -55,31 +56,10 @@ val create_datachannel : Peer.t -> label:string -> Peer.datachannel
     Returns [Ok bytes_sent] or [Error msg]. *)
 val send_datachannel : Peer.t -> Peer.datachannel -> string -> (int, string) result
 
-(** [create_offer peer] generates an SDP offer for signaling.
-    Uses the peer's ICE credentials with a {b placeholder} DTLS fingerprint
-    (all zeros). Not suitable for real DTLS negotiation — use {!Peer.connect}
-    for production WebRTC connections. *)
+(** [create_offer peer] is an SDP offer with the ICE credentials of [peer]. The
+    fingerprint in it is all zeros, because {!Peer} has no certificate. *)
 val create_offer : Peer.t -> session_description
 
-(** [create_answer peer ~remote_sdp] generates an SDP answer.
-    Uses a {b placeholder} DTLS fingerprint. See {!create_offer} caveat.
-    Returns [Error] if the remote SDP cannot be parsed. *)
+(** [create_answer peer ~remote_sdp] is the answer to an offer, with the same
+    fingerprint as {!create_offer}, or [Error] if [remote_sdp] cannot be parsed. *)
 val create_answer : Peer.t -> remote_sdp:string -> (session_description, string) result
-
-(** {1 HTTP/WebSocket Handlers} *)
-
-(** [signaling_handler ()] creates a WebSocket handler for WebRTC signaling.
-    Clients connect with a [?room=<id>] query parameter. The upgrade response
-    carries the assigned peer id in the [X-Peer-Id] header: ["peer_"]
-    followed by 24 lowercase hex characters from {!Kirin_secure_random}. *)
-val signaling_handler : unit -> (Request.t -> Response.t)
-
-(** [stun_servers_handler req] returns the configured ICE/STUN servers as JSON. *)
-val stun_servers_handler : Request.t -> Response.t
-
-(** {1 Routes Helper} *)
-
-(** [routes ()] returns the default WebRTC routes:
-    - [GET /webrtc/signaling] -- signaling WebSocket endpoint
-    - [GET /webrtc/stun-servers] -- STUN server info endpoint *)
-val routes : unit -> Router.route list

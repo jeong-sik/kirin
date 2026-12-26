@@ -1,79 +1,105 @@
-(** WebRTC Signaling server implementation.
+(** Lets the browsers in a room find each other for WebRTC.
 
-    Manages signaling rooms where peers exchange SDP offers/answers
-    and ICE candidates for WebRTC connection establishment.
+    Two browsers can talk directly once each knows how to reach the other. They
+    find that out by exchanging a few messages, the offer, the answer and the ICE
+    candidates, which somebody has to pass on. That is all that happens here: this
+    module knows who is in which room, and never looks into the messages.
 
-    @since 1.0.0
-    @status experimental
-    This module's API may change in future versions. *)
+    {[
+      let relay = Webrtc_signaling.create ~max_peers:8 ()
 
-(** {1 Message Types} *)
+      let call req =
+        match user_of req with
+        | None -> Response.problem `Unauthorized
+        | Some user ->
+          Webrtc_signaling.join relay req
+            ~room:(Request.param "room" req)
+            ~about:(`Assoc [ ("name", `String user.name) ])
+            ~ice_servers:(turn_servers_for user)
 
-(** Signaling message type. *)
-type message =
-  | SdpOffer of { from_peer : string; sdp : string }
-  | SdpAnswer of { from_peer : string; sdp : string }
-  | IceCandidate of { from_peer : string; candidate : Webrtc_config.ice_candidate }
-  | Join of { peer_id : string; room : string }
-  | Leave of { peer_id : string }
-  | Error of { message : string }
+      let routes = [ Router.get "/calls/:room" call ]
+    ]}
 
-(** [encode_message msg] serializes a signaling message to a JSON string. *)
-val encode_message : message -> string
+    {2 What a browser sees}
 
-(** [decode_message json_str] parses a JSON string into a signaling message.
-    Returns [Error] on malformed JSON or unknown message types. *)
-val decode_message : string -> (message, string) result
+    All messages are JSON texts. The first one is
+    {[
+      {"type": "welcome", "id": "…",
+       "peers": [{"id": "…", "about": …}],
+       "iceServers": […]}
+    ]}
+    with the own id, everybody who is in the room already, and what
+    [new RTCPeerConnection] wants to know. After that:
 
-(** {1 Room Management} *)
+    - [{"type": "joined", "id": "…", "about": …}]: somebody has come.
+    - [{"type": "left", "id": "…"}]: somebody has gone, or has lost the connection.
+    - [{"type": "signal", "from": "…", "data": …}]: somebody has sent [data].
 
-(** Signaling room holding a set of connected peers. *)
-type room = {
-  id : string;
-  peers : (string, unit) Hashtbl.t;
-  mutex : Eio.Mutex.t;
-}
+    [{"to": "…", "data": …}] sends any JSON value to one in the room. Nobody can send
+    in the name of another, or into another room. What is for somebody who has just
+    left goes nowhere. All that a browser gets from another one comes behind the
+    [joined] and before the [left] of that one.
 
-(** Signaling server managing multiple rooms. *)
-type server = {
-  rooms : (string, room) Hashtbl.t;
-  mutex : Eio.Mutex.t;
-}
+    So that not both of two browsers begin, the one that comes later calls those in
+    its [welcome]. The others wait for the offer. When both may begin, for example
+    with another video later, the one that came later can be the polite one of the
+    {{:https://www.w3.org/TR/webrtc/#perfect-negotiation-example}perfect negotiation}.
 
-(** [create_server ()] creates a new signaling server instance. *)
-val create_server : unit -> server
+    {2 When a connection ends}
 
-(** [get_or_create_room server room_id] returns the room for [room_id],
-    creating it if it does not exist.
+    A page sees the code and the reason in the [close] event of its [WebSocket]:
 
-    The returned handle is a snapshot. When the last peer leaves,
-    [leave_room] drops the room from [server.rooms], and a peer added to a
-    dropped handle is not seen by [get_peers] or [room_exists]. A room
-    created here and never joined stays tracked although it is empty. Use
-    [join_room] to add peers: it finds the room and adds the peer while
-    holding [server.mutex]. *)
-val get_or_create_room : server -> string -> room
+    - 1013: the room is full.
+    - 1008: a message was not as above, and the reason says where. Or 1 MiB of news
+      about who has come and gone waits for this client, and it does not read them.
+    - 1003 for a binary message, and 1009 for one of more than 64 KiB.
 
-(** [join_room server ~room_id ~peer_id] adds a peer to a room, creating
-    the room if needed. Safe to call concurrently with [leave_room] on the
-    same room from other domains: the peer always ends up in the room that
-    [server.rooms] tracks. *)
-val join_room : server -> room_id:string -> peer_id:string -> unit
+    Nobody has to wait because another one does not read, except somebody who sends
+    that one a lot: while 1 MiB of the messages of a client is unread, the server takes
+    no more from it.
 
-(** [leave_room server ~room_id ~peer_id] removes a peer from a room.
-    No-op if the room or peer does not exist.
+    {2 Limits of this}
 
-    Removes the room itself from [server.rooms] when the last peer
-    leaves, so a stream of unique room ids cannot accumulate empty
-    entries forever. *)
-val leave_room : server -> room_id:string -> peer_id:string -> unit
+    A room is in the memory of one process, and all of its peers have to come to that
+    one. The ids and [about] are shown to everybody in the room, and so are the
+    [ice_servers] with their passwords: decide who may come before {!join}.
 
-(** [get_peers server room_id] returns the list of peer IDs in a room.
-    Returns an empty list if the room does not exist. *)
-val get_peers : server -> string -> string list
+    @since 3.0.0
+    @status stable *)
 
-(** [room_exists server room_id] reports whether the server is
-    currently tracking a room with this id.  Contract: an empty
-    room is *not* tracked — once the last peer leaves,
-    [leave_room] collects the entry. *)
-val room_exists : server -> string -> bool
+type t
+
+(** [create ()] has no rooms yet. A room begins with the first one who comes and ends
+    with the last one who goes. It can be used from several domains.
+
+    @param max_peers how many can be in a room at once (default: as many as like).
+    When all talk to all, eight have 28 connections, and each of them sends its video
+    seven times.
+    @raise Invalid_argument if [max_peers] is less than 1. *)
+val create : ?max_peers:int -> unit -> t
+
+(** [join t ~room req] is the response that brings the client of [req] into [room], as
+    the last step of a handler. It stays there as long as its WebSocket connection.
+    What is not a WebSocket handshake is refused as by {!Websocket.upgrade}.
+
+    @param origins the pages that may connect, see {!Websocket.origins} (default:
+    those of this host).
+    @param about what the others learn about this one, such as a name (default:
+    [null]). It comes from the server, so they can believe it. Everybody in the room
+    gets it, and everybody who comes later, so it should be short.
+    @param ice_servers where the browser can ask for its own address (STUN) or have
+    its data passed on (TURN). The default is none, and then only browsers in the
+    same network find each other.
+    @raise Invalid_argument if {!Json.parse} does not take [about] when it is written
+    down, because a text in it is not UTF-8 for example. *)
+val join :
+  ?origins:Websocket.origins ->
+  ?about:Yojson.Safe.t ->
+  ?ice_servers:Webrtc_config.ice_servers ->
+  t ->
+  room:string ->
+  Request.t ->
+  Response.t
+
+(** The rooms that are there now, and how many are in each. *)
+val rooms : t -> (string * int) list

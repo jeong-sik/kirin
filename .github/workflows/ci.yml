@@ -120,6 +120,19 @@ jobs:
         opam exec -- dune build ./test/autobahn/echo_server.exe
         test/autobahn/run.sh
 
+    - name: Set up Node
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Check WebRTC signaling with pages in a browser
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      timeout-minutes: 5
+      run: |
+        opam exec -- dune build ./examples/webrtc_chat/main.exe
+        node test/browser/webrtc_chat.mjs
+
     - name: Keep the report of the test suite
       if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       uses: actions/upload-artifact@v4
