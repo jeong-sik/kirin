@@ -1,13 +1,7 @@
 module Input = Kirin_http.Input
 module Slices = Kirin_http.Slices
 
-(* Keys need random numbers. This generator asks the operating system each time,
-   so several domains may use it. An application that has chosen another one
-   keeps it. *)
-let () =
-  match Mirage_crypto_rng.default_generator () with
-  | (_ : Mirage_crypto_rng.g) -> ()
-  | exception Mirage_crypto_rng.No_default_generator -> Mirage_crypto_rng_unix.use_default ()
+let () = Generator.choose ()
 
 type error =
   | Not_tls
