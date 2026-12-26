@@ -145,6 +145,24 @@ did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
 them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
 other processes before that, or with `Eio.Process`.
 
+### `Kirin.Tls_config` is gone
+
+`Kirin.tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string` read a
+certificate, and no function of Kirin took what they returned. A server takes `~tls` now,
+which the library `kirin.tls` makes:
+
+```ocaml
+(* Before *)
+let tls = Kirin.tls_config ~cert_file:"cert.pem" ~key_file:"key.pem" ()
+
+(* After *)
+match Kirin_tls.Certificate.load ~chain:"cert.pem" ~key:"key.pem" with
+| Ok certificate -> Kirin.start ~tls:(Kirin_tls.server certificate) routes
+| Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
+```
+
+`Kirin_tls.Certificate.generate [ "localhost" ]` takes the place of `tls_dev`.
+
 ### The most specific route is taken, and the router answers for methods
 
 The order of the routes has no meaning any more (#169). From left to right, a

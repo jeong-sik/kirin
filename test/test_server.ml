@@ -535,6 +535,11 @@ let work_that_comes_too_late () =
   in
   check_log "the operator learns of it" "Not done in the background" log
 
+(* While the server looks up the address of its host, for example. *)
+let a_stop_that_comes_first () =
+  in_a_switch @@ fun ~sw ~env ->
+  Kirin.run ~config ~port:0 ~stop:(Eio.Promise.create_resolved ()) ~sw ~env routes
+
 (* [on_ready] can say that the program does not want to go on. *)
 let failing_on_ready () =
   match
@@ -617,6 +622,7 @@ let () =
           case "work in the background" work_in_the_background;
           case "work without end" endless_work;
           case "work that comes too late" work_that_comes_too_late;
+          case "a stop that comes first" a_stop_that_comes_first;
           case "on_ready fails" failing_on_ready;
           case "addresses that cannot be used" addresses_that_cannot_be_used;
           case "settings that make no sense" settings_that_make_no_sense ] ) ]

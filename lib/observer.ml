@@ -93,6 +93,10 @@ let on_event t (event : Listener.event) =
   match event with
   | Opened | Closed | Not_opened _ -> ()
   | Full n -> Logger.warn "%d connections are open, new ones have to wait" n
+  | Not_secured (peer, failure) ->
+    Logger.info "No TLS with %s: %s"
+      (Option.fold (Ip.of_peer peer) ~none:"a Unix socket" ~some:Ip.to_string)
+      (Format.asprintf "%a" Kirin_http.Secure.pp_failure failure)
   | Cannot_accept exn ->
     Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
       (Printexc.to_string exn)

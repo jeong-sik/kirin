@@ -36,6 +36,7 @@ let () = Kirin.start ~port:8000
 - **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **HTTPS and HTTP/2** - Certificates are renewed while the server runs; clients that can speak HTTP/2 do
 - **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
@@ -256,6 +257,8 @@ let () =
   container it needs `~host:"0.0.0.0"`.
 - One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
   more. Handlers then run at the very same time, and what they share needs a lock.
+- `~tls:(Kirin_tls.server certificate)` is HTTPS, and HTTP/2 for clients that can:
+  [API.md](./docs/API.md#https).
 - SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
   the streams of `Kirin.Sse.follow` end, and `Kirin.run` returns. What belongs to
   `sw`, such as the database, is closed after that.

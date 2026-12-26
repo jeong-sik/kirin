@@ -4,6 +4,7 @@ type event =
   | Full of int
   | Cannot_accept of exn
   | Not_opened of exn
+  | Not_secured of Eio.Net.Sockaddr.stream * Secure.failure
   | Failed of exn * Printexc.raw_backtrace
 
 let pause = 1.
@@ -17,6 +18,8 @@ let pp_event ppf = function
       (Printexc.to_string exn)
   | Not_opened exn ->
     Format.fprintf ppf "a connection failed before it was accepted: %s" (Printexc.to_string exn)
+  | Not_secured (peer, failure) ->
+    Format.fprintf ppf "no TLS with %a: %a" Eio.Net.Sockaddr.pp peer Secure.pp_failure failure
   | Failed (exn, _) -> Format.fprintf ppf "a connection failed: %s" (Printexc.to_string exn)
 
 type slots = {
@@ -101,7 +104,7 @@ let serve shared flow peer =
     ~finally:(fun () -> Eio.Resource.close flow)
     (fun () ->
       send_at_once peer flow;
-      Connection.serve shared ~peer ~protocol:Http1 ~reset:(reset flow) flow)
+      Connection.serve shared ~peer ~reset:(reset flow) flow)
 
 let run ~stop ~slots ~on_event ~mono_clock share socket =
   Eio.Switch.run ~name:"listener" @@ fun sw ->
@@ -110,10 +113,15 @@ let run ~stop ~slots ~on_event ~mono_clock share socket =
   let serve_and_count flow peer =
     Atomic.incr slots.open_connections;
     on_event Opened;
-    Fun.protect (fun () -> serve shared flow peer) ~finally:(fun () ->
-      Atomic.decr slots.open_connections;
-      give_back ();
-      on_event Closed)
+    Fun.protect
+      (fun () ->
+        match serve shared flow peer with
+        | Ok () -> ()
+        | Error failure -> on_event (Not_secured (peer, failure)))
+      ~finally:(fun () ->
+        Atomic.decr slots.open_connections;
+        give_back ();
+        on_event Closed)
   in
   let rec accept () =
     take_slot slots ~on_event;

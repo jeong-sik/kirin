@@ -3,7 +3,7 @@
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
           test_etag_suite test_compress_suite
-          test_template_suite test_tls_suite test_grpc_suite
+          test_template_suite test_grpc_suite
           test_graphql_suite test_cache_suite
           test_webrtc_suite test_query_suite test_secure_random_suite)
  (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str unix))
@@ -293,6 +293,17 @@
  (name test_server_metrics)
  (modules test_server_metrics)
  (libraries kirin alcotest test_client test_frames test_served unix))
+
+(test
+ (name test_server_tls)
+ (modules test_server_tls)
+ (libraries kirin kirin_http alcotest eio test_client test_responses test_served yojson))
+
+(test
+ (name test_https)
+ (modules test_https)
+ (libraries kirin kirin_client kirin_tls alcotest domain-name eio eio_main fmt http ptime
+  ptime.clock.os test_frames test_responses test_served tls uri x509))
 
 (test
  (name test_provide)

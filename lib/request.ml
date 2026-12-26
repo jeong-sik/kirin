@@ -55,7 +55,7 @@ let no_server =
   let never () = fst (Eio.Promise.create ()) in
   { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
 
-let create ~server ~time ~exchange ~peer ~headers ~body meth target =
+let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
   {
     meth;
     target;
@@ -63,7 +63,7 @@ let create ~server ~time ~exchange ~peer ~headers ~body meth target =
     body;
     peer;
     client = exchange.Exchange.client;
-    scheme = None;
+    scheme;
     host = Http.Header.get headers "host";
     server;
     time;
@@ -77,8 +77,9 @@ let of_connection ?(server = no_server) ?exchange (r : Application.request) =
   let exchange =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
-  create ~server ~time:r.time ~exchange ~peer:r.peer ~headers:r.head.headers ~body:r.body
-    r.head.meth r.target
+  let scheme = if r.is_secure then Some `Https else None in
+  create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
+    ~body:r.body r.head.meth r.target
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
@@ -87,7 +88,7 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
   | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
   | Ok (_, target) ->
     create ~server ~time:Application.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
-      ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
+      ~scheme:None ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
 
 let meth t = t.meth
 let target t = t.target
@@ -164,6 +165,8 @@ let param name t =
   | None -> raise (No_parameter { name; route = route t })
 
 module Private = struct
+  let passed_on t = { t with scheme = None }
+
   let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
   let on_route ~pattern ~params ~rest t =

@@ -55,6 +55,7 @@ Source-incompatible changes and their migrations are listed in
 - **Request id**: `Request.id` comes from a random source, or from a proxy that `behind_proxies` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
 
 ### Fixed
+- **Server**: a stop that comes while the server looks up its address ends `run` as usual. Before, `run` raised `Invalid_argument`. (#183)
 - **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
 - **GraphQL**: without introspection, `__typename` and a text such as `"__type"` are allowed, which clients like Apollo and Relay need. Before, every request that contained these letters got 403. (#174)
 - **GraphQL**: the Playground of `middleware ~path` asks that path, and not always `/graphql`. (#174)
@@ -164,6 +165,8 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **HTTPS**: `Kirin.start` and `Kirin.run` take `~tls`, which `Kirin_tls.server` makes of a certificate. A certificate that was renewed needs no restart, and one that is over is an error in the log. `Kirin.moved_to` sends who comes without HTTPS to the right place. (#183)
+- **HTTP/2**: a server with TLS speaks HTTP/2 with clients that can, and with ``http2 = `Always`` also without TLS, for a proxy. The log and the traces have the protocol of each request. (#183)
 - **Schedule**: `Kirin.Schedule` runs a function every so many seconds, or once a day. No run begins before the last one has ended, and each has a time limit. After a failure it tries again in a minute, then after twice as long each time, up to an hour. When the server stops, what runs has the time that a request has. (#178)
 - **HTTP client**: new library `kirin.client` asks other servers over HTTP/1.1, with TLS for `https`. Every wait has a limit, connections stay open for the next request, and an error says whether the server may have got the request. Further tries, with growing pauses and `Retry-After`, and redirects are there for programs that ask for them. `with_response` gives a body to a function while it arrives, and `Events` reads event streams, as language models send them. A program that opens the URLs of its users can refuse addresses inside its own network. `examples/http_client` is a server that uses it. (#181)
 - **HTTP**: `kirin.http` reads what a client gets: the head of a response (`Response_head`), a body that goes on until the connection ends (`Body.until_end`), and dates in their three formats (`Date.parse`). (#181)
@@ -213,6 +216,7 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `redirect_local` leads to an address from the request only if it is a path of this site. `Urlencoded.encode` writes a query. (#168)
 
 ### Changed
+- **Removed**: `Kirin.Tls_config`, `tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string`. No server took what they returned. (#183)
 - **Logger**: a terminal gets text; everything else gets JSON, as before. `Fatal`, `emit`, `shutdown`, `config` and `~trace_id` are gone. (#179)
 - **Metrics**: a label is a function from a value of the program to a text, and `counter`, `gauge` and `histogram` are functions of one module. `Summary`, `middleware`, `http_metrics` and the modules `Counter`, `Gauge` and `Histogram` are gone. (#179)
 - **Trace**: a span is a function around the work. `middleware`, `start`, `finish`, `child_span` and the exporters are gone, and a response has no `traceparent`. (#179)

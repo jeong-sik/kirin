@@ -54,6 +54,7 @@ let fields { client; head; route; status; refused; sent; seconds; ending; id = _
     [
       text "method" (Option.map (fun head -> Asked_for.meth head.Kirin_http.Head.meth) head);
       text "path" (Option.map Asked_for.path head);
+      text "protocol" (Option.map (fun head -> "HTTP/" ^ Asked_for.version head) head);
       text "route" route;
       Option.map (fun status -> ("status", `Int (Http.Status.to_int status))) status;
       Some ("seconds", `Float (to_microseconds seconds));

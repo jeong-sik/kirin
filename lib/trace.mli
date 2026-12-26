@@ -28,10 +28,10 @@
     It begins with the first byte of the request and ends with the last one of the response.
     That of an event stream or of a WebSocket ends when they do. The name is the method and
     the route, such as [GET /users/:id]. It has the attributes [http.request.method],
-    [url.path] (without the query), [http.route], [http.response.status_code],
-    [client.address] and [error.type]. A 5xx is an error, and so is a response that is not
-    whole, unless the client has left. A request that never got to the handler, such as one
-    that could not be read, has no span.
+    [url.path] (without the query), [network.protocol.version], [http.route],
+    [http.response.status_code], [client.address] and [error.type]. A 5xx is an error, and
+    so is a response that is not whole, unless the client has left. A request that never got
+    to the handler, such as one that could not be read, has no span.
 
     When whoever asks has a trace already, this is a part of it, and is kept or not as was
     decided there. They say so in the header [traceparent] of

@@ -3,10 +3,15 @@
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Listener = Kirin_http.Listener
+module Secure = Kirin_http.Secure
+
+type http2 = [ `Never | `With_tls | `Always ]
 
 type config = {
   host : string;
   port : int;
+  tls : Secure.t option;
+  http2 : http2;
   backlog : int;
   reuse_port : bool;
   domains : int;
@@ -24,6 +29,8 @@ let default_config =
   {
     host = "127.0.0.1";
     port = 8000;
+    tls = None;
+    http2 = `With_tls;
     backlog = 128;
     reuse_port = false;
     domains = 1;
@@ -108,14 +115,20 @@ let background ~sw { in_the_background; observer; _ } fn =
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let { slots; observer; _ } = counts in
+  let { slots; observer; _ } = counts and { limits; tls; http2; _ } = config in
+  let http2 =
+    match http2 with
+    | `Never -> false
+    | `With_tls -> Option.is_some tls
+    | `Always -> true
+  in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond exchange request =
       let req = Request.of_connection ~server ~exchange request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
+    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure:tls ~http2
       (Observer.for_request observer ~clock:(Span.clock ~clock ~mono_clock) ~respond ~on_failure)
   in
   Listener.run share socket ~stop ~slots ~mono_clock ~on_event:(Observer.on_event observer)
@@ -131,6 +144,28 @@ let exporting { tracer; _ } ~env fn =
   | Some tracer ->
     Trace.exporting tracer fn ~clock:(Eio.Stdenv.clock env) ~mono_clock:(Eio.Stdenv.mono_clock env)
 
+let a_minute = 60.
+
+(* [fn], while somebody looks after the certificate. When that fails the server goes on
+   with the certificate that it has. *)
+let with_certificate { tls; _ } ~env fn =
+  let clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+  let on_problem problem = Logger.error "TLS: %s" problem in
+  let rec look_after (secure : Secure.t) =
+    match secure.watch ~clock ~on_problem with
+    | () -> Eio.Fiber.await_cancel ()
+    | exception exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      Eio.Fiber.check ();
+      Logger.error ~backtrace "Nobody looks after the certificate for a minute: %s"
+        (Printexc.to_string exn);
+      Eio.Time.sleep clock a_minute;
+      look_after secure
+  in
+  match tls with
+  | None -> fn ()
+  | Some secure -> Eio.Fiber.first fn (fun () -> look_after secure)
+
 let never () = fst (Eio.Promise.create ())
 
 let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
@@ -138,6 +173,7 @@ let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
   let counts = counts config in
   exporting config ~env @@ fun () ->
   while_open counts config @@ fun () ->
+  with_certificate config ~env @@ fun () ->
   listen ~config ~leaving:stop ~stop ~counts ~env socket handler
 
 (* Listening *)
@@ -185,13 +221,14 @@ let listening_socket ~sw ~config net =
     | Some error -> raise (Cannot_listen { host; port; error = System error })
     | None -> raise exn)
 
-let url : Eio.Net.Sockaddr.stream -> string = function
+let url { tls; _ } : Eio.Net.Sockaddr.stream -> string = function
   | `Unix path -> "unix:" ^ path
   | `Tcp (ip, port) ->
+    let scheme = if Option.is_some tls then "https" else "http" in
     let host = Format.asprintf (if is_v4 ip then "%a" else "[%a]") Eio.Net.Ipaddr.pp ip in
-    Printf.sprintf "http://%s:%d" host port
+    Printf.sprintf "%s://%s:%d" scheme host port
 
-let announce address = Logger.info "🦒 Kirin running on %s" (url address)
+let announce config address = Logger.info "🦒 Kirin running on %s" (url config address)
 
 (* Stopping *)
 
@@ -223,8 +260,12 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
   let closed, close = Eio.Promise.create () in
   let serve () =
     while_open counts config @@ fun () ->
+    with_certificate config ~env @@ fun () ->
     Eio.Switch.run ~name:"server" @@ fun server ->
     let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
+    (* Before the next lines, which close it at once when somebody has stopped the server
+       while it was looking for its address. *)
+    let address = Eio.Net.listening_addr socket in
     (* A client that comes later is refused, and does not wait in the queue of a
        socket that nobody looks at. *)
     Eio.Fiber.fork_daemon ~sw:server (fun () ->
@@ -232,7 +273,7 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
       Eio.Net.close socket;
       `Stop_daemon);
     Eio.Fiber.fork_daemon ~sw:server (fun () ->
-      on_ready (Eio.Net.listening_addr socket);
+      on_ready address;
       `Stop_daemon);
     let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
     let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
@@ -281,15 +322,17 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
     cancel ();
     Printexc.raise_with_backtrace exn backtrace
 
-let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw ~env handler =
+let run ?(config = default_config) ?host ?port ?tls ?stop ?on_ready ~sw ~env handler =
   let config =
     {
       config with
       host = Option.value host ~default:config.host;
       port = Option.value port ~default:config.port;
+      tls = (match tls with Some _ -> tls | None -> config.tls);
     }
   in
   check config;
+  let on_ready = Option.value on_ready ~default:(announce config) in
   let run_until await_stop =
     exporting config ~env (fun () -> run_until await_stop ~config ~on_ready ~sw ~env handler)
   in
@@ -305,7 +348,7 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
       Logger.warn "No server is started, because the program was asked to end"
     else run_until Stop_signals.await
 
-let start ?config ?host ?port ?on_ready handler =
+let start ?config ?host ?port ?tls ?on_ready handler =
   Fun.protect ~finally:go_on @@ fun () ->
   Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw -> run ?config ?host ?port ?on_ready ~sw ~env handler
+  Eio.Switch.run @@ fun sw -> run ?config ?host ?port ?tls ?on_ready ~sw ~env handler

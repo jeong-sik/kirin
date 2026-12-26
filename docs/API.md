@@ -62,7 +62,7 @@ Start Eio, and serve until a signal stops the server.
 
 ```ocaml
 val start :
-  ?config:config -> ?host:string -> ?port:int ->
+  ?config:config -> ?host:string -> ?port:int -> ?tls:Kirin_http.Secure.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) -> handler -> unit
 ```
 
@@ -70,8 +70,9 @@ val start :
 let () = Kirin.start ~port:3000 @@ Kirin.router [...]
 ```
 
-`host` and `port` replace those of `config`. `on_ready` gets the address when
-clients can connect. By default a line in the log has the URL.
+`host`, `port` and `tls` replace those of `config`. `on_ready` gets the address when
+clients can connect. By default a line in the log has the URL. `tls` is for
+[HTTPS](#https).
 
 ### `Kirin.run`
 
@@ -104,6 +105,8 @@ listening on already.
 type config = {
   host : string;          (* "127.0.0.1" *)
   port : int;             (* 8000 *)
+  tls : Kirin_http.Secure.t option;             (* None *)
+  http2 : [ `Never | `With_tls | `Always ];     (* `With_tls *)
   backlog : int;          (* 128 *)
   reuse_port : bool;      (* false *)
   domains : int;          (* 1 *)
@@ -124,6 +127,7 @@ val default_config : config
   IPv4 address of the machine, and `"::"` every address. A server in a container
   needs one of these.
 - `port`: 0 takes a free one, which `on_ready` gets.
+- `tls` and `http2`: see [HTTPS](#https) and [HTTP/2](#http2).
 - `reuse_port`: several processes may listen on the port, see
   [Several Processes](#several-processes). Without it a port that is taken is an
   error, `Kirin.Server.Cannot_listen`.
@@ -134,6 +138,80 @@ val default_config : config
 - `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
 - `on_finished`, `metrics` and `tracer`: see [Logs, Metrics and
   Traces](#logs-metrics-and-traces).
+
+### HTTPS
+
+The library `kirin.tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
+
+```ocaml
+(* (libraries kirin kirin.tls) *)
+let () =
+  match
+    Kirin_tls.Certificate.load ~chain:"/etc/ssl/example.com/fullchain.pem"
+      ~key:"/etc/ssl/example.com/privkey.pem"
+  with
+  | Ok certificate -> Kirin.start ~port:443 ~tls:(Kirin_tls.server certificate) routes
+  | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
+```
+
+`chain` begins with the certificate of the server. Those of who has signed it follow.
+Once a minute the server looks at both files, so a certificate that was renewed needs no
+restart: connections that begin later get the new one. When the new files cannot be used,
+or when nobody has renewed the certificate in time, there is an error in the log that
+begins with `TLS:`.
+
+A server has one port. Who comes without HTTPS, because a link says `http://`, is sent to
+the right place by a second one:
+
+```ocaml
+let serve certificate =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~port:443 ~tls:(Kirin_tls.server certificate) routes)
+    (fun () -> Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com"))
+```
+
+One signal stops both. With [`~https_for`](#security-headers) browsers do not even try
+without HTTPS the next time.
+
+On the machine of a developer the program can make a certificate for itself:
+
+```ocaml
+let certificate =
+  Kirin_tls.Certificate.generate ~directory:".certificate" [ "localhost"; "127.0.0.1" ]
+```
+
+Nobody trusts it, except for who is told to: `curl --cacert
+.certificate/kirin-authority.pem https://localhost:8443/`. The directory also has the key,
+so it does not belong into a repository.
+
+- A client that does not speak TLS gets a 400 that says so. The log has a line about each
+  connection without an agreement, and `kirin_tls_failures_total` counts them.
+- The handshake has to be over within `limits.head`.
+- `Request.scheme` is `` Some `Https ``.
+- There are no certificates of clients, and there is one certificate for all names: a
+  server that needs more of TLS stands behind a proxy that has it.
+
+### HTTP/2
+
+With HTTP/2 a client asks for many things at the same time over one connection. With
+HTTP/1.1 a browser opens six, and on each of them the next request waits for the response
+to the one before. Handlers do not notice the difference. The log and the traces have the
+protocol of each request.
+
+| `http2` | |
+|---|---|
+| `` `With_tls `` | A client that can do both gets HTTP/2. That is what browsers do, and they speak it with TLS only. |
+| `` `Always `` | Also without TLS, for a proxy that was told to: it begins with HTTP/2 at once, and does not ask before. Who begins with HTTP/1.1 gets that. |
+| `` `Never `` | HTTP/1.1 only |
+
+A browser opens a WebSocket on a connection of its own, with HTTP/1.1. Trailers after a
+response, such as gRPC needs them, are not there: `Kirin.Grpc` has its own server.
+
+A client that opens streams and gives them up at once makes work for nothing. So do some
+other orders. Each connection may give 100 of them in a second, and 1,000 at once. A
+connection that gives more is closed.
 
 ### Stopping
 
@@ -246,6 +324,8 @@ may be `infinity`.
 | `write` | 60 | Until the client has taken the next 64 KiB of a response |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |
+| `streams` | 100 | HTTP/2: requests at the same time on one connection |
+| `window` | 262144 | HTTP/2: what a client may send of a body before the handler has read it |
 
 ```ocaml
 let limits = { Kirin.Limits.default with body_size = 1_000_000 }
@@ -290,7 +370,7 @@ text, and everything else JSON:
 ```
 
 ```json
-{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"GET /users/42 200 3.2ms 512B 203.0.113.7","context":{"method":"GET","path":"/users/42","route":"/users/:id","status":200,"seconds":0.0032,"sent":512,"client":"203.0.113.7","ending":"whole"},"request_id":"0b2f5c1d9e4a47c08f6d3b7a1c5e9f24"}
+{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"GET /users/42 200 3.2ms 512B 203.0.113.7","context":{"method":"GET","path":"/users/42","protocol":"HTTP/2","route":"/users/:id","status":200,"seconds":0.0032,"sent":512,"client":"203.0.113.7","ending":"whole"},"request_id":"0b2f5c1d9e4a47c08f6d3b7a1c5e9f24"}
 ```
 
 The time goes from the first byte of the request to the last one of the response, and the
@@ -387,6 +467,7 @@ With `metrics` in its configuration, a server has these:
 | `kirin_active_connections`, `kirin_connections_total` | Connections that are open, and all so far |
 | `kirin_connections_limit`, `kirin_connections_limit_reached_total` | `max_connections`, and how often so many were open |
 | `kirin_accept_errors_total` | Connections that could not be accepted, by `error_type` |
+| `kirin_tls_failures_total` | Connections that ended before there was TLS, by `error_type` |
 | `kirin_upgraded_connections`, `kirin_event_streams`, `kirin_background_tasks` | What is going on for longer |
 | `kirin_log_lines_lost_total`, `kirin_spans_lost_total` | Lines of the log, and spans of traces, that nobody has taken in time |
 | `process_*`, `ocaml_gc_*` | Memory, CPU time and descriptors of the program |
@@ -1127,7 +1208,7 @@ Put it around everything that asks for one of these:
 | | Without `behind_proxies` | Behind a proxy that is named |
 |---|---|---|
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
-| `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
+| `Request.scheme` | `` Some `Https `` when the server has TLS itself, or else `None`: it cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
 | `Request.id` | random | the one of the proxy, or random when it has sent none |
 

@@ -54,6 +54,8 @@
     - [kirin_accept_errors_total] by [error_type]: [no_resources], when the program had no
       descriptors or no memory left, and [connection_lost], when the client was gone
       before it was accepted.
+    - [kirin_tls_failures_total] by [error_type]: [not_tls], when the client has sent
+      something else, [refused] by one side, [timeout], and [connection_lost].
     - [kirin_upgraded_connections], [kirin_event_streams]: WebSockets, and event streams,
       that are open.
     - [kirin_background_tasks]: what {!Request.background} is doing.

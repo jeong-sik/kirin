@@ -268,7 +268,7 @@ let values () =
     check Alcotest.string name expected (Yojson.Safe.to_string (`Assoc (Finished.fields request)))
   in
   check_fields "a request"
-    {|{"method":"GET","path":"/item/42","route":"/item/:id","status":200,"seconds":0.00321,"sent":512,"client":"127.0.0.1","ending":"whole"}|}
+    {|{"method":"GET","path":"/item/42","protocol":"HTTP/1.1","route":"/item/:id","status":200,"seconds":0.00321,"sent":512,"client":"127.0.0.1","ending":"whole"}|}
     request;
   check_fields "one that could not be read"
     {|{"status":400,"seconds":1e-05,"sent":301,"ending":"whole","refused":"malformed request line"}|}
