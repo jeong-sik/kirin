@@ -19,6 +19,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [WebSocket](#websocket)
 - [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
+- [HTTP Client](#http-client)
 - [WebRTC](#webrtc)
 - [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
@@ -1962,6 +1963,189 @@ Proxies close connections that are quiet, and without a try nobody finds out tha
 a client is gone.
 
 Every open stream counts in `max_connections`.
+
+---
+
+## HTTP Client
+
+`Kirin_client`, in the library `kirin.client`: HTTP/1.1, and TLS for `https`. It does
+not need the rest of Kirin, so a program that only asks other servers links no
+framework.
+
+```ocaml
+module Client = Kirin_client
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let client = Client.create ~sw ~env () in
+  Kirin.run ~sw ~env (routes client)
+```
+
+A program needs one client. Many fibers may use it at the same time, in every
+domain. It keeps up to 8 idle connections for each server and 64 in all, for 30
+seconds. It does not limit how many are in use: a program that asks one server a
+thousand things at once opens a thousand connections.
+
+### Requests
+
+```ocaml
+val request :
+  ?limits:Limits.t ->
+  ?redirects:int ->                       (* follow so many; default: 0 *)
+  ?retries:int ->                         (* so many more tries; default: 0 *)
+  ?query:(string * string) list ->
+  ?headers:(string * string) list ->
+  ?body:content ->
+  t -> Http.Method.t -> string -> (string response, Error.t) result
+
+(* [get client url] and [post client url ~body] are short for two of them. *)
+
+val json : Yojson.Safe.t -> content
+val form : (string * string) list -> content
+```
+
+A status such as 404 or 500 is a response, and no error:
+
+```ocaml
+let last_release client req =
+  let part name = Client.Url.encode (Kirin.param name req) in
+  let url =
+    Printf.sprintf "https://api.github.com/repos/%s/%s/releases/latest" (part "owner")
+      (part "project")
+  in
+  match Client.get client url ~retries:2 with
+  | Ok { status = `OK; body; _ } -> Kirin.json_string body
+  | Ok { status = `Not_found; _ } -> Kirin.not_found ()
+  | Ok _ -> Kirin.problem `Bad_gateway
+  | Error error ->
+    Kirin.Logger.warn "%s" (Client.Error.to_string error);
+    Kirin.problem `Bad_gateway
+```
+
+`examples/http_client` reads such an answer with a `Schema`.
+
+An identifier from outside goes through `Url.encode`, and values for the query go into
+`~query`. A URL that two programs may read in two ways is refused: `..` in the path, a
+user name in front of the host, a host such as `127.1`.
+
+### Errors
+
+An error has a `reason`, and says whether a server may have got the request (`sent`).
+When it says `false`, the request can be made again, whatever it asks for.
+
+| `reason` | |
+|---|---|
+| `Bad_url _`, `Bad_method`, `Bad_header _` | The program made a mistake, or let somebody else make one. |
+| `Unknown_host`, `Cannot_connect _`, `Timed_out Connect` | There is no server, or not now. |
+| `Forbidden_address` | `allow` did not take the address, see below. |
+| `Untrusted _`, `No_tls _`, `No_authorities _` | It is not the server that was meant, or nobody can tell. |
+| `Timed_out Silence`, `Timed_out Whole`, `Connection_lost` | There was no response, or not all of it. |
+| `Bad_response _`, `Too_large _` | There was one, and it cannot be used. |
+| `Client_closed` | The switch of the client has ended. |
+
+### Limits
+
+| `Limits.default` | | until |
+|---|---|---|
+| `connect` | 10 s | there is a connection, with the name looked up and TLS agreed on |
+| `silence` | 60 s | the next bytes of a body arrive, or the server has taken the next 64 KiB of the request |
+| `whole` | 20 s | the last byte of the response, with redirects, further tries, and pauses |
+| `body_size` | 10 MiB | (the body in memory) |
+
+`whole` is shorter than the 30 seconds that a handler has, so a handler can still say
+what went wrong. For an API that thinks for a minute it has to be longer, and the limit
+of the handler as well:
+
+```ocaml
+let patient = { Client.Limits.default with whole = 120. }
+let client = Client.create ~sw ~env ~limits:patient ()
+```
+
+### The same request twice
+
+Without being asked the client sends a request again in one case. A server closes an
+idle connection when it likes, also while the next request is on its way. When a
+connection that had been idle ends without a byte of a response, the request goes over
+a new one if nothing of it had left, or if its method says that twice is the same as
+once: GET, HEAD, OPTIONS, TRACE, PUT and DELETE.
+
+`~retries:2` allows two more tries, whatever the method. The request may arrive more
+than once then: a service that takes payments wants an identifier for that, often in the
+field `Idempotency-Key`. Another try follows the statuses 429, 502, 503 and 504, and an
+error with which no response has begun. The pauses are half a second at first, then twice
+as long each time, less a part by chance. `Retry-After` makes them longer. A pause that
+does not fit into `whole` is not made.
+
+### Redirects
+
+A redirect is a response like any other. An API that sends one was often not meant, and
+the request may have gone out without TLS already. `~redirects:5` follows up to five:
+
+- After 303, and for a POST also after 301 and 302, the next request is a GET.
+- To another scheme, host or port only a GET or HEAD without a body goes on, with no
+  header fields but `Accept`, `Accept-Encoding`, `Accept-Language` and `User-Agent`. The
+  others may be a secret for the first server.
+- It never leads from `https` to `http`.
+
+### Bodies as They Come
+
+```ocaml
+val with_response :
+  (* the arguments of [request] *) ->
+  t -> Http.Method.t -> string -> (Body.t response -> 'a) -> ('a, Error.t) result
+```
+
+The function gets the response when its head is there, and reads the body as far as it
+wants to. `whole` ends then, and only `silence` counts.
+
+```ocaml
+let save client url path =
+  Client.with_response client `GET url (fun response ->
+    Eio.Path.with_open_out ~create:(`Or_truncate 0o600) path (fun file ->
+      Eio.Flow.copy (Client.Body.source response.body) file))
+```
+
+`Client.Events` reads an event stream, which is how the APIs of language models answer:
+
+```ocaml
+let ask client ~key question ~on_word =
+  let headers = [ "Authorization", "Bearer " ^ key ] in
+  let body = Client.json (`Assoc [ "prompt", `String question; "stream", `Bool true ]) in
+  Client.with_response client `POST "https://models.example.com/v1/answers" ~headers ~body
+    (fun response ->
+      match response.status with
+      | `OK ->
+        Client.Events.iter
+          (fun event -> on_word event.data)
+          (Client.Events.of_body response.body);
+        Ok ()
+      | status -> Error (status, Client.Body.to_string response.body))
+```
+
+### Whom to Trust
+
+The certificate of a server is always checked, and nothing turns that off. A server with
+a certificate of your own needs its authority:
+
+```ocaml
+let client_for_database ~sw ~env pem =
+  match Client.Trust.system_and pem with
+  | Ok trust -> Client.create ~sw ~env ~trust ()
+  | Error why -> failwith why
+```
+
+`Kirin_tls.Certificate.generate` keeps such an authority in `kirin-authority.pem`.
+
+A program that opens the URLs of its users, for a preview or a webhook, can be sent to
+its own machine or network. A check of the name does not help: it can have another
+address a moment later. `allow` is asked about each address, before the connection is
+opened:
+
+```ocaml
+let client_for_previews ~sw ~env =
+  Client.create ~sw ~env ~allow:Client.Address.is_public ()
+```
 
 ---
 

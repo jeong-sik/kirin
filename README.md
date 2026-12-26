@@ -36,6 +36,7 @@ let () = Kirin.start ~port:8000
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
@@ -518,6 +519,34 @@ let export _req =
 
 Over HTTP/1.1 a browser opens only about six connections to a host, for all its
 tabs together, and each event stream takes one of them.
+
+## Asking Other Servers
+
+`kirin.client` is an HTTP client. It keeps connections for the next request, and every
+wait has an end.
+
+```ocaml
+module Client = Kirin_client
+
+let weather client req =
+  let query = [ "city", Kirin.param "city" req ] in
+  match Client.get client "https://api.example.com/weather" ~query ~retries:2 with
+  | Ok { status = `OK; body; _ } -> Kirin.json_string body
+  | Ok _ -> Kirin.problem `Bad_gateway
+  | Error error ->
+    Kirin.Logger.warn "%s" (Client.Error.to_string error);
+    Kirin.problem `Bad_gateway
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let client = Client.create ~sw ~env () in
+  Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/weather/:city" (weather client) ])
+```
+
+An error says whether the other server may have got the request, so a program knows when
+it can ask again. `examples/http_client` also passes on an event stream while it arrives,
+as a page in front of a language model does.
 
 ## File Uploads
 

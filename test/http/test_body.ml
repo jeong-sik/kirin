@@ -66,6 +66,10 @@ let extras () =
   let small = "1;" ^ String.make 100 'a' ^ "\r\nx\r\n" in
   let many = String.concat "" (List.init 1000 (fun _ -> small)) in
   check "many extensions" (Error Body.Bad_chunk) (many ^ "0\r\n\r\n");
+  (* A stream that goes on for a long time may have one in each of its chunks. *)
+  let chunk = Printf.sprintf "64;%s\r\n%s\r\n" (String.make 90 'a') (String.make 100 'x') in
+  let long = String.concat "" (List.init 1000 (fun _ -> chunk)) in
+  check "no more extensions than data" (Ok (String.make 100_000 'x')) (long ^ "0\r\n\r\n");
   (* Chunks of one byte alone are fine, however many there are. *)
   let ones = String.concat "" (List.init 20_000 (fun _ -> "1\r\nx\r\n")) in
   check "chunks of one byte" (Ok (String.make 20_000 'x')) (ones ^ "0\r\n\r\n");
@@ -86,6 +90,30 @@ let limits () =
   let b, _ = of_wire ~limit:1 (Length 5) "hello" in
   Body.set_limit b 5;
   Alcotest.check contents "raised before the first read" (Ok "hello") (Body.to_result b)
+
+(* A body that goes on until [wire] ends. *)
+let until_end ?(limit = no_limit) ?(cuts = []) ?(at_end = End_of_file) wire =
+  let r = Wire.reader (Wire.split cuts wire) in
+  let ensure n = try Kirin_http.Input.ensure r n with End_of_file -> raise at_end in
+  Body.until_end r ~ensure ~limit
+
+let ends_with_the_connection () =
+  Eio_mock.Backend.run @@ fun () ->
+  let check name expected body = Alcotest.check contents name expected (Body.to_result body) in
+  for cut = 0 to 5 do
+    check "whole" (Ok "hello") (until_end ~cuts:[ cut ] "hello")
+  done;
+  check "empty" (Ok "") (until_end "");
+  check "as long as allowed" (Ok "hello") (until_end ~limit:5 ~cuts:[ 3 ] "hello");
+  check "too long" (Error (Body.Too_large { limit = 4 })) (until_end ~limit:4 ~cuts:[ 3 ] "hello");
+  check "cut" (Error Body.Cut_short) (until_end ~at_end:(Body.Failed Cut_short) "hello");
+  let body = until_end "hello" in
+  Alcotest.(check (option int)) "nobody knows the length" None (Body.length body);
+  Alcotest.(check (option int)) "nobody knows what is left" None (Body.left body);
+  ignore (Body.to_string body);
+  Alcotest.(check (option int)) "nothing is left" (Some 0) (Body.left body);
+  Alcotest.(check bool) "the end is near" true (Body.discard (until_end "hello") ~at_most:5);
+  Alcotest.(check bool) "the end is too far" false (Body.discard (until_end "hello") ~at_most:4)
 
 let read_some source n =
   let dst = Cstruct.create n in
@@ -114,6 +142,7 @@ let sources () =
   Alcotest.(check string) "after to_string" "hello" (source_all b);
   Alcotest.(check string) "and once more" "hello" (source_all b);
   Alcotest.(check string) "and byte by byte" "hello" (source_in_steps b 1);
+  Alcotest.(check string) "until the end, byte by byte" "hello" (source_in_steps (until_end "hello") 1);
   let b = fresh () in
   let early = Body.source b in
   ignore (Body.to_string b);
@@ -270,6 +299,7 @@ let tests =
     Alcotest.test_case "malformed chunks" `Quick malformed_chunks;
     Alcotest.test_case "extensions and trailers are limited" `Quick extras;
     Alcotest.test_case "limits" `Quick limits;
+    Alcotest.test_case "until the connection ends" `Quick ends_with_the_connection;
     Alcotest.test_case "sources" `Quick sources;
     Alcotest.test_case "a body from a string" `Quick of_string;
     Alcotest.test_case "the same error again" `Quick same_error_again;

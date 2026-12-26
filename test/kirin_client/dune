@@ -1,0 +1,9 @@
+; kirin.client against servers that do what a test says, on a clock that needs no
+; time, and against real ones on this machine. Nothing here asks the internet.
+(test
+ (name test_kirin_client)
+ (modules test_kirin_client memory_flow scripted_server certificates test_url test_address
+  test_requests test_responses test_dial test_connections test_time test_retry test_redirect
+  test_events test_https test_sockets test_documents)
+ (libraries kirin kirin_client kirin_http kirin_tls alcotest cstruct eio eio.mock eio_main fmt
+  http ipaddr mtime ptime tls unix uri x509 yojson))
