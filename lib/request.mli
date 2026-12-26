@@ -94,6 +94,10 @@ val set_time_limit : float -> t -> unit
     It is cancelled when the response has been sent, and when the client leaves.
     What [fn] raises is in the promise, and nowhere else.
 
+    The next request on the connection has to wait until [fn] has ended. So [fn] has
+    to end soon after it is cancelled: work that has to be finished, such as one in
+    [Eio.Cancel.protect], belongs into a switch of the application.
+
     For a request of {!make} there is no connection to go on with: [fn] has run
     when [fork] returns. *)
 val fork : (unit -> 'a) -> t -> 'a Eio.Promise.or_exn

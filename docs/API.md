@@ -132,7 +132,8 @@ Kirin.post "/video" (fun req ->
   a second. Work that must go on belongs in a switch of the application.
 - Work of `Request.fork` goes on when the handler has returned, and is cancelled
   when the response has been sent or the client has left. What it raises is in its
-  promise.
+  promise. The next request on the connection waits until it has ended, so it
+  should end soon after that.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
 

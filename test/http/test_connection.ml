@@ -744,6 +744,23 @@ let forks_that_are_cancelled () =
   check "the response has been sent" ~after_five_seconds:true (fun ~sleep:_ -> C.text "ok");
   check "the handler still waits" ~after_five_seconds:false (fun ~sleep -> sleep 20.; C.text "ok")
 
+let forks_that_do_not_stop () =
+  let respond ~sleep (r : Connection.request) =
+    if r.target.path = "/next" then C.text "next"
+    else begin
+      let work () = Eio.Cancel.protect (fun () -> sleep 7.) in
+      let (_ : unit Eio.Promise.or_exn) = r.fork work in
+      C.text "ok"
+    end
+  in
+  C.with_client respond @@ fun c ->
+  C.send c (C.request "/" ^ next);
+  c.sleep 6.;
+  check_answers "the response goes out" [ (200, "ok") ] c;
+  c.sleep 2.;
+  check_answers "the next request waits for the work" [ (200, "ok"); (200, "next") ] c;
+  check_reports "work that goes on" c
+
 (* -- stopping ------------------------------------------------------------ *)
 
 let finishing () =
@@ -1071,6 +1088,7 @@ let tests =
     Alcotest.test_case "sending without end" `Quick sending_without_end;
     Alcotest.test_case "work that goes on" `Quick forks;
     Alcotest.test_case "work that is cancelled" `Quick forks_that_are_cancelled;
+    Alcotest.test_case "work that does not stop" `Quick forks_that_do_not_stop;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;
