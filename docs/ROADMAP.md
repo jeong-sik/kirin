@@ -23,8 +23,7 @@ lib/
 │   ├── etag.ml        - ETag caching
 │   ├── compress.ml    - Gzip/deflate compression
 │   ├── ratelimit.ml   - Rate limiting
-│   ├── template.ml    - HTML template engine
-│   └── tls_config.ml  - TLS/HTTPS configuration
+│   └── template.ml    - HTML template engine
 │
 ├── Real-time
 │   ├── websocket.ml   - WebSocket (RFC 6455)

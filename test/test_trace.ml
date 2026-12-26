@@ -175,7 +175,7 @@ let the_request () =
     check (Alcotest.float 1e-6) (wire ^ ": lasts") lasts (seconds span);
     check Alcotest.(list string) (wire ^ ": attributes")
       (List.concat
-         [ meth; [ "url.path=" ^ path ]; some "http.route" route;
+         [ meth; [ "url.path=" ^ path; "network.protocol.version=1.1" ]; some "http.route" route;
            [ "http.response.status_code=" ^ status; "client.address=127.0.0.1" ];
            some "error.type" error_type ])
       (shown span)

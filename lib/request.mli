@@ -88,9 +88,10 @@ val header : string -> t -> string option
     a Unix socket. *)
 val client : t -> Ip.t option
 
-(** [scheme req] is what the client used, and [None] when nobody has said it: the
-    server knows only that the connection to itself is not encrypted, but there may
-    be a proxy in front of it that ends TLS. *)
+(** [scheme req] is what the client used, and [None] when nobody has said it. Without
+    TLS a server knows only that the connection to itself is not encrypted: there may be
+    a proxy in front of it that ends TLS, see {!Proxies.trust}. For a proxy that is named
+    there, only what it says counts, and not how it is connected to the server. *)
 val scheme : t -> scheme option
 
 (** [host req] is the host that the client asked for, with the port when it is not
@@ -260,6 +261,10 @@ val is_json : t -> bool
     No application needs these. *)
 
 module Private : sig
+  (** [passed_on req] is [req] when a proxy has opened the connection. So that has TLS or
+      not, and it says nothing about who has asked the proxy. *)
+  val passed_on : t -> t
+
   (** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
       not done in the time that was left and was cancelled. *)
   val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result

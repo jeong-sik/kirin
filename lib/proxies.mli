@@ -79,9 +79,16 @@ val trust :
     here: a health check asks for the address of the machine.
 
     It needs {!trust} around it to notice a client without HTTPS. As long as
-    {!Request.scheme} is not known, only the host counts.
+    {!Request.scheme} is not known, only the host counts. For a server that nobody
+    should use without HTTPS there is {!moved_to}.
 
     @raise Invalid_argument if [site] is not a scheme and a host, such as
     ["https://example.com"], or one of [from] is not a host, or that of [site]. *)
 val canonical :
   ?from:string list -> string -> (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** [moved_to site] is a handler that sends everybody to the same path at [site], with a
+    308 as {!canonical} does. It is for the port of HTTP when the site has HTTPS:
+    {[ Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com") ]}
+    @raise Invalid_argument if [site] is not a scheme and a host. *)
+val moved_to : string -> Request.t -> Response.t

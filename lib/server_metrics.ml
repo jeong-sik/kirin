@@ -8,6 +8,7 @@ type t = {
   limit : unit Metrics.gauge;
   limit_reached : unit Metrics.counter;
   accept_errors : accept_error Metrics.counter;
+  tls_failures : Kirin_http.Secure.failure Metrics.counter;
   upgraded : unit Metrics.gauge;
   event_streams : unit Metrics.gauge;
   background : unit Metrics.gauge;
@@ -87,6 +88,15 @@ let create =
           [ ("error_type", function
               | No_resources -> "no_resources"
               | Connection_lost -> "connection_lost") ];
+      tls_failures =
+        Metrics.counter_by metrics "kirin_tls_failures_total"
+          ~help:"Connections that ended because there was no agreement on TLS."
+          [ ("error_type", fun (failure : Kirin_http.Secure.failure) ->
+              match failure with
+              | Not_secure -> "not_tls"
+              | Ended -> "connection_lost"
+              | Too_slow -> "timeout"
+              | Refused _ -> "refused") ];
       upgraded =
         Metrics.gauge metrics "kirin_upgraded_connections"
           ~help:"Connections with another protocol than HTTP, such as WebSockets.";
@@ -100,6 +110,9 @@ let create =
   List.iter
     (fun error -> Metrics.inc server.accept_errors error ~by:0)
     [ No_resources; Connection_lost ];
+  List.iter
+    (fun failure -> Metrics.inc server.tls_failures failure ~by:0)
+    Kirin_http.Secure.[ Not_secure; Ended; Too_slow; Refused "" ];
   Metrics.counter_of metrics "kirin_log_lines_lost_total"
     (fun () -> float_of_int (Logger.lost ()))
     ~help:"Lines of the log that nobody has read in time.";
@@ -135,4 +148,5 @@ let on_event t (event : Kirin_http.Listener.event) =
   | Full _ -> Metrics.inc t.limit_reached ()
   | Cannot_accept _ -> Metrics.inc t.accept_errors No_resources
   | Not_opened _ -> Metrics.inc t.accept_errors Connection_lost
+  | Not_secured (_, failure) -> Metrics.inc t.tls_failures failure
   | Failed _ -> ()

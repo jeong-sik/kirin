@@ -39,12 +39,24 @@
 
 (** {1 Configuration} *)
 
+(** Who may speak HTTP/2. Over one connection a browser asks for a hundred things at the
+    same time then, and with HTTP/1.1 for six over as many connections.
+
+    Browsers do it with TLS only. [`Always] is for a proxy that was told to do it without
+    TLS: it begins with HTTP/2 at once, and does not ask first. Everybody can still use
+    HTTP/1.1. *)
+type http2 = [ `Never | `With_tls | `Always ]
+
 type config = {
   host : string;
       (** The address to listen on, or a name for it. ["127.0.0.1"] is reached from
           this machine only; ["0.0.0.0"] is every IPv4 address of it, and ["::"]
           every address. *)
   port : int;  (** 0 takes a free one, see [on_ready]. *)
+  tls : Kirin_http.Secure.t option;
+      (** HTTPS, with a certificate: [Kirin_tls.server] in the library [kirin.tls] makes
+          it. A server has one port, so HTTP and HTTPS are two servers, see {!run}. *)
+  http2 : http2;
   backlog : int;  (** Clients that wait to be accepted. *)
   reuse_port : bool;
       (** Several processes may listen on the port at the same time, see
@@ -70,8 +82,8 @@ type config = {
   tracer : Trace.t option;  (** Gets a span for each request, see {!Trace.request}. *)
 }
 
-(** 127.0.0.1, port 8000, one domain, 1,000 connections and
-    {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
+(** 127.0.0.1, port 8000, without TLS, HTTP/2 [`With_tls], one domain, 1,000 connections
+    and {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
     [cleanup]: Docker and Cloud Run kill a program 10 seconds after they told it to
     stop. [on_finished] is {!Logger.finished}, which writes one line for each request;
     [ignore] writes none. No [metrics] and no [tracer]. *)
@@ -95,6 +107,7 @@ val start :
   ?config:config ->
   ?host:string ->
   ?port:int ->
+  ?tls:Kirin_http.Secure.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   (Request.t -> Response.t) ->
   unit
@@ -106,8 +119,17 @@ val start :
     A program that opens the port again and again, until nobody else has it, can
     call [run] in a loop: between two calls the signals do what they did before.
 
+    Several servers can run at the same time, each with a handler and a [config] of its
+    own. This one sends who comes without HTTPS to the port that has it:
+    {[
+      Eio.Fiber.both
+        (fun () -> Kirin.run ~sw ~env ~port:443 ~tls:(Kirin_tls.server certificate) routes)
+        (fun () -> Kirin.run ~sw ~env ~port:80 (Kirin.moved_to "https://example.com"))
+    ]}
+
     @param host replaces the one of [config].
     @param port replaces the one of [config].
+    @param tls replaces the one of [config].
     @param stop stops the server when it is resolved. [run] leaves the signals
       alone then, and never ends the program.
     @param on_ready is called with the address when clients can connect. By default
@@ -120,6 +142,7 @@ val run :
   ?config:config ->
   ?host:string ->
   ?port:int ->
+  ?tls:Kirin_http.Secure.t ->
   ?stop:unit Eio.Promise.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   sw:Eio.Switch.t ->
@@ -161,8 +184,8 @@ val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
-    log nor signals. Of [config] it uses [max_connections], [limits], [on_finished],
-    [metrics] and [tracer].
+    log nor signals. Of [config] it uses [tls], [http2], [max_connections], [limits],
+    [on_finished], [metrics] and [tracer].
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel

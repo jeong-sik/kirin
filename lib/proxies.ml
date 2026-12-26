@@ -69,10 +69,23 @@ let trust ?(client = "X-Forwarded-For") ?(scheme = "X-Forwarded-Proto") ?host
       let host = Option.bind host (fun name -> at 1 (last_first name)) in
       let id = Request.header id req in
       handler
-        (Request.sent_by req ?client
+        (Request.sent_by (Request.Private.passed_on req) ?client
            ?scheme:(Option.bind (at place (last_first scheme)) scheme_of)
            ?host:(if Option.fold host ~none:false ~some:Target.is_authority then host else None)
            ?id:(if Option.fold id ~none:false ~some:Exchange.may_be_id then id else None))
+
+(* The same path at [site], which is an origin. *)
+let send_to site req =
+  let { Target.path; query; segments = _ } = Request.target req in
+  let query = Option.fold query ~none:"" ~some:(fun query -> "?" ^ query) in
+  (* A browser would keep a 308 for good. When a wrong setting sends it around in a
+     circle, it would go on after the setting has been repaired. *)
+  Response.redirect ~status:`Permanent_redirect (site ^ path ^ query)
+  |> Response.set_header "cache-control" "no-cache"
+
+let moved_to site =
+  let (_ : Origin.t) = Origin.named ~by:"Kirin.moved_to" site in
+  send_to site
 
 let canonical ?(from = []) site =
   let origin_of = Origin.named ~by:"Kirin.canonical" in
@@ -92,11 +105,5 @@ let canonical ?(from = []) site =
     || (has_https && without_https && Origin.names_host origin host)
   in
   fun handler req ->
-    if not (Option.fold (Request.host req) ~none:false ~some:(is_elsewhere req)) then handler req
-    else
-      let { Target.path; query; segments = _ } = Request.target req in
-      let query = Option.fold query ~none:"" ~some:(fun query -> "?" ^ query) in
-      (* A browser would keep a 308 for good. When a wrong setting sends it around in a
-         circle, it would go on after the setting has been repaired. *)
-      Response.redirect ~status:`Permanent_redirect (site ^ path ^ query)
-      |> Response.set_header "cache-control" "no-cache"
+    if Option.fold (Request.host req) ~none:false ~some:(is_elsewhere req) then send_to site req
+    else handler req

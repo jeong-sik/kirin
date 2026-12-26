@@ -37,6 +37,7 @@ let attributes ({ head; route; status; client; _ } as request : Finished.t) =
       text "http.request.method" (Some meth);
       text "http.request.method_original" (Option.bind head original);
       text "url.path" (Option.map Asked_for.path head);
+      text "network.protocol.version" (Option.map Asked_for.version head);
       text "http.route" route;
       value "http.response.status_code"
         (Option.map (fun status -> `Int (Http.Status.to_int status)) status);
