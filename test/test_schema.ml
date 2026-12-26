@@ -677,6 +677,24 @@ let test_json_schema () =
            "ids":{"anyOf":[{"type":"boolean"},{"type":"array","items":{"const":1},"minItems":1,"uniqueItems":true}]}},
          "required":["name","price","ids"],"additionalProperties":false}|})
     (Schema.json_schema (Schema.obj ~additional:false product));
+  let place =
+    Schema.(
+      let+ city = field ~description:"The name of a city" "city" (string ())
+      and+ days = field ~default:1 ~description:"How far ahead" "days" (int ())
+      and+ near = optional_field ~description:"Somewhere else" "near" tree in
+      (city, days, near))
+  in
+  check json "what the fields are for"
+    (parse
+       {|{"type":"object","properties":{
+           "city":{"type":"string","description":"The name of a city"},
+           "days":{"type":"integer","description":"How far ahead"},
+           "near":{"$ref":"#/$defs/Tree","description":"Somewhere else"}},
+         "required":["city"],
+         "$defs":{"Tree":{"type":"object",
+           "properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},
+           "required":["value"]}}}|})
+    (Schema.json_schema (Schema.obj place));
   check json "a union with a tag"
     (parse
        {|{"oneOf":[
