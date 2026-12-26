@@ -103,6 +103,6 @@ let send_slice t fill =
   with_slice t (fun slice ->
     match fill slice with
     | 0 -> ()
-    | used -> attempt t (fun sink -> Eio.Flow.write sink [ Cstruct.sub slice 0 used ]))
+    | used -> hand_over t (Cstruct.sub slice 0 used))
 
 let write t buffers = locked t (fun () -> attempt t (fun sink -> Eio.Flow.single_write sink buffers))
