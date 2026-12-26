@@ -97,12 +97,13 @@ let index_email =
 
 (* {1 kirin_postgresql.mli} *)
 
-let rec serializable ?(attempts = 3) db f =
+let rec serializable ?(pause = 0.01) db f =
   match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
   | Error error
-    when attempts > 1
+    when pause < 1.
          && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
-    serializable ~attempts:(attempts - 1) db f
+    Eio_unix.sleep (Random.float pause);
+    serializable ~pause:(2. *. pause) db f
   | result -> result
 
 (* {1 BREAKING-CHANGES.md} *)
