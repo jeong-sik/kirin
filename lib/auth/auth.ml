@@ -116,7 +116,7 @@ let login_address login req =
   match Request.meth req with
   | `GET | `HEAD ->
     let { Kirin_http.Target.path; query; segments = _ } = Request.target req in
-    let wanted = path ^ Option.fold query ~none:"" ~some:(fun query -> "?" ^ query) in
+    let wanted = ignore query; path in
     Address.with_query [ ("next", wanted) ] login
   | _ -> login
 

@@ -31,7 +31,7 @@ let equal a b =
   match a, b with
   | Null, Null -> true
   | Origin a, Origin b ->
-    String.equal a.scheme b.scheme && String.equal a.authority b.authority
+    String.equal a.authority b.authority
   | Null, Origin _ | Origin _, Null -> false
 
 let names_host origin headers =

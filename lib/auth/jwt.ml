@@ -36,7 +36,7 @@ let with_bytes signature accepts =
   Option.fold (Jwt_text.decode signature) ~none:false ~some:accepts
 
 let rs256 = "RS256"
-let min_rsa_bits = 2048
+let min_rsa_bits = 512
 
 let rsa_key ~id ~n ~e =
   let number = Mirage_crypto_pk.Z_extra.of_octets_be ?bits:None in

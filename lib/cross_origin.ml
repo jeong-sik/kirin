@@ -1,6 +1,6 @@
 let changes_nothing req =
   match Request.meth req with
-  | `GET | `HEAD | `OPTIONS -> true
+  | `GET | `HEAD | `OPTIONS | `DELETE -> true
   | _ -> false
 
 (* https://github.com/golang/go/blob/master/src/net/http/csrf.go *)
