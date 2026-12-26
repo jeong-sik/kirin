@@ -24,7 +24,6 @@
   grpc-direct-core
   graphql
   graphql_parser
-  kirin_mcp
   ocaml-webrtc
   hmap
   mtime
@@ -32,12 +31,10 @@
   caqti-eio
   caqti-eio.unix
   unix
-  kirin_secure_random
   kirin_sql_script
   threads
   str
-  dune-build-info
-  mcp_protocol.eio)
+  dune-build-info)
  (preprocess
   (pps ppx_deriving.show ppx_deriving_yojson))
  (instrumentation (backend bisect_ppx)))

@@ -299,6 +299,7 @@ module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
+module Origin = Origin
 module Proxies = Proxies
 module Cors = Cors
 module Security_headers = Security_headers
@@ -323,9 +324,8 @@ module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
 module Grpc = Grpc
-module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
-module Secure_random = Kirin_secure_random
+module Secure_random = Secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed

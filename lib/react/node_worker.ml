@@ -11,6 +11,10 @@ type process = {
   out_ch: out_channel;
 }
 
+(* A program that renders pages without a server may have no event loop. *)
+let sleep seconds =
+  if Kirin.Time_compat.has_clock () then Kirin.Time_compat.sleep seconds else Unix.sleepf seconds
+
 let reap_pid pid =
   (* Avoid leaving zombies, but don't hang request path forever. *)
   let wait_for ~timeout_s =
@@ -20,7 +24,7 @@ let reap_pid pid =
       | 0, _status ->
           if Unix.gettimeofday () >= deadline then false
           else (
-            Kirin.Time_compat.sleep 0.05;
+            sleep 0.05;
             loop ())
       | _pid, _status -> true
     in

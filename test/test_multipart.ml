@@ -51,7 +51,9 @@ let arriving ?(limit = max_int) framing source =
   match Kirin_http.Head.read (Input.create ~max_size:1000 (Eio.Flow.string_source head)) with
   | Ok ({ target = Resource target; _ } as head) ->
     let peer = `Tcp (Eio.Net.Ipaddr.V4.loopback, 4000) in
-    Kirin.Request.of_connection { head; target; body; peer; time = Kirin_http.Connection.no_limit }
+    let fork _ = fail "no work goes on here" in
+    Kirin.Request.of_connection
+      { head; target; body; peer; time = Kirin_http.Connection.no_limit; fork; timers = None }
   | Ok { target = Whole_server; _ } | Error _ -> fail "the head of the request"
 
 (* A request whose body arrives in [chunks]. *)

@@ -134,6 +134,19 @@ jobs:
         name: autobahn
         path: _build/autobahn
 
+    - name: Check MCP with its conformance suite
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      run: |
+        opam exec -- dune build ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
+        test/mcp_conformance/run.sh
+
+    - name: Keep the results of the conformance suite
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      uses: actions/upload-artifact@v4
+      with:
+        name: mcp-conformance
+        path: _build/mcp_conformance
+
   # The build above uses the release profile, in which a warning is no error, and
   # leaves out the examples, the benchmark and the library for browsers.
   check:

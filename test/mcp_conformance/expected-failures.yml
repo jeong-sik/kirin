@@ -1,0 +1,33 @@
+# What the conformance suite of MCP wants and Kirin does not do. Everything else
+# has to pass, and what is in here has to fail: the suite complains about an entry
+# that has become wrong.
+server:
+  # A tool cannot ask the client for something in the middle of its work: for a
+  # decision of the user, a sample of the model, or the folders it may use. In
+  # 2026-07-28 this is a result of another kind, with which the client calls again.
+  - input-required-result-basic-elicitation
+  - input-required-result-basic-sampling
+  - input-required-result-basic-list-roots
+  - input-required-result-request-state
+  - input-required-result-multiple-input-requests
+  - input-required-result-multi-round
+  - input-required-result-missing-input-response
+  - input-required-result-non-tool-request
+  - input-required-result-result-type
+  - input-required-result-tampered-state
+  - input-required-result-capability-check
+  - input-required-result-ignore-extra-params
+  # The same: these want a tool that needs the client for something.
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  # And in 2025-11-25 it is a request from the server to the client.
+  - tools-call-sampling
+  - tools-call-elicitation
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  # Log messages for the client. 2026-07-28 calls them deprecated.
+  - logging-set-level
+  - tools-call-with-logging
+  # Nobody is told when a resource changes.
+  - resources-subscribe
+  - resources-unsubscribe

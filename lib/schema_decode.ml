@@ -304,7 +304,7 @@ let rec read : type a. mode -> a t -> input -> a option =
     if additional || only_known mode names members then value else None
   | Tagged { tag; cases } ->
     let* members = members mode input in
-    let case = Field { name = tag; schema = Enum cases; default = None } in
+    let case = Field { name = tag; schema = Enum cases; default = None; description = None } in
     let* { names; shape } = read_fields mode case (of_members (Name_set.singleton tag) members) in
     read_fields mode shape (of_members names members)
   | Any_of { schemas; recursive } ->
@@ -347,15 +347,15 @@ and read_fields : type a. mode -> a shape -> input Names.t -> a option =
  fun mode shape found ->
   match shape with
   | Return value -> Some value
-  | Field { name; schema; default = None } ->
+  | Field { name; schema; default = None; description = _ } ->
     (match Names.find_opt name found with
      | None -> fail (enter (Name name) mode) Required
      | Some input -> read (enter (Name name) mode) schema input)
-  | Field { name; schema; default = Some default } ->
+  | Field { name; schema; default = Some default; description = _ } ->
     (match filled_in name schema found with
      | None -> Some default
      | Some input -> read (enter (Name name) mode) schema input)
-  | Optional (name, schema) ->
+  | Optional { name; schema; description = _ } ->
     (match filled_in name schema found with
      | None -> Some None
      | Some input -> Option.map Option.some (read (enter (Name name) mode) schema input))

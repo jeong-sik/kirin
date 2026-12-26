@@ -32,7 +32,7 @@ let rec describe : type a. definition Names.t ref -> a t -> (string * Yojson.Saf
   | Tagged { tag; cases = { allowed; by_name } } ->
     let case name =
       let { shape; names = _ } = Names.find name by_name in
-      let with_tag = Both (Field { name = tag; schema = Constant (`String name); default = None }, shape) in
+      let with_tag = Both (Field { name = tag; schema = Constant (`String name); default = None; description = None }, shape) in
       `Assoc (record definitions with_tag)
     in
     [ ("oneOf", `List (List.map case allowed)) ]
@@ -54,10 +54,15 @@ let rec describe : type a. definition Names.t ref -> a t -> (string * Yojson.Saf
 (* The members of an object, in the order of the declaration. *)
 and record : type a. definition Names.t ref -> a shape -> (string * Yojson.Safe.t) list =
  fun definitions shape ->
+  let described schema = function
+    | None -> describe definitions schema
+    | Some text -> describe definitions schema @ [ ("description", `String text) ]
+  in
   let rec fields : type a. a shape -> (string * (string * Yojson.Safe.t) list * bool) list = function
     | Return _ -> []
-    | Field { name; schema; default } -> [ (name, describe definitions schema, Option.is_none default) ]
-    | Optional (name, schema) -> [ (name, describe definitions schema, false) ]
+    | Field { name; schema; default; description } ->
+      [ (name, described schema description, Option.is_none default) ]
+    | Optional { name; schema; description } -> [ (name, described schema description, false) ]
     | Both (one, other) ->
       let one = fields one in
       one @ fields other

@@ -42,8 +42,8 @@ and 'a fields = { names : Name_set.t; shape : 'a shape }
 
 and _ shape =
   | Return : 'a -> 'a shape
-  | Field : { name : string; schema : 'a t; default : 'a option } -> 'a shape
-  | Optional : string * 'a t -> 'a option shape
+  | Field : { name : string; schema : 'a t; default : 'a option; description : string option } -> 'a shape
+  | Optional : { name : string; schema : 'a t; description : string option } -> 'a option shape
   | Both : 'a shape * 'b shape -> ('a * 'b) shape
   | Apply : ('a -> 'b) * 'a shape -> 'b shape
 
@@ -220,7 +220,7 @@ let rec has_recursion : type a. a t -> bool = function
 and shape_has_recursion : type a. a shape -> bool = function
   | Return _ -> false
   | Field { schema; _ } -> has_recursion schema
-  | Optional (_, schema) -> has_recursion schema
+  | Optional { schema; _ } -> has_recursion schema
   | Both (one, other) -> shape_has_recursion one || shape_has_recursion other
   | Apply (_, shape) -> shape_has_recursion shape
 
@@ -232,11 +232,11 @@ let any_of = function
 
 let return value = { names = Name_set.empty; shape = Return value }
 
-let field ?default name schema =
-  { names = Name_set.singleton name; shape = Field { name; schema; default } }
+let field ?default ?description name schema =
+  { names = Name_set.singleton name; shape = Field { name; schema; default; description } }
 
-let optional_field name schema =
-  { names = Name_set.singleton name; shape = Optional (name, schema) }
+let optional_field ?description name schema =
+  { names = Name_set.singleton name; shape = Optional { name; schema; description } }
 
 let ( let+ ) fields build = { fields with shape = Apply (build, fields.shape) }
 

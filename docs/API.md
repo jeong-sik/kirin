@@ -25,6 +25,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [WebSocket](#websocket)
 - [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
+- [Model Context Protocol](#model-context-protocol)
 - [WebRTC](#webrtc)
 - [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
@@ -255,6 +256,10 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
   the middlewares around the handler see.
 - When the client closes the connection, its handler is cancelled, usually within
   a second. Work that must go on belongs in `Kirin.Request.background`.
+- Work of `Request.fork` goes on when the handler has returned, and is cancelled
+  when the response has been sent or the client has left. What it raises is in its
+  promise. The next request on the connection waits until it has ended, so it
+  should end soon after that.
 - When a streamed body fails after its first bytes, the connection is cut, so
   that the client sees a failed transfer.
 
@@ -539,8 +544,10 @@ let create_large_album req =
 ### JSON Schema
 
 `Kirin.Schema.json_schema schema` is the declaration as JSON Schema 2020-12, the
-dialect of OpenAPI 3.1. `Kirin.Openapi` writes OpenAPI 3.0.3 documents and has
-schemas of its own.
+dialect of OpenAPI 3.1. `field` and `optional_field` take a `~description` for
+those who read it: people, or the language model that calls a tool of
+[MCP](#model-context-protocol). `Kirin.Openapi` writes OpenAPI 3.0.3 documents and
+has schemas of its own.
 
 ---
 
@@ -2330,6 +2337,277 @@ Proxies close connections that are quiet, and without a try nobody finds out tha
 a client is gone.
 
 Every open stream counts in `max_connections`.
+
+---
+
+## Model Context Protocol
+
+The library `kirin.mcp` has a server for the Model Context Protocol (MCP). With it
+a program that works with a language model can use what an application does and
+knows. The interface file of `Kirin_mcp` has the details, and
+`examples/mcp_server` is a whole server.
+
+```ocaml
+module Mcp = Kirin_mcp
+
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
+
+let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ]
+
+(* At http://localhost:8000/mcp *)
+let () = Kirin.start (Kirin.router (Mcp.routes server ~access:Mcp.anyone))
+```
+
+### What a Server Has
+
+| | | Who decides to use it |
+|---|---|---|
+| `Mcp.tool` | does something and answers with text, pictures, sound or resources | the model |
+| `Mcp.structured_tool` | the same with a result in JSON, whose shape the client knows before | the model |
+| `Mcp.json_tool` | a tool whose input is a JSON Schema that the application has already | the model |
+| `Mcp.resource` | something to read at one address, such as `docs://readme` | the program |
+| `Mcp.template` | the same at many addresses, such as `shop://orders/{id}` | the program |
+| `Mcp.prompt` | the beginning of a conversation | the user |
+
+Their input is declared as [Typed Input](#typed-input). The model reads the
+descriptions of the fields. Only `Mcp.json_tool` gets its arguments as the client
+has sent them, and has to check them itself.
+
+The `Error` of a tool is for the model, which can try something else. Input that
+does not fit is told to the model in the same way, and the tool does not run. An
+exception goes to the log, and the client gets to know no more than that the tool
+has failed.
+
+A result of `Mcp.structured_tool` may only have what its `~output` declares.
+Anything else is a mistake of the tool, and goes to the log instead of the client.
+An object inside of the result decides for itself, with
+`Kirin.Schema.obj ~additional:false`.
+
+### Calls
+
+A tool gets the call besides its input. It says who is calling, and takes reports
+about the progress:
+
+```ocaml
+let import =
+  Mcp.tool "import" ~description:"Imports the files of a folder"
+    Kirin.Schema.(field "folder" (string ()))
+    (fun call folder ->
+      let files = Files.of_folder (Mcp.principal call) folder in
+      let total = float_of_int (List.length files) in
+      List.iteri
+        (fun i file ->
+          Files.import file;
+          Mcp.progress call ~total ~message:(Files.name file) (float_of_int (i + 1)))
+        files;
+      Ok [ Mcp.text "Everything is there." ])
+```
+
+A tool runs in a fiber of its own, and may take as long as it needs. When the
+client leaves or cancels the call, the fiber is cancelled. This holds for clients
+of 2025-11-25 too, although that revision would rather have the work go on: Kirin
+does not keep a result for a client that comes back.
+
+### Who May Call
+
+`Mcp.anyone` lets everybody call who can reach the port. Otherwise a function says
+who is calling, and the tools get what it returns:
+
+```ocaml
+let by_token =
+  Kirin_auth.Auth.bearer (fun token ->
+    Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
+
+let access =
+  Mcp.access ~id:Users.id (fun req ->
+    Kirin_auth.Auth.run by_token req |> Result.map_error (fun _ -> Mcp.Unauthenticated))
+
+let order =
+  Mcp.template ~name:"order" "shop://orders/{id}" ~mime:"application/json"
+    Kirin.Schema.(field "id" (int ()))
+    (fun call id -> Option.map order_document (Orders.find (Mcp.principal call) id))
+```
+
+`~id` tells two callers apart. A token has to be meant for this server: check its
+audience, not only its signature.
+
+After an `Error` a client throws its token away, and its user has to log in again. So
+raise when nobody can tell who it is, because the database is down for example. As
+everywhere, that is a 500.
+
+Clients that have to log in first look for the authorization server. `Mcp.access
+~oauth` says where it is:
+
+```ocaml
+let oauth =
+  { Mcp.resource = "https://shop.example.com/mcp";
+    authorization_servers = [ "https://login.example.com" ];
+    scopes = [ "orders:read" ] }
+```
+
+Then a 401 points to `/.well-known/oauth-protected-resource/mcp`, which the routes
+serve too (RFC 9728).
+
+### Which Server
+
+`Mcp.server_for` chooses a server for each request, by who is calling:
+
+```ocaml
+let shop =
+  let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ] in
+  let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ] in
+  Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
+```
+
+What somebody can see in a list and what they can call is the same: for everybody
+else, `refund` is an unknown tool. Clients are told that a list is only for the one
+who has asked.
+
+This is also how tools come and go while the program runs:
+
+```ocaml
+let current = Atomic.make (server_with (Plugins.tools ()))
+let plugins = Mcp.server_for (fun _ -> Atomic.get current)
+let reload () = Atomic.set current (server_with (Plugins.tools ()))
+```
+
+Make the servers before, and not in the function. `Mcp.server` checks everything
+that is in one, and would do so for every request.
+
+A client of `2026-07-28` keeps a list for a minute at most. An older one gets no
+word that there is a new list: it sees the new tools when it asks again.
+
+### Between Two Calls
+
+The server keeps nothing from one request to the next. Clients of the older
+revisions get a session, but that is only a name: with it, Kirin tells apart two
+clients of the same caller when they cancel a call. So clients do not notice when
+the program starts again, and behind a load balancer each request can reach another
+process.
+
+What has to last longer than a call belongs in the database of the application. One
+tool gives out a handle, and another one takes it as an argument:
+
+```ocaml
+let create_basket =
+  Mcp.tool "create_basket" ~description:"Begins an empty basket"
+    Kirin.Schema.(return ())
+    (fun call () -> Ok [ Mcp.text (Baskets.create ~owner:(Mcp.principal call)) ])
+
+let add_item =
+  Mcp.tool "add_item" ~description:"Puts something into a basket"
+    Kirin.Schema.(
+      let+ basket = field "basket" (string ()) ~description:"The answer of create_basket"
+      and+ item = field "item" (string ()) in
+      (basket, item))
+    (fun call (basket, item) ->
+      if Baskets.add basket ~owner:(Mcp.principal call) item then Ok [ Mcp.text "It is in the basket." ]
+      else Error "There is no such basket. Begin one with create_basket.")
+```
+
+Every call has to check whose handle it is: the model sees it, and it can end up
+with somebody else. The handle also works in another conversation.
+
+For the older revisions, the function of `Mcp.access` can read the header
+`Mcp-Session-Id` as well, and give it to the tools. A client can send any name
+there, so it says nothing about who is calling, and clients of `2026-07-28` send
+none.
+
+### What Becomes of a Call
+
+`~on_finished` hears of every call of a tool, a resource or a prompt when it is
+over, for logs, metrics and audits:
+
+```ocaml
+let log (call : Users.t Mcp.finished) =
+  let outcome =
+    match call.outcome with
+    | Answered -> "answered"
+    | Failed _ -> "failed"
+    | Refused _ -> "refused"
+    | Raised _ -> "raised"
+    | Cancelled -> "cancelled"
+  in
+  Kirin.Logger.info "MCP: a call"
+    ~ctx:
+      [ ("user", `String (Users.id call.principal));
+        ("name", `String (Option.value call.name ~default:"unknown"));
+        ("outcome", `String outcome); ("seconds", `Float call.seconds) ]
+
+let routes = Mcp.routes shop ~access ~on_finished:log
+```
+
+It also hears of a call for a tool that does not exist. `name` is what the
+application has declared, and `asked` what the client has sent, which can be
+anything. Count by the first: otherwise a client can make up as many metrics as it
+likes.
+
+The answer waits until the function returns. What it raises goes to the log, and
+changes nothing for the client. `Kirin.logger` cannot tell any of this: a tool that
+has failed is an answer with the status 200.
+
+### Over HTTP
+
+`Mcp.routes ?path ?origins ?on_finished ~access server` serves one address, `/mcp`
+by default.
+
+| | |
+|---|---|
+| Revisions | `2026-07-28`, `2025-11-25` and `2025-06-18`. In the last two, every request after the first one has to name its revision in the header `MCP-Protocol-Version`, or gets a 400 |
+| Web pages | from `localhost` only, unless `~origins` says otherwise; others get a 403 |
+| Other methods | 405 |
+| The answer | JSON; an event stream after 15 seconds, or when there is progress to report |
+| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead |
+| When the server [stops](#stopping) | calls that are running have its `grace` to end; then they are cancelled, and the client sees the end of the connection without an answer |
+
+`~path` is the whole path. With `~oauth` the routes also serve an address that
+begins with `/.well-known/`, and clients look for that only at the root. So do not
+put them into a `Kirin.scope`. `Kirin.through` puts middlewares around them:
+
+```ocaml
+Kirin.router
+  (Kirin.through [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
+```
+
+`~origins` is `` `Loopback`` for pages from `localhost`, `` `Only [ "https://app.example.com" ]``
+or `` `Any``. The pages of the application itself have to be named too: with DNS
+rebinding, a page of somebody else looks like one of them.
+
+Pages that may call can read all that they get, also an error, so they need no
+`Kirin.cors`. One around the whole application lets no other page call.
+
+### Over stdio
+
+A client can also start the server as a program and talk to it over stdin and
+stdout:
+
+```ocaml
+let () =
+  Eio_main.run (fun env ->
+    Mcp.stdio server ~principal:() ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env))
+```
+
+Nothing else may write to stdout. Kirin does not, and `Kirin.Logger` writes to
+stderr. When stdin ends, what is still running is cancelled.
+
+### What Is Not There
+
+A tool cannot ask the client for something in the middle of its work: for an
+answer of the user (elicitation), a text of the model (sampling) or its folders
+(roots). Nobody is told when a resource or the list of tools changes. Lists come
+in one page. There are no log messages for clients, which `2026-07-28` calls
+deprecated. An `x-mcp-header` in a JSON Schema, with which clients repeat an
+argument in a header, is refused. A tool cannot ask for a token with more scopes:
+only the function of `Mcp.access` can, before anything runs. Kirin has no MCP client.
 
 ---
 

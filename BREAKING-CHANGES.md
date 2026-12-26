@@ -1398,10 +1398,69 @@ let events stream req =
       (fun () -> while true do send (Eio.Stream.take stream) done))
 ```
 
-### `GET` on the MCP route is a 405
+### MCP is a library on top of Kirin, and only a server
 
-It answered with an event stream on which nothing ever came (#161). MCP
-2025-11-25 has the 405 for a server that sends nothing on its own.
+`Kirin.Mcp` is gone, and `Kirin_mcp` is another interface (#167). Add `kirin.mcp`
+to the `libraries` of your dune file.
+
+A server is now a value with everything it has, instead of one that `add_tool`
+changes. The input of a tool is declared once, and the tool gets it decoded. Who
+may call has to be said: `Mcp.anyone`, or a function from the request to the
+caller.
+
+```ocaml
+(* Before *)
+let server = Kirin.Mcp.create_server ~name:"example" ~version:"1.0.0" ()
+
+let () =
+  Kirin.Mcp.add_tool_sync server ~name:"greet" ~description:"Greets a person"
+    ~schema:(Kirin.Mcp.Schema.object_ [ ("name", Kirin.Mcp.Schema.string ()) ] ~required:[ "name" ])
+    ~handler:(fun params ->
+      let name = Yojson.Safe.Util.(params |> member "name" |> to_string) in
+      `String ("Hello, " ^ name))
+    ()
+
+let routes ~sw ~clock = Kirin.Mcp.routes ~ctx:{ Kirin_mcp.Server.sw; clock } server
+
+(* After *)
+module Mcp = Kirin_mcp
+
+let greet =
+  Mcp.tool "greet" ~description:"Greets a person"
+    Kirin.Schema.(field "name" (string ()))
+    (fun _ name -> Ok [ Mcp.text ("Hello, " ^ name) ])
+
+let server = Mcp.server ~name:"example" ~version:"1.0.0" [ greet ]
+let routes = Mcp.routes server ~access:Mcp.anyone
+```
+
+| Before | Now |
+|---|---|
+| `add_tool_sync`, `add_tool` | `Mcp.tool`; `Mcp.structured_tool` for a result that is JSON |
+| `~schema` with a JSON Schema that is made elsewhere, `tool_of_json_handler` | `Mcp.json_tool`, which gets the arguments as JSON |
+| `~annotations` | `~read_only`, `~destructive`, `~idempotent`, `~open_world` |
+| `~icon` | gone |
+| `add_tool` while the server runs | `Mcp.server_for`, which chooses a server for each request |
+| a tool that raises to say what is wrong | `Error "..."`, which the model can read; what a tool raises goes to the log only |
+| the `ctx` with a switch and a clock | not needed: a tool runs in a fiber of its own, and is cancelled when the client leaves |
+| `add_resource`, `add_prompt` | `Mcp.resource`, `Mcp.template`, `Mcp.prompt`; the arguments of a prompt are declared like the input of a tool |
+| `routes ~prefix:"/ai"` | `routes ~path:"/ai"` |
+| CORS for every site | pages from `localhost` only, see `~origins` of `Mcp.routes` |
+| `Client`, `create_http_client` | gone; Kirin has no MCP client |
+| `Tasks`, `Governance`, `Logging`, `create_server ~log_level ~log_handler` | gone; they changed nothing |
+| `session_header`, `is_initialize_request`, `validate_session`, `with_session_header` | gone; `Mcp.routes` does what they were for |
+| `Jsonrpc`, `Protocol`, `Schema`, `Transport`, `Session`, `Server`, `version` | gone; nothing of the protocol is in the interface |
+
+A client has to ask with `Content-Type: application/json`, and gets a 405 for a
+`GET` and for a `DELETE`. In the older revisions it begins with `initialize`, and
+names the revision that it has got as an answer in the header
+`MCP-Protocol-Version` of every request after that.
+
+### `Time_compat.sleep` needs an event loop
+
+`Kirin.Time_compat.sleep` was `Unix.sleepf` when no clock was set, and stopped every
+fiber of the domain (#167). Now it suspends only the fiber. In a program without the
+event loop of Eio it raises `Effect.Unhandled`: call `Unix.sleepf` there.
 
 ### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
 
@@ -1994,26 +2053,6 @@ let post_loader ~url:_ ~(params : Kirin.Request.params) =
   match List.assoc_opt "id" params with
   | Some id -> Kirin_solid.Router.Data (`String id)
   | None -> Kirin_solid.Router.NotFound
-```
-
-### `Kirin_mcp.Client.t` has a new field
-
-The `Kirin_mcp.Client.t` record has a new field,
-`default_deadline : deadline option` (#86). Code that builds a
-`Client.t` record no longer compiles. `Client.create transport` and
-`Kirin_mcp.create_client transport` compile unchanged. Both take a new
-optional `?deadline`.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let client =
-  { Kirin_mcp.Client.transport; server_capabilities = None;
-    server_info = None; request_id = 0 }
-
-(* After *)
-let client = Kirin_mcp.Client.create transport
 ```
 
 ### `cors` takes the origins, and needs no lists of methods and headers

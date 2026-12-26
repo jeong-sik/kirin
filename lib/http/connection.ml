@@ -11,6 +11,8 @@ type request = {
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
   time : time;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Timers.t option;
 }
 
 type failure =
@@ -397,10 +399,28 @@ let rec time_of waiting limit =
   in
   { set = Timers.set limit; inside }
 
-let handle c ~head ~target ~body waiting =
+(* [fn ()] in a fiber of its own, until [sw] ends. An exception that failed the
+   switch would end the request, whatever the handler thinks of it. *)
+let fork ~sw fn =
+  let result, finish = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Eio.Promise.resolve finish (match fn () with value -> Ok value | exception exn -> Error exn);
+    `Stop_daemon);
+  result
+
+let handle c ~sw ~head ~target ~body waiting =
   let { timers; limits; application; _ } = c.shared in
   let call limit =
-    application.respond { head; target; body; peer = c.peer; time = time_of waiting limit }
+    application.respond
+      {
+        head;
+        target;
+        body;
+        peer = c.peer;
+        time = time_of waiting limit;
+        fork = (fun fn -> fork ~sw fn);
+        timers = Some timers;
+      }
   in
   match Timers.within timers limits.handler call with
   | Ok response -> Ok response
@@ -463,7 +483,7 @@ let respond c (head : Head.t) framing =
           (send_response c ~head ~body waiting ~on_upgrade:(fun () -> is_upgraded := true))
         (match head.target with
          | Whole_server -> Ok (status_alone `OK)
-         | Resource target -> handle c ~head ~target ~body waiting))
+         | Resource target -> handle c ~sw ~head ~target ~body waiting))
   in
   match Eio.Switch.run ~name:"request" run with
   | next -> next

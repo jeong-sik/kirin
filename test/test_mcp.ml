@@ -1,1223 +1,751 @@
-(** MCP (Model Context Protocol) Module Tests *)
+(* What a server for MCP has: tools, resources and prompts, and what clients get
+   to know about them. *)
 
-open Alcotest
+module Schema = Kirin.Schema
+open Mcp_client
 
-module J = Kirin_mcp.Jsonrpc
-module S = Kirin_mcp.Schema
-module P = Kirin_mcp.Protocol
+(* -- tools ------------------------------------------------------------------ *)
 
-(** {1 JSON-RPC Tests} *)
+let greet =
+  Mcp.tool "greet" ~title:"Greeting" ~description:"Says hello" ~read_only:true ~destructive:false
+    ~idempotent:true ~open_world:false
+    Schema.(
+      let+ name = field "name" (string ~min_length:1 ()) ~description:"Who it is for"
+      and+ times = field ~default:1 "times" (int ~minimum:1 ()) in
+      (name, times))
+    (fun _ (name, times) ->
+      if name = "nobody" then Error "Nobody is there"
+      else Ok (List.init times (fun _ -> Mcp.text ("Hello " ^ name))))
 
-let test_jsonrpc_request_encode () =
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"test/method"
-    ~params:(`Assoc [("key", `String "value")])
-    () in
-  let json = J.encode_request req in
-  let json_str = Yojson.Safe.to_string json in
-  check bool "contains jsonrpc" true (String.length json_str > 0)
+let sum =
+  Mcp.structured_tool "sum" ~description:"Adds numbers" ~output:Schema.(field "sum" (int ()))
+    Schema.(field "numbers" (list (int ())))
+    (fun _ numbers -> Ok (`Assoc [ ("sum", `Int (List.fold_left ( + ) 0 numbers)) ]))
 
-let test_jsonrpc_request_decode () =
-  let json = `Assoc [
-    ("jsonrpc", `String "2.0");
-    ("id", `Int 42);
-    ("method", `String "test/method");
-    ("params", `Assoc [("name", `String "test")]);
-  ] in
-  let req = J.decode_request json in
-  check string "method matches" "test/method" req.method_
+let list_of_tools () =
+  let plain = Mcp.tool "a.b-c_D9" ~description:"" (Schema.return ()) (fun _ () -> Ok []) in
+  let result = result "tools/list" (ask (on [ greet; plain; sum ]) "tools/list" []) in
+  check_json "in the order of the declaration, with all that is known"
+    {|[ { "name": "greet", "title": "Greeting", "description": "Says hello",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "description": "Who it is for" },
+              "times": { "type": "integer", "minimum": 1 } },
+            "required": [ "name" ],
+            "additionalProperties": false },
+          "annotations": { "readOnlyHint": true, "destructiveHint": false,
+                           "idempotentHint": true, "openWorldHint": false } },
+        { "name": "a.b-c_D9", "description": "",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
+        { "name": "sum", "description": "Adds numbers",
+          "inputSchema": {
+            "type": "object",
+            "properties": { "numbers": { "type": "array", "items": { "type": "integer" } } },
+            "required": [ "numbers" ],
+            "additionalProperties": false },
+          "outputSchema": {
+            "type": "object", "properties": { "sum": { "type": "integer" } }, "required": [ "sum" ],
+            "additionalProperties": false } } ]|}
+    (at "tools" result)
 
-let test_jsonrpc_response_success () =
-  let resp = J.success_response
-    ~id:(J.Int 1)
-    (`Assoc [("result", `String "ok")]) in
-  check bool "has result" true (Option.is_some resp.result)
-
-let test_jsonrpc_response_error () =
-  let err = J.make_error
-    ~code:J.Invalid_params
-    ~message:"Bad params" () in
-  let resp = J.error_response ~id:(J.Int 1) err in
-  check bool "has error" true (Option.is_some resp.error)
-
-let test_jsonrpc_notification () =
-  let notif = J.make_notification
-    ~method_:"notifications/test"
-    ~params:`Null () in
-  check string "method" "notifications/test" notif.method_
-
-let jsonrpc_tests = [
-  test_case "request encode" `Quick test_jsonrpc_request_encode;
-  test_case "request decode" `Quick test_jsonrpc_request_decode;
-  test_case "response success" `Quick test_jsonrpc_response_success;
-  test_case "response error" `Quick test_jsonrpc_response_error;
-  test_case "notification" `Quick test_jsonrpc_notification;
-]
-
-(** {1 Schema Tests} *)
-
-let test_schema_string () =
-  let schema = S.string ~description:"A name" () in
-  let json = Yojson.Safe.to_string schema in
-  check bool "has type string" true
-    (try ignore (Str.search_forward (Str.regexp "string") json 0); true
-     with Not_found -> false)
-
-let test_schema_number () =
-  let schema = S.number ~minimum:0.0 ~maximum:100.0 () in
-  let json = Yojson.Safe.to_string schema in
-  check bool "has type number" true
-    (try ignore (Str.search_forward (Str.regexp "number") json 0); true
-     with Not_found -> false)
-
-let test_schema_object () =
-  let schema = S.object_
-    ~required:["name"]
-    [("name", S.string ()); ("age", S.int ())] in
-  let json = Yojson.Safe.to_string schema in
-  check bool "has type object" true
-    (try ignore (Str.search_forward (Str.regexp "object") json 0); true
-     with Not_found -> false)
-
-let test_schema_array () =
-  let schema = S.array (S.string ()) in
-  let json = Yojson.Safe.to_string schema in
-  check bool "has type array" true
-    (try ignore (Str.search_forward (Str.regexp "array") json 0); true
-     with Not_found -> false)
-
-let schema_tests = [
-  test_case "string schema" `Quick test_schema_string;
-  test_case "number schema" `Quick test_schema_number;
-  test_case "object schema" `Quick test_schema_object;
-  test_case "array schema" `Quick test_schema_array;
-]
-
-(** {1 Server Tests} *)
-
-let test_server_create () =
-  let server = Kirin_mcp.Server.create () in
-  check bool "server created" true (Kirin_mcp.Server.list_tools server = [])
-
-let test_server_add_tool () =
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_tool server
-    ~name:"greet"
-    ~description:"Greet someone"
-    ~schema:(S.object_
-      ~required:["name"]
-      [("name", S.string ())])
-    ~handler:(Kirin_mcp.Server.Sync (fun params ->
-      let name = Yojson.Safe.Util.(params |> member "name" |> to_string) in
-      `String (Printf.sprintf "Hello, %s!" name)))
-    ();
-  let tools = Kirin_mcp.Server.list_tools server in
-  check int "one tool" 1 (List.length tools);
-  check string "tool name" "greet" (List.hd tools).name
-
-let test_server_call_tool () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_tool server
-    ~name:"add"
-    ~description:"Add two numbers"
-    ~schema:(S.object_
-      ~required:["a"; "b"]
-      [("a", S.int ()); ("b", S.int ())])
-    ~handler:(Kirin_mcp.Server.Sync (fun params ->
-      let open Yojson.Safe.Util in
-      let a = params |> member "a" |> to_int in
-      let b = params |> member "b" |> to_int in
-      `Int (a + b)))
-    ();
-  match Kirin_mcp.Server.call_tool server ~ctx
-    ~name:"add"
-    ~arguments:(Some (`Assoc [("a", `Int 2); ("b", `Int 3)])) with
-  | Ok result ->
-    (match result.content with
-     | [P.Text s] ->
-       check string "result is 5" "5" s
-     | _ -> fail "unexpected content type")
-  | Error msg -> fail msg
-
-let test_server_add_resource () =
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_resource server
-    ~uri:"file:///test.txt"
-    ~name:"Test File"
-    ~description:"A test file"
-    ~mime_type:"text/plain"
-    ~handler:(fun () -> ("Hello, World!", "text/plain"))
-    ();
-  let resources = Kirin_mcp.Server.list_resources server in
-  check int "one resource" 1 (List.length resources);
-  check string "resource uri" "file:///test.txt" (List.hd resources).uri
-
-let test_server_read_resource () =
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_resource server
-    ~uri:"test://data"
-    ~name:"Test Data"
-    ~handler:(fun () -> ("test content", "text/plain"))
-    ();
-  match Kirin_mcp.Server.read_resource server ~uri:"test://data" with
-  | Ok contents ->
-    check (option string) "text content" (Some "test content") contents.text
-  | Error msg -> fail msg
-
-let test_server_add_prompt () =
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_prompt server
-    ~name:"greeting"
-    ~description:"A greeting prompt"
-    ~arguments:[{
-      P.name = "style";
-      description = Some "Greeting style";
-      required = Some false;
-    }]
-    ();
-  let prompts = Kirin_mcp.Server.list_prompts server in
-  check int "one prompt" 1 (List.length prompts);
-  check string "prompt name" "greeting" (List.hd prompts).name
-
-let test_server_handle_initialize () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create ~name:"test-server" ~version:"1.0.0" () in
-  Kirin_mcp.Server.add_tool server
-    ~name:"test"
-    ~description:"Test tool"
-    ~schema:(`Assoc [])
-    ~handler:(Kirin_mcp.Server.Sync (fun _ -> `Null))
-    ();
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"initialize"
-    ~params:(`Assoc [
-      ("protocolVersion", `String "2025-11-25");
-      ("capabilities", `Assoc []);
-      ("clientInfo", `Assoc [("name", `String "test-client"); ("version", `String "1.0")]);
-    ])
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "response has result" true (Option.is_some resp.result)
-
-let test_server_handle_tools_list () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  Kirin_mcp.Server.add_tool server
-    ~name:"tool1" ~description:"Tool 1"
-    ~schema:(`Assoc []) ~handler:(Kirin_mcp.Server.Sync (fun _ -> `Null)) ();
-  Kirin_mcp.Server.add_tool server
-    ~name:"tool2" ~description:"Tool 2"
-    ~schema:(`Assoc []) ~handler:(Kirin_mcp.Server.Sync (fun _ -> `Null)) ();
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"tools/list"
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "response has result" true (Option.is_some resp.result)
-
-let test_server_add_tool_with_annotations () =
-  let server = Kirin_mcp.Server.create () in
-  let ann : P.tool_annotations = {
-    title = Some "My Reader";
-    read_only_hint = Some true;
-    destructive_hint = Some false;
-    idempotent_hint = Some true;
-    open_world_hint = None;
-  } in
-  let icon : P.icon = { uri = "https://example.com/icon.png" } in
-  Kirin_mcp.Server.add_tool server
-    ~name:"reader"
-    ~description:"Read a file"
-    ~schema:(`Assoc [])
-    ~annotations:ann
-    ~icon
-    ~handler:(Kirin_mcp.Server.Sync (fun _ -> `Null))
-    ();
-  let tools = Kirin_mcp.Server.list_tools server in
-  check int "one tool" 1 (List.length tools);
-  let tool = List.hd tools in
-  check string "tool name" "reader" tool.name;
-  check bool "has annotations" true (Option.is_some tool.annotations);
-  let a = Option.get tool.annotations in
-  check (option string) "title" (Some "My Reader") a.title;
-  check (option bool) "read_only_hint" (Some true) a.read_only_hint;
-  check bool "has icon" true (Option.is_some tool.icon);
-  check string "icon uri" "https://example.com/icon.png" (Option.get tool.icon).uri
-
-let server_tests = [
-  test_case "create" `Quick test_server_create;
-  test_case "add tool" `Quick test_server_add_tool;
-  test_case "call tool" `Quick test_server_call_tool;
-  test_case "add resource" `Quick test_server_add_resource;
-  test_case "read resource" `Quick test_server_read_resource;
-  test_case "add prompt" `Quick test_server_add_prompt;
-  test_case "handle initialize" `Quick test_server_handle_initialize;
-  test_case "handle tools/list" `Quick test_server_handle_tools_list;
-  test_case "add tool with annotations/icon" `Quick test_server_add_tool_with_annotations;
-]
-
-(** {1 Protocol Tests} *)
-
-let test_protocol_tool_json () =
-  let tool : P.tool = {
-    name = "test_tool";
-    description = Some "A test tool";
-    input_schema = `Assoc [("type", `String "object")];
-    annotations = None;
-    icon = None;
-  } in
-  let json = P.tool_to_json tool in
-  check bool "has name field" true
-    (match Yojson.Safe.Util.member "name" json with
-     | `String _ -> true
-     | _ -> false)
-
-let test_protocol_resource_json () =
-  let resource : P.resource = {
-    uri = "file:///test";
-    name = "test";
-    description = Some "Test resource";
-    mime_type = Some "text/plain";
-    icon = None;
-  } in
-  let json = P.resource_to_json resource in
-  check bool "has uri field" true
-    (match Yojson.Safe.Util.member "uri" json with
-     | `String _ -> true
-     | _ -> false)
-
-let test_protocol_version () =
-  check string "protocol version" "2025-11-25" P.protocol_version
-
-let protocol_tests = [
-  test_case "tool json" `Quick test_protocol_tool_json;
-  test_case "resource json" `Quick test_protocol_resource_json;
-  test_case "protocol version" `Quick test_protocol_version;
-]
-
-(** {1 Session Tests} *)
-
-let test_session_create () =
-  let session = Kirin_mcp.Session.create
-    ~server_name:"test"
-    ~server_version:"1.0.0" () in
-  check bool "state is uninitialized" true
-    (Kirin_mcp.Session.state session = Kirin_mcp.Session.Uninitialized)
-
-let test_session_initialize () =
-  let session = Kirin_mcp.Session.create
-    ~server_name:"test"
-    ~server_version:"1.0.0" () in
-  let params : P.initialize_params = {
-    protocol_version = "2025-11-25";
-    capabilities = { roots = None; sampling = None; experimental = None };
-    client_info = { name = "test-client"; version = "1.0"; description = None };
-    _meta = None;
-  } in
-  match Kirin_mcp.Session.handle_initialize session params with
-  | Ok result ->
-    check string "server name" "test" result.server_info.name;
-    check bool "state is initializing" true
-      (Kirin_mcp.Session.state session = Kirin_mcp.Session.Initializing)
-  | Error msg -> fail msg
-
-let test_session_id_generation () =
-  let session = Kirin_mcp.Session.create
-    ~server_name:"test"
-    ~server_version:"1.0.0" () in
-  check (option string) "no session id before init" None
-    (Kirin_mcp.Session.session_id session);
-  let params : P.initialize_params = {
-    protocol_version = "2025-11-25";
-    capabilities = { roots = None; sampling = None; experimental = None };
-    client_info = { name = "test-client"; version = "1.0"; description = None };
-    _meta = None;
-  } in
-  match Kirin_mcp.Session.handle_initialize session params with
-  | Ok _ ->
-    let sid = Kirin_mcp.Session.session_id session in
-    check bool "session id is Some" true (Option.is_some sid);
-    let id_str = Option.get sid in
-    check bool "session id is 32 hex chars" true (String.length id_str = 32)
-  | Error msg -> fail msg
-
-let test_session_id_uniqueness () =
-  let s1 = Kirin_mcp.Session.create ~server_name:"s" ~server_version:"1" () in
-  let s2 = Kirin_mcp.Session.create ~server_name:"s" ~server_version:"1" () in
-  let params : P.initialize_params = {
-    protocol_version = "2025-11-25";
-    capabilities = { roots = None; sampling = None; experimental = None };
-    client_info = { name = "test"; version = "1.0"; description = None };
-    _meta = None;
-  } in
-  ignore (Kirin_mcp.Session.handle_initialize s1 params);
-  ignore (Kirin_mcp.Session.handle_initialize s2 params);
-  let id1 = Option.get (Kirin_mcp.Session.session_id s1) in
-  let id2 = Option.get (Kirin_mcp.Session.session_id s2) in
-  check bool "two sessions have different IDs" true (id1 <> id2)
-
-let test_session_id_hex_format () =
-  let session = Kirin_mcp.Session.create ~server_name:"s" ~server_version:"1" () in
-  let params : P.initialize_params = {
-    protocol_version = "2025-11-25";
-    capabilities = { roots = None; sampling = None; experimental = None };
-    client_info = { name = "test"; version = "1.0"; description = None };
-    _meta = None;
-  } in
-  ignore (Kirin_mcp.Session.handle_initialize session params);
-  let id_str = Option.get (Kirin_mcp.Session.session_id session) in
-  let is_hex c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') in
-  let all_hex = String.to_seq id_str |> Seq.for_all is_hex in
-  check bool "all chars are hex [0-9a-f]" true all_hex
-
-let session_tests = [
-  test_case "create" `Quick test_session_create;
-  test_case "initialize" `Quick test_session_initialize;
-  test_case "session id generation" `Quick test_session_id_generation;
-  test_case "session id uniqueness" `Quick test_session_id_uniqueness;
-  test_case "session id hex format" `Quick test_session_id_hex_format;
-]
-
-(** {1 Tasks Tests} *)
-
-module T = Kirin_mcp.Tasks
-
-let test_tasks_create () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"test-tool" in
-  check string "task id" "task-1" task.id;
-  check string "tool name" "test-tool" task.tool_name;
-  check bool "state is working" true (task.state = T.Working);
-  check bool "no progress" true (Option.is_none task.progress)
-
-let test_tasks_complete () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"add" in
-  let result : P.tool_result = {
-    content = [P.Text "42"];
-    is_error = None;
-    _meta = None;
-  } in
-  (match T.complete_task reg ~id:task.id ~result with
-   | Ok () ->
-     let t = Option.get (T.get_task reg ~id:task.id) in
-     check bool "completed" true (t.state = T.Completed);
-     check bool "has result" true (Option.is_some t.result);
-     check bool "progress is 1.0" true (t.progress = Some 1.0)
-   | Error msg -> fail msg)
-
-let test_tasks_fail () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"fail-tool" in
-  (match T.fail_task reg ~id:task.id ~error:"something broke" with
-   | Ok () ->
-     let t = Option.get (T.get_task reg ~id:task.id) in
-     check bool "failed" true (t.state = T.Failed);
-     check (option string) "error msg" (Some "something broke") t.error
-   | Error msg -> fail msg)
-
-let test_tasks_cancel () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"cancel-me" in
-  (match T.cancel_task reg ~id:task.id with
-   | Ok () ->
-     let t = Option.get (T.get_task reg ~id:task.id) in
-     check bool "cancelled" true (t.state = T.Cancelled)
-   | Error msg -> fail msg)
-
-let test_tasks_cancel_completed_fails () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"done" in
-  let result : P.tool_result = {
-    content = [P.Text "ok"]; is_error = None; _meta = None;
-  } in
-  ignore (T.complete_task reg ~id:task.id ~result);
-  match T.cancel_task reg ~id:task.id with
-  | Ok () -> fail "should not cancel completed task"
-  | Error _ -> ()
-
-let test_tasks_progress () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"slow" in
-  (match T.update_progress reg ~id:task.id ~progress:0.5 ~message:"halfway" () with
-   | Ok () ->
-     let t = Option.get (T.get_task reg ~id:task.id) in
-     check bool "progress 50%" true (t.progress = Some 0.5);
-     check (option string) "progress msg" (Some "halfway") t.progress_message
-   | Error msg -> fail msg)
-
-let test_tasks_input_required () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"interactive" in
-  (match T.request_input reg ~id:task.id with
-   | Ok () ->
-     let t = Option.get (T.get_task reg ~id:task.id) in
-     check bool "input_required" true (t.state = T.Input_required);
-     (* Can cancel from input_required *)
-     (match T.cancel_task reg ~id:task.id with
-      | Ok () -> check bool "cancelled" true
-          ((Option.get (T.get_task reg ~id:task.id)).state = T.Cancelled)
-      | Error msg -> fail msg)
-   | Error msg -> fail msg)
-
-let test_tasks_resume () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"interactive" in
-  ignore (T.request_input reg ~id:task.id);
-  (match T.resume_task reg ~id:task.id with
-   | Ok () ->
-     check bool "working again" true
-       ((Option.get (T.get_task reg ~id:task.id)).state = T.Working)
-   | Error msg -> fail msg)
-
-let test_tasks_list () =
-  let reg = T.create_registry () in
-  ignore (T.create_task reg ~tool_name:"a");
-  ignore (T.create_task reg ~tool_name:"b");
-  ignore (T.create_task reg ~tool_name:"c");
-  check int "three tasks" 3 (List.length (T.list_tasks reg))
-
-let test_tasks_json_roundtrip () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"json-test" in
-  ignore (T.update_progress reg ~id:task.id ~progress:0.75 ~message:"almost" ());
-  let json = T.task_to_json task in
-  match T.task_of_json json with
-  | Ok decoded ->
-    check string "id matches" task.id decoded.id;
-    check string "tool_name matches" "json-test" decoded.tool_name;
-    check bool "state matches" true (decoded.state = T.Working);
-    check bool "progress matches" true (decoded.progress = Some 0.75);
-    check (option string) "message matches" (Some "almost") decoded.progress_message
-  | Error msg -> fail msg
-
-let test_tasks_state_strings () =
-  check string "working" "working" (T.task_state_to_string T.Working);
-  check string "inputRequired" "inputRequired" (T.task_state_to_string T.Input_required);
-  check string "completed" "completed" (T.task_state_to_string T.Completed);
-  check string "failed" "failed" (T.task_state_to_string T.Failed);
-  check string "cancelled" "cancelled" (T.task_state_to_string T.Cancelled);
-  (* Round-trip *)
-  check bool "working rt" true (T.task_state_of_string "working" = Ok T.Working);
-  check bool "inputRequired rt" true (T.task_state_of_string "inputRequired" = Ok T.Input_required);
-  check bool "input_required compat" true (T.task_state_of_string "input_required" = Ok T.Input_required);
-  check bool "unknown fails" true (Result.is_error (T.task_state_of_string "bogus"))
-
-let test_tasks_on_state_change () =
-  let changes = ref [] in
-  let reg = T.create_registry
-    ~on_state_change:(fun task -> changes := (task.id, task.state) :: !changes)
-    () in
-  let task = T.create_task reg ~tool_name:"cb-test" in
-  (* update_progress fires callback *)
-  ignore (T.update_progress reg ~id:task.id ~progress:0.5 ());
-  check int "1 callback after progress" 1 (List.length !changes);
-  (* complete fires callback *)
-  let result : P.tool_result = {
-    content = [P.Text "done"];
-    is_error = None;
-    _meta = None;
-  } in
-  ignore (T.complete_task reg ~id:task.id ~result);
-  check int "2 callbacks total" 2 (List.length !changes);
-  (* Most recent is Completed *)
-  let (_, last_state) = List.hd !changes in
-  check bool "last state is completed" true (last_state = T.Completed)
-
-let test_tasks_set_on_state_change () =
-  let called = ref false in
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"late-cb" in
-  (* Set callback after creation *)
-  T.set_on_state_change reg (fun _ -> called := true);
-  ignore (T.fail_task reg ~id:task.id ~error:"oops");
-  check bool "late-bound callback fires" true !called
-
-let test_tasks_complete_from_failed () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"cfail" in
-  ignore (T.fail_task reg ~id:task.id ~error:"boom");
-  let result = { P.content = [P.Text "late"]; is_error = None; _meta = None } in
-  match T.complete_task reg ~id:task.id ~result with
-  | Error msg -> check bool "mentions working state" true (String.length msg > 0)
-  | Ok () -> fail "should not complete a Failed task"
-
-let test_tasks_fail_from_completed () =
-  let reg = T.create_registry () in
-  let task = T.create_task reg ~tool_name:"fc" in
-  let result = { P.content = [P.Text "ok"]; is_error = None; _meta = None } in
-  ignore (T.complete_task reg ~id:task.id ~result);
-  match T.fail_task reg ~id:task.id ~error:"too-late" with
-  | Error msg -> check bool "mentions working state" true (String.length msg > 0)
-  | Ok () -> fail "should not fail a Completed task"
-
-let test_tasks_not_found () =
-  let reg = T.create_registry () in
-  let result = { P.content = [P.Text "x"]; is_error = None; _meta = None } in
-  let check_err label r =
-    match r with Error msg -> check bool label true (String.length msg > 0) | Ok () -> fail label
+let calls () =
+  let handler = on [ greet ] in
+  check_json "everything in the result"
+    {|{ "resultType": "complete",
+        "content": [ { "type": "text", "text": "Hello Ada" }, { "type": "text", "text": "Hello Ada" } ],
+        "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "test", "version": "1.2.3" } } }|}
+    (call handler "greet" [ ("name", `String "Ada"); ("times", `Int 2) ]);
+  check_failed "an error of the tool" "Nobody is there" (call handler "greet" [ ("name", `String "nobody") ]);
+  let check name why arguments =
+    check_failed name ("Invalid arguments:\n" ^ why) (call handler "greet" arguments)
   in
-  check_err "complete not found" (T.complete_task reg ~id:"ghost" ~result);
-  check_err "fail not found" (T.fail_task reg ~id:"ghost" ~error:"e");
-  check_err "cancel not found" (T.cancel_task reg ~id:"ghost");
-  check_err "progress not found" (T.update_progress reg ~id:"ghost" ~progress:0.5 ());
-  check_err "request_input not found" (T.request_input reg ~id:"ghost");
-  check_err "resume not found" (T.resume_task reg ~id:"ghost");
-  check (option (of_pp Fmt.nop)) "get not found" None (T.get_task reg ~id:"ghost")
-
-let tasks_tests = [
-  test_case "create" `Quick test_tasks_create;
-  test_case "complete" `Quick test_tasks_complete;
-  test_case "fail" `Quick test_tasks_fail;
-  test_case "cancel" `Quick test_tasks_cancel;
-  test_case "cancel completed fails" `Quick test_tasks_cancel_completed_fails;
-  test_case "progress" `Quick test_tasks_progress;
-  test_case "input required" `Quick test_tasks_input_required;
-  test_case "resume" `Quick test_tasks_resume;
-  test_case "list" `Quick test_tasks_list;
-  test_case "json roundtrip" `Quick test_tasks_json_roundtrip;
-  test_case "state strings" `Quick test_tasks_state_strings;
-  test_case "on_state_change callback" `Quick test_tasks_on_state_change;
-  test_case "set_on_state_change late" `Quick test_tasks_set_on_state_change;
-  test_case "complete from failed" `Quick test_tasks_complete_from_failed;
-  test_case "fail from completed" `Quick test_tasks_fail_from_completed;
-  test_case "not found" `Quick test_tasks_not_found;
-]
-
-(** {1 Tool Annotations Tests} *)
-
-let test_annotations_defaults () =
-  let ann : P.tool_annotations = {
-    title = None;
-    read_only_hint = None;
-    destructive_hint = None;
-    idempotent_hint = None;
-    open_world_hint = None;
-  } in
-  let json = P.tool_annotations_to_json ann in
-  (* All None fields should produce empty object *)
-  check bool "empty annotations" true
-    (match json with `Assoc [] -> true | _ -> false)
-
-let test_annotations_populated () =
-  let ann : P.tool_annotations = {
-    title = Some "Read File";
-    read_only_hint = Some true;
-    destructive_hint = Some false;
-    idempotent_hint = Some true;
-    open_world_hint = Some false;
-  } in
-  let json = P.tool_annotations_to_json ann in
-  let json_str = Yojson.Safe.to_string json in
-  check bool "has title" true (String.length json_str > 0);
-  check bool "has readOnlyHint" true
-    (Yojson.Safe.Util.member "readOnlyHint" json = `Bool true)
-
-let test_annotations_in_tool () =
-  let tool : P.tool = {
-    name = "safe_read";
-    description = Some "Read a file safely";
-    input_schema = `Assoc [("type", `String "object")];
-    annotations = Some {
-      title = Some "Safe Read";
-      read_only_hint = Some true;
-      destructive_hint = Some false;
-      idempotent_hint = Some true;
-      open_world_hint = Some false;
-    };
-    icon = None;
-  } in
-  let json = P.tool_to_json tool in
-  check bool "has annotations" true
-    (Yojson.Safe.Util.member "annotations" json <> `Null)
-
-let annotations_tests = [
-  test_case "defaults (empty)" `Quick test_annotations_defaults;
-  test_case "populated" `Quick test_annotations_populated;
-  test_case "in tool" `Quick test_annotations_in_tool;
-]
-
-(** {1 Icon Tests} *)
-
-let test_icon_encoding () =
-  let icon : P.icon = { uri = "https://example.com/icon.png" } in
-  let json = P.icon_to_json icon in
-  check bool "has uri" true
-    (Yojson.Safe.Util.member "uri" json = `String "https://example.com/icon.png")
-
-let test_icon_in_tool () =
-  let tool : P.tool = {
-    name = "with_icon";
-    description = None;
-    input_schema = `Assoc [];
-    annotations = None;
-    icon = Some { uri = "data:image/svg+xml;base64,abc" };
-  } in
-  let json = P.tool_to_json tool in
-  check bool "has icon field" true
-    (Yojson.Safe.Util.member "icon" json <> `Null)
-
-let icon_tests = [
-  test_case "encoding" `Quick test_icon_encoding;
-  test_case "in tool" `Quick test_icon_in_tool;
-]
-
-(** {1 Meta Tests} *)
-
-let test_meta_extraction () =
-  let params = Some (`Assoc [
-    ("name", `String "test");
-    ("_meta", `Assoc [("progressToken", `String "tok-1")]);
-  ]) in
-  match J.extract_meta params with
-  | Some meta ->
-    check bool "has progressToken" true
-      (Yojson.Safe.Util.member "progressToken" meta = `String "tok-1")
-  | None -> fail "expected _meta"
-
-let test_meta_absent () =
-  let params = Some (`Assoc [("name", `String "test")]) in
-  check bool "no _meta" true (Option.is_none (J.extract_meta params))
-
-let test_meta_null_params () =
-  check bool "null params" true (Option.is_none (J.extract_meta None))
-
-let meta_tests = [
-  test_case "extraction" `Quick test_meta_extraction;
-  test_case "absent" `Quick test_meta_absent;
-  test_case "null params" `Quick test_meta_null_params;
-]
-
-(** {1 Capabilities Tests} *)
-
-let test_capabilities_structured () =
-  let caps : P.server_capabilities = {
-    tools = Some { list_changed = Some true };
-    resources = Some { subscribe = Some true; list_changed = None };
-    prompts = Some { list_changed = None };
-    logging = Some true;
-  } in
-  let json = P.server_capabilities_to_json caps in
-  let tools_json = Yojson.Safe.Util.member "tools" json in
-  check bool "tools not null" true (tools_json <> `Null);
-  check bool "tools.listChanged" true
-    (Yojson.Safe.Util.member "listChanged" tools_json = `Bool true)
-
-let test_capabilities_empty () =
-  let caps : P.server_capabilities = {
-    tools = None;
-    resources = None;
-    prompts = None;
-    logging = None;
-  } in
-  let json = P.server_capabilities_to_json caps in
-  check bool "tools is null" true
-    (Yojson.Safe.Util.member "tools" json = `Null)
-
-let capabilities_tests = [
-  test_case "structured" `Quick test_capabilities_structured;
-  test_case "empty" `Quick test_capabilities_empty;
-]
-
-(** {1 Adapter (Streamable HTTP) Tests} *)
-
-module A = Kirin.Mcp
-
-let test_adapter_session_header () =
-  check string "header name" "mcp-session-id" A.session_header
-
-let test_adapter_is_init_single () =
-  let json = `Assoc [
-    ("jsonrpc", `String "2.0");
-    ("id", `Int 1);
-    ("method", `String P.Method.initialize);
-    ("params", `Assoc []);
-  ] in
-  check bool "single initialize request" true
-    (A.is_initialize_request json)
-
-let test_adapter_is_init_batch () =
-  let init_req = `Assoc [
-    ("jsonrpc", `String "2.0");
-    ("id", `Int 1);
-    ("method", `String P.Method.initialize);
-  ] in
-  let ping_req = `Assoc [
-    ("jsonrpc", `String "2.0");
-    ("id", `Int 2);
-    ("method", `String P.Method.ping);
-  ] in
-  check bool "batch containing initialize" true
-    (A.is_initialize_request (`List [init_req; ping_req]));
-  check bool "batch without initialize" false
-    (A.is_initialize_request (`List [ping_req]))
-
-let test_adapter_is_init_non_init () =
-  let json = `Assoc [
-    ("jsonrpc", `String "2.0");
-    ("id", `Int 1);
-    ("method", `String P.Method.tools_list);
-  ] in
-  check bool "tools/list is not initialize" false
-    (A.is_initialize_request json)
-
-let test_adapter_is_init_malformed () =
-  check bool "null is not initialize" false
-    (A.is_initialize_request `Null);
-  check bool "string is not initialize" false
-    (A.is_initialize_request (`String "hello"));
-  check bool "object without method" false
-    (A.is_initialize_request (`Assoc [("id", `Int 1)]));
-  check bool "empty batch" false
-    (A.is_initialize_request (`List []))
-
-let contains_substring ~needle haystack =
-  let n = String.length needle and h = String.length haystack in
-  let rec go i =
-    i + n <= h && (String.sub haystack i n = needle || go (i + 1))
+  check "nothing" "name is required" [];
+  check "two mistakes" "name must be at least 1 characters\ntimes must be a whole number"
+    [ ("name", `String ""); ("times", `String "2") ];
+  check "a name that nobody knows" "age is not a known field" [ ("name", `String "Ada"); ("age", `Int 36) ];
+  let check name params =
+    check_error name ~id:(`Int 1) ~status:200 ~code:(-32602) (ask handler "tools/call" params)
   in
-  go 0
+  check "an unknown tool" (M.call "bye" []);
+  check "no name" [];
+  check "a list of arguments" [ ("name", `String "greet"); ("arguments", `List []) ];
+  check_failed "no arguments" "Invalid arguments:\nname is required"
+    (result "no arguments" (ask handler "tools/call" [ ("name", `String "greet") ]))
 
-(* A tool that raises must not leak the exception text to the client. The
-   POST handler catches the exception; the response carries a generic
-   Internal_error message and the text goes to the server log only. *)
-let test_adapter_tool_exception_not_leaked () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  let secret = "SECRET-db-password-hunter2" in
-  Kirin_mcp.Server.add_tool_sync server
-    ~name:"boom"
-    ~description:"Always raises"
-    ~schema:(S.object_ ~required:[] [])
-    ~handler:(fun _ -> failwith secret)
-    ();
-  let routes = A.routes ~ctx server in
-  let body =
-    Yojson.Safe.to_string
-      (`Assoc [
-        ("jsonrpc", `String "2.0");
-        ("id", `Int 1);
-        ("method", `String P.Method.tools_call);
-        ("params", `Assoc [("name", `String "boom"); ("arguments", `Assoc [])]);
-      ])
+let structured_results () =
+  let pair result =
+    Mcp.structured_tool "pair" ~description:"" (Schema.return ())
+      ~output:
+        Schema.(
+          let+ a = field "a" (int ()) and+ b = optional_field "b" (string ()) and+ c = optional_field "c" json in
+          (a, b, c))
+      (fun _ () -> result)
   in
-  let req =
-    Kirin.Request.make `POST "/mcp" ~headers:[("content-type", "application/json")] ~body
+  let call json = call (on [ pair json ]) "pair" [] in
+  let good = call (Ok (`Assoc [ ("a", `Int 1); ("b", `String "x") ])) in
+  check_json "for programs" {|{ "a": 1, "b": "x" }|} (at "structuredContent" good);
+  check_json "and as text" {|[ { "type": "text", "text": "{\"a\":1,\"b\":\"x\"}" } ]|} (at "content" good);
+  check_failed "an error" "no pair" (call (Error "no pair"));
+  let log =
+    log_of (fun () ->
+      List.iter
+        (fun (name, json) ->
+          check_failed name "The tool failed because of an internal error." (call (Ok json)))
+        [ ("another shape", `Assoc [ ("a", `String "1") ]);
+          ("a member that nobody has declared", `Assoc [ ("a", `Int 1); ("password", `String "x") ]);
+          ("a number that JSON does not have", `Assoc [ ("a", `Int 1); ("c", `Float nan) ]);
+          ("a text that is not UTF-8", `Assoc [ ("a", `Int 1); ("c", `String "\xff") ]) ])
   in
-  let resp = Kirin.router routes req in
-  let resp_body =
-    match Kirin.Response.body resp with
-    | Kirin.Response.String s -> s
-    | Kirin.Response.(Stream _ | Upgrade _ | Problem _) ->
-      fail "expected a string body"
+  check_log "the log says what is wrong with it" "a must be a whole number" log;
+  check_log "and what is too much" "password is not a known field" log
+
+(* A schema that the application has from somewhere else. *)
+let json_schemas () =
+  let schema =
+    Yojson.Safe.from_string
+      {|{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+          "properties": { "city": { "type": "string" }, "near": { "$ref": "#/$defs/place" } },
+          "$defs": { "place": { "type": [ "number", "null" ] } }, "required": [ "city" ] }|}
   in
-  check bool "exception text not in response" false
-    (contains_substring ~needle:secret resp_body);
-  let error =
-    Yojson.Safe.Util.member "error" (Yojson.Safe.from_string resp_body)
+  let echo =
+    Mcp.json_tool "echo" ~title:"Echo" ~description:"Says it again" ~read_only:true schema (fun _ arguments ->
+      match arguments with
+      | `Assoc [ ("city", `Null) ] -> Error "city has to be a text"
+      | _ -> Ok [ Mcp.text (Yojson.Safe.to_string arguments) ])
   in
-  check int "JSON-RPC internal error code" (-32603)
-    Yojson.Safe.Util.(error |> member "code" |> to_int)
+  let handler = on [ echo ] in
+  Alcotest.check M.json "clients get it as it is"
+    (`Assoc
+      [ ("name", `String "echo"); ("title", `String "Echo"); ("description", `String "Says it again");
+        ("inputSchema", schema); ("annotations", `Assoc [ ("readOnlyHint", `Bool true) ]) ])
+    (at "tools.0" (result "the list" (ask handler "tools/list" [])));
+  let text = at "content.0.text" in
+  check_json "the arguments as they came" {|"{\"city\":7,\"b\":[1.5,null]}"|}
+    (text (call handler "echo" [ ("city", `Int 7); ("b", `List [ `Float 1.5; `Null ]) ]));
+  check_json "no arguments" {|"{}"|}
+    (text (result "none" (ask handler "tools/call" [ ("name", `String "echo") ])));
+  check_failed "the tool finds a mistake" "city has to be a text" (call handler "echo" [ ("city", `Null) ]);
+  let declare schema : unit Mcp.feature = Mcp.json_tool "a" ~description:"" schema (fun _ _ -> Ok []) in
+  List.iter
+    (fun (name, schema) -> refuses name (fun () -> declare (Yojson.Safe.from_string schema)))
+    [ ("anything", "true"); ("a list", "[]"); ("no type", "{}"); ("a text", {|{ "type": "string" }|});
+      ("also null", {|{ "type": [ "object", "null" ] }|});
+      ( "an argument in a header",
+        {|{ "type": "object", "properties": { "a": { "allOf": [ { "x-mcp-header": "Region" } ] } } }|} ) ];
+  let with_title title = `Assoc [ ("type", `String "object"); ("title", title) ] in
+  refuses "a text that is not UTF-8" (fun () -> declare (with_title (`String "\xff")));
+  refuses "a number that JSON does not have" (fun () -> declare (with_title (`Float nan)))
 
-let test_adapter_unreadable_json () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let ctx = Kirin_mcp.Server.{ sw; clock = Eio.Stdenv.clock env } in
-  let routes = A.routes ~ctx (Kirin_mcp.Server.create ()) in
-  List.iteri
-    (fun i body ->
-      let response = Kirin.router routes (Kirin.Request.make `POST "/mcp" ~body) in
-      check int (Printf.sprintf "status, body %d" i) 400 (Kirin.Response.status_code response);
-      match Kirin.Response.body response with
-      | Kirin.Response.String text ->
-        check int (Printf.sprintf "JSON-RPC parse error, body %d" i) (-32700)
-          Yojson.Safe.Util.(Yojson.Safe.from_string text |> member "error" |> member "code" |> to_int)
-      | Kirin.Response.(Stream _ | Upgrade _ | Problem _) -> fail "expected a string body")
-    [ ""; "{"; String.make 1_000_000 '['; {|{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":NaN}}|} ]
-
-let adapter_tests = [
-  test_case "session header constant" `Quick test_adapter_session_header;
-  test_case "is_initialize single" `Quick test_adapter_is_init_single;
-  test_case "is_initialize batch" `Quick test_adapter_is_init_batch;
-  test_case "is_initialize non-init" `Quick test_adapter_is_init_non_init;
-  test_case "is_initialize malformed" `Quick test_adapter_is_init_malformed;
-  test_case "tool exception not leaked" `Quick
-    test_adapter_tool_exception_not_leaked;
-  test_case "unreadable JSON" `Quick test_adapter_unreadable_json;
-]
-
-(** {1 Transport Tests} *)
-
-module Tr = Kirin_mcp.Transport
-
-let test_transport_stdio_create () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let r, w = Eio_unix.pipe sw in
-  let ic = Eio.Buf_read.of_flow r ~max_size:4096 in
-  Eio.Buf_write.with_flow w @@ fun oc ->
-  let transport = Tr.of_stdio ~ic ~oc in
-  check bool "is_stdio" true (Tr.is_stdio transport);
-  check bool "not streamable" false (Tr.is_streamable_http transport)
-
-let test_transport_streamable_http_create () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  check bool "is_streamable_http" true (Tr.is_streamable_http transport);
-  check bool "not stdio" false (Tr.is_stdio transport)
-
-let test_transport_session_id_stdio () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let r, w = Eio_unix.pipe sw in
-  let ic = Eio.Buf_read.of_flow r ~max_size:4096 in
-  Eio.Buf_write.with_flow w @@ fun oc ->
-  let transport = Tr.of_stdio ~ic ~oc in
-  check (option string) "stdio session_id is None" None (Tr.session_id transport);
-  Tr.set_session_id transport "ignored";
-  check (option string) "still None after set" None (Tr.session_id transport)
-
-let test_transport_session_id_streamable () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  check (option string) "initial session_id is None" None (Tr.session_id transport);
-  Tr.set_session_id transport "test-session-42";
-  check (option string) "session_id after set" (Some "test-session-42") (Tr.session_id transport)
-
-let test_transport_queue_message_streamable () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  let msg = J.Notification (J.make_notification ~method_:"test/ping" ()) in
-  Tr.queue_message transport msg;
-  let read_msg = Tr.read_message transport in
-  match read_msg with
-  | J.Notification n ->
-    check string "method matches" "test/ping" n.method_
-  | _ -> fail "expected Notification"
-
-let test_transport_queue_on_stdio_fails () =
-  Eio_main.run @@ fun _env ->
-  Eio.Switch.run @@ fun sw ->
-  let r, w = Eio_unix.pipe sw in
-  let ic = Eio.Buf_read.of_flow r ~max_size:4096 in
-  Eio.Buf_write.with_flow w @@ fun oc ->
-  let transport = Tr.of_stdio ~ic ~oc in
-  let msg = J.Notification (J.make_notification ~method_:"test/ping" ()) in
-  match Tr.queue_message transport msg with
-  | exception Tr.Transport_error _ -> ()
-  | _ -> fail "expected Transport_error"
-
-let test_transport_send_http_request_timeout () =
-  Eio_main.run @@ fun env ->
-  let clock = Eio.Stdenv.clock env in
-  let t = match Tr.of_streamable_http () with
-    | Tr.Streamable_http x -> x
-    | Tr.Stdio _ -> fail "expected Streamable_http"
+(* The client gets to know nothing about the inside of the application. *)
+let failures () =
+  let fail _ = failwith "a secret" in
+  (* To read an argument runs a function of the application, too. *)
+  let argument = Schema.(field "a" (map fail (string ()))) in
+  let handler =
+    on
+      [ Mcp.tool "tool" ~description:"" (Schema.return ()) (fun call () -> fail call);
+        Mcp.tool "reading" ~description:"" argument (fun _ () -> Ok []);
+        Mcp.resource ~name:"resource" "a://b" fail;
+        Mcp.template ~name:"template" "c://{d}" Schema.(field "d" (string ())) (fun call _ -> fail call);
+        Mcp.template ~name:"reading" "e://{a}" argument (fun _ () -> None);
+        Mcp.prompt "prompt" (Schema.return ()) (fun call () -> fail call);
+        Mcp.prompt "reading" argument (fun _ () -> Ok []) ]
   in
-  let req = J.make_request ~id:(J.Int 1) ~method_:"test/nop" () in
-  let before = List.length t.pending_requests in
-  match Tr.send_http_request ~clock ~timeout:0.05 t req with
-  | exception Tr.Transport_error msg ->
-    check bool "error mentions timeout"
-      true
-      (String.length msg > 0
-       && (try let _ = Str.search_forward (Str.regexp_string "timed out") msg 0 in true
-           with Not_found -> false));
-    check int "pending entry deregistered after timeout"
-      before
-      (List.length t.pending_requests)
-  | _ -> fail "expected Transport_error after timeout"
-
-let transport_tests = [
-  test_case "stdio create" `Quick test_transport_stdio_create;
-  test_case "streamable http create" `Quick test_transport_streamable_http_create;
-  test_case "session id stdio" `Quick test_transport_session_id_stdio;
-  test_case "session id streamable" `Quick test_transport_session_id_streamable;
-  test_case "queue message streamable" `Quick test_transport_queue_message_streamable;
-  test_case "queue on stdio fails" `Quick test_transport_queue_on_stdio_fails;
-  test_case "send_http_request timeout deregisters pending"
-    `Quick test_transport_send_http_request_timeout;
-]
-
-(** {1 Client Tests} *)
-
-module C = Kirin_mcp.Client
-
-let test_client_create () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  let client = C.create transport in
-  check bool "not initialized" false (C.is_initialized client);
-  check (option (of_pp Fmt.nop)) "no server_caps" None (C.server_capabilities client);
-  check (option (of_pp Fmt.nop)) "no server_info" None (C.server_info client)
-
-let test_client_next_id () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  let client = C.create transport in
-  let id0 = C.next_id client in
-  let id1 = C.next_id client in
-  let id2 = C.next_id client in
-  check bool "id0 is Int 0" true (id0 = J.Int 0);
-  check bool "id1 is Int 1" true (id1 = J.Int 1);
-  check bool "id2 is Int 2" true (id2 = J.Int 2)
-
-let test_client_next_id_monotonic () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  let client = C.create transport in
-  let ids = List.init 100 (fun _ -> C.next_id client) in
-  let ints = List.map (function J.Int i -> i | _ -> -1) ids in
-  let rec is_sorted = function
-    | [] | [_] -> true
-    | a :: (b :: _ as rest) -> a < b && is_sorted rest
+  let log =
+    log_of (fun () ->
+      let failed = "The tool failed because of an internal error." in
+      check_failed "a tool" failed (call handler "tool" []);
+      check_failed "its argument" failed (call handler "reading" [ ("a", `String "") ]);
+      let check name meth params =
+        let response = ask handler meth params in
+        check_error name ~id:(`Int 1) ~status:200 ~code:(-32603) response;
+        check_json name {|"Internal error"|} (at "error.message" (body response))
+      in
+      check "a resource" "resources/read" [ ("uri", `String "a://b") ];
+      check "a template" "resources/read" [ ("uri", `String "c://d") ];
+      check "its variable" "resources/read" [ ("uri", `String "e://f") ];
+      check "a prompt" "prompts/get" [ ("name", `String "prompt") ];
+      check "an argument of one" "prompts/get" (M.call "reading" [ ("a", `String "") ]))
   in
-  check bool "100 IDs strictly increasing" true (is_sorted ints)
+  List.iter
+    (fun what -> check_log "the log" (Printf.sprintf "MCP: %s failed: Failure(\"a secret\")" what) log)
+    [ "the tool tool"; "the tool reading"; "the resource a://b"; "the resource c://{d}"; "the resource e://{a}";
+      "the prompt prompt"; "the prompt reading" ]
 
-let test_client_create_with_deadline_set () =
-  Eio_main.run @@ fun env ->
-  let clock = Eio.Stdenv.clock env in
-  let transport = Tr.of_streamable_http () in
-  let client = C.create ~deadline:(clock, 2.5) transport in
-  check (option (float 0.0001)) "deadline seconds stored" (Some 2.5)
-    (Option.map snd client.C.default_deadline)
+let contents () =
+  let all =
+    Mcp.
+      [ text "넷"; image ~mime:"image/png" "\xfb\xff"; audio ~mime:"audio/wav" "RIFF";
+        embed ~uri:"a://b" (document ~mime:"text/plain" "c"); embed ~uri:"a://b" (binary "\x00");
+        link ~name:"n" "a://b"; link ~title:"t" ~description:"d" ~mime:"m/m" ~name:"n" "a://b" ]
+  in
+  let tool = Mcp.tool "all" ~description:"" (Schema.return ()) (fun _ () -> Ok all) in
+  check_json "every kind"
+    {|[ { "type": "text", "text": "넷" },
+        { "type": "image", "data": "+/8=", "mimeType": "image/png" },
+        { "type": "audio", "data": "UklGRg==", "mimeType": "audio/wav" },
+        { "type": "resource", "resource": { "uri": "a://b", "mimeType": "text/plain", "text": "c" } },
+        { "type": "resource", "resource": { "uri": "a://b", "blob": "AA==" } },
+        { "type": "resource_link", "uri": "a://b", "name": "n" },
+        { "type": "resource_link", "uri": "a://b", "name": "n", "title": "t", "description": "d",
+          "mimeType": "m/m" } ]|}
+    (at "content" (call (on [ tool ]) "all" []));
+  let broken = "\xff" in
+  List.iter
+    (fun (name, make) -> refuses name (fun () : Mcp.content -> make ()))
+    [ ("a text", fun () -> Mcp.text broken); ("the type of a picture", fun () -> Mcp.image ~mime:broken "");
+      ("a document", fun () -> Mcp.embed ~uri:"a://b" (Mcp.document broken));
+      ("the type of a document", fun () -> Mcp.embed ~uri:"a://b" (Mcp.document ~mime:broken ""));
+      ("the address of a document", fun () -> Mcp.embed ~uri:broken (Mcp.document ""));
+      ("the name of a link", fun () -> Mcp.link ~name:broken "a://b");
+      ("the title of a link", fun () -> Mcp.link ~name:"n" ~title:broken "a://b") ];
+  let tool =
+    Mcp.tool "report" ~description:"" (Schema.return ()) (fun call () ->
+      refuses "a message about the progress" (fun () -> Mcp.progress call ~message:broken 1.);
+      Ok [ Mcp.text "done" ])
+  in
+  check_json "the tool goes on" {|"done"|} (at "content.0.text" (call (on [ tool ]) "report" []))
 
-let test_client_create_no_deadline_defaults_to_none () =
-  Eio_main.run @@ fun _env ->
-  let transport = Tr.of_streamable_http () in
-  let client = C.create transport in
-  check bool "default_deadline None" true
-    (Option.is_none client.C.default_deadline)
+(* Without a connection the work is done before anybody looks at its reports. So
+   the client is as slow as it can be, and gets only the last one. *)
+let progress () =
+  let tool =
+    Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
+      Mcp.progress call 1. ~total:3.;
+      Mcp.progress call 2. ~total:3. ~message:"nearly";
+      Ok [ Mcp.text "done" ])
+  in
+  let handler = on [ tool ] in
+  let response = ask handler ~token:(`String "abc") "tools/call" (M.call "work" []) in
+  Alcotest.(check (option string)) "an event stream" (Some "text/event-stream")
+    (Response.header "content-type" response);
+  (match M.events (Response.body_to_string response) with
+   | [ report; answer ] ->
+     check_json "the last report"
+       {|{ "jsonrpc": "2.0", "method": "notifications/progress",
+           "params": { "progressToken": "abc", "progress": 2.0, "total": 3.0, "message": "nearly" } }|}
+       report;
+     check_json "the answer comes last" {|"done"|} (at "result.content.0.text" answer);
+     check_json "with its id" "1" (at "id" answer)
+   | events -> Alcotest.failf "%d events" (List.length events));
+  let response = ask handler "tools/call" (M.call "work" []) in
+  check_json "nobody has asked for reports" {|"done"|} (at "result.content.0.text" (body response));
+  let reports values =
+    let tool =
+      Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
+        List.iter (Mcp.progress call) values;
+        Ok [])
+    in
+    let response = ask (on [ tool ]) ~token:(`Int 7) "tools/call" (M.call "work" []) in
+    let value event = match at "params.progress" event with `Float value -> Some value | _ -> None in
+    match Response.header "content-type" response with
+    | Some "text/event-stream" -> List.filter_map value (M.events (Response.body_to_string response))
+    | _ -> []
+  in
+  Alcotest.(check (list (list (float 0.)))) "only numbers are sent" [ [ -5. ]; []; []; []; [ 2. ] ]
+    (List.map reports [ [ -5. ]; [ nan ]; [ infinity ]; [ neg_infinity ]; [ 1.; nan; 2.; infinity ] ]);
+  Alcotest.(check (list (list (float 0.)))) "a lower one does not take the place of a higher one"
+    [ [ 10. ]; [ 7. ] ]
+    (List.map reports [ [ 10.; 5. ]; [ 3.; 7.; 7.; 6. ] ]);
+  let tool =
+    Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
+      Mcp.progress call 1. ~total:nan;
+      Ok [])
+  in
+  let response = ask (on [ tool ]) ~token:(`Int 7) "tools/call" (M.call "work" []) in
+  check_json "an end that is no number is left out" {|{ "progressToken": 7, "progress": 1.0 }|}
+    (at "params" (List.hd (M.events (Response.body_to_string response))))
 
-(* The client deadline is short and the outer guard is 20x longer, so the
-   test does not depend on a tight wall-clock margin. If send_request stops
-   forwarding the deadline, the request waits forever and the outer guard
-   turns that hang into a failure. *)
-let client_deadline_s = 0.05
-let outer_guard_s = 1.0
+(* -- resources -------------------------------------------------------------- *)
 
-let test_client_send_request_applies_deadline () =
-  Eio_main.run @@ fun env ->
-  let clock = Eio.Stdenv.clock env in
-  (* Nothing ever resolves this transport's pending requests. *)
-  let transport = Tr.of_streamable_http () in
-  let client = C.create ~deadline:(clock, client_deadline_s) transport in
-  match
-    Eio.Time.with_timeout clock outer_guard_s (fun () ->
-      match C.send_request client ~method_:"test/nop" () with
-      | _ -> Ok `Answered
-      | exception Tr.Transport_error _ -> Ok `Transport_timeout)
-  with
-  | Ok `Transport_timeout -> ()
-  | Ok `Answered -> fail "transport that never answers returned a response"
-  | Error `Timeout -> fail "client deadline was not forwarded: outer guard fired"
+let readme =
+  Mcp.resource ~name:"readme" ~title:"Read me" ~description:"What it is" ~mime:"text/markdown" "docs://readme"
+    (fun _ -> Some (Mcp.document "# Kirin"))
 
-let client_tests = [
-  test_case "create" `Quick test_client_create;
-  test_case "next_id" `Quick test_client_next_id;
-  test_case "next_id monotonic" `Quick test_client_next_id_monotonic;
-  test_case "create with deadline set" `Quick
-    test_client_create_with_deadline_set;
-  test_case "create without deadline defaults to None" `Quick
-    test_client_create_no_deadline_defaults_to_none;
-  test_case "send_request applies the client deadline" `Quick
-    test_client_send_request_applies_deadline;
-]
+let order =
+  Mcp.template ~name:"order" ~mime:"application/json" "shop://orders/{id}"
+    Schema.(field "id" (int ()))
+    (fun _ id -> if id = 7 then Some (Mcp.document "{}") else None)
 
-(** {1 Governance Tests} *)
+let read handler uri = ask handler "resources/read" [ ("uri", `String uri) ]
 
-module G = Kirin_mcp.Governance
+let resources () =
+  let logo = Mcp.resource ~name:"logo" ~mime:"image/*" "docs://logo" (fun _ -> Some (Mcp.binary ~mime:"image/png" "\x00")) in
+  let handler = on [ order; readme; logo ] in
+  let result name meth params = result name (ask handler meth params) in
+  check_json "the list"
+    {|[ { "uri": "docs://readme", "name": "readme", "title": "Read me", "description": "What it is",
+          "mimeType": "text/markdown" },
+        { "uri": "docs://logo", "name": "logo", "mimeType": "image/*" } ]|}
+    (at "resources" (result "resources/list" "resources/list" []));
+  check_json "the templates"
+    {|[ { "uriTemplate": "shop://orders/{id}", "name": "order", "mimeType": "application/json" } ]|}
+    (at "resourceTemplates" (result "templates" "resources/templates/list" []));
+  let check name uri expected =
+    check_json name expected (at "contents" (result name "resources/read" [ ("uri", `String uri) ]))
+  in
+  check "a text" "docs://readme"
+    {|[ { "uri": "docs://readme", "mimeType": "text/markdown", "text": "# Kirin" } ]|};
+  check "bytes that say what they are" "docs://logo"
+    {|[ { "uri": "docs://logo", "mimeType": "image/png", "blob": "AA==" } ]|};
+  check "one of a template" "shop://orders/7"
+    {|[ { "uri": "shop://orders/7", "mimeType": "application/json", "text": "{}" } ]|};
+  (* The last one has nothing at all to do with the application. The first one
+     may be there, for somebody else. *)
+  List.iter
+    (fun uri ->
+      let response = read handler uri in
+      check_error uri ~id:(`Int 1) ~status:200 ~code:(-32602) response;
+      Alcotest.check M.json (uri ^ ": the same for all")
+        (`Assoc
+          [ ("code", `Int (-32602)); ("message", `String "Resource not found");
+            ("data", `Assoc [ ("uri", `String uri) ]) ])
+        (at "error" (body response)))
+    [ "shop://orders/8"; "shop://orders/x"; "docs://readme/"; "nothing" ];
+  check_error "no address" ~id:(`Int 1) ~status:200 ~code:(-32602) (ask handler "resources/read" [])
 
-let test_governance_audit_log_create () =
-  Eio_main.run @@ fun _env ->
-  let log = G.create_audit_log ~max_events:10 () in
-  let events = G.recent_events log 100 in
-  check int "empty log" 0 (List.length events)
+(* What the variables of a template are for an address. *)
+let templates () =
+  let two address =
+    Mcp.template ~name:"two" address
+      Schema.(
+        let+ a = field "a" (string ()) and+ b = field "b" (string ()) in
+        (a, b))
+      (fun _ (a, b) -> Some (Mcp.document (a ^ "|" ^ b)))
+  in
+  let one address =
+    Mcp.template ~name:"one" address Schema.(field "a" (string ())) (fun _ a -> Some (Mcp.document a))
+  in
+  let check template uri expected =
+    let found =
+      match at "result.contents.0.text" (body (read (on [ template ]) uri)) with
+      | `String text -> Some text
+      | _ -> None
+    in
+    Alcotest.(check (option string)) uri expected found
+  in
+  check (one "x://{a}") "x://1" (Some "1");
+  check (one "x://{a}") "x://" None;
+  check (one "x://{a}") "x://1/2" None;
+  check (one "x://{a}") "x://1%2F%EB%84%B7" (Some "1/넷");
+  check (one "x://{a}") "y://1" None;
+  check (one "x://{a}/end") "x://1/end" (Some "1");
+  check (one "x://{a}/end") "x:///end" None;
+  check (one "x://{a}/end") "x://1/end/end" None;
+  check (one "x://{a}/end") "x://1" None;
+  check (one "x://{+a}") "x://1/../2" (Some "1/../2");
+  check (one "x://{+a}") "x://" None;
+  check (two "x://{a}/{b}") "x://1/2" (Some "1|2");
+  check (two "x://{a}/{b}") "x://1/2/3" None;
+  check (two "x://{a}/{+b}") "x://1/2/3" (Some "1|2/3");
+  check (two "x://{a}.{b}") "x://1.2.3" (Some "1|2.3");
+  check (two "x://{a}.{b}") "x://.1.2" (Some ".1|2");
+  check (two "x://{b}-{a}") "x://1-2" (Some "2|1");
+  (* The one that is declared first, and a fixed address before all. *)
+  let fixed = Mcp.resource ~name:"fixed" "x://1" (fun _ -> Some (Mcp.document "fixed")) in
+  let text = at "result.contents.0.text" (body (read (on [ one "x://{a}"; one "x://{+a}"; fixed ]) "x://1")) in
+  check_json "a fixed address" {|"fixed"|} text;
+  List.iter
+    (fun address -> refuses address (fun () -> one address))
+    [ "x://a"; "x://{a"; "x://a}"; "x://{a}}"; "x://{{a}"; "x://{}"; "x://{+a}/b"; "x://{a*}"; "x://{?a}";
+      "x://{b}"; "x://{a}/{b}"; "x://{a}/{a}"; "x://{a} b"; "{a}"; "/{a}"; "" ];
+  List.iter
+    (fun address -> refuses address (fun () -> two address))
+    [ "x://{a}{b}"; "x://{+a}/{b}"; "x://{+a}{b}" ];
+  List.iter
+    (fun address -> refuses address (fun () -> Mcp.resource ~name:"r" address (fun _ -> None)))
+    [ "readme"; "/readme"; "://readme"; "1://readme"; "a b://c"; "docs://read me"; "docs://\n"; "docs://넷";
+      "" ]
 
-let test_governance_audit_record_and_retrieve () =
-  Eio_main.run @@ fun _env ->
-  let log = G.create_audit_log ~max_events:10 () in
-  let event = G.tool_call_event ~tool_name:"test_tool" ~outcome:"success" () in
-  G.record_event log event;
-  let events = G.recent_events log 10 in
-  check int "one event" 1 (List.length events);
-  let e = List.hd events in
-  check (option string) "tool name" (Some "test_tool") e.tool_name;
-  check string "outcome" "success" e.outcome
+(* -- prompts ---------------------------------------------------------------- *)
 
-let test_governance_audit_eviction () =
-  Eio_main.run @@ fun _env ->
-  let log = G.create_audit_log ~max_events:3 () in
-  for i = 0 to 4 do
-    let event = G.tool_call_event
-      ~tool_name:(Printf.sprintf "tool_%d" i) ~outcome:"success" () in
-    G.record_event log event
-  done;
-  let events = G.recent_events log 10 in
-  check int "max 3 events" 3 (List.length events);
-  (* oldest events (0,1) evicted; events 2,3,4 remain *)
-  let first = List.hd events in
-  check (option string) "oldest is tool_2" (Some "tool_2") first.tool_name
+let review =
+  Mcp.prompt "review" ~title:"Review" ~description:"Looks at a text"
+    Schema.(
+      let+ text = field "text" (string ()) ~description:"What to look at"
+      and+ tone = field ~default:"kind" "tone" (enum [ ("kind", "kind"); ("strict", "strict") ])
+      and+ lines = optional_field "lines" (int ()) in
+      (text, tone, lines))
+    (fun _ (text, tone, lines) ->
+      let lines = Option.fold lines ~none:"" ~some:(Printf.sprintf " in %d lines") in
+      if text = "" then Error "There is nothing to look at: 넷"
+      else
+        Ok [ Mcp.user (Mcp.text (Printf.sprintf "Be %s%s: %s" tone lines text)); Mcp.assistant (Mcp.text "Yes") ])
 
-let test_governance_audit_to_json () =
-  Eio_main.run @@ fun _env ->
-  let log = G.create_audit_log ~max_events:10 () in
-  let event = G.tool_call_event ~tool_name:"json_tool" ~outcome:"error"
-    ~session_id:"sess-1" () in
-  G.record_event log event;
-  let json = G.audit_log_to_json log in
-  let open Yojson.Safe.Util in
-  check int "count" 1 (json |> member "count" |> to_int);
-  check int "max_events" 10 (json |> member "max_events" |> to_int)
+let prompts () =
+  let broken = Mcp.prompt "broken" (Schema.return ()) (fun _ () -> Error "\xff") in
+  let handler = on [ review; Mcp.prompt "plain" (Schema.return ()) (fun _ () -> Ok []); broken ] in
+  check_json "the list"
+    {|[ { "name": "review", "title": "Review", "description": "Looks at a text",
+          "arguments": [ { "name": "text", "description": "What to look at", "required": true },
+                         { "name": "tone", "required": false }, { "name": "lines", "required": false } ] },
+        { "name": "plain" }, { "name": "broken" } ]|}
+    (at "prompts" (result "prompts/list" (ask handler "prompts/list" [])));
+  let get arguments = ask handler "prompts/get" (M.call "review" arguments) in
+  let result = result "prompts/get" (get [ ("text", `String "abc"); ("lines", `String "3") ]) in
+  check_json "the messages"
+    {|[ { "role": "user", "content": { "type": "text", "text": "Be kind in 3 lines: abc" } },
+        { "role": "assistant", "content": { "type": "text", "text": "Yes" } } ]|}
+    (at "messages" result);
+  check_json "what it is for" {|"Looks at a text"|} (at "description" result);
+  let check name message response =
+    check_error name ~id:(`Int 1) ~status:200 ~code:(-32602) response;
+    Alcotest.check M.json name (`String message) (at "error.message" (body response))
+  in
+  check "an argument is missing" "Invalid arguments: text is required" (get []);
+  check "arguments that do not fit" "Invalid arguments: tone must be one of: kind, strict\nlines must be a whole number"
+    (get [ ("text", `String "abc"); ("tone", `String "loud"); ("lines", `String "x") ]);
+  check "arguments are texts" "the argument lines has to be a string" (get [ ("text", `String "abc"); ("lines", `Int 3) ]);
+  check "what the prompt finds wrong" "There is nothing to look at: 넷" (get [ ("text", `String "") ]);
+  check "an unknown prompt" "Unknown prompt: nothing" (ask handler "prompts/get" (M.call "nothing" []));
+  let log =
+    log_of (fun () ->
+      check_error "an error that nobody could read" ~id:(`Int 1) ~status:200 ~code:(-32603)
+        (ask handler "prompts/get" (M.call "broken" [])))
+  in
+  check_log "the log" "the prompt broken failed" log
 
-let test_governance_permission_check () =
-  let config = G.default_development () in
-  (match G.check_tool_permission config ~tool_name:"anything" with
-   | G.Allowed -> ()
-   | _ -> fail "development should allow all tools");
-  let deny_config = { config with denied_tools = ["blocked_tool"] } in
-  (match G.check_tool_permission deny_config ~tool_name:"blocked_tool" with
-   | G.Denied _ -> ()
-   | _ -> fail "denied tool should be denied")
+let completion () =
+  let numbers = List.init 150 (fun i -> (Printf.sprintf "n%03d" i, i)) in
+  let many = Mcp.prompt "many" Schema.(field "n" (enum numbers)) (fun _ _ -> Ok []) in
+  let sizes = Schema.(nullable (enum [ ("small", 1); ("large", 2) ])) in
+  let maybe = Mcp.prompt "maybe" (Schema.optional_field "size" sizes) (fun _ _ -> Ok []) in
+  let colour =
+    Mcp.template ~name:"colour" "c://{colour}"
+      Schema.(field "colour" (enum [ ("red", ()); ("rose", ()); ("blue", ()) ]))
+      (fun _ () -> None)
+  in
+  let handler = on [ review; many; maybe; colour ] in
+  let ask kind (name, value) =
+    ask handler "completion/complete"
+      [ ("ref", `Assoc kind); ("argument", `Assoc [ ("name", `String name); ("value", `String value) ]) ]
+  in
+  let prompt name = [ ("type", `String "ref/prompt"); ("name", `String name) ] in
+  let template uri = [ ("type", `String "ref/resource"); ("uri", `String uri) ] in
+  let check name kind argument expected =
+    check_json name expected (at "completion" (result name (ask kind argument)))
+  in
+  check "all" (prompt "review") ("tone", "") {|{ "values": [ "kind", "strict" ], "total": 2, "hasMore": false }|};
+  check "one" (prompt "review") ("tone", "s") {|{ "values": [ "strict" ], "total": 1, "hasMore": false }|};
+  check "none" (prompt "review") ("tone", "x") {|{ "values": [], "total": 0, "hasMore": false }|};
+  check "any text" (prompt "review") ("text", "s") {|{ "values": [], "total": 0, "hasMore": false }|};
+  check "one that may be null" (prompt "maybe") ("size", "s") {|{ "values": [ "small" ], "total": 1, "hasMore": false }|};
+  check "a variable" (template "c://{colour}") ("colour", "r")
+    {|{ "values": [ "red", "rose" ], "total": 2, "hasMore": false }|};
+  let hundred = result "a hundred" (ask (prompt "many") ("n", "n0")) in
+  check_json "exactly a hundred" "100" (at "completion.total" hundred);
+  check_json "that is all of them" "false" (at "completion.hasMore" hundred);
+  let result = result "many" (ask (prompt "many") ("n", "n")) in
+  Alcotest.(check int) "a hundred at once" 100
+    (match at "completion.values" result with `List values -> List.length values | _ -> 0);
+  check_json "of how many" "150" (at "completion.total" result);
+  check_json "there are more" "true" (at "completion.hasMore" result);
+  List.iter
+    (fun (name, kind, argument) ->
+      check_error name ~id:(`Int 1) ~status:200 ~code:(-32602) (ask kind argument))
+    [ ("an unknown prompt", prompt "nothing", ("tone", ""));
+      ("an unknown argument", prompt "review", ("nothing", ""));
+      ("an unknown template", template "c://red", ("colour", ""));
+      ("an unknown kind", [ ("type", `String "ref/tool"); ("name", `String "review") ], ("tone", "")) ]
 
-let test_governance_concurrent_access () =
-  Eio_main.run @@ fun _env ->
-  let log = G.create_audit_log ~max_events:100 () in
-  Eio.Fiber.all [
-    (fun () ->
-      for i = 0 to 19 do
-        let event = G.tool_call_event
-          ~tool_name:(Printf.sprintf "fiber_a_%d" i) ~outcome:"success" () in
-        G.record_event log event
-      done);
-    (fun () ->
-      for i = 0 to 19 do
-        let event = G.tool_call_event
-          ~tool_name:(Printf.sprintf "fiber_b_%d" i) ~outcome:"success" () in
-        G.record_event log event
-      done);
-  ];
-  let events = G.recent_events log 100 in
-  check int "40 events from 2 fibers" 40 (List.length events)
+(* -- the server ------------------------------------------------------------- *)
 
-let governance_tests = [
-  test_case "audit log create" `Quick test_governance_audit_log_create;
-  test_case "audit record and retrieve" `Quick test_governance_audit_record_and_retrieve;
-  test_case "audit eviction" `Quick test_governance_audit_eviction;
-  test_case "audit to json" `Quick test_governance_audit_to_json;
-  test_case "permission check" `Quick test_governance_permission_check;
-  test_case "concurrent access" `Quick test_governance_concurrent_access;
-]
+let discovery () =
+  let server =
+    Mcp.server ~name:"shop" ~version:"3" ~title:"The shop" ~instructions:"Be nice" [ greet; order ]
+  in
+  let result = result "discover" (ask (Kirin.router (Mcp.routes server ~access:Mcp.anyone)) "server/discover" []) in
+  check_json "all of it"
+    {|{ "resultType": "complete", "supportedVersions": [ "2026-07-28" ],
+        "capabilities": { "tools": {}, "resources": {}, "completions": {} },
+        "instructions": "Be nice", "ttlMs": 60000, "cacheScope": "private",
+        "_meta": { "io.modelcontextprotocol/serverInfo":
+                     { "name": "shop", "version": "3", "title": "The shop" } } }|}
+    result
 
-(** {1 Logging Handler Tests} *)
+(* A server says what it has, and knows no method for what it has not. *)
+let capabilities () =
+  let methods =
+    [ ("tools/list", []); ("tools/call", M.call "greet" []); ("resources/list", []);
+      ("resources/templates/list", []); ("resources/read", [ ("uri", `String "docs://readme") ]);
+      ("prompts/list", []); ("prompts/get", M.call "review" [ ("text", `String "") ]);
+      ("completion/complete", []) ]
+  in
+  let check name features capabilities known =
+    let handler = on features in
+    check_json name capabilities (at "capabilities" (result name (ask handler "server/discover" [])));
+    let is_known (meth, params) =
+      let response = ask handler meth params in
+      match Response.status_code response with
+      | 200 -> true
+      | _ -> check_error meth ~id:(`Int 1) ~status:404 ~code:(-32601) response; false
+    in
+    Alcotest.(check (list string)) name known (List.filter is_known methods |> List.map fst)
+  in
+  let of_resources = [ "resources/list"; "resources/templates/list"; "resources/read" ] in
+  check "nothing" [] "{}" [];
+  check "a tool" [ greet ] {|{ "tools": {} }|} [ "tools/list"; "tools/call" ];
+  check "a resource" [ readme ] {|{ "resources": {} }|} of_resources;
+  check "a template" [ order ] {|{ "resources": {}, "completions": {} }|}
+    (of_resources @ [ "completion/complete" ]);
+  check "a prompt" [ review ] {|{ "prompts": {}, "completions": {} }|}
+    [ "prompts/list"; "prompts/get"; "completion/complete" ]
 
-module L = Kirin_mcp.Logging
+(* Clients may keep these results for a while. Nobody else may see them. *)
+let how_long_results_last () =
+  let handler = on [ greet; readme; order; review ] in
+  let check meth params seconds =
+    let result = result meth (ask handler meth params) in
+    Alcotest.check M.json meth (`Int (seconds * 1000)) (at "ttlMs" result);
+    check_json meth {|"private"|} (at "cacheScope" result)
+  in
+  List.iter
+    (fun meth -> check meth [] 60)
+    [ "server/discover"; "tools/list"; "resources/list"; "resources/templates/list"; "prompts/list" ];
+  check "resources/read" [ ("uri", `String "docs://readme") ] 0
 
-let test_logging_set_level_valid () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"logging/setLevel"
-    ~params:(`Assoc [("level", `String "debug")])
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "success response" true (Option.is_some resp.result);
-  check bool "no error" true (Option.is_none resp.error);
-  (* Verify the level actually changed *)
-  let logging = Kirin_mcp.Server.logging server in
-  check bool "level is debug" true (L.current_level logging = L.Debug)
+let one_page () =
+  let handler = on [ greet; readme; review ] in
+  List.iter
+    (fun meth ->
+      check_error meth ~id:(`Int 1) ~status:200 ~code:(-32602) (ask handler meth [ ("cursor", `String "2") ]))
+    [ "tools/list"; "resources/list"; "resources/templates/list"; "prompts/list" ]
 
-let test_logging_set_level_invalid_string () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"logging/setLevel"
-    ~params:(`Assoc [("level", `String "bogus_level")])
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "error response" true (Option.is_some resp.error);
-  check bool "no result" true (Option.is_none resp.result)
+let declarations () =
+  let tool name = Mcp.tool name ~description:"" (Schema.return ()) (fun _ () -> Ok []) in
+  let resource uri = Mcp.resource ~name:"r" uri (fun _ -> None) in
+  let prompt name = Mcp.prompt name (Schema.return ()) (fun _ () -> Ok []) in
+  let template uri = Mcp.template ~name:"t" uri Schema.(field "a" (string ())) (fun _ _ -> None) in
+  List.iter
+    (fun name -> refuses name (fun () -> tool name))
+    [ ""; "with space"; "a/b"; "넷"; String.make 129 'a' ];
+  ignore (server [ tool (String.make 128 'a') ] : unit Mcp.t);
+  List.iter
+    (fun (name, features) -> refuses name (fun () : unit Mcp.t -> server features))
+    [ ("two tools", [ tool "a"; tool "b"; tool "a" ]); ("two prompts", [ prompt "a"; prompt "a" ]);
+      ("two resources", [ resource "a://b"; resource "a://b" ]);
+      ("two templates", [ template "a://{a}"; template "a://{a}" ]) ];
+  ignore (server [ tool "a"; prompt "a"; resource "a://a"; resource "a://b" ] : unit Mcp.t);
+  let broken = "\xff" in
+  let nothing = Schema.return () in
+  List.iter
+    (fun (name, declare) -> refuses name (fun () : unit Mcp.t -> server [ declare () ]))
+    [ ("a description", fun () -> Mcp.tool "a" ~description:broken nothing (fun _ () -> Ok []));
+      ( "what a field is for",
+        fun () -> Mcp.tool "a" ~description:"" Schema.(field "a" (int ()) ~description:broken) (fun _ _ -> Ok []) );
+      ( "a field of a result",
+        fun () ->
+          Mcp.structured_tool "a" ~description:"" ~output:Schema.(field broken (int ())) nothing (fun _ () ->
+            Error "") );
+      ("the name of a resource", fun () -> Mcp.resource ~name:broken "a://b" (fun _ -> None));
+      ( "a value of a variable",
+        fun () -> Mcp.template ~name:"a" "a://{a}" Schema.(field "a" (enum [ (broken, ()) ])) (fun _ () -> None) );
+      ("the title of a prompt", fun () -> Mcp.prompt "a" ~title:broken nothing (fun _ () -> Ok []));
+      ("an argument", fun () -> Mcp.prompt "a" Schema.(field broken (string ())) (fun _ _ -> Ok [])) ];
+  let server ?instructions name : unit Mcp.t = Mcp.server ?instructions ~name ~version:"1" [] in
+  refuses "the name of a server" (fun () -> server broken);
+  refuses "its instructions" (fun () -> server "a" ~instructions:broken)
 
-let test_logging_set_level_non_string () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"logging/setLevel"
-    ~params:(`Assoc [("level", `Int 42)])
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "error on non-string" true (Option.is_some resp.error)
+(* -- the documentation ------------------------------------------------------ *)
 
-let test_logging_set_level_missing_params () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let clock = Eio.Stdenv.clock env in
-  let ctx = Kirin_mcp.Server.{ sw; clock } in
-  let server = Kirin_mcp.Server.create () in
-  let req = J.make_request
-    ~id:(J.Int 1)
-    ~method_:"logging/setLevel"
-    () in
-  let resp = Kirin_mcp.Server.handle_request server ~ctx req in
-  check bool "error on missing params" true (Option.is_some resp.error)
+(* The examples of kirin_mcp.mli and of docs/API.md, and as much of an application
+   as they need. *)
 
-let test_logging_create_with_custom_level () =
-  let server = Kirin_mcp.Server.create ~log_level:L.Error () in
-  let logging = Kirin_mcp.Server.logging server in
-  check bool "initial level is error" true (L.current_level logging = L.Error)
+module Weather = struct
+  let find city ~days = if city = "Seoul" then Some (List.init days (fun _ -> "sun")) else None
+  let to_string = String.concat ", "
+end
 
-let logging_handler_tests = [
-  test_case "setLevel valid" `Quick test_logging_set_level_valid;
-  test_case "setLevel invalid string" `Quick test_logging_set_level_invalid_string;
-  test_case "setLevel non-string type" `Quick test_logging_set_level_non_string;
-  test_case "setLevel missing params" `Quick test_logging_set_level_missing_params;
-  test_case "create with custom level" `Quick test_logging_create_with_custom_level;
-]
+let forecast =
+  Mcp.tool "forecast" ~description:"The weather of the next days in a city" ~read_only:true
+    Kirin.Schema.(
+      let+ city = field "city" (string ()) ~description:"in English, such as Seoul"
+      and+ days = field ~default:3 "days" (int ~minimum:1 ~maximum:7 ()) in
+      (city, days))
+    (fun _ (city, days) ->
+      match Weather.find city ~days with
+      | Some weather -> Ok [ Mcp.text (Weather.to_string weather) ]
+      | None -> Error ("There is no weather for " ^ city))
 
-(** {1 Main} *)
+module Users = struct
+  type t = { name : string }
+
+  let id user = user.name
+  let is_staff user = user.name = "ada"
+  let of_token = function
+    | "a-token" -> Some { name = "ada" }
+    | "b-token" -> Some { name = "bob" }
+    | _ -> None
+end
+
+module Orders = struct
+  let find user id = if Users.id user = "ada" && id = 7 then Some {|{"id":7}|} else None
+end
+
+let order_document text = Mcp.document text
+
+module Files = struct
+  let of_folder user folder = List.init 3 (Printf.sprintf "%s/%s/%d.txt" (Users.id user) folder)
+  let import _ = ()
+  let name = Filename.basename
+end
+
+let import =
+  Mcp.tool "import" ~description:"Imports the files of a folder"
+    Kirin.Schema.(field "folder" (string ()))
+    (fun call folder ->
+      let files = Files.of_folder (Mcp.principal call) folder in
+      let total = float_of_int (List.length files) in
+      List.iteri
+        (fun i file ->
+          Files.import file;
+          Mcp.progress call ~total ~message:(Files.name file) (float_of_int (i + 1)))
+        files;
+      Ok [ Mcp.text "Everything is there." ])
+
+let order_of_a_user =
+  Mcp.template ~name:"order" "shop://orders/{id}" ~mime:"application/json"
+    Kirin.Schema.(field "id" (int ()))
+    (fun call id -> Option.map order_document (Orders.find (Mcp.principal call) id))
+
+let oauth =
+  { Mcp.resource = "https://shop.example.com/mcp";
+    authorization_servers = [ "https://login.example.com" ];
+    scopes = [ "orders:read" ] }
+
+let by_token =
+  Kirin_auth.Auth.bearer (fun token ->
+    Option.to_result (Users.of_token token) ~none:Kirin_auth.Auth.Unknown)
+
+let access =
+  Mcp.access ~oauth ~id:Users.id (fun req ->
+    Kirin_auth.Auth.run by_token req |> Result.map_error (fun _ -> Mcp.Unauthenticated))
+
+let search = Mcp.tool "search" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
+let refund = Mcp.tool "refund" ~description:"" (Kirin.Schema.return ()) (fun _ () -> Ok [])
+
+let shop =
+  let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ] in
+  let for_staff = Mcp.server ~name:"shop" ~version:"1.0.0" [ search; refund ] in
+  Mcp.server_for (fun user -> if Users.is_staff user then for_staff else for_everybody)
+
+module Baskets = struct
+  let all : (string, Users.t * string list) Hashtbl.t = Hashtbl.create 1
+
+  let create ~owner =
+    let basket = "the basket of " ^ Users.id owner in
+    Hashtbl.replace all basket (owner, []);
+    basket
+
+  let add basket ~owner item =
+    match Hashtbl.find_opt all basket with
+    | Some (its_owner, items) when its_owner = owner -> Hashtbl.replace all basket (owner, item :: items); true
+    | Some _ | None -> false
+end
+
+let create_basket =
+  Mcp.tool "create_basket" ~description:"Begins an empty basket"
+    Kirin.Schema.(return ())
+    (fun call () -> Ok [ Mcp.text (Baskets.create ~owner:(Mcp.principal call)) ])
+
+let add_item =
+  Mcp.tool "add_item" ~description:"Puts something into a basket"
+    Kirin.Schema.(
+      let+ basket = field "basket" (string ()) ~description:"The answer of create_basket"
+      and+ item = field "item" (string ()) in
+      (basket, item))
+    (fun call (basket, item) ->
+      if Baskets.add basket ~owner:(Mcp.principal call) item then Ok [ Mcp.text "It is in the basket." ]
+      else Error "There is no such basket. Begin one with create_basket.")
+
+module Plugins = struct
+  let there = ref [ create_basket ]
+  let tools () = !there
+end
+
+let server_with tools = Mcp.server ~name:"plugins" ~version:"1.0.0" tools
+let current = Atomic.make (server_with (Plugins.tools ()))
+let plugins = Mcp.server_for (fun _ -> Atomic.get current)
+let reload () = Atomic.set current (server_with (Plugins.tools ()))
+
+let log (call : Users.t Mcp.finished) =
+  let outcome =
+    match call.outcome with
+    | Answered -> "answered"
+    | Failed _ -> "failed"
+    | Refused _ -> "refused"
+    | Raised _ -> "raised"
+    | Cancelled -> "cancelled"
+  in
+  Kirin.Logger.info "MCP: a call"
+    ~ctx:
+      [ ("user", `String (Users.id call.principal));
+        ("name", `String (Option.value call.name ~default:"unknown"));
+        ("outcome", `String outcome); ("seconds", `Float call.seconds) ]
+
+(* What lasts longer than a call, new tools, and a line in the log for each call. *)
+let between_two_calls () =
+  let handler = Kirin.router (Mcp.routes plugins ~access ~on_finished:log) in
+  let call token name arguments =
+    result name (ask handler ~headers:[ ("Authorization", "Bearer " ^ token) ] "tools/call" (M.call name arguments))
+  in
+  let written =
+    log_of (fun () ->
+      let basket = at "content.0.text" (call "a-token" "create_basket" []) in
+      let add token = call token "add_item" [ ("basket", basket); ("item", `String "an apple") ] in
+      Plugins.there := [ create_basket; add_item ];
+      reload ();
+      check_json "a new tool knows the basket" {|"It is in the basket."|} (at "content.0.text" (add "a-token"));
+      check_failed "it is not bob's" "There is no such basket. Begin one with create_basket." (add "b-token"))
+  in
+  List.iter
+    (fun wanted -> check_log "a line for each" wanted written)
+    [ {|{"user":"ada","name":"create_basket","outcome":"answered",|};
+      {|{"user":"ada","name":"add_item","outcome":"answered",|};
+      {|{"user":"bob","name":"add_item","outcome":"failed",|} ]
+
+let documentation () =
+  let server = Mcp.server ~name:"weather" ~version:"1.0.0" [ forecast ] in
+  let handler = Kirin.router (Mcp.routes server ~access:Mcp.anyone) in
+  let text arguments = at "content.0.text" (call handler "forecast" arguments) in
+  check_json "a tool" {|"sun, sun, sun"|} (text [ ("city", `String "Seoul") ]);
+  check_json "another city" {|"There is no weather for Atlantis"|} (text [ ("city", `String "Atlantis") ]);
+  let orders = Mcp.server ~name:"shop" ~version:"1.0.0" [ order_of_a_user; import ] in
+  let handler = Kirin.router (Mcp.routes orders ~access) in
+  let headers = [ ("Authorization", "Bearer a-token") ] in
+  let read headers = ask handler ~headers "resources/read" [ ("uri", `String "shop://orders/7") ] in
+  check_json "an order" {|"{\"id\":7}"|} (at "result.contents.0.text" (body (read headers)));
+  Alcotest.(check int) "for nobody else" 401 (Response.status_code (read []));
+  let response = ask handler ~headers ~token:(`Int 1) "tools/call" (M.call "import" [ ("folder", `String "a") ]) in
+  (match M.events (Response.body_to_string response) with
+   | [ last_report; answer ] ->
+     check_json "progress" {|"2.txt"|} (at "params.message" last_report);
+     check_json "the end" {|"Everything is there."|} (at "result.content.0.text" answer)
+   | events -> Alcotest.failf "%d events" (List.length events));
+  let metadata = send handler ~meth:`GET ~path:"/.well-known/oauth-protected-resource/mcp" in
+  check_json "where to log in" {|["https://login.example.com"]|} (at "authorization_servers" (body metadata));
+  let handler = Kirin.router (Mcp.routes shop ~access) in
+  let tools token =
+    let list = result token (ask handler ~headers:[ ("Authorization", "Bearer " ^ token) ] "tools/list" []) in
+    List.map (fun path -> at path list) [ "tools.0.name"; "tools.1.name" ]
+  in
+  Alcotest.(check (list M.json)) "for staff" [ `String "search"; `String "refund" ] (tools "a-token");
+  Alcotest.(check (list M.json)) "for everybody" [ `String "search"; `Null ] (tools "b-token")
+
+(* -------------------------------------------------------------------------- *)
 
 let () =
-  run "Mcp" [
-    ("Jsonrpc", jsonrpc_tests);
-    ("Schema", schema_tests);
-    ("Server", server_tests);
-    ("Protocol", protocol_tests);
-    ("Session", session_tests);
-    ("Tasks", tasks_tests);
-    ("Annotations", annotations_tests);
-    ("Icons", icon_tests);
-    ("Meta", meta_tests);
-    ("Capabilities", capabilities_tests);
-    ("Adapter", adapter_tests);
-    ("Transport", transport_tests);
-    ("Client", client_tests);
-    ("Governance", governance_tests);
-    ("Logging", logging_handler_tests);
-  ]
+  let case name fn = Alcotest.test_case name `Quick fn in
+  Alcotest.run "mcp"
+    [ ( "tools",
+        [ case "a list" list_of_tools; case "calls" calls; case "structured results" structured_results;
+          case "JSON schemas" json_schemas; case "exceptions" failures; case "contents" contents;
+          case "progress" progress ] );
+      ("resources", [ case "lists and contents" resources; case "templates" templates ]);
+      ("prompts", [ case "lists and messages" prompts; case "completion" completion ]);
+      ( "server",
+        [ case "discovery" discovery; case "capabilities" capabilities;
+          case "how long results last" how_long_results_last; case "one page" one_page;
+          case "declarations" declarations ] );
+      ("documentation", [ case "examples" documentation; case "between two calls" between_two_calls ]) ]

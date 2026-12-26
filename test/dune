@@ -37,10 +37,12 @@
  (modules test_password)
  (libraries kirin.auth base64 alcotest eio eio_main))
 
-(test
- (name test_mcp)
- (modules test_mcp)
- (libraries kirin kirin.mcp alcotest str eio eio_main))
+(tests
+ (names test_mcp test_mcp_requests test_mcp_http test_mcp_stdio)
+ (modules mcp_messages mcp_client test_mcp test_mcp_requests test_mcp_http
+  test_mcp_stdio)
+ (libraries kirin kirin.auth kirin.mcp alcotest cstruct eio eio.mock eio.unix
+  eio_main fmt http mtime test_client test_responses test_socket unix yojson))
 
 (test
  (name test_openapi)
@@ -336,7 +338,7 @@
 (test
  (name test_server)
  (modules test_server)
- (libraries kirin alcotest cstruct eio eio_main test_socket unix uri yojson))
+ (libraries kirin kirin_http alcotest cstruct eio eio_main test_socket unix uri yojson))
 
 (test
  (name test_response_framing)

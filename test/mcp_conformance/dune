@@ -1,0 +1,4 @@
+; The server that run.sh lets the conformance suite of MCP talk to.
+(executable
+ (name everything_server)
+ (libraries kirin kirin.mcp base64))
