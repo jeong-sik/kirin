@@ -1697,7 +1697,7 @@ let client = Kirin_mcp.Client.create transport
 ### `cors` takes the origins, and needs no lists of methods and headers
 
 `cors` takes `` `Only [ "https://app.example.com" ]`` or `` `Any`` in place of a record
-(#PR). `Middleware.cors_config` and `Kirin.default_cors_config` are gone.
+(#172). `Middleware.cors_config` and `Kirin.default_cors_config` are gone.
 
 A page may use the methods and the header fields that it asks for. The lists of both kept
 nobody away: a browser looks at them only for pages that the server has let in, and other
