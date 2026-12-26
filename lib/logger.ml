@@ -168,8 +168,9 @@ let start sw =
   );
   Mutex.unlock queue_mutex;
 
-  (* Ensure we always stop the logger when the surrounding switch ends. *)
-  Eio.Switch.on_release sw shutdown
+  (* The one who started it stops it. *)
+  if should_start then Eio.Switch.on_release sw shutdown
+
 (** Emit log entry (Blocking if full) *)
 let emit level message context trace_id =
   if level >= !current_config.min_level then

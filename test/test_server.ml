@@ -157,7 +157,7 @@ let what_a_handler_sees () =
   check_answers "the request" [ (200, "/seen/a%20b a%20b c d /seen/a%20b?q=c%20d loopback") ]
     (exchange (get ~headers:close "/seen/a%20b?q=c%20d"))
 
-(* Pool, Cache and Shutdown measure time on this clock. *)
+(* Pool, Cache and Health measure time on this clock. *)
 let the_global_clock () =
   Kirin.Time_compat.clear_clock ();
   let handler _ = Kirin.text (string_of_bool (Kirin.Time_compat.has_clock ())) in
@@ -334,7 +334,7 @@ let connections_at_the_limit () =
   in
   check_log "the operator learns of it" "1 connections are open" log
 
-(* [Kirin.run] gives the request it is working on its response, and returns. *)
+(* A request that is being worked on gets its response. *)
 let stopping () =
   Eio_main.run @@ fun env ->
   let net = Eio.Stdenv.net env in
@@ -360,6 +360,138 @@ let stopping () =
   Kirin.Server.serve ~stop ~env ~socket handler;
   check_answers "whole" [ (200, "the last one") ]
     (T.responses (Eio.Promise.await_exn answer))
+
+(* -- Kirin.run --------------------------------------------------------------
+
+   The rest is in test/lifecycle, where the server is a process of its own. *)
+
+let in_a_switch fn = Eio_main.run @@ fun env -> Eio.Switch.run @@ fun sw -> fn ~sw ~env
+
+(* Serves [handler] while [client address] runs. *)
+let while_running ?(config = config) handler client =
+  in_a_switch @@ fun ~sw ~env ->
+  let stop, set_stop = Eio.Promise.create () in
+  let address, set_address = Eio.Promise.create () in
+  let result =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+      Fun.protect
+        ~finally:(Eio.Promise.resolve set_stop)
+        (fun () -> client ~sw ~net:(Eio.Stdenv.net env) (Eio.Promise.await address)))
+  in
+  Kirin.run ~config ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env handler;
+  Eio.Promise.await_exn result
+
+let ask ~sw ~net address wire =
+  let flow = Eio.Net.connect ~sw net address in
+  Eio.Flow.copy_string wire flow;
+  T.responses (Eio.Flow.read_all flow)
+
+let a_free_port () =
+  while_running routes @@ fun ~sw ~net address ->
+  (match address with
+   | `Tcp (host, port) ->
+     Alcotest.(check bool) "only this machine can ask" true (host = Eio.Net.Ipaddr.V4.loopback);
+     Alcotest.(check bool) "its real number" true (port > 0)
+   | `Unix _ -> Alcotest.fail "not a port");
+  check_answers "it answers there" [ (200, "ok") ] (ask ~sw ~net address (get ~headers:close "/ok"))
+
+(* Someone else decides when the server stops, so the signals are not its
+   business. *)
+let signals_with_stop () =
+  let before = Sys.signal Sys.sigterm Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm before) @@ fun () ->
+  while_running routes @@ fun ~sw:_ ~net:_ _ ->
+  Alcotest.(check bool) "SIGTERM is as it was" true
+    (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore)
+
+(* A program may go on after its server. Then nothing may end it any more. *)
+let after_a_signal () =
+  let before = Sys.signal Sys.sigterm Signal_ignore in
+  let alarm () = (Unix.getitimer ITIMER_REAL).it_value in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm before) (fun () ->
+    (in_a_switch @@ fun ~sw ~env ->
+     Kirin.run ~config ~port:0 ~sw ~env routes
+       ~on_ready:(fun _ -> Unix.kill (Unix.getpid ()) Sys.sigterm);
+     Alcotest.(check bool) "the cleanup has a limit" true (alarm () > 0.));
+    Alcotest.(check (float 0.)) "but not what comes later" 0. (alarm ());
+    Alcotest.(check bool) "the signal is as it was" true
+      (Sys.signal Sys.sigterm Signal_ignore = Signal_ignore))
+
+let work_in_the_background () =
+  let began = ref false and done_ = ref false in
+  let handler req =
+    Kirin.Request.background req (fun () -> began := true; wait 0.1; done_ := true);
+    Kirin.Request.background req (fun () -> failwith secret);
+    Kirin.text (Printf.sprintf "%b %b" !began !done_)
+  in
+  let answers = ref [] in
+  let log =
+    log_of (fun () ->
+      while_running handler (fun ~sw ~net address ->
+        answers := ask ~sw ~net address (get ~headers:close "/")))
+  in
+  check_answers "it has begun, and nobody waits for it" [ (200, "true false") ] !answers;
+  Alcotest.(check bool) "only the server, at its end" true !done_;
+  check_log "a failure is reported" ("Failed in the background: Failure(\"" ^ secret) log
+
+(* It ends with the server, when that has waited long enough. *)
+let endless_work () =
+  let handler req =
+    Kirin.Request.background req Eio.Fiber.await_cancel;
+    Kirin.text "ok"
+  in
+  let log =
+    log_of (fun () ->
+      while_running ~config:{ config with grace = 0.1 } handler (fun ~sw ~net address ->
+        ignore (ask ~sw ~net address (get ~headers:close "/") : T.response list)))
+  in
+  check_log "the operator learns of it" "Cancelling what did not end within 0.1s" log;
+  Alcotest.(check bool) ("a cancellation is no failure: " ^ log) false
+    (T.contains log "in the background")
+
+(* [on_ready] can say that the program does not want to go on. *)
+let failing_on_ready () =
+  match
+    in_a_switch @@ fun ~sw ~env ->
+    Kirin.run ~config ~port:0 ~sw ~env routes ~on_ready:(fun _ -> failwith "no")
+  with
+  | () -> Alcotest.fail "it went on"
+  | exception Failure why -> Alcotest.(check string) "why" "no" why
+
+let addresses_that_cannot_be_used () =
+  let check what config expected =
+    match in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~sw ~env routes with
+    | () -> Alcotest.failf "%s: it listens" what
+    | exception Kirin.Server.Cannot_listen { host; port; error } ->
+      Alcotest.(check bool) what true
+        ((host, port, error) = (config.Kirin.Server.host, config.port, expected))
+  in
+  let other = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close other) @@ fun () ->
+  Unix.bind other (ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen other 1;
+  let taken =
+    match Unix.getsockname other with ADDR_INET (_, port) -> port | ADDR_UNIX _ -> 0
+  in
+  check "a port that is taken" { config with port = taken } (System EADDRINUSE);
+  check "a name without an address" { config with host = ""; port = 0 } Unknown_host
+
+let settings_that_make_no_sense () =
+  let check what config =
+    match in_a_switch @@ fun ~sw ~env -> Kirin.run ~config ~sw ~env routes with
+    | () -> Alcotest.failf "%s: it went on" what
+    | exception Invalid_argument why ->
+      if not (T.contains why what) then Alcotest.failf "%S does not name %s" why what
+  in
+  let good = Kirin.default_config in
+  check "port" { good with port = -1 };
+  check "port" { good with port = 65536 };
+  check "backlog" { good with backlog = 0 };
+  check "domains" { good with domains = 0 };
+  check "max_connections" { good with max_connections = 0 };
+  check "notice" { good with notice = -1. };
+  check "grace" { good with grace = Float.nan };
+  check "cleanup" { good with cleanup = 0. }
 
 (* A request that a test makes by hand. *)
 let requests_without_a_connection () =
@@ -390,4 +522,13 @@ let () =
           case "clients that hold nobody up" clients_that_hold_nobody_up;
           case "connections at the limit" connections_at_the_limit;
           case "stopping" stopping;
-          case "requests without a connection" requests_without_a_connection ] ) ]
+          case "requests without a connection" requests_without_a_connection ] );
+      ( "run",
+        [ case "a free port" a_free_port;
+          case "signals are left to the caller" signals_with_stop;
+          case "after a signal" after_a_signal;
+          case "work in the background" work_in_the_background;
+          case "work without end" endless_work;
+          case "on_ready fails" failing_on_ready;
+          case "addresses that cannot be used" addresses_that_cannot_be_used;
+          case "settings that make no sense" settings_that_make_no_sense ] ) ]

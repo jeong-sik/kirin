@@ -1,0 +1,413 @@
+(* How a server starts and ends, seen from outside: app.ml runs as a process of
+   its own, and gets signals and requests. *)
+
+module T = Test_responses
+
+(* What takes longer than this has failed. Nothing here needs nearly as long. *)
+let patience = 30.
+
+(* Calls [fn] again and again until it has something to say. *)
+let eventually what fn =
+  let deadline = Unix.gettimeofday () +. patience in
+  let rec go () =
+    match fn () with
+    | Some x -> x
+    | None ->
+      if Unix.gettimeofday () > deadline then Alcotest.failf "%s: not within %gs" what patience;
+      Unix.sleepf 0.01;
+      go ()
+  in
+  go ()
+
+(* -- the program ----------------------------------------------------- *)
+
+type app = {
+  pid : int;
+  output : Unix.file_descr;
+  mutable unread : string;
+  log : string;  (* the file that has its standard error *)
+  mutable status : Unix.process_status option;
+}
+
+let launch mode arguments =
+  let log = Filename.temp_file "kirin-lifecycle" ".log" in
+  let output, its_output = Unix.pipe ~cloexec:true () in
+  let its_log = Unix.openfile log [ O_WRONLY; O_CLOEXEC ] 0 in
+  let its_input = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
+  let pid =
+    Unix.create_process "./app.exe"
+      (Array.of_list ("app.exe" :: mode :: arguments))
+      its_input its_output its_log
+  in
+  List.iter Unix.close [ its_input; its_output; its_log ];
+  { pid; output; unread = ""; log; status = None }
+
+let log app = In_channel.with_open_bin app.log In_channel.input_all
+
+let await_log app text =
+  eventually (Printf.sprintf "%S in the log" text) (fun () ->
+    if T.contains (log app) text then Some () else None)
+
+(* The next line that the program says, or [None] when it has ended. *)
+let rec next_line app =
+  match String.index_opt app.unread '\n' with
+  | Some i ->
+    let line = String.sub app.unread 0 i in
+    app.unread <- String.sub app.unread (i + 1) (String.length app.unread - i - 1);
+    Some line
+  | None -> (
+      match Unix.select [ app.output ] [] [] patience with
+      | [], _, _ -> Alcotest.failf "the program says nothing. Its log: %s" (log app)
+      | _ :: _, _, _ -> (
+          let chunk = Bytes.create 1000 in
+          match Unix.read app.output chunk 0 (Bytes.length chunk) with
+          | 0 -> None
+          | n ->
+            app.unread <- app.unread ^ Bytes.sub_string chunk 0 n;
+            next_line app))
+
+let line app =
+  match next_line app with
+  | Some line -> line
+  | None -> Alcotest.failf "the program has ended. Its log: %s" (log app)
+
+let says app expected = Alcotest.(check string) "it says" expected (line app)
+let port app = Scanf.sscanf (line app) "port %d" Fun.id
+let signal app signal = Unix.kill app.pid signal
+
+let status app =
+  match app.status with
+  | Some status -> status
+  | None ->
+    let status =
+      eventually "the program ends" (fun () ->
+        match Unix.waitpid [ WNOHANG ] app.pid with
+        | 0, _ -> None
+        | _, status -> Some status)
+    in
+    app.status <- Some status;
+    status
+
+let show_status : Unix.process_status -> string = function
+  | WEXITED n -> Printf.sprintf "exit %d" n
+  | WSIGNALED n | WSTOPPED n ->
+    if n = Sys.sigalrm then "SIGALRM" else if n = Sys.sigkill then "SIGKILL"
+    else Printf.sprintf "signal %d" n
+
+(* The program says these lines, and ends with this status. *)
+let ends app ?(saying = []) how =
+  let rec rest () = match next_line app with Some line -> line :: rest () | None -> [] in
+  let said = rest () in
+  Alcotest.(check string) ("how it ends: " ^ log app) how (show_status (status app));
+  Alcotest.(check (list string)) "what it says at the end" saying said
+
+(* Also the processes that it has started, and has left behind. *)
+let kill_what_is_left app =
+  let kill pid = try Unix.kill pid Sys.sigkill with Unix.Unix_error (ESRCH, _, _) -> () in
+  kill (-app.pid);
+  if Option.is_none app.status then begin
+    kill app.pid;
+    ignore (Unix.waitpid [] app.pid : int * Unix.process_status)
+  end
+
+let with_app ?(mode = "run") arguments fn =
+  let app = launch mode arguments in
+  Fun.protect
+    ~finally:(fun () ->
+      kill_what_is_left app;
+      Unix.close app.output;
+      Sys.remove app.log)
+    (fun () -> fn app)
+
+(* What the program says when everything goes well. *)
+let good_end = [ "stopped"; "closed the database" ]
+
+(* -- its clients ------------------------------------------------------ *)
+
+let connect port =
+  let socket = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Unix.setsockopt_float socket SO_RCVTIMEO patience;
+  match Unix.connect socket (ADDR_INET (Unix.inet_addr_loopback, port)) with
+  | () -> Ok socket
+  | exception Unix.Unix_error (error, _, _) ->
+    Unix.close socket;
+    Error error
+
+let connect_exn port =
+  match connect port with
+  | Ok socket -> socket
+  | Error error -> Alcotest.failf "no connection: %s" (Unix.error_message error)
+
+let await_refusal port =
+  eventually "no new clients" (fun () ->
+    match connect port with
+    | Error ECONNREFUSED -> Some ()
+    | Error _ -> None
+    | Ok socket -> Unix.close socket; None)
+
+let ask ?(headers = "") socket path =
+  let wire = Printf.sprintf "GET %s HTTP/1.1\r\nHost: t\r\n%s\r\n" path headers in
+  ignore (Unix.write_substring socket wire 0 (String.length wire) : int)
+
+(* Reads until [enough received], or until the server ends the connection. *)
+let read_until enough socket =
+  let chunk = Bytes.create 10_000 in
+  let rec go received =
+    if enough received then received
+    else
+      match Unix.read socket chunk 0 (Bytes.length chunk) with
+      | 0 | (exception Unix.Unix_error (ECONNRESET, _, _)) -> received
+      | n -> go (received ^ Bytes.sub_string chunk 0 n)
+  in
+  go ""
+
+let everything = read_until (fun _ -> false)
+
+let response socket =
+  let is_whole received =
+    match T.parse_responses received with Ok (_ :: _) -> true | Ok [] | Error _ -> false
+  in
+  match T.responses (read_until is_whole socket) with
+  | [ response ] -> response
+  | responses -> Alcotest.failf "%d responses" (List.length responses)
+
+(* One request on a connection of its own. *)
+let get port path =
+  let socket = connect_exn port in
+  Fun.protect
+    ~finally:(fun () -> Unix.close socket)
+    (fun () ->
+      ask socket path;
+      response socket)
+
+let check_response what ?(closes = false) (status, body) (r : T.response) =
+  Alcotest.(check (pair int string)) what (status, body) (r.status, T.body r);
+  Alcotest.(check bool) (what ^ ": connection: close") closes (T.header "connection" r = Some "close")
+
+(* -- starting ---------------------------------------------------------- *)
+
+let refused app why =
+  ends app "exit 2";
+  if not (T.contains (log app) why) then Alcotest.failf "%S is not in %s" why (log app)
+
+let ports () =
+  with_app [] @@ fun first ->
+  let port = port first in
+  check_response "it answers" (200, "ok") (get port "/");
+  let same = Printf.sprintf "port=%d" port in
+  with_app [ same ] (fun second ->
+    refused second (Printf.sprintf "cannot listen on \"127.0.0.1\", port %d: Address already in use" port));
+  check_response "the first one goes on" (200, "ok") (get port "/");
+  signal first Sys.sigterm;
+  ends first ~saying:good_end "exit 0"
+
+let shared_port () =
+  with_app [ "reuse_port=true" ] @@ fun first ->
+  let port_of_both = port first in
+  with_app [ "reuse_port=true"; Printf.sprintf "port=%d" port_of_both ] @@ fun second ->
+  Alcotest.(check int) "both have it" port_of_both (port second)
+
+let hosts () =
+  with_app [ "host=" ] (fun app -> refused app "there is no address for this name");
+  (* An address for examples (RFC 5737), so no machine has it. *)
+  with_app [ "host=192.0.2.1" ] (fun app -> refused app "assign requested address");
+  with_app [ "host=localhost" ] (fun app ->
+    check_response "a name" (200, "ok") (get (port app) "/"))
+
+(* -- stopping ---------------------------------------------------------- *)
+
+let idle () =
+  List.iter
+    (fun (mode, saying) ->
+      List.iter
+        (fun asked ->
+          with_app ~mode [] @@ fun app ->
+          let port = port app in
+          (* It has served somebody, whose connection is still open. *)
+          let socket = connect_exn port in
+          ask socket "/";
+          check_response "a client" (200, "ok") (response socket);
+          signal app asked;
+          ends app ~saying "exit 0";
+          Alcotest.(check string) "the connection has ended" "" (everything socket);
+          Unix.close socket)
+        [ Sys.sigterm; Sys.sigint ])
+    [ ("run", good_end); ("start", []) ]
+
+(* A client asks for [path], and the server gets a signal when it is at work on
+   that. *)
+let stopped_at_work app path =
+  let port = port app in
+  let socket = connect_exn port in
+  ask socket path;
+  says app "working";
+  signal app Sys.sigterm;
+  (port, socket)
+
+let running_request () =
+  with_app [] @@ fun app ->
+  let _, socket = stopped_at_work app "/slow" in
+  (* Only a person at a keyboard is in a hurry. *)
+  await_log app "Stopping";
+  signal app Sys.sigterm;
+  check_response "the whole response" ~closes:true (200, "done") (response socket);
+  ends app ~saying:good_end "exit 0"
+
+let waiting_request () =
+  with_app [] @@ fun app ->
+  let _, socket = stopped_at_work app "/until-the-end" in
+  check_response "it hears of the end" ~closes:true (200, "nothing new") (response socket);
+  ends app ~saying:good_end "exit 0"
+
+let too_slow () =
+  with_app [ "grace=0.3" ] @@ fun app ->
+  let _, socket = stopped_at_work app "/endless" in
+  Alcotest.(check string) "no response" "" (everything socket);
+  ends app ~saying:("cancelled" :: good_end) "exit 0";
+  await_log app "Open connections: 1"
+
+let streams () =
+  with_app [ "domains=3" ] @@ fun app ->
+  let port = port app in
+  let follow () =
+    let socket = connect_exn port in
+    ask socket "/news";
+    says app "working";
+    (socket, read_until (fun received -> T.contains received "hello") socket)
+  in
+  let followers = List.init 12 (fun _ -> follow ()) in
+  signal app Sys.sigterm;
+  List.iter
+    (fun (socket, received) ->
+      match T.responses (received ^ everything socket) with
+      | [ { body = Chunked body; _ } ] ->
+        Alcotest.(check bool) "a whole stream" true (T.contains body "hello")
+      | _ -> Alcotest.fail "not one whole stream")
+    followers;
+  ends app ~saying:good_end "exit 0"
+
+let background () =
+  with_app [] @@ fun app ->
+  let port = port app in
+  check_response "at once" (200, "soon") (get port "/later");
+  signal app Sys.sigterm;
+  ends app ~saying:("sent the mail" :: good_end) "exit 0"
+
+let notice () =
+  with_app [ "notice=60" ] @@ fun app ->
+  let port = port app in
+  let ready () = get port "/ready" in
+  check_response "ready" (200, {|{"status":"ready"}|}) (ready ());
+  let old = connect_exn port in
+  ask old "/";
+  check_response "before" (200, "ok") (response old);
+  signal app Sys.sigterm;
+  let not_ready =
+    eventually "not ready" (fun () ->
+      let r = ready () in
+      if r.status = 200 then None else Some r)
+  in
+  check_response "not ready" ~closes:true
+    (503, {|{"status":"not_ready","reason":"stopping"}|})
+    not_ready;
+  check_response "but alive" ~closes:true (200, {|{"status":"alive"}|}) (get port "/live");
+  check_response "new clients are served" ~closes:true (200, "ok") (get port "/");
+  ask old "/";
+  check_response "the last response of a connection" ~closes:true (200, "ok") (response old);
+  Alcotest.(check string) "says so" "" (everything old);
+  signal app Sys.sigint;
+  ends app "exit 130"
+
+let after_the_notice () =
+  with_app [ "notice=0.3" ] @@ fun app ->
+  let port = port app in
+  signal app Sys.sigterm;
+  await_refusal port;
+  ends app ~saying:good_end "exit 0"
+
+let in_a_hurry () =
+  with_app [ "grace=60" ] @@ fun app ->
+  let port, socket = stopped_at_work app "/endless" in
+  await_refusal port;
+  signal app Sys.sigint;
+  ends app "exit 130";
+  Unix.close socket
+
+let hanging () =
+  with_app ~mode:"hang" [ "grace=0.2"; "cleanup=0.5" ] @@ fun app ->
+  ignore (port app : int);
+  signal app Sys.sigterm;
+  ends app ~saying:[ "stopped"; "hanging" ] "SIGALRM"
+
+(* -- several processes --------------------------------------------------- *)
+
+let free_port () =
+  let socket = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Unix.bind socket (ADDR_INET (Unix.inet_addr_loopback, 0));
+  let port =
+    match Unix.getsockname socket with
+    | ADDR_INET (_, port) -> port
+    | ADDR_UNIX _ -> Alcotest.fail "not a port"
+  in
+  Unix.close socket;
+  port
+
+let is_alive pid =
+  match Unix.kill pid 0 with
+  | () -> true
+  | exception Unix.Unix_error (ESRCH, _, _) -> false
+
+let cluster () =
+  let free = free_port () in
+  with_app ~mode:"cluster" [ "reuse_port=true"; Printf.sprintf "port=%d" free ] @@ fun app ->
+  let a_worker_is_up () = Alcotest.(check int) "a worker" free (port app) in
+  a_worker_is_up ();
+  a_worker_is_up ();
+  let worker = int_of_string (T.body (get free "/pid")) in
+  Alcotest.(check bool) "not the master" false (worker = app.pid);
+  Unix.kill worker Sys.sigkill;
+  a_worker_is_up ();
+  Alcotest.(check bool) "another one" false (int_of_string (T.body (get free "/pid")) = worker);
+  signal app Sys.sigterm;
+  ends app ~saying:[ "all workers have ended" ] "exit 0";
+  match connect free with
+  | Error ECONNREFUSED -> ()
+  | Error error -> Alcotest.failf "not refused: %s" (Unix.error_message error)
+  | Ok _ -> Alcotest.fail "somebody is still there"
+
+let stubborn_workers () =
+  let check name arguments stop =
+    with_app ~mode:"stubborn" arguments @@ fun app ->
+    let worker () = Scanf.sscanf (line app) "worker %d" Fun.id in
+    let first = worker () in
+    let workers = [ first; worker () ] in
+    stop app;
+    ends app ~saying:[ "all workers have ended" ] "exit 0";
+    Alcotest.(check (list bool)) name [ false; false ] (List.map is_alive workers)
+  in
+  check "killed in the end" [ "grace=0.3" ] (fun app -> signal app Sys.sigterm);
+  check "killed at once" [ "grace=60" ] (fun app ->
+    signal app Sys.sigint;
+    await_log app "Stopping 2 workers";
+    signal app Sys.sigint)
+
+let () =
+  let case name fn = Alcotest.test_case name `Quick fn in
+  Alcotest.run "Lifecycle"
+    [
+      ("starting", [ case "ports" ports; case "a shared port" shared_port; case "hosts" hosts ]);
+      ( "stopping",
+        [
+          case "idle" idle;
+          case "a running request" running_request;
+          case "a request that waits" waiting_request;
+          case "a request that is too slow" too_slow;
+          case "event streams in several domains" streams;
+          case "background work" background;
+          case "notice" notice;
+          case "after the notice" after_the_notice;
+          case "in a hurry" in_a_hurry;
+          case "a cleanup that hangs" hanging;
+        ] );
+      ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);
+    ]

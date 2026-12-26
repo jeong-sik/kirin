@@ -6,6 +6,14 @@
 (** Path parameters extracted from route matching. *)
 type params = (string * string) list
 
+(** What a request knows about the server that took it. See the functions
+    {{!section:server}below}. *)
+type server = {
+  leaving : unit Eio.Promise.t;
+  stopping : unit Eio.Promise.t;
+  background : (unit -> unit) -> unit;
+}
+
 (** A request. Copies made by the [with_] functions share its body, whose bytes
     can be taken off the connection only once. *)
 type t = private {
@@ -14,6 +22,7 @@ type t = private {
   headers : Http.Header.t;
   body : Kirin_http.Body.t;
   peer : Eio.Net.Sockaddr.stream;
+  server : server;
   set_time_limit : float -> unit;
   params : params;
   ctx : Hmap.t;
@@ -22,10 +31,13 @@ type t = private {
 (** [make meth target] is a request that did not come over a connection, to call
     a handler in a test:
     {[ handler (Request.make `POST "/users?page=2" ~body:{|{"name":"a"}|}) ]}
-    [peer] is on the loopback address unless given.
+    [peer] is on the loopback address unless given. Without [server] nothing ever
+    stops, and {!background} returns when its function has, so that a test sees
+    what it did.
     @raise Invalid_argument if the server would refuse [target]. *)
 val make :
   ?peer:Eio.Net.Sockaddr.stream ->
+  ?server:server ->
   ?headers:(string * string) list ->
   ?body:string ->
   Http.Method.t ->
@@ -33,7 +45,7 @@ val make :
   t
 
 (** The request that a connection has read, for the server. *)
-val of_connection : Kirin_http.Connection.request -> t
+val of_connection : ?server:server -> Kirin_http.Connection.request -> t
 
 (** [peer req] is the address of the connection [req] arrived on.  Behind
     a reverse proxy this is the proxy, not the client; see
@@ -82,6 +94,35 @@ val set_body_limit : int -> t -> unit
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
     response, instead of what {!Kirin_http.Limits.t.handler} has left. *)
 val set_time_limit : float -> t -> unit
+
+(** {1:server The server} *)
+
+(** [background req fn] runs [fn] in a fiber that does not end with the request.
+    It starts at once, and goes on when the client has its response or has left:
+    {[
+      let sign_up mailer req =
+        let user = create_user req in
+        Kirin.Request.background req (fun () -> Mailer.welcome mailer user);
+        Kirin.redirect "/welcome"
+    ]}
+    An exception of [fn] is logged. A server that stops waits for [fn] as long as
+    for a request, see {!Server.config}. Nothing limits how many of them run at
+    the same time. *)
+val background : t -> (unit -> unit) -> unit
+
+(** [stopping req] is resolved when the server takes no new clients any more and
+    waits for its requests to end. A handler that waits for news should answer
+    then:
+    {[
+      Eio.Fiber.first
+        (fun () -> await_news ())
+        (fun () -> Eio.Promise.await (Kirin.Request.stopping req); no_news ())
+    ]} *)
+val stopping : t -> unit Eio.Promise.t
+
+(** [server_is_leaving req] is [true] from the moment when the server was told to
+    stop. It may still take new clients for a while, see {!Server.config}. *)
+val server_is_leaving : t -> bool
 
 (** {1 Parameters} *)
 
