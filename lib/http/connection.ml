@@ -177,14 +177,17 @@ let () =
 
 (* Runs the writer of a streamed body. A fiber may outlive it and still hold
    [send]: its bytes would land inside the next response. *)
-let run_writer write send =
+let run_writer c write send =
   let ended = ref false in
-  Fun.protect
-    ~finally:(fun () -> ended := true)
-    (fun () ->
-      write (fun chunk ->
-        if !ended then invalid_arg "Response body: send called after the body ended";
-        send chunk))
+  let send chunk =
+    if !ended then invalid_arg "Response body: send called after the body ended";
+    send chunk
+  in
+  let stopping, stop = Eio.Promise.create () in
+  told_to_stop c.shared (Eio.Promise.resolve stop) (fun () ->
+    Fun.protect
+      ~finally:(fun () -> ended := true)
+      (fun () -> write { Response.send; stopping; timers = Some c.shared.timers }))
 
 let last_chunk = "0\r\n\r\n"
 
@@ -221,17 +224,17 @@ let send_whole c head ~closes (response : Response.t) =
   | Sized declared, Stream { write; length = _ } ->
     let written = ref 0 in
     let check ok = if not ok then raise (Wrong_length { declared; written = !written }) in
-    run_writer write (fun chunk ->
+    run_writer c write (fun chunk ->
       written := !written + String.length chunk;
       check (!written <= declared);
       send [ chunk ]);
     check (!written = declared);
     send []
   | Until_close, Stream { write; length = _ } ->
-    run_writer write (fun chunk -> send [ chunk ]);
+    run_writer c write (fun chunk -> send [ chunk ]);
     send []
   | Chunked, Stream { write; length = _ } ->
-    run_writer write (function
+    run_writer c write (function
       (* A chunk without bytes would be the last one. *)
       | "" -> send []
       | chunk -> send [ Printf.sprintf "%x\r\n" (String.length chunk); chunk; "\r\n" ]);

@@ -60,8 +60,8 @@
     {!receive} and {!close} raise [Invalid_argument].
 
     A function that sends to other connections, one after another, waits for the
-    slowest of them. Let every connection send for itself, what it takes from a
-    queue of its own.
+    slowest of them. Let every connection send for itself what is published in a
+    {!Hub}: its documentation has a chat room as an example.
 
     An open connection counts in [max_connections] of the server. When there are
     as many as that, nobody else gets an answer.

@@ -337,36 +337,48 @@ Browsers send cookies along with a handshake from any page.
 
 A connection belongs to the domain that serves it, and `Kirin.start` serves from
 several: do not keep connections in a table to send to them from elsewhere. Let
-every connection send for itself. Compression (`permessage-deflate`) is not
-supported.
+every connection send for itself what is published in a `Kirin.Hub`, whose
+documentation has a chat room as an example. Compression (`permessage-deflate`)
+is not supported.
 
 ## Server-Sent Events (SSE)
 
+A page that shows how things are, and keeps up with what changes:
+
 ```ocaml
-let sse_handler _req =
-  let events = [
-    Kirin.sse_data "Hello, World!";
-    Kirin.sse_event ~event_type:"update" "New data available"
-    |> Kirin.sse_with_id "evt-123"
-    |> Kirin.sse_with_retry 5000;
-  ] in
-  Kirin.sse_response events
+let scores : Score.t Kirin.Hub.t = Kirin.Hub.create ()
 
-(* Or use middleware *)
-let () = Kirin.start ~port:8000
-  @@ Kirin.sse ~path:"/events" ~on_events:(fun () -> [
-       Kirin.sse_data (get_latest_data ())
-     ])
-  @@ routes
+(* From anywhere, in any domain. It never waits for a client. *)
+let goal score =
+  Store.save score;
+  Kirin.Hub.publish scores score
+
+let live req =
+  Kirin.Sse.follow scores req
+    ~snapshot:(fun () -> [ Kirin.Sse.event "all" (Score.list_to_json (Store.all ())) ])
+    ~event:(fun score -> Some (Kirin.Sse.event "score" (Score.to_json score)))
 ```
-
-### Client-side:
 
 ```javascript
-const events = new EventSource('/events');
-events.onmessage = (e) => console.log(e.data);
-events.addEventListener('update', (e) => console.log('Update:', e.data));
+const events = new EventSource("/scores")
+events.addEventListener("all", e => replace(JSON.parse(e.data)))
+events.addEventListener("score", e => update(JSON.parse(e.data)))
 ```
+
+After a broken connection the browser comes back by itself and goes on where it
+was. A client that has missed more than the hub keeps gets the snapshot again.
+
+A response with an end, such as the progress of a job, needs no hub:
+
+```ocaml
+let export _req =
+  Kirin.Sse.stream (fun send ->
+    Export.run ~progress:(fun percent ->
+      send (Kirin.Sse.event "progress" (string_of_int percent))))
+```
+
+Over HTTP/1.1 a browser opens only about six connections to a host, for all its
+tabs together, and each event stream takes one of them.
 
 ## File Uploads
 

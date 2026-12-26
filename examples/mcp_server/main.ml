@@ -89,7 +89,6 @@ let () =
         <h2>Endpoints:</h2>
         <ul>
           <li>POST /mcp - JSON-RPC endpoint</li>
-          <li>GET /mcp/sse - SSE endpoint</li>
         </ul>
         <p>Test with: <code>npx @anthropic/mcp-inspector http://localhost:8080/mcp</code></p>
       </body>

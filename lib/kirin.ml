@@ -135,20 +135,6 @@ let generate_etag = Etag.generate
 let with_etag etag resp =
   Response.with_header "etag" (Etag.to_string etag) resp
 
-(** {1 SSE Shortcuts} *)
-
-let sse_data = Sse.data
-let sse_event = Sse.event
-let sse_with_id = Sse.with_id
-let sse_with_retry = Sse.with_retry
-let sse_encode = Sse.encode
-let sse_response = Sse.response_legacy
-let sse_stream_response = Sse.response
-let sse_handler = Sse.handler
-let sse = Sse.middleware
-let sse_ping = Sse.ping
-let sse_last_id = Sse.last_event_id
-
 (** {1 Streaming} *)
 
 let stream = Stream.response
@@ -205,6 +191,7 @@ module Cache = Cache
 module Jobs = Jobs
 module Parallel = Parallel
 module Websocket = Websocket
+module Hub = Hub
 module Sse = Sse
 module Logger = Logger
 module Cluster = Cluster

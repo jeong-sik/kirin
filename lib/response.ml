@@ -1,5 +1,11 @@
 (** Response module - HTTP response construction *)
 
+type streamed = Kirin_http.Response.streamed = {
+  send : string -> unit;
+  stopping : unit Eio.Promise.t;
+  timers : Kirin_http.Timers.t option;
+}
+
 type upgraded = Kirin_http.Response.upgraded = {
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
   stopping : unit Eio.Promise.t;
@@ -11,7 +17,7 @@ type upgraded = Kirin_http.Response.upgraded = {
 
 type body = Kirin_http.Response.body =
   | String of string
-  | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
 
 (** Response type *)
@@ -33,7 +39,7 @@ let make ?(status = `OK) ?(headers = Http.Header.init ()) body =
   List.iter (fun (name, value) -> check_header ~fn:"make" name value) (Http.Header.to_list headers);
   let body = match body with
     | `String s -> String s
-    | `Stream write -> Stream { length = None; write }
+    | `Stream write -> Stream { length = None; write = (fun { send; _ } -> write send) }
   in
   { status; headers; body }
 
@@ -53,7 +59,8 @@ let body_to_string t =
   | Upgrade _ -> ""
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
-    write (Buffer.add_string buf);
+    write
+      { send = Buffer.add_string buf; stopping = fst (Eio.Promise.create ()); timers = None };
     Buffer.contents buf
 
 (** Get a specific header by name *)
@@ -132,7 +139,7 @@ let stream ?(status = `OK) ?(headers = []) ?length write =
   (match length with
    | Some n when n < 0 -> invalid_arg (Printf.sprintf "Response.stream: negative length %d" n)
    | Some _ | None -> ());
-  { (make ~status (`Stream write)) with body = Stream { length; write } }
+  { (make ~status (`String "")) with body = Stream { length; write = (fun { send; _ } -> write send) } }
   |> with_headers headers
 
 (** The answer to a request for another protocol *)

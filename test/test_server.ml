@@ -212,7 +212,99 @@ let a_websocket () =
     (String.sub !out head_end (String.length !out - head_end));
   Alcotest.(check bool) ("no failure is logged: " ^ log) false (T.contains log "ERROR")
 
+(* Middlewares leave an event stream alone. *)
+let an_event_stream () =
+  let hub = Kirin.Hub.create () in
+  let position = Kirin.Hub.position (Kirin.Hub.subscribe hub) in
+  List.iter (Kirin.Hub.publish hub) [ "one"; "two" ];
+  Kirin.Hub.close hub;
+  let events req =
+    Kirin.Sse.follow hub req
+      ~snapshot:(fun () -> Alcotest.fail "the client has missed nothing")
+      ~event:(fun number -> Some (Kirin.Sse.event "number" number))
+  in
+  let handler =
+    Kirin.pipeline
+      [ Kirin.logger; Kirin.timing; Kirin.cors (); Kirin.compress ~min_size:0; Kirin.etag ]
+      (Kirin.router [ Kirin.get "/events" events ])
+  in
+  let headers =
+    Printf.sprintf "%sAccept-Encoding: gzip\r\nLast-Event-ID: %s\r\n" close position
+  in
+  let out = ref "" in
+  let log = log_of (fun () -> out := T.exchange handler (get ~headers "/events")) in
+  (match T.responses ~meths:[ "GET" ] !out with
+   | [ answer ] ->
+     Alcotest.(check int) "status" 200 answer.T.status;
+     Alcotest.(check (option string)) "nothing is compressed" None
+       (T.header "content-encoding" answer);
+     Alcotest.(check (list string)) "the events"
+       [ "event: number"; "data: one"; "event: number"; "data: two" ]
+       (List.filter
+          (fun line -> line <> "" && not (String.starts_with ~prefix:"id: " line))
+          (String.split_on_char '\n' (T.body answer)))
+   | answers -> Alcotest.failf "%d answers" (List.length answers));
+  Alcotest.(check bool) ("no failure is logged: " ^ log) false (T.contains log "ERROR")
+
 let listen ~sw net = Eio.Net.listen net ~sw ~backlog:8 (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
+
+(* [response], and [open_] counts the clients that get its body at the moment. *)
+let counted open_ (response : Kirin.Response.t) =
+  match response.body with
+  | String _ | Upgrade _ -> Alcotest.fail "not a stream"
+  | Stream { length; write } ->
+    let write streamed =
+      incr open_;
+      Fun.protect ~finally:(fun () -> decr open_) (fun () -> write streamed)
+    in
+    { response with body = Stream { length; write } }
+
+(* One client of a hub has left, and another one takes nothing. Nobody waits for
+   them (#147). *)
+let clients_that_hold_nobody_up () =
+  (* Together more than the buffers of a connection can take. *)
+  let events = 4000 and size = 4000 in
+  let data i = Printf.sprintf "%d %s" i (String.make size 'x') in
+  Eio_main.run @@ fun env ->
+  let net = Eio.Stdenv.net env in
+  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 30. @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  let socket = listen ~sw net in
+  let hub = Kirin.Hub.create ~keep:events () in
+  let open_ = ref 0 in
+  let handler req =
+    counted open_ (Kirin.Sse.follow hub req ~snapshot:(fun () -> []) ~event:Option.some)
+  in
+  let follow () =
+    let flow = Eio.Net.connect ~sw net (Eio.Net.listening_addr socket) in
+    Eio.Flow.copy_string (get ~headers:close "/") flow;
+    flow
+  in
+  let rec await_open n = if !open_ <> n then (wait 0.01; await_open n) in
+  Eio.Fiber.first
+    (fun () -> Kirin.Server.serve ~env ~socket handler)
+    (fun () ->
+      let gone = follow () in
+      let (_ : _ Eio.Net.stream_socket) = follow () in
+      let good = follow () in
+      await_open 3;
+      Eio.Flow.close gone;
+      await_open 2;
+      for i = 1 to events do Kirin.Hub.publish hub (Kirin.Sse.data (data i)) done;
+      Kirin.Hub.close hub;
+      match T.responses ~meths:[ "GET" ] (Eio.Flow.read_all good) with
+      | [ answer ] ->
+        let got =
+          String.split_on_char '\n' (T.body answer)
+          |> List.filter_map (fun line ->
+            if String.starts_with ~prefix:"data: " line then
+              Some (String.sub line 6 (String.length line - 6))
+            else None)
+        in
+        Alcotest.(check int) "as many events as were published" events (List.length got);
+        Alcotest.(check bool) "each as it was" true (got = List.init events (fun i -> data (i + 1)));
+        Alcotest.(check int) "the client that takes nothing was held up" 1 !open_
+      | answers -> Alcotest.failf "%d answers" (List.length answers))
 
 (* With one connection allowed, the second client waits for the first to
    leave. *)
@@ -294,6 +386,8 @@ let () =
           case "the global clock" the_global_clock;
           case "an upgrade" an_upgrade;
           case "a WebSocket" a_websocket;
+          case "an event stream" an_event_stream;
+          case "clients that hold nobody up" clients_that_hold_nobody_up;
           case "connections at the limit" connections_at_the_limit;
           case "stopping" stopping;
           case "requests without a connection" requests_without_a_connection ] ) ]
