@@ -66,7 +66,7 @@ let bearer ?(parameters = [ ("realm", "api") ]) verify =
   {
     reads = [ "Authorization" ];
     challenges =
-      (fun req -> [ (if Option.is_none (bearer_token req) then with_token else without_token) ]);
+      (fun req -> [ (if Option.is_some (bearer_token req) then with_token else without_token) ]);
     run = (fun req -> Option.fold (bearer_token req) ~none:(Error Unknown) ~some:verify);
   }
 

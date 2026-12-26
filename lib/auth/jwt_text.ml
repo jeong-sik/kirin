@@ -91,6 +91,6 @@ let check ~now ~leeway ~require_exp ~issuer ~is_audience claims =
   else
     match expires, starts with
     | None, (Some _ | None) when require_exp -> Error No_expiry
-    | Some expires, (Some _ | None) when now > expires +. leeway -> Error Expired
+    | Some expires, (Some _ | None) when now >= expires +. leeway -> Error Expired
     | (Some _ | None), Some starts when now < starts -. leeway -> Error Not_yet_valid
     | (Some _ | None), (Some _ | None) -> Ok ()

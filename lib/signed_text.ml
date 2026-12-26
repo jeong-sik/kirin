@@ -19,7 +19,7 @@ let make ~kind ~key ~valid_for name =
 (* Each field goes in after its length, so that no two different lists of fields
    sign the same bytes. *)
 let signature t ~secret ~set_at ~valid_for value =
-  [ t.name; set_at; valid_for; value ]
+  [ t.kind; t.name; set_at; valid_for; value ]
   |> List.concat_map (fun field -> [ string_of_int (String.length field); ":"; field ])
   |> Digestif.SHA256.hmacv_string ~key:secret
   |> Digestif.SHA256.to_raw_string

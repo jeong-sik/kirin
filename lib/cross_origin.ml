@@ -16,7 +16,7 @@ let is_allowed trusted req =
   Option.fold origin ~none:false ~some:is_trusted
   ||
   match Request.header "sec-fetch-site" req with
-  | Some ("same-origin" | "same-site" | "none") -> true
+  | Some ("same-origin" | "none") -> true
   | Some _ -> false
   | None -> Option.fold origin ~none:true ~some:names_host
 

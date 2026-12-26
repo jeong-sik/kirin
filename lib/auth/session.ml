@@ -119,6 +119,7 @@ let remove_current t req = Option.fold (current_key t req) ~none:(Ok ()) ~some:t
 let replace_session t req ~now data =
   let id = new_id () in
   let entry = entry t ~version:1 { started_at = now; used_at = now; data } in
+  let* () = remove_current t req in
   let* () = t.store.add ~now (key_of_id id) entry in
   Ok id
 
@@ -150,5 +151,5 @@ let rec update ?initial t req change respond =
 
 let stop t req resp =
   match remove_current t req with
-  | Ok () -> Not_shared.always resp
+  | Ok () -> Kirin.Cookie.delete t.cookie resp |> Not_shared.always
   | Error why -> unavailable why
