@@ -118,10 +118,10 @@ let write_over ?old path content =
   let permissions = if Option.is_some old then 0o600 else permissions_of_file in
   let draft, fd = new_file (Filename.dirname path) ~permissions in
   try
-    Unix.rename draft path;
     closing fd (fun fd ->
       Option.iter (fun old -> same_access old fd) old;
-      write content fd)
+      write content fd);
+    Unix.rename draft path
   with error ->
     (try Unix.unlink draft with Unix.Unix_error _ -> ());
     raise error
@@ -143,8 +143,8 @@ let replace path content =
   match Unix.stat path with
   | { st_kind = S_REG; _ } as old ->
     (* Who may not write into a file must not replace it either. *)
-    if Option.is_none (Atomic.get file_system) then write_into [ O_TRUNC ] path content
-    else write_over ~old (end_of_links path) content
+    Unix.close (Unix.openfile path [ O_WRONLY; O_CLOEXEC ] 0);
+    write_over ~old (end_of_links path) content
   | exception Unix.Unix_error (ENOENT, _, _) -> write_over (end_of_links path) content
   | { st_kind = S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ } ->
     write_into [ O_TRUNC ] path content

@@ -16,7 +16,7 @@ let of_every_304 =
     [ "Cache-Control"; "Content-Location"; "Expires"; "Vary" ]
 
 let warn req (name, said) =
-  if not (Atomic.get said) then
+  if not (Atomic.exchange said true) then
     Logger.warn
       "%s: this page has %s, but ~headers of Conditional.respond has not. A 304 would lack it, so \
        the page goes out without its tag, and is made again for each request."
@@ -44,7 +44,7 @@ let respond ?etag ?last_modified ?(headers = []) (req : Request.t) build =
           Http.Header.mem headers name && not (Http.Header.mem fields name)
         in
         let missing = List.filter not_in_304 of_every_304 in
-        if missing = [] then
+        if missing = [] || (etag = None && last_modified = None) then
           Representation.send req { etag; last_modified; headers; content }
         else begin
           List.iter (warn req) missing;

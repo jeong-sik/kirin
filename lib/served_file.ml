@@ -126,5 +126,5 @@ let load ~types ~memory dir files =
     if keep then room - size item, on_disk, loaded else room, (item, file) :: on_disk, loaded
   in
   let _, on_disk, loaded = List.fold_left add (room, [], []) (texts @ others) in
-  if List.length on_disk > List.length files then report ~memory dir ~files:(List.length files) (List.rev on_disk);
+  if on_disk <> [] then report ~memory dir ~files:(List.length files) (List.rev on_disk);
   loaded
