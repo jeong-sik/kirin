@@ -239,6 +239,24 @@ let it_fails () =
     (List.map (fun r -> (message, T.header "x-request-id" r)) (T.responses !received))
     (List.map (fun { Logger.message; request_id; _ } -> (message, request_id)) entries)
 
+(* The function that takes the entries of the log raises what a cancelled fiber raises, and
+   nobody has cancelled one. *)
+let the_logger_fails () =
+  let lost = Logger.lost () in
+  let ask connect target =
+    let c = connect () in
+    C.send c (last target);
+    ignore (C.await_closed c : float);
+    List.map (fun r -> r.T.status) (T.responses (C.received c))
+  in
+  Logger.redirect (fun _ -> raise (Eio.Cancel.Cancelled Exit));
+  Fun.protect ~finally:(fun () -> Logger.configure ~output:stderr ()) (fun () ->
+    S.with_server routes (fun { connect; _ } ->
+      check Alcotest.(list int) "a defect" [ 500 ] (ask connect "/raises");
+      check Alcotest.(list int) "the server goes on" [ 200 ] (ask connect "/item/1")));
+  (* A line for each request, and one for the defect. *)
+  check Alcotest.int "what is lost" 3 (Logger.lost () - lost)
+
 (* -- The line --------------------------------------------------------------- *)
 
 (* One of each, to change. *)
@@ -354,6 +372,7 @@ let () =
           test "a server that is cancelled" a_server_that_is_cancelled;
           test "WebSockets" websockets;
           test "a function that fails" it_fails;
+          test "a logger that fails" the_logger_fails;
         ] );
       ( "the line",
         [
