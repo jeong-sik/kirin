@@ -1,90 +1,130 @@
-(** Kirin Logger - Async Structured Logging (Domain-safe)
+(** The log: what the application and Kirin tell the one who runs them.
+
+    {[
+      Kirin.Logger.info "Signed up" ~ctx:[ ("user", `Int user.id) ]
+    ]}
+
+    There is one log in a process. It works in every domain, before there is a server
+    and after it, with an event loop and without one, but not in the handler of a signal.
+    While a server runs, a thread of its own writes the lines, so that no request waits
+    for whoever reads them.
 
     @since 1.0.0
-    @status stable
+    @status stable *)
 
-    Architecture:
-    - Any domain can emit logs (no Eio effect handlers required).
-    - A dedicated logger domain pops entries from a bounded queue and writes to I/O.
-    - This removes I/O latency from request/worker domains. *)
+(** {1 Saying something} *)
 
-(** {1 Types} *)
+(** Kirin itself uses them like this:
+    - [Error]: something is broken, such as an exception that nobody has handled
+    - [Warn]: it goes on, but somebody should have a look: a limit was reached, a
+      handler took too long
+    - [Info]: what happens, such as the start of the server
+    - [Debug]: what helps to find a defect *)
+type level = Debug | Info | Warn | Error
 
-(** Log levels. *)
-type level = Debug | Info | Warn | Error | Fatal
+(** [info fmt] writes a message:
+    {[ Kirin.Logger.info "Imported %d rows" (List.length rows) ]}
 
-(** Log entry structure. *)
-type entry = {
-  timestamp : float;
-  level : level;
-  message : string;
-  context : (string * Yojson.Safe.t) list;
-  trace_id : string option;
-  span_id : string option;
-}
+    [ctx] are values that belong to it. They keep their types in JSON, so whoever reads
+    the log does not have to find them in the text. [backtrace] says where an exception
+    has come from.
 
-(** Logger configuration. *)
-type config = {
-  min_level : level;
-  format : [`Json | `Text];
-  output : out_channel;
-}
+    A message is one line, whatever is in it: a new line becomes [\n], and what else
+    gives orders to a terminal is escaped too. So nothing that a client sends can look
+    like a line of its own. Of a text that is longer than 8 KiB, the beginning is kept.
 
-(** {1 Level Conversion} *)
+    When the level is not written, the message is not made. *)
+val info :
+  ?ctx:(string * Yojson.Safe.t) list ->
+  ?backtrace:Printexc.raw_backtrace ->
+  ('a, unit, string, unit) format4 ->
+  'a
 
-(** [string_of_level level] returns a human-readable string for the log level. *)
-val string_of_level : level -> string
+val debug :
+  ?ctx:(string * Yojson.Safe.t) list ->
+  ?backtrace:Printexc.raw_backtrace ->
+  ('a, unit, string, unit) format4 ->
+  'a
 
-(** {1 Lifecycle} *)
+val warn :
+  ?ctx:(string * Yojson.Safe.t) list ->
+  ?backtrace:Printexc.raw_backtrace ->
+  ('a, unit, string, unit) format4 ->
+  'a
 
-(** [start sw] starts the background logger domain.
-    The logger is automatically shut down when [sw] is released.
-    Calling [start] when the logger is already running does nothing: it then
-    ends with the switch that it was started with. *)
-val start : Eio.Switch.t -> unit
+val error :
+  ?ctx:(string * Yojson.Safe.t) list ->
+  ?backtrace:Printexc.raw_backtrace ->
+  ('a, unit, string, unit) format4 ->
+  'a
 
-(** [shutdown ()] stops the background logger and flushes pending entries.
-    Blocks until the logger domain has joined. *)
-val shutdown : unit -> unit
+(** {1 Where it goes} *)
 
-(** {1 Configuration} *)
+(** [configure ()] changes what is given, for the whole process, and leaves the rest as
+    it is:
+    - [min_level] is the lowest level that is written, [Info] at first
+    - [format] is text or JSON. As long as nobody says it, a terminal gets text and
+      everything else gets JSON
+    - [output] is where the lines go, [stderr] at first: stdout belongs to the program
+    - [errors] is another place for warnings and errors. Without it they go to [output]
+      as well
 
-(** [configure ?min_level ?format ?output ()] updates the logger configuration.
-    Only specified fields are changed; others retain current values. *)
+    The line from above, as text and as JSON:
+    {v
+2026-12-26T09:30:00.123Z INFO  Signed up user=42
+{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"Signed up","context":{"user":42}}
+    v}
+
+    With another [output] or [errors], it returns when the lines before are written, so
+    that their channel can be closed then. *)
 val configure :
   ?min_level:level ->
-  ?format:[`Json | `Text] ->
+  ?format:[ `Json | `Text ] ->
   ?output:out_channel ->
+  ?errors:out_channel ->
   unit ->
   unit
 
-(** {1 Logging Functions} *)
+(** How many lines this process has lost. Nobody waits for the one who reads the log:
+    when 8 MiB wait for them, the next lines are left out, and a line in their place says
+    how many. Lines that the channel refuses count too, on a full disk for example. *)
+val lost : unit -> int
 
-(** [emit level message context trace_id] enqueues a log entry.
-    If the logger is not running or the queue is full,
-    the entry is written synchronously as a fallback. *)
-val emit : level -> string -> (string * Yojson.Safe.t) list -> string option -> unit
+(** {1 A logger of your own} *)
 
-(** [debug ?ctx ?trace_id fmt ...] logs at Debug level. *)
-val debug :
-  ?ctx:(string * Yojson.Safe.t) list ->
-  ?trace_id:string ->
-  ('a, unit, string, unit) format4 -> 'a
+type entry = {
+  time : float;  (** Seconds since 1970. *)
+  level : level;
+  source : string option;
+      (** The name of the source, for a message that a library has written with [Logs]. *)
+  message : string;  (** As it was given: neither escaped nor cut. *)
+  context : (string * Yojson.Safe.t) list;
+  backtrace : string option;
+}
 
-(** [info ?ctx ?trace_id fmt ...] logs at Info level. *)
-val info :
-  ?ctx:(string * Yojson.Safe.t) list ->
-  ?trace_id:string ->
-  ('a, unit, string, unit) format4 -> 'a
+(** [redirect fn] gives every entry from [min_level] on to [fn], and nothing is written
+    here any more, until {!configure} gets an [output]:
+    {[
+      Kirin.Logger.redirect (fun { level; message; context; _ } ->
+        My_logger.write (severity_of level) message context)
+    ]}
+    [fn] is called by whoever has something to say, in any domain, also outside of an
+    event loop. It must not use this log itself. The caller does not hear of an exception
+    of [fn]: the entry counts as {!lost}. *)
+val redirect : (entry -> unit) -> unit
 
-(** [warn ?ctx ?trace_id fmt ...] logs at Warn level. *)
-val warn :
-  ?ctx:(string * Yojson.Safe.t) list ->
-  ?trace_id:string ->
-  ('a, unit, string, unit) format4 -> 'a
+(** {1 Libraries}
 
-(** [error ?ctx ?trace_id fmt ...] logs at Error level. *)
-val error :
-  ?ctx:(string * Yojson.Safe.t) list ->
-  ?trace_id:string ->
-  ('a, unit, string, unit) format4 -> 'a
+    Many libraries write with [Logs]. When a server starts and nobody has set a reporter
+    for them, their messages come out here as well, with the name of their source. How
+    much they say is decided there, with [Logs.set_level], and not by [min_level]. *)
+
+(** The reporter that the server sets. A program that has no server can do it too:
+    [Logs.set_reporter (Kirin.Logger.reporter ())]. *)
+val reporter : unit -> Logs.reporter
+
+(** {1 For the server} *)
+
+(** [start sw] sets the {!reporter}, and has a thread write the lines until [sw] ends.
+    The lines from before are written then, unless nobody has read any for a second. *)
+val start : Eio.Switch.t -> unit

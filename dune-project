@@ -51,6 +51,7 @@ Features:
   (digestif (>= "1.0"))
   (decompress (>= "1.5"))
   (bigstringaf (>= "0.9"))
+  (logs (>= "0.7"))
   (lwt-dllist (>= "1.0"))
   (mtime (>= "2.0"))
   (caqti (and (>= "2.2.4") (< "3.0")))

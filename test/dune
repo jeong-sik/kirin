@@ -160,11 +160,6 @@
  (libraries kirin alcotest))
 
 (test
- (name test_multicore)
- (modules test_multicore)
- (libraries kirin alcotest eio_main))
-
-(test
  (name test_streaming)
  (modules test_streaming)
  (libraries kirin alcotest cstruct eio eio_main))
@@ -258,6 +253,12 @@
  (name test_ratelimit)
  (modules test_ratelimit)
  (libraries kirin alcotest eio qcheck-core qcheck-alcotest))
+
+(test
+ (name test_logger)
+ (modules test_logger)
+ (libraries kirin alcotest eio eio_main fmt logs mtime.clock.os qcheck-core qcheck-alcotest
+  test_responses threads.posix unix yojson))
 
 (test
  (name test_cors)

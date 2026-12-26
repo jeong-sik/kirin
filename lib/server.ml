@@ -56,13 +56,14 @@ let on_failure head failure =
   Response.to_http ?accept (Failures.response ~line:(Failures.line_of_head head) failure)
 
 let report head (trouble : Connection.trouble) =
-  let line = Failures.line_of_head head and explain = Failures.explain in
+  let log what failure =
+    let why, backtrace = Failures.explain failure in
+    Logger.error ?backtrace "%s: %s: %s" what (Failures.line_of_head head) why
+  in
   match trouble with
-  | Writer_failed failure -> Logger.error "Response cut short: %s: %s" line (explain failure)
-  | Upgraded_failed failure ->
-    Logger.error "Failed after the upgrade: %s: %s" line (explain failure)
-  | No_failure_response failure ->
-    Logger.error "No response for a failure: %s: %s" line (explain failure)
+  | Writer_failed failure -> log "Response cut short" failure
+  | Upgraded_failed failure -> log "Failed after the upgrade" failure
+  | No_failure_response failure -> log "No response for a failure" failure
 
 let on_event (event : Listener.event) =
   match event with
@@ -72,7 +73,7 @@ let on_event (event : Listener.event) =
     Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
       (Printexc.to_string exn)
   | Failed (exn, backtrace) ->
-    Logger.error "Connection ended by a defect: %s" (Failures.with_backtrace exn backtrace)
+    Logger.error ~backtrace "Connection ended by a defect: %s" (Printexc.to_string exn)
 
 (* Serving *)
 
@@ -104,7 +105,7 @@ let background ~sw { in_the_background; _ } fn =
         let backtrace = Printexc.get_raw_backtrace () in
         (match exn with
          | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()
-         | _ -> Logger.error "Failed in the background: %s" (Failures.with_backtrace exn backtrace));
+         | _ -> Logger.error ~backtrace "Failed in the background: %s" (Printexc.to_string exn));
         (* When it was cancelled, that is what the switch has to see, whatever
            [fn] has made of it. *)
         Eio.Fiber.check ())
@@ -119,7 +120,7 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
     Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve { respond; on_failure; amend = Fun.id; report; finished = (fun _ _ -> ()) })
+      serve { respond; on_failure; amend = Fun.id; report; on_finished = (fun _ _ -> ()) })
   in
   Listener.run ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
 

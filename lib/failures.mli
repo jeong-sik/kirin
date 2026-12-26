@@ -9,8 +9,8 @@ val line_of_request : Request.t -> string
     read. *)
 val line_of_head : Kirin_http.Head.t option -> string
 
-val with_backtrace : exn -> Printexc.raw_backtrace -> string
-val explain : Kirin_http.Connection.failure -> string
+(** What has gone wrong and, for an exception, where. *)
+val explain : Kirin_http.Connection.failure -> string * Printexc.raw_backtrace option
 
 (** [response ~line failure] writes [failure] to the log and is the answer to it.
     The client learns what it did wrong, and only that something is wrong with
