@@ -22,7 +22,7 @@ let create ?clock ?(cookie = default_cookie) ~store ~idle ~lifetime ~to_json sch
   let seconds =
     match clock with
     | Some clock -> fun () -> Eio.Time.now clock
-    | None -> fun () -> 0.
+    | None -> Kirin.Time_compat.now
   in
   let now () = int_of_float (seconds ()) in
   { now; cookie; store; idle; lifetime; to_json; schema; purpose }
@@ -166,7 +166,7 @@ let rec update ?initial t req change respond =
     let data, result = change initial in
     match replace_session t req ~now data with
     | Ok id -> with_cookie t id (respond (Some result))
-    | Error _ -> respond (Some result))
+    | Error why -> unavailable why)
   | Ok (Some { key; version; stored; data; expires_at = _ }), _ -> (
     let data, result = change data in
     let entry = new_entry t ~version:(version + 1) ~started_at:stored.started_at ~now data in
@@ -174,7 +174,7 @@ let rec update ?initial t req change respond =
     | Ok true -> Not_shared.unless_stated (respond (Some result))
     (* Another request was faster. *)
     | Ok false -> update ?initial t req change respond
-    | Error _ -> respond (Some result))
+    | Error why -> unavailable why)
 
 let stop t req resp =
   match remove_current t req with
