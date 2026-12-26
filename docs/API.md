@@ -652,7 +652,10 @@ all of them:
 | 400, 413, 415 | Typed input that does not fit, forms and uploads that cannot be read |
 | 400, 408, 413 | A body that is malformed or cut short, does not arrive, is too long |
 | 404, 405 | No route for the path, or for the method |
+| 401, 403 | [`Auth.require`](#access) refuses somebody |
+| 403 | [`Cross_origin.protect`](#requests-from-other-sites) refuses a request |
 | 429 | `rate_limit` |
+| 503 | The store of the [sessions](#sessions) cannot answer |
 | 400, 403, 426 | A WebSocket handshake that is refused |
 | 500 | A handler or a middleware raised |
 | 504 | The handler took longer than its time |
@@ -1311,9 +1314,9 @@ comes from a program, and passes.
 - A handler for GET must not change anything.
 - A subdomain is another origin. `~trusted:[ "https://admin.example.com" ]` lets in the
   pages of the origins that it names.
-- A script of such a page also needs [CORS](#cors-configuration) to read the answers.
-- Behind a proxy, `Host` has to be the one that the browser sent. If it is not, put the
-  origin of the site into `~trusted`.
+- A script of such a page also needs [CORS](#cors) to read the answers.
+- Behind a proxy that changes `Host`, tell [`behind_proxies ~host`](#behind-a-proxy) in
+  which field the proxy writes the host, or put the origin of the site into `~trusted`.
 - An API for pages from everywhere, which knows its callers by a token and not by a
   cookie, needs no protection.
 
@@ -1493,6 +1496,8 @@ let routes =
 - Somebody who is not known gets a 401 with `WWW-Authenticate`. With `~login`, a browser
   that opens a page is sent to the login page instead. The page that it wanted is in the
   query as `next`, and `Kirin.redirect_local` leads back to it.
+- The 401 and the 403 are [errors](#error-responses) like all others, so `on_problem`
+  decides how they look.
 - The response gets `Cache-Control: private, no-store`, unless the handler has set one
   with `private`, `no-store` or `no-cache`. So no shared cache keeps the page of one user.
 - `Auth.run check req` is what the check says, as a `result`. It is for code that writes
@@ -1635,7 +1640,7 @@ let logged_in ~http req =
     | Error (Denied | Not_started) -> Kirin.redirect "/login"
     | Error error ->
       Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
-      Kirin.text ~status:`Bad_gateway "Google does not answer. Please try again later")
+      Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 
 let routes ~http =
   [ Kirin.get "/login/google" log_in;

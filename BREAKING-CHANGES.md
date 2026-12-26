@@ -1088,8 +1088,9 @@ at `Sec-Fetch-Site`, and for browsers from before 2023 at `Origin` and `Host`. T
 `Csrf.hidden_input` and `Csrf.meta_tag` out of the pages.
 
 GET, HEAD and OPTIONS always pass, so a handler for them must not change anything.
-Behind a proxy that changes `Host`, put the origin of the site into `~trusted`. The
-documentation of the module says which clients are not protected.
+Behind a proxy that changes `Host`, tell `behind_proxies ~host` in which field it writes
+the host, or put the origin of the site into `~trusted`. The documentation of the module
+says which clients are not protected.
 
 #### Migration
 
@@ -1125,11 +1126,11 @@ was not behind it found nothing there.
 | `~on_error` | `Error (Auth.Answer response)` from the check |
 
 Somebody who is not known gets a 401 with `WWW-Authenticate`, and somebody who may
-not a 403. The body is a text and not JSON, and never says what was wrong with a
-token. `Middleware` logged that as a warning. Now the function that you give to `bearer`
-does it, as in the example below. The response of a handler behind a check gets
-`Cache-Control: private, no-store`, unless it says something else that keeps shared
-caches out.
+not a 403. `on_problem` decides how both look, as with all errors. They never say what
+was wrong with a token. `Middleware` logged that as a warning. Now the function that you
+give to `bearer` does it, as in the example below. The response of a handler behind a
+check gets `Cache-Control: private, no-store`, unless it says something else that keeps
+shared caches out.
 
 A key in the query, `Query name`, is gone: addresses end up in logs. `Auth.make` can
 read a request in any way.
