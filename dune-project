@@ -46,6 +46,8 @@ Features:
   (uri (>= "4.0"))
   (mirage-crypto (>= "1.0"))
   (mirage-crypto-rng (>= "1.0"))
+  (mirage-crypto-pk (>= "1.0"))
+  (mirage-crypto-ec (>= "1.0"))
   (cstruct (>= "6.0"))
   (base64 (>= "3.0"))
   (digestif (>= "1.0"))

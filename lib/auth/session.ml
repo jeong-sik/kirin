@@ -1,231 +1,155 @@
-(** Session Management
+module Response = Kirin.Response
+module Schema = Kirin.Schema
 
-    Server-side session storage with cookie-based identification.
-    Supports in-memory storage (default) and custom backends.
+let ( let* ) = Result.bind
 
-    {b Example:}
-    {[
-      let store = Session.create_memory_store () in
+type 'a stored = { started_at : int; used_at : int; data : 'a }
 
-      (* In handler *)
-      let session_id = Session.get_id req in
-      Session.set store session_id "user_id" "123";
-      let user_id = Session.get store session_id "user_id"
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** Session data *)
-type data = (string, string) Hashtbl.t
-
-(** Session entry with metadata *)
-type entry = {
-  data : data;
-  created_at : float;
-  mutable last_accessed : float;
-  mutable expires_at : float option;
+type 'a t = {
+  now : unit -> int;
+  cookie : Kirin.Cookie.t;
+  store : Session_store.t;
+  idle : int;
+  lifetime : int;
+  to_json : 'a -> Yojson.Safe.t;
+  schema : 'a stored Schema.t;
 }
 
-(** Session store interface *)
-type store = {
-  get : string -> entry option;
-  set : string -> entry -> unit;
-  delete : string -> unit;
-  cleanup : unit -> unit;
-}
+let default_cookie = Kirin.Cookie.make "__Host-session"
 
-(** {1 Session ID} *)
-
-(** Convert bytes to hex string *)
-let bytes_to_hex s =
-  let hex = Bytes.create (String.length s * 2) in
-  String.iteri (fun i c ->
-    let byte = Char.code c in
-    let hi = byte lsr 4 in
-    let lo = byte land 0x0f in
-    let to_hex n = if n < 10 then Char.chr (n + 48) else Char.chr (n + 87) in
-    Bytes.set hex (i * 2) (to_hex hi);
-    Bytes.set hex (i * 2 + 1) (to_hex lo)
-  ) s;
-  Bytes.to_string hex
-
-(** Generate secure random session ID from CSPRNG bytes *)
-let generate_id () =
-  bytes_to_hex (Kirin.Secure_random.random_string 32)
-
-(** Default session cookie *)
-let default_cookie = Kirin.Cookie.make ~same_site:`Strict "__Host-kirin_session"
-
-(** {1 Memory Store} *)
-
-(** Create in-memory session store *)
-let create_memory_store ?(max_age = 86400.0) () =
-  let sessions : (string, entry) Hashtbl.t = Hashtbl.create 256 in
-  let mutex = Eio.Mutex.create () in
-
-  let with_lock f =
-    Eio.Mutex.use_rw ~protect:true mutex f
+let create ?clock ?(cookie = default_cookie) ~store ~idle ~lifetime ~to_json data =
+  if idle <= 0 || lifetime <= 0 then
+    invalid_arg "Session.create: idle and lifetime have to be positive";
+  let seconds =
+    match clock with
+    | Some clock -> fun () -> Eio.Time.now clock
+    | None -> Kirin.Time_compat.now
   in
-
-  let get id =
-    with_lock (fun () ->
-      match Hashtbl.find_opt sessions id with
-      | None -> None
-      | Some entry ->
-          let now = Kirin.Time_compat.now () in
-          (* Check expiration *)
-          match entry.expires_at with
-          | Some exp when exp < now ->
-              Hashtbl.remove sessions id;
-              None
-          | _ ->
-              entry.last_accessed <- now;
-              Some entry)
+  let schema =
+    Schema.(
+      obj
+        (let+ started_at = field "started_at" (int ())
+         and+ used_at = field "used_at" (int ())
+         and+ data = field "data" data in
+         { started_at; used_at; data }))
   in
+  { now = (fun () -> int_of_float (seconds ())); cookie; store; idle; lifetime; to_json; schema }
 
-  let set id entry =
-    with_lock (fun () -> Hashtbl.replace sessions id entry)
+(* {1 What the store gets} *)
+
+let id_bytes = 32
+
+(* What the browser has. *)
+let new_id () = Kirin.Secure_random.random_base64url id_bytes
+let key_of_id id = Digestif.SHA256.(to_hex (digest_string id))
+
+let ends_at t stored =
+  let after time seconds = if seconds > max_int - time then max_int else time + seconds in
+  min (after stored.started_at t.lifetime) (after stored.used_at t.idle)
+
+let read t text =
+  let* json = Result.map_error Kirin.Json.error_message (Kirin.Json.parse text) in
+  Result.map_error Log_text.schema_errors (Schema.decode t.schema json)
+
+let entry t ~version stored =
+  let value =
+    Yojson.Safe.to_string
+      (`Assoc
+        [
+          ("started_at", `Int stored.started_at);
+          ("used_at", `Int stored.used_at);
+          ("data", t.to_json stored.data);
+        ])
   in
+  match read t value with
+  | Ok _ -> { Session_store.value; version; expires_at = ends_at t stored }
+  | Error why -> invalid_arg ("Session: the schema refuses what to_json has made: " ^ why)
 
-  let delete id =
-    with_lock (fun () -> Hashtbl.remove sessions id)
-  in
+(* {1 One session} *)
 
-  let cleanup () =
-    with_lock (fun () ->
-      let now = Kirin.Time_compat.now () in
-      let to_remove = ref [] in
-      Hashtbl.iter (fun id entry ->
-        match entry.expires_at with
-        | Some exp when exp < now -> to_remove := id :: !to_remove
-        | _ ->
-            (* Also remove if not accessed for max_age *)
-            if now -. entry.last_accessed > max_age then
-              to_remove := id :: !to_remove
-      ) sessions;
-      List.iter (Hashtbl.remove sessions) !to_remove)
-  in
+type 'a found = { key : string; version : int; stored : 'a stored }
 
-  { get; set; delete; cleanup }
+let current_key t req = Option.map key_of_id (Kirin.Cookie.get t.cookie req)
 
-(** {1 Session Operations} *)
+let find t req ~now =
+  match current_key t req with
+  | None -> Ok None
+  | Some key ->
+    let* entry = t.store.find key in
+    Ok
+      (Option.bind entry (fun { Session_store.value; version; expires_at = _ } ->
+         match read t value with
+         | Ok stored when now < ends_at t stored -> Some { key; version; stored }
+         | Ok _ -> None
+         | Error why ->
+           Kirin.Logger.warn "A session does not fit its schema any more: %s" why;
+           None))
 
-(** Create new session *)
-let create store ?expires_in () =
-  let id = generate_id () in
-  let now = Kirin.Time_compat.now () in
-  let expires_at = Option.map (fun d -> now +. d) expires_in in
-  let entry = {
-    data = Hashtbl.create 16;
-    created_at = now;
-    last_accessed = now;
-    expires_at;
-  } in
-  store.set id entry;
-  id
+let unavailable why =
+  Kirin.Logger.error "The session store cannot answer: %s" why;
+  Response.text ~status:`Service_unavailable "Please try again later" |> Not_shared.always
 
-(** Get session entry *)
-let get_entry store id = store.get id
+(* {1 Reading} *)
 
-(** Set session value *)
-let set store id key value =
-  match store.get id with
-  | None -> false
-  | Some entry ->
-      Hashtbl.replace entry.data key value;
-      store.set id entry;
-      true
+(* A request that comes sooner after the last noted one is not noted. *)
+let noted_part_of_idle = 10
 
-(** Get session value *)
-let get store id key =
-  match store.get id with
-  | None -> None
-  | Some entry -> Hashtbl.find_opt entry.data key
+let note_use t { key; version; stored } ~now =
+  if now - stored.used_at >= t.idle / noted_part_of_idle then
+    match t.store.replace key ~version (entry t ~version { stored with used_at = now }) with
+    (* [false]: another request has changed the session, and noted its own time. *)
+    | Ok (true | false) -> ()
+    | Error why -> Kirin.Logger.warn "The use of a session was not noted: %s" why
 
-(** Get all session data *)
-let get_all store id =
-  match store.get id with
-  | None -> []
-  | Some entry ->
-      Hashtbl.fold (fun k v acc -> (k, v) :: acc) entry.data []
+let check t =
+  Auth.make ~reads:[ "Cookie" ] ~challenge:("Cookie", []) (fun req ->
+    let now = t.now () in
+    match find t req ~now with
+    | Error why -> Error (Auth.Answer (unavailable why))
+    | Ok None -> Error Auth.Unknown
+    | Ok (Some found) ->
+      note_use t found ~now;
+      Ok found.stored.data)
 
-(** Remove session value *)
-let remove store id key =
-  match store.get id with
-  | None -> false
-  | Some entry ->
-      Hashtbl.remove entry.data key;
-      store.set id entry;
-      true
+(* {1 Changing} *)
 
-(** Delete entire session *)
-let destroy store id = store.delete id
+let remove_current t req = Option.fold (current_key t req) ~none:(Ok ()) ~some:t.store.remove
 
-(** Regenerate session ID (security best practice after login) *)
-let regenerate store old_id =
-  match store.get old_id with
-  | None -> None
-  | Some entry ->
-      let new_id = generate_id () in
-      store.delete old_id;
-      store.set new_id entry;
-      Some new_id
+(* A new session in the place of the one that [req] has. The result is its id. *)
+let replace_session t req ~now data =
+  let id = new_id () in
+  let entry = entry t ~version:1 { started_at = now; used_at = now; data } in
+  let* () = remove_current t req in
+  let* () = t.store.add ~now (key_of_id id) entry in
+  Ok id
 
-(** {1 Request Integration} *)
+let with_cookie t id resp = Kirin.Cookie.set t.cookie id resp |> Not_shared.always
 
-(** Get session ID from request cookie *)
-let get_id_from_request ?(cookie = default_cookie) req = Kirin.Cookie.get cookie req
+let start t req data resp =
+  match replace_session t req ~now:(t.now ()) data with
+  | Ok id -> with_cookie t id resp
+  | Error why -> unavailable why
 
-(** Set session cookie on response *)
-let set_session_cookie ?(cookie = default_cookie) session_id resp =
-  Kirin.Cookie.set cookie session_id resp
+let rec update ?initial t req change respond =
+  let now = t.now () in
+  match find t req ~now, initial with
+  | Error why, _ -> unavailable why
+  | Ok None, None -> Not_shared.unless_stated (respond None)
+  | Ok None, Some initial -> (
+    let data = change initial in
+    match replace_session t req ~now data with
+    | Ok id -> with_cookie t id (respond (Some data))
+    | Error why -> unavailable why)
+  | Ok (Some { key; version; stored }), _ -> (
+    let data = change stored.data in
+    let entry = entry t ~version:(version + 1) { stored with used_at = now; data } in
+    match t.store.replace key ~version entry with
+    | Ok true -> Not_shared.unless_stated (respond (Some data))
+    (* Another request was faster. *)
+    | Ok false -> update ?initial t req change respond
+    | Error why -> unavailable why)
 
-(** Clear session cookie *)
-let clear_session_cookie ?(cookie = default_cookie) resp = Kirin.Cookie.delete cookie resp
-
-(** {1 Middleware} *)
-
-(** Session middleware - ensures session exists.
-
-    The set-cookie decision used to be gated on whether the *cookie*
-    was present on the request, not on whether a *new session* was
-    created. That left a server-side memory leak: when the cookie was
-    present but its session_id had expired (or been evicted by
-    [cleanup]), [store.get] returned None, the middleware fell
-    through to [create store ()], and a fresh session was created —
-    but the response arm saw "cookie was present" and did *not* call
-    [set_session_cookie]. The client kept walking around with the
-    dead ID, every subsequent request minted yet another fresh
-    session, and the in-memory store grew unboundedly. An attacker
-    holding any expired ID could pin server memory at request rate.
-
-    Track [is_new] explicitly so the cookie refresh follows the
-    "session was just created" event, not the "cookie was missing"
-    event. The two conditions used to coincide before expiry was
-    possible. *)
-let middleware ?cookie ?(create_if_missing = true) store =
-  fun handler req ->
-    let cookie_id = get_id_from_request ?cookie req in
-    let existing_id =
-      match cookie_id with
-      | Some id when Option.is_some (store.get id) -> Some id
-      | _ -> None
-    in
-    let session_id, is_new =
-      match existing_id with
-      | Some id -> id, false
-      | None when create_if_missing -> create store (), true
-      | None -> "", false
-    in
-    if session_id = "" then
-      handler req
-    else
-      let resp = handler req in
-      if is_new then
-        set_session_cookie ?cookie session_id resp
-      else
-        resp
-
-(** Get session ID from request cookie *)
-let get_id = get_id_from_request
+let stop t req resp =
+  match remove_current t req with
+  | Ok () -> Kirin.Cookie.delete t.cookie resp |> Not_shared.always
+  | Error why -> unavailable why

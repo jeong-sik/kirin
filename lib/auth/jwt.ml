@@ -1,309 +1,201 @@
-(** JWT (JSON Web Token) Implementation
-
-    RFC 7519 compliant JWT encoding, decoding, and verification.
-    Supports HS256 (HMAC-SHA256) algorithm.
-
-    {b Example:}
-    {[
-      let secret = "my-secret-key" in
-      let token = Jwt.encode ~secret
-        ~payload:(`Assoc [("sub", `String "user123"); ("role", `String "admin")])
-        ~exp:(Unix.time () +. 3600.) (* 1 hour *)
-        () in
-      match Jwt.decode ~secret token with
-      | Ok payload -> (* use payload *)
-      | Error msg -> (* handle error *)
-    ]}
-*)
-
-(** {1 Types} *)
-
-(** JWT algorithm *)
-type algorithm = HS256 | HS384 | HS512
-
-(** JWT header *)
-type header = {
-  alg : algorithm;
-  typ : string;
-}
-
-(** JWT claims (standard) *)
-type claims = {
-  iss : string option;  (** Issuer *)
-  sub : string option;  (** Subject *)
-  aud : string option;  (** Audience *)
-  exp : float option;   (** Expiration time *)
-  nbf : float option;   (** Not before *)
-  iat : float option;   (** Issued at *)
-  jti : string option;  (** JWT ID *)
-}
-
-(** Decoded JWT *)
-type t = {
-  header : header;
-  claims : claims;
-  payload : Yojson.Safe.t;  (** Full payload including custom claims *)
-}
-
-(** {1 Helpers} *)
-
-let algorithm_to_string = function
-  | HS256 -> "HS256"
-  | HS384 -> "HS384"
-  | HS512 -> "HS512"
-
-let algorithm_of_string = function
-  | "HS256" -> Some HS256
-  | "HS384" -> Some HS384
-  | "HS512" -> Some HS512
-  | _ -> None
-
-(** Base64url encode (RFC 4648) *)
-let base64url_encode s =
-  Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet s
-
-(** Base64url decode *)
-let base64url_decode s =
-  (* Add padding if needed *)
-  let padded =
-    let len = String.length s in
-    let pad = (4 - len mod 4) mod 4 in
-    s ^ String.make pad '='
-  in
-  Base64.decode ~alphabet:Base64.uri_safe_alphabet padded
-
-(** HMAC signing *)
-let sign ~algorithm ~secret data =
-  let module H = Digestif in
-  match algorithm with
-  | HS256 -> H.SHA256.hmac_string ~key:secret data |> H.SHA256.to_raw_string
-  | HS384 -> H.SHA384.hmac_string ~key:secret data |> H.SHA384.to_raw_string
-  | HS512 -> H.SHA512.hmac_string ~key:secret data |> H.SHA512.to_raw_string
-
-(** {1 Encoding} *)
-
-(** Create JWT header JSON *)
-let header_to_json header =
-  `Assoc [
-    ("alg", `String (algorithm_to_string header.alg));
-    ("typ", `String header.typ);
-  ]
-
-(** Encode JWT *)
-let encode ?(algorithm = HS256) ~secret ~payload ?iss ?sub ?aud ?exp ?nbf ?jti () =
-  (* Build header *)
-  let header = { alg = algorithm; typ = "JWT" } in
-  let header_json = header_to_json header in
-  let header_b64 = base64url_encode (Yojson.Safe.to_string header_json) in
-
-  (* Add standard claims to payload *)
-  let now = Unix.gettimeofday () in
-  let add_claim key value acc =
-    match value with
-    | None -> acc
-    | Some v -> (key, v) :: acc
-  in
-  let standard_claims =
-    []
-    |> add_claim "iss" (Option.map (fun s -> `String s) iss)
-    |> add_claim "sub" (Option.map (fun s -> `String s) sub)
-    |> add_claim "aud" (Option.map (fun s -> `String s) aud)
-    |> add_claim "exp" (Option.map (fun f -> `Float f) exp)
-    |> add_claim "nbf" (Option.map (fun f -> `Float f) nbf)
-    |> add_claim "iat" (Some (`Float now))
-    |> add_claim "jti" (Option.map (fun s -> `String s) jti)
-  in
-
-  (* Merge with custom payload *)
-  let full_payload = match payload with
-    | `Assoc fields -> `Assoc (standard_claims @ fields)
-    | _ -> `Assoc (("data", payload) :: standard_claims)
-  in
-  let payload_b64 = base64url_encode (Yojson.Safe.to_string full_payload) in
-
-  (* Sign *)
-  let signing_input = header_b64 ^ "." ^ payload_b64 in
-  let signature = sign ~algorithm ~secret signing_input in
-  let signature_b64 = base64url_encode signature in
-
-  header_b64 ^ "." ^ payload_b64 ^ "." ^ signature_b64
-
-(** {1 Decoding} *)
-
-(** Extract claims from JSON without validating them.
-
-    A non-number [exp] / [nbf] / [iat] reads as [None]. A non-string
-    [iss] / [sub] / [aud] / [jti], or a non-object [json], raises
-    [Yojson.Safe.Util.Type_error]. [decode] and [decode_unsafe] do not
-    use this: they return an [Error] for any wrong-typed claim. *)
-let claims_of_json json =
-  let open Yojson.Safe.Util in
-  let get_string key = json |> member key |> to_string_option in
-  let get_float key =
-    match json |> member key with
-    | `Float f -> Some f
-    | `Int i -> Some (float_of_int i)
-    | _ -> None
-  in
-  {
-    iss = get_string "iss";
-    sub = get_string "sub";
-    aud = get_string "aud";
-    exp = get_float "exp";
-    nbf = get_float "nbf";
-    iat = get_float "iat";
-    jti = get_string "jti";
-  }
-
-(* JWT input is attacker-controlled: [token] can be any byte stream
-   that survives the dot-split. Every step below returns a [Result]
-   instead of raising, so a malformed token is a normal [Error] and
-   never a 500.
-
-   Claims are parsed, not read leniently. A claim that is present with
-   the wrong JSON type is an [Error], because reading it as [None]
-   would skip the [exp] / [nbf] checks and accept an expired token. *)
-
-let invalid_claim name = Error ("Invalid claim: " ^ name)
-
-let payload_not_object_msg = "Invalid payload: not a JSON object"
-
-(* [null] and an absent key both mean "claim not set". Any other JSON
-   shape is invalid; the wildcard also covers [`Tuple] / [`Variant],
-   which exist in Yojson 2.x but not in 3.x. *)
-let string_claim fields name =
-  match List.assoc_opt name fields with
-  | None | Some `Null -> Ok None
-  | Some (`String s) -> Ok (Some s)
-  | Some _ -> invalid_claim name
-
-(* A NumericDate is a JSON number (RFC 7519 §2). A whole number with
-   more than 308 digits is infinite as a float, and a token with such an
-   [exp] would never expire. *)
-let numeric_claim fields name =
-  match List.assoc_opt name fields with
-  | None | Some `Null -> Ok None
-  | Some (`Int i) -> Ok (Some (float_of_int i))
-  | Some (`Float f) -> Ok (Some f)
-  | Some (`Intlit digits) ->
-      (match float_of_string_opt digits with
-       | Some f when Float.is_finite f -> Ok (Some f)
-       | Some _ | None -> invalid_claim name)
-  | Some _ -> invalid_claim name
+module Schema = Kirin.Schema
+module Rsa = Mirage_crypto_pk.Rsa
+module P256 = Mirage_crypto_ec.P256.Dsa
 
 let ( let* ) = Result.bind
 
-(** Parse the standard claims of a payload. [aud] must be a single
-    string: an array [aud] (allowed by RFC 7519 §4.1.3) is an [Error],
-    because [claims.aud] holds one string. *)
-let parse_claims = function
-  | `Assoc fields ->
-      let* iss = string_claim fields "iss" in
-      let* sub = string_claim fields "sub" in
-      let* aud = string_claim fields "aud" in
-      let* exp = numeric_claim fields "exp" in
-      let* nbf = numeric_claim fields "nbf" in
-      let* iat = numeric_claim fields "iat" in
-      let* jti = string_claim fields "jti" in
-      Ok { iss; sub; aud; exp; nbf; iat; jti }
-  | _ -> Error payload_not_object_msg
+(* {1 Keys} *)
 
-let parse_json ~error s =
-  Result.map_error (fun (_ : Kirin.Json.error) -> error) (Kirin.Json.parse s)
+type shared = string -> string  (* the signature of a text *)
+type public = unit
 
-let parse_header header_b64 =
-  match base64url_decode header_b64 with
-  | Error _ -> Error "Invalid header encoding"
-  | Ok header_str ->
-      let* header_json = parse_json ~error:"Invalid header JSON" header_str in
-      let alg =
-        match header_json with
-        | `Assoc fields ->
-            (match List.assoc_opt "alg" fields with
-             | Some (`String s) -> Some s
-             | _ -> None)
-        | _ -> None
-      in
-      (match alg with
-       | None -> Error "Missing or invalid alg in header"
-       | Some alg_str ->
-           (match algorithm_of_string alg_str with
-            | None -> Error ("Unsupported algorithm: " ^ alg_str)
-            | Some algorithm -> Ok algorithm))
+type 'use key = {
+  id : string option;
+  algorithm : string;
+  accepts : signed:string -> string -> bool;  (* the signature in base64url *)
+  use : 'use;
+}
 
-let parse_payload payload_b64 =
-  match base64url_decode payload_b64 with
-  | Error _ -> Error "Invalid payload encoding"
-  | Ok payload_str ->
-      let* payload = parse_json ~error:"Invalid payload JSON" payload_str in
-      let* claims = parse_claims payload in
-      Ok (payload, claims)
+let hmac (module Hash : Digestif.S) algorithm ?id secret =
+  if String.length secret < Hash.digest_size then
+    invalid_arg
+      (Printf.sprintf "Jwt: a key for %s needs %d bytes or more" algorithm Hash.digest_size);
+  let sign text = Jwt_text.encode Hash.(to_raw_string (hmac_string ~key:secret text)) in
+  {
+    id;
+    algorithm;
+    accepts = (fun ~signed signature -> Kirin.Secret.equal signature (sign signed));
+    use = sign;
+  }
 
-(* RFC 7519 §4.1.4: the current time MUST be before [exp], so a token
-   whose [exp] equals [now] has expired. [decode] and [is_expired]
-   share this rule. *)
-let expired_at ~now exp = exp <= now
+let hs256 = hmac (module Digestif.SHA256) "HS256"
+let hs384 = hmac (module Digestif.SHA384) "HS384"
+let hs512 = hmac (module Digestif.SHA512) "HS512"
 
-(** Decode and verify JWT.
+let with_bytes signature accepts =
+  Option.fold (Jwt_text.decode signature) ~none:false ~some:accepts
 
-    [now] defaults to [Unix.gettimeofday ()]. *)
-let decode ?now ~secret token =
-  match String.split_on_char '.' token with
-  | [header_b64; payload_b64; signature_b64] ->
-      let* algorithm = parse_header header_b64 in
-      let signing_input = header_b64 ^ "." ^ payload_b64 in
-      let expected_sig_b64 =
-        base64url_encode (sign ~algorithm ~secret signing_input)
-      in
-      if not (Eqaf.equal signature_b64 expected_sig_b64) then
-        Error "Invalid signature"
-      else
-        let* payload, claims = parse_payload payload_b64 in
-        let now =
-          match now with
-          | Some now -> now
-          | None -> Unix.gettimeofday ()
-        in
-        (match claims.exp, claims.nbf with
-         | Some exp, _ when expired_at ~now exp -> Error "Token expired"
-         (* RFC 7519 §4.1.5: valid once now >= nbf. *)
-         | _, Some nbf when nbf > now -> Error "Token not yet valid"
-         | _ ->
-             let header = { alg = algorithm; typ = "JWT" } in
-             Ok { header; claims; payload })
-  | _ -> Error "Invalid token format"
+let rs256 = "RS256"
+let min_rsa_bits = 2048
 
-(** Decode without verification (for debugging).
+let rsa_key ~id ~n ~e =
+  let number = Mirage_crypto_pk.Z_extra.of_octets_be ?bits:None in
+  let accepts key ~signed signature =
+    with_bytes signature (fun signature ->
+      match
+        Rsa.PKCS1.verify ~hashp:(fun hash -> hash = `SHA256) ~key ~signature (`Message signed)
+      with
+      | is_valid -> is_valid
+      (* The bytes stand for the number 0 or 1. *)
+      | exception Invalid_argument _ -> false)
+  in
+  match Rsa.pub ~e:(number e) ~n:(number n) with
+  | Ok key when Rsa.pub_bits key >= min_rsa_bits ->
+    Some { id; algorithm = rs256; accepts = accepts key; use = () }
+  | Ok _ | Error (`Msg _) -> None
 
-    Parses like [decode] and returns the same header / payload / claim
-    errors, but skips the signature, [exp] and [nbf] checks. *)
-let decode_unsafe token =
-  match String.split_on_char '.' token with
-  | [header_b64; payload_b64; _] ->
-      let* algorithm = parse_header header_b64 in
-      let* payload, claims = parse_payload payload_b64 in
-      let header = { alg = algorithm; typ = "JWT" } in
-      Ok { header; claims; payload }
-  | _ -> Error "Invalid token format"
+let es256 = "ES256"
 
-(** {1 Utilities} *)
+(* The bytes of a coordinate, and of each half of a signature. *)
+let p256_bytes = 32
 
-(** Get a claim value from decoded token *)
-let get_claim token key =
-  Yojson.Safe.Util.(token.payload |> member key)
+let p256_key ~id ~x ~y =
+  let accepts key ~signed signature =
+    with_bytes signature (fun signature ->
+      String.length signature = 2 * p256_bytes
+      && P256.verify ~key
+           ( String.sub signature 0 p256_bytes,
+             String.sub signature p256_bytes p256_bytes )
+           Digestif.SHA256.(to_raw_string (digest_string signed)))
+  in
+  if String.length x <> p256_bytes || String.length y <> p256_bytes then None
+  else
+    (* SEC 1 section 2.3.3: a point that is not compressed starts with 4. *)
+    match P256.pub_of_octets ("\004" ^ x ^ y) with
+    | Ok key -> Some { id; algorithm = es256; accepts = accepts key; use = () }
+    | Error _ -> None
 
-(** Check if token is expired. Uses the same [exp <= now] rule as
-    [decode]. *)
-let is_expired token =
-  match token.claims.exp with
-  | None -> false
-  | Some exp -> expired_at ~now:(Unix.gettimeofday ()) exp
+(* RFC 7517 section 4, and RFC 7518 sections 6.2.1 and 6.3.1. *)
+let public_key =
+  Schema.(
+    let bytes = map (fun text -> Option.to_result (Jwt_text.decode text) ~none:"no base64url") (string ()) in
+    obj
+      (let+ kind = field "kty" (string ())
+       and+ use = field ~default:"sig" "use" (string ())
+       and+ algorithm = optional_field "alg" (string ())
+       and+ id = optional_field "kid" (string ())
+       and+ n = optional_field "n" bytes
+       and+ e = optional_field "e" bytes
+       and+ curve = optional_field "crv" (string ())
+       and+ x = optional_field "x" bytes
+       and+ y = optional_field "y" bytes in
+       let is_for name =
+         String.equal use "sig" && Option.fold algorithm ~none:true ~some:(String.equal name)
+       in
+       match kind, (n, e), (curve, x, y) with
+       | "RSA", (Some n, Some e), _ when is_for rs256 -> rsa_key ~id ~n ~e
+       | "EC", _, (Some "P-256", Some x, Some y) when is_for es256 -> p256_key ~id ~x ~y
+       | _ -> None))
 
-(** Get subject from token *)
-let subject token = token.claims.sub
+let jwks text =
+  let key_set = Schema.(obj (field "keys" (list json))) in
+  let usable json = Option.join (Result.to_option (Schema.decode public_key json)) in
+  match Result.map (Schema.decode key_set) (Kirin.Json.parse text) with
+  | Ok (Ok keys) -> Ok (List.filter_map usable keys)
+  | Ok (Error _) | Error _ -> Error `Not_a_key_set
 
-(** Get remaining time until expiration *)
-let time_to_expiry token =
-  match token.claims.exp with
-  | None -> None
-  | Some exp -> Some (exp -. Unix.gettimeofday ())
+(* {1 Signing} *)
+
+let time = function
+  | Some clock -> Eio.Time.now clock
+  | None -> Kirin.Time_compat.now ()
+
+let sign ?clock ?(typ = "JWT") key ~issuer ~audience ~valid_for claims =
+  if valid_for <= 0 then invalid_arg "Jwt.sign: valid_for has to be positive";
+  let now = int_of_float (time clock) in
+  let claims =
+    ("iss", `String issuer) :: ("aud", `String audience)
+    :: ("iat", `Int now) :: ("exp", `Int (now + valid_for)) :: claims
+  in
+  Option.iter
+    (fun name -> invalid_arg (Printf.sprintf "Jwt.sign: the claim %S is there twice" name))
+    (Jwt_text.repeated_name claims);
+  let header =
+    ("alg", `String key.algorithm) :: ("typ", `String typ)
+    :: Option.fold key.id ~none:[] ~some:(fun id -> [ ("kid", `String id) ])
+  in
+  let part members = Jwt_text.encode (Yojson.Safe.to_string (`Assoc members)) in
+  let signed = part header ^ "." ^ part claims in
+  signed ^ "." ^ key.use signed
+
+(* {1 Verifying} *)
+
+type error = Jwt_text.error =
+  | Malformed
+  | Repeated of string
+  | Critical of string list
+  | No_key
+  | Wrong_signature
+  | Wrong_type
+  | Wrong_issuer
+  | Wrong_audience
+  | No_expiry
+  | Expired
+  | Not_yet_valid
+  | Wrong_claims of Schema.Error.t list
+
+let error_message = function
+  | Malformed -> "it is not a JSON Web Token"
+  | Repeated name -> Printf.sprintf "it has %S twice" name
+  | Critical names ->
+    Printf.sprintf "it needs extensions that are not supported: %s" (String.concat ", " names)
+  | No_key -> "no key has its algorithm and its key id"
+  | Wrong_signature -> "the signature is wrong"
+  | Wrong_type -> "it has another type"
+  | Wrong_issuer -> "it is from another issuer"
+  | Wrong_audience -> "it is for somebody else"
+  | No_expiry -> "it has no expiry"
+  | Expired -> "it has expired"
+  | Not_yet_valid -> "it is not valid yet"
+  | Wrong_claims errors -> Log_text.schema_errors errors
+
+(* RFC 7515 section 4.1.9: a media type, for which "application/" can be left out. *)
+let check_type typ header =
+  let bare name =
+    let name = String.lowercase_ascii name and prefix = "application/" in
+    let start = String.length prefix in
+    if String.starts_with ~prefix name then String.sub name start (String.length name - start)
+    else name
+  in
+  match typ, Jwt_text.text "typ" header with
+  | None, (Some _ | None) -> Ok ()
+  | Some wanted, Some typ when String.equal (bare wanted) (bare typ) -> Ok ()
+  | Some _, (Some _ | None) -> Error Wrong_type
+
+let check_signature keys { Jwt_text.header; signed; signature; payload = _ } =
+  let algorithm = Jwt_text.text "alg" header and id = Jwt_text.text "kid" header in
+  let may_have_signed key =
+    Option.equal String.equal algorithm (Some key.algorithm)
+    &&
+    match id, key.id with
+    | Some id, Some key_id -> String.equal id key_id
+    | None, (Some _ | None) | Some _, None -> true
+  in
+  match List.filter may_have_signed keys with
+  | [] -> Error No_key
+  | keys when List.exists (fun key -> key.accepts ~signed signature) keys -> Ok ()
+  | _ :: _ -> Error Wrong_signature
+
+let default_leeway = 60
+
+let verify ?clock ?(leeway = default_leeway) ?(require_exp = true) ?typ keys ~issuer ~audience
+    schema token =
+  let* parts = Jwt_text.parse token in
+  let* () = check_type typ parts.header in
+  let* () = check_signature keys parts in
+  let* claims = Jwt_text.claims parts in
+  let* () =
+    Jwt_text.check claims ~now:(time clock) ~leeway ~require_exp ~issuer
+      ~is_audience:(List.mem audience)
+  in
+  Schema.decode schema (`Assoc claims) |> Result.map_error (fun errors -> Wrong_claims errors)

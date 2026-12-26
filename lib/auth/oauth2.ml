@@ -1,278 +1,196 @@
-(** OAuth2 Client: the Authorization Code flow for common providers (Google,
-    GitHub, Discord, Microsoft) and custom ones. *)
+include Oauth2_type
+module Request = Kirin.Request
+module Response = Kirin.Response
+module Cookie = Kirin.Cookie
 
-(** {1 Types} *)
+let ( let* ) = Result.bind
 
-(** OAuth2 provider configuration *)
+let error_message = function
+  | Denied -> "the user did not agree"
+  | Not_started -> "this browser has not started the login"
+  | Refused { code; description } ->
+    String.concat ": " ("the provider refused" :: code :: Option.to_list description)
+  | Unreachable why -> "no answer: " ^ why
+  | Bad_answer what -> what
+  | Bad_id_token error -> "the id_token is not valid: " ^ Jwt.error_message error
+
 type provider = {
-  name : string;
-  client_id : string;
-  client_secret : string;
+  client : client;
+  cookie : Cookie.t;
+  issuer : string option;  (* the [iss] of a callback, if it has one (RFC 9207) *)
   authorize_url : string;
   token_url : string;
-  userinfo_url : string option;
-  redirect_uri : string;
   scopes : string list;
+  secret_in : Oauth2_call.secret_in;
+  find_identity : Oauth2_identity.finder;
 }
 
-(** Token response *)
-type tokens = {
-  access_token : string;
-  token_type : string;
-  expires_in : int option;
-  refresh_token : string option;
-  scope : string option;
-  id_token : string option;  (** OpenID Connect *)
-}
+(* {1 Going to the provider} *)
 
-(** User info (common fields) *)
-type user_info = {
-  id : string;
-  email : string option;
-  name : string option;
-  picture : string option;
-  raw : Yojson.Safe.t;  (** Full response *)
-}
+(* How long the browser keeps the cookie of a login, in seconds. *)
+let max_login_time = 600
+let secret_bytes = 32
+let max_return_to = 2048
 
-(** {1 Provider Builders} *)
-
-module Provider = struct
-  (** Create custom provider *)
-  let create ~name ~client_id ~client_secret ~authorize_url ~token_url
-      ?userinfo_url ~redirect_uri ?(scopes = []) () =
-    { name; client_id; client_secret; authorize_url; token_url;
-      userinfo_url; redirect_uri; scopes }
-
-  (** Google OAuth2 *)
-  let google ~client_id ~client_secret ~redirect_uri =
-    create ~name:"google"
-      ~client_id ~client_secret
-      ~authorize_url:"https://accounts.google.com/o/oauth2/v2/auth"
-      ~token_url:"https://oauth2.googleapis.com/token"
-      ~userinfo_url:"https://www.googleapis.com/oauth2/v2/userinfo"
-      ~redirect_uri
-      ~scopes:["openid"; "email"; "profile"]
-      ()
-
-  (** GitHub OAuth2 *)
-  let github ~client_id ~client_secret ~redirect_uri =
-    create ~name:"github"
-      ~client_id ~client_secret
-      ~authorize_url:"https://github.com/login/oauth/authorize"
-      ~token_url:"https://github.com/login/oauth/access_token"
-      ~userinfo_url:"https://api.github.com/user"
-      ~redirect_uri
-      ~scopes:["read:user"; "user:email"]
-      ()
-
-  (** Discord OAuth2 *)
-  let discord ~client_id ~client_secret ~redirect_uri =
-    create ~name:"discord"
-      ~client_id ~client_secret
-      ~authorize_url:"https://discord.com/api/oauth2/authorize"
-      ~token_url:"https://discord.com/api/oauth2/token"
-      ~userinfo_url:"https://discord.com/api/users/@me"
-      ~redirect_uri
-      ~scopes:["identify"; "email"]
-      ()
-
-  (** Microsoft/Azure AD OAuth2 *)
-  let microsoft ~client_id ~client_secret ~redirect_uri ?(tenant = "common") () =
-    create ~name:"microsoft"
-      ~client_id ~client_secret
-      ~authorize_url:(Printf.sprintf "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize" tenant)
-      ~token_url:(Printf.sprintf "https://login.microsoftonline.com/%s/oauth2/v2.0/token" tenant)
-      ~userinfo_url:"https://graph.microsoft.com/v1.0/me"
-      ~redirect_uri
-      ~scopes:["openid"; "email"; "profile"]
-      ()
-end
-
-(** {1 Authorization} *)
-
-(** Generate state parameter for CSRF protection *)
-let generate_state () =
-  (* 32 random bytes -> 43-char base64url (no padding) *)
-  Kirin.Secure_random.random_base64url 32
-
-(** Build authorization URL *)
-let authorization_url ?(scope = []) ?(state = generate_state ())
-    ?(extra_params = []) provider =
-  let scopes = if scope = [] then provider.scopes else scope in
-  let params = [
-    ("client_id", provider.client_id);
-    ("redirect_uri", provider.redirect_uri);
-    ("response_type", "code");
-    ("scope", String.concat " " scopes);
-    ("state", state);
-  ] @ extra_params in
-
-  let query = params
-    |> List.map (fun (k, v) -> k ^ "=" ^ Uri.pct_encode v)
-    |> String.concat "&"
+let make client ~name ?issuer ~authorize_url ~token_url ~scopes ~secret_in find_identity =
+  let cookie =
+    if String.starts_with ~prefix:"http://" client.redirect_uri then
+      Cookie.make ~secure:false ~max_age:max_login_time ("oauth-" ^ name)
+    else Cookie.make ~max_age:max_login_time ("__Host-oauth-" ^ name)
   in
-  (provider.authorize_url ^ "?" ^ query, state)
+  { client; cookie; issuer; authorize_url; token_url; scopes; secret_in; find_identity }
 
-(** {1 Token Exchange} *)
+(* The cookie holds one secret. Its HMAC with the name of a purpose tells nothing
+   about the secret, or about the HMAC for another purpose. *)
+let derive secret purpose =
+  Jwt_text.encode Digestif.SHA256.(to_raw_string (hmac_string ~key:secret purpose))
 
-(** Parse token response.
+let state secret = derive secret "state"
+let nonce secret = derive secret "nonce"
+let verifier secret = derive secret "verifier"
 
-    OAuth2 provider responses are external input — a misbehaving provider
-    or an error response in an unexpected shape can leave [access_token]
-    missing or wrong-typed, which would [Yojson.Safe.Util.Type_error] out
-    of [to_string]. Use [try_parse_tokens] in any caller that wants a
-    structured failure instead of an escaping exception. *)
-let parse_tokens json =
-  let open Yojson.Safe.Util in
-  {
-    access_token = json |> member "access_token" |> to_string;
-    token_type = json |> member "token_type" |> to_string_option |> Option.value ~default:"Bearer";
-    expires_in = json |> member "expires_in" |> to_int_option;
-    refresh_token = json |> member "refresh_token" |> to_string_option;
-    scope = json |> member "scope" |> to_string_option;
-    id_token = json |> member "id_token" |> to_string_option;
-  }
+(* RFC 7636 section 4.2. *)
+let challenge verifier = Jwt_text.encode Digestif.SHA256.(to_raw_string (digest_string verifier))
 
-let token_error_response_prefix = "OAuth2 error response: "
+let page_of_this_site page =
+  if String.length page <= max_return_to && Response.is_local page then Some page else None
 
-(* RFC 6749 §5.2: a failed token request answers with an object whose
-   [error] member is the error code, with an optional
-   [error_description]. *)
-let token_error_response = function
-  | `Assoc fields ->
-      (match List.assoc_opt "error" fields with
-       | Some (`String error) ->
-           let description =
-             match List.assoc_opt "error_description" fields with
-             | Some (`String d) -> Some d
-             | _ -> None
-           in
-           Some (error, description)
-       | _ -> None)
-  | _ -> None
-
-(** Result-returning variant of [parse_tokens]. An RFC 6749 §5.2 error
-    response becomes [Error "OAuth2 error response: <error>[: <error_description>]"];
-    any shape [parse_tokens] would raise on becomes [Error msg]. *)
-let try_parse_tokens json =
-  match token_error_response json with
-  | Some (error, None) -> Error (token_error_response_prefix ^ error)
-  | Some (error, Some description) ->
-      Error (token_error_response_prefix ^ error ^ ": " ^ description)
-  | None ->
-      (try Ok (parse_tokens json)
-       with Yojson.Safe.Util.Type_error (msg, _) -> Error msg)
-
-(** Exchange authorization code for tokens (blocking, needs HTTP client) *)
-let exchange_code_params provider code =
-  [
-    ("grant_type", "authorization_code");
-    ("code", code);
-    ("client_id", provider.client_id);
-    ("client_secret", provider.client_secret);
-    ("redirect_uri", provider.redirect_uri);
-  ]
-
-(** Build token request body *)
-let token_request_body provider code =
-  exchange_code_params provider code
-  |> List.map (fun (k, v) -> k ^ "=" ^ Uri.pct_encode v)
-  |> String.concat "&"
-
-(** Refresh access token params *)
-let refresh_token_params provider refresh_token =
-  [
-    ("grant_type", "refresh_token");
-    ("refresh_token", refresh_token);
-    ("client_id", provider.client_id);
-    ("client_secret", provider.client_secret);
-  ]
-
-(** {1 User Info} *)
-
-(** Parse user info (provider-specific) *)
-let parse_user_info (provider : provider) json =
-  let (provider_name : string) = provider.name in
-  let open Yojson.Safe.Util in
-  let id, email, user_name, picture = match provider_name with
-    | "google" ->
-        (json |> member "id" |> to_string,
-         json |> member "email" |> to_string_option,
-         json |> member "name" |> to_string_option,
-         json |> member "picture" |> to_string_option)
-    | "github" ->
-        (json |> member "id" |> to_int |> string_of_int,
-         json |> member "email" |> to_string_option,
-         json |> member "name" |> to_string_option,
-         json |> member "avatar_url" |> to_string_option)
-    | "discord" ->
-        (json |> member "id" |> to_string,
-         json |> member "email" |> to_string_option,
-         json |> member "username" |> to_string_option,
-         (let discord_id = json |> member "id" |> to_string in
-          let avatar = json |> member "avatar" |> to_string_option in
-          Option.map (fun a -> Printf.sprintf "https://cdn.discordapp.com/avatars/%s/%s.png" discord_id a) avatar))
-    | "microsoft" ->
-        (json |> member "id" |> to_string,
-         json |> member "mail" |> to_string_option,
-         json |> member "displayName" |> to_string_option,
-         None)
-    | _ ->
-        (json |> member "id" |> to_string,
-         json |> member "email" |> to_string_option,
-         json |> member "name" |> to_string_option,
-         json |> member "picture" |> to_string_option)
+let start ?return_to ?(scopes = []) ?(parameters = []) provider =
+  let secret = Kirin.Secure_random.random_base64url secret_bytes in
+  let scope =
+    match provider.scopes @ scopes with
+    | [] -> []
+    | scopes -> [ ("scope", String.concat " " scopes) ]
   in
-  { id; email; name = user_name; picture; raw = json }
+  let query =
+    [
+      ("response_type", "code");
+      ("client_id", provider.client.id);
+      ("redirect_uri", provider.client.redirect_uri);
+      ("state", state secret);
+      ("nonce", nonce secret);
+      ("code_challenge", challenge (verifier secret));
+      ("code_challenge_method", "S256");
+    ]
+    @ scope @ parameters
+  in
+  Option.iter
+    (fun name -> invalid_arg (Printf.sprintf "Oauth2.start: the parameter %S is there twice" name))
+    (Jwt_text.repeated_name query);
+  (* A page starts with a slash, which a secret never contains. *)
+  let page = Option.value (Option.bind return_to page_of_this_site) ~default:"" in
+  Response.redirect (Address.with_query query provider.authorize_url)
+  |> Cookie.set provider.cookie (secret ^ page)
+  |> Not_shared.always
 
-(** Result-returning variant of [parse_user_info]. Any shape
-    [parse_user_info] would raise on becomes [Error msg]. *)
-let try_parse_user_info provider json =
-  try Ok (parse_user_info provider json)
-  with Yojson.Safe.Util.Type_error (msg, _) -> Error msg
+(* {1 Coming back} *)
 
-(** {1 PKCE Support} *)
+(* The secret and the page of the login that [req] ends, if this browser has started
+   it. *)
+let started provider req =
+  let secret_and_page kept =
+    match String.index_opt kept '/' with
+    | None -> (kept, None)
+    | Some i ->
+      (String.sub kept 0 i, page_of_this_site (String.sub kept i (String.length kept - i)))
+  in
+  match Option.map secret_and_page (Cookie.get provider.cookie req), Request.query "state" req with
+  | Some (secret, page), Some sent when Kirin.Secret.equal sent (state secret) ->
+    Some (secret, page)
+  | (Some _ | None), (Some _ | None) -> None
 
-(** Generate PKCE code verifier *)
-let generate_code_verifier () =
-  (* 48 random bytes -> 64-char base64url verifier (within PKCE limits). *)
-  Kirin.Secure_random.random_base64url 48
+let code_of_callback provider req =
+  let parameter name = Request.query name req in
+  match parameter "iss", provider.issuer with
+  | Some sender, Some issuer when not (String.equal sender issuer) ->
+    Error (Bad_answer "the callback is from another issuer")
+  | (Some _ | None), (Some _ | None) -> (
+    match parameter "error", parameter "code" with
+    | Some "access_denied", (Some _ | None) -> Error Denied
+    | Some code, (Some _ | None) ->
+      Error (Refused { code; description = parameter "error_description" })
+    | None, Some code -> Ok code
+    | None, None -> Error (Bad_answer "the callback has no code"))
 
-(** Generate PKCE code challenge (S256 method) *)
-let generate_code_challenge verifier =
-  let hash = Digestif.SHA256.digest_string verifier in
-  Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet
-    (Digestif.SHA256.to_raw_string hash)
+let get_tokens http { token_url = url; client; secret_in; _ } parameters =
+  Oauth2_call.get_tokens http ~url client secret_in parameters
 
-(** Authorization URL with PKCE *)
-let authorization_url_pkce ?(scope = []) ?(state = generate_state ())
-    ?(extra_params = []) provider =
-  let verifier = generate_code_verifier () in
-  let challenge = generate_code_challenge verifier in
-  let params = extra_params @ [
-    ("code_challenge", challenge);
-    ("code_challenge_method", "S256");
-  ] in
-  let (url, state) = authorization_url ~scope ~state ~extra_params:params provider in
-  (url, state, verifier)
+let log_in ~now http provider secret req =
+  let* code = code_of_callback provider req in
+  let* tokens, id_token =
+    get_tokens http provider
+      [
+        ("grant_type", "authorization_code");
+        ("code", code);
+        ("redirect_uri", provider.client.redirect_uri);
+        ("code_verifier", verifier secret);
+      ]
+  in
+  let* identity =
+    provider.find_identity
+      {
+        Oauth2_identity.now;
+        client_id = provider.client.id;
+        nonce = nonce secret;
+        id_token;
+        get = Oauth2_call.get http ~access_token:tokens.access_token;
+      }
+  in
+  Ok (identity, tokens)
 
-(** Token exchange params with PKCE *)
-let exchange_code_params_pkce provider code verifier =
-  exchange_code_params provider code @ [("code_verifier", verifier)]
+let finish ?clock ~http provider req respond =
+  let now =
+    match clock with
+    | Some clock -> Eio.Time.now clock
+    | None -> Kirin.Time_compat.now ()
+  in
+  match started provider req with
+  | None -> Not_shared.always (respond (Error Not_started))
+  | Some (secret, return_to) ->
+    log_in ~now http provider secret req
+    |> Result.map (fun (identity, tokens) -> { identity; tokens; return_to })
+    |> respond
+    |> Cookie.delete provider.cookie
+    |> Not_shared.always
 
-(** {1 Route Helpers} *)
+let refresh ~http provider refresh_token =
+  let* tokens, _ =
+    get_tokens http provider [ ("grant_type", "refresh_token"); ("refresh_token", refresh_token) ]
+  in
+  (* RFC 6749 section 6: when no new one comes, the old one is still valid. *)
+  Ok { tokens with refresh_token = Some (Option.value tokens.refresh_token ~default:refresh_token) }
 
-let state_cookie = Kirin.Cookie.make ~max_age:600 "__Host-oauth_state"
+(* {1 Providers} *)
 
-let login_handler provider ?(scope = []) ?(state_cookie = state_cookie) () =
-  fun _req ->
-    let (url, state) = authorization_url ~scope provider in
-    Kirin.Response.redirect url |> Kirin.Cookie.set state_cookie state
+let openid_scopes = [ "openid"; "email"; "profile" ]
 
-(* A state is never empty, so an emptied cookie holds none. *)
-let verify_state ?(state_cookie = state_cookie) req state respond =
-  match Kirin.Cookie.get state_cookie req with
-  | None | Some "" -> respond (Error `Missing)
-  | Some stored when Eqaf.equal stored state ->
-    Kirin.Cookie.delete state_cookie (respond (Ok ()))
-  | Some _ -> respond (Error `Mismatch)
+let openid ~name ~issuer ~authorize_url ~token_url ?userinfo_url ?(secret_in = `Header) client =
+  make client ~name ~issuer ~authorize_url ~token_url ~scopes:openid_scopes ~secret_in
+    (Oauth2_identity.openid ~issuer ~userinfo_url)
+
+let google client =
+  openid client ~name:"google" ~issuer:"https://accounts.google.com"
+    ~authorize_url:"https://accounts.google.com/o/oauth2/v2/auth"
+    ~token_url:"https://oauth2.googleapis.com/token" ~secret_in:`Body
+
+let microsoft ~tenant client =
+  let endpoint = Printf.sprintf "https://login.microsoftonline.com/%s/oauth2/v2.0/%s" tenant in
+  make client ~name:"microsoft" ~authorize_url:(endpoint "authorize") ~token_url:(endpoint "token")
+    ~scopes:openid_scopes ~secret_in:`Body Oauth2_identity.microsoft
+
+let github client =
+  make client ~name:"github" ~authorize_url:"https://github.com/login/oauth/authorize"
+    ~token_url:"https://github.com/login/oauth/access_token"
+    ~scopes:[ "read:user"; "user:email" ]
+    ~secret_in:`Body Oauth2_identity.github
+
+let discord client =
+  make client ~name:"discord" ~issuer:"https://discord.com"
+    ~authorize_url:"https://discord.com/api/oauth2/authorize"
+    ~token_url:"https://discord.com/api/oauth2/token"
+    ~scopes:[ "identify"; "email" ]
+    ~secret_in:`Body Oauth2_identity.discord
+
+let custom ~name ~authorize_url ~token_url ~scopes ~user_url ?(secret_in = `Header) identify client =
+  make client ~name ~authorize_url ~token_url ~scopes ~secret_in
+    (Oauth2_identity.custom ~user_url identify)
