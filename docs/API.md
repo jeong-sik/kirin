@@ -533,7 +533,7 @@ val rest : Request.t -> string list
 (* GET /users/J%C3%BCrgen *)
 Kirin.get "/users/:name" (fun req ->
   let name = Kirin.param "name" req in          (* "Jürgen" *)
-  Kirin.html ("Hello, " ^ Kirin.html_escape name))
+  Kirin.html ("Hello, " ^ Kirin.Template.html_escape name))
 
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
@@ -954,44 +954,56 @@ exception too. `Kirin.Server.answer app req` is what a client gets.
 ### Redirects
 
 ```ocaml
-(** Redirect (302 Found) *)
-val redirect : ?status:Http.Status.t -> string -> Response.t
+(** Sends the client to another address *)
+val redirect : ?status:Response.redirection -> string -> Response.t
 
-(** Permanent redirect (301 Moved Permanently) *)
-val redirect_permanent : string -> Response.t
-
-(** Redirect to a path of this site. Anything else leads to [default] *)
-val redirect_local : ?status:Http.Status.t -> default:string -> string option -> Response.t
+(** The same for a path of this site. Anything else leads to [default] *)
+val redirect_local : ?status:Response.redirection -> default:string -> string option -> Response.t
 ```
 
 **Example:**
 ```ocaml
 Kirin.redirect "/dashboard"
-Kirin.redirect ~status:`See_other "/login"
-Kirin.redirect_permanent "/new-url"
+Kirin.redirect ~status:`Permanent_redirect "/new-address"
 Kirin.redirect_local ~default:"/" (Kirin.query "next" req)
 ```
+
+| `status` | What the client does |
+|---|---|
+| `` `See_other `` (303), the default | Gets the address with GET, whatever it has done here. This is right after a form. |
+| `` `Temporary_redirect `` (307) | Sends the same request again over there, with its method and its body |
+| `` `Permanent_redirect `` (308) | The same, and remembers it. Browsers do not ask here again, unless a `Cache-Control` says so. |
+| `` `Found `` (302), `` `Moved_permanently `` (301) | Older. Browsers make a GET of a POST, and repeat every other method: after a DELETE, the next page gets a DELETE, too. |
+
+What no address can contain, such as a space or `가`, is percent-encoded. A `%` stays as it
+is, so an address that is encoded already does not change.
 
 Use `redirect_local` for an address that came with the request. With `redirect`, a link to
 `/login?next=https://evil.example` would lead people from this site to the other one.
 Browsers read `//evil.example` and `/\evil.example` in the same way.
 
-### Response Modifiers
+### Headers and Status
 
 ```ocaml
-(** Add header to response *)
-val with_header : string -> string -> Response.t -> Response.t
+(** This one header, whatever the response had before under that name *)
+val set_header : string -> string -> Response.t -> Response.t
 
-(** Set response status *)
+(** One more header, for the few that may be there several times *)
+val add_header : string -> string -> Response.t -> Response.t
+
+(** The same response with another status *)
 val with_status : Http.Status.t -> Response.t -> Response.t
 ```
 
 **Example:**
 ```ocaml
-Kirin.json data
-|> Kirin.with_header "Location" "/users/42"
-|> Kirin.with_status `Created
+Kirin.json ~status:`Created user
+|> Kirin.set_header "Location" "/users/42"
+|> Kirin.add_header "Vary" "Accept-Language"
 ```
+
+`Vary`, `Link` and `Set-Cookie` may be there several times. Of a header such as `Content-Type`
+or `Cache-Control` there has to be one: with two of them, each client takes another one.
 
 ### HTMX Support
 
@@ -1009,17 +1021,19 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 ### Response Inspection
 
 ```ocaml
-(** Get response body: a text, a stream, an upgrade or a problem *)
-val response_body : Response.t -> Response.body
+(* In Kirin.Response *)
 
-(** The whole body as one text, for tests. A problem is JSON. *)
-val Kirin.Response.body_to_string : Response.t -> string
+val status : t -> Http.Status.t
+val status_code : t -> int
 
-(** Get response status code *)
-val response_status : Response.t -> int
+(** The first header with this name *)
+val header : string -> t -> string option
 
-(** Get response header *)
-val response_header : string -> Response.t -> string option
+(** A text, a stream, an upgrade or a problem *)
+val body : t -> body
+
+(** The whole body as one text, for tests. A problem is JSON *)
+val body_to_string : t -> string
 ```
 
 ---
@@ -1380,7 +1394,7 @@ failure as well, and then the exception goes on:
 ```ocaml
 let with_version : Kirin.middleware =
   Kirin.on_response (fun _req response ->
-    Kirin.with_header "X-Version" version response)
+    Kirin.set_header "X-Version" version response)
 ```
 
 **Example - Authentication:**
@@ -1793,11 +1807,11 @@ let sessions =
 let log_in (name, password) req =
   match check_password name password with
   | Some user ->
-    Kirin.redirect_local ~status:`See_other ~default:"/account" (Kirin.query "next" req)
+    Kirin.redirect_local ~default:"/account" (Kirin.query "next" req)
     |> Session.start sessions req { user_id = user.id }
   | None -> login_page "Wrong name or password."
 
-let log_out req = Session.stop sessions req (Kirin.redirect ~status:`See_other "/")
+let log_out req = Session.stop sessions req (Kirin.redirect "/")
 ```
 
 | Function | What it does |
@@ -1840,7 +1854,7 @@ let messages =
 let save_settings _user req =
   Session.update messages req ~initial:[]
     (fun texts -> ("Saved" :: texts, ()))
-    (fun _ -> Kirin.redirect ~status:`See_other "/settings")
+    (fun _ -> Kirin.redirect "/settings")
 
 let settings _user req =
   Session.update messages req
@@ -1866,12 +1880,12 @@ let login = Auth.first [ Session.check sessions; Session.check remembered ]
 (* The other one ends, or the browser would have two logins, maybe of two people. *)
 let log_in user ~remember req =
   let wanted, other = if remember then (remembered, sessions) else (sessions, remembered) in
-  Kirin.redirect ~status:`See_other "/account"
+  Kirin.redirect "/account"
   |> Session.stop other req
   |> Session.start wanted req { user_id = user.id }
 
 let log_out req =
-  Kirin.redirect ~status:`See_other "/"
+  Kirin.redirect "/"
   |> Session.stop sessions req
   |> Session.stop remembered req
 ```
@@ -2117,17 +2131,14 @@ request.
 ### Parsing
 
 ```ocaml
-type template = Template.t
+(* In Kirin.Template, like everything in this chapter *)
 
 (** The template, or the first mistake in the text *)
-val template_parse : string -> (template, Template.error) result
+val parse : string -> (t, error) result
 
 (** The same for a template in the program text. Raises [Invalid_argument] *)
-val template_parse_exn : string -> template
-```
+val parse_exn : string -> t
 
-```ocaml
-(* In Kirin.Template *)
 type error = { line : int; column : int; reason : reason }
 
 type reason =
@@ -2148,7 +2159,7 @@ val error_to_string : error -> string
 **Example:**
 ```ocaml
 let () =
-  match Kirin.template_parse "{{#if admin}}<a href=/admin>Admin</a>" with
+  match Kirin.Template.parse "{{#if admin}}<a href=/admin>Admin</a>" with
   | Ok _ -> ()
   | Error e -> prerr_endline (Kirin.Template.error_to_string e)
   (* line 1, column 1: {{#if admin}} has no {{/if admin}} *)
@@ -2157,41 +2168,38 @@ let () =
 ### Context
 
 ```ocaml
-(** Template context type *)
-type template_context = Yojson.Safe.t
+(** The values of a page *)
+type context = Yojson.Safe.t
 
-(** Empty context *)
-val template_context_empty : template_context
+val empty_context : context
 
-(** Create context from string pairs *)
-val template_context : (string * string) list -> template_context
+(** An object of strings *)
+val context : (string * string) list -> context
 
-(** Create context with various types *)
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
+(** An object of any values *)
+val context_of : (string * Yojson.Safe.t) list -> context
 ```
 
 ### Rendering
 
 ```ocaml
-(* In Kirin.Template: the template for {{> name}}. None prints nothing *)
+(** The template for {{> name}}. None prints nothing *)
 type partials = string -> t option
-```
 
-```ocaml
-(** Render template with context *)
-val template_render : ?partials:Template.partials -> template_context -> template -> string
+(** The text of the page *)
+val render : ?partials:partials -> context -> t -> string
 
-(** Render template to HTML response *)
-val template_html : ?partials:Template.partials -> template_context -> template -> Response.t
+(** The page as a response *)
+val html : ?partials:partials -> context -> t -> Response.t
 
-(** Replace {{name}} in plain text; no parsing and no escaping *)
-val template_interpolate : string -> (string * string) list -> string
+(** Replaces {{name}} in plain text, without escaping *)
+val interpolate : string -> (string * string) list -> string
 
-(** HTML escape string *)
+(** For HTML text, and for attribute values in quotes *)
 val html_escape : string -> string
 ```
 
-`template_interpolate` reads the text once and never looks into the values. A
+`interpolate` reads the text once and never looks into the values. A
 placeholder without a value stays as it is.
 
 Partials nest at most 32 deep and expand at most 100,000 times per render. An
@@ -2214,7 +2222,7 @@ include past a limit prints nothing and logs one warning.
 - `{{else}}` can be left out, and so can the key in an end tag: `{{/if}}`. Both
   belong to the innermost open section.
 - Spaces and line breaks inside the braces do not matter.
-- Every other text between two braces is a mistake that `template_parse`
+- Every other text between two braces is a mistake that `parse`
   reports. To show two braces on a page, take them from a value: values are
   never searched for tags.
 - A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters
@@ -2239,7 +2247,7 @@ for the children of an item needs `{{#each this.children}}`.
 
 **Example:**
 ```ocaml
-let page = Kirin.template_parse_exn {|
+let page = Kirin.Template.parse_exn {|
 <ul>
 {{#each users}}
   <li class="{{#if @first}}first{{/if}}">
@@ -2252,8 +2260,8 @@ let page = Kirin.template_parse_exn {|
 |}
 
 let handler _req =
-  Kirin.template_html
-    (Kirin.template_context_of [
+  Kirin.Template.html
+    (Kirin.Template.context_of [
        ("base", `String "/users");
        ("users", `List [
          `Assoc [("id", `Int 1); ("name", `String "Alice"); ("email", `String "alice@example.com")];
@@ -2318,7 +2326,7 @@ through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
 Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
 are plain text: they are not searched for placeholders, and not HTML-escaped. In
 a page, print a translation with `{{name}}` in a template or with
-`Kirin.html_escape`.
+`Kirin.Template.html_escape`.
 
 A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
 the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
@@ -2339,7 +2347,7 @@ let handler req =
   let t = I18n.translator_for_header catalogue (Kirin.header "accept-language" req) in
   Kirin.text (t "greeting" ~args:[ ("name", "Mina") ] ())
   (* So that a cache does not give it to readers of other languages. *)
-  |> Kirin.with_header "vary" "Accept-Language"
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
 
 ### Plural Forms
@@ -2514,8 +2522,8 @@ let page req =
   let t = I18n.translator catalogue ~locale in
   Kirin.html
     (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
-       (Kirin.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
-  |> Kirin.with_header "vary" "Accept-Language"
+       (Kirin.Template.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  |> Kirin.add_header "vary" "Accept-Language"
 ```
 
 A page with a tag of its own has the locale in the tag, and `Vary` in `~headers`: see

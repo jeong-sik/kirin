@@ -28,17 +28,17 @@ type meta_tag =
 (** Render single meta tag *)
 let render_tag = function
   | Title t ->
-    Printf.sprintf "<title>%s</title>" (Kirin.html_escape t)
+    Printf.sprintf "<title>%s</title>" (Kirin.Template.html_escape t)
   | Description d ->
-    Printf.sprintf {|<meta name="description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta name="description" content="%s">|} (Kirin.Template.html_escape d)
   | Charset c ->
     Printf.sprintf {|<meta charset="%s">|} c
   | Viewport v ->
     Printf.sprintf {|<meta name="viewport" content="%s">|} v
   | OgTitle t ->
-    Printf.sprintf {|<meta property="og:title" content="%s">|} (Kirin.html_escape t)
+    Printf.sprintf {|<meta property="og:title" content="%s">|} (Kirin.Template.html_escape t)
   | OgDescription d ->
-    Printf.sprintf {|<meta property="og:description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta property="og:description" content="%s">|} (Kirin.Template.html_escape d)
   | OgImage url ->
     Printf.sprintf {|<meta property="og:image" content="%s">|} url
   | OgUrl url ->
@@ -48,9 +48,9 @@ let render_tag = function
   | TwitterCard c ->
     Printf.sprintf {|<meta name="twitter:card" content="%s">|} c
   | TwitterTitle t ->
-    Printf.sprintf {|<meta name="twitter:title" content="%s">|} (Kirin.html_escape t)
+    Printf.sprintf {|<meta name="twitter:title" content="%s">|} (Kirin.Template.html_escape t)
   | TwitterDescription d ->
-    Printf.sprintf {|<meta name="twitter:description" content="%s">|} (Kirin.html_escape d)
+    Printf.sprintf {|<meta name="twitter:description" content="%s">|} (Kirin.Template.html_escape d)
   | TwitterImage url ->
     Printf.sprintf {|<meta name="twitter:image" content="%s">|} url
   | Canonical url ->
@@ -58,7 +58,7 @@ let render_tag = function
   | Robots r ->
     Printf.sprintf {|<meta name="robots" content="%s">|} r
   | Custom (name, content) ->
-    Printf.sprintf {|<meta name="%s" content="%s">|} name (Kirin.html_escape content)
+    Printf.sprintf {|<meta name="%s" content="%s">|} name (Kirin.Template.html_escape content)
 
 (** Render all meta tags *)
 let render_tags tags =

@@ -765,6 +765,18 @@ let test_handler () =
     assert_eq_int 1 (List.length routes) "should create one data route"
   );
 
+  test "a page that redirects" (fun () ->
+    let answer status =
+      Handler.html_response ~options:()
+        Protocol.{ html = ""; head = ""; status; redirect = Some "/login"; resources = [] }
+    in
+    let code status = Kirin.Response.status_code (answer status) in
+    List.iter (fun wanted -> assert_eq_int wanted (code wanted) "the status of the page")
+      [ 301; 302; 303; 307; 308 ];
+    assert_eq_int 303 (code 200) "without a status of its own";
+    assert_eq_opt (Some "/login") (Kirin.Response.header "location" (answer 303)) "the address"
+  );
+
   test "data_routes: path and parameters" (fun () ->
     let loader ~url ~params =
       Router.Data (`String (String.concat " " (url :: List.map snd params)))

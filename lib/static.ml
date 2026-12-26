@@ -136,7 +136,8 @@ let name_of segments =
 
 let to_directory t (target : Kirin_http.Target.t) rest =
   let query = Option.fold target.query ~none:"" ~some:(fun query -> "?" ^ query) in
-  Response.redirect (String.concat "/" ((t.prefix :: List.map encode rest) @ [ "" ]) ^ query)
+  Response.redirect ~status:`Temporary_redirect
+    (String.concat "/" ((t.prefix :: List.map encode rest) @ [ "" ]) ^ query)
 
 (* Unless the answer has a policy of its own. *)
 let for_nobody _ (response : Response.t) =

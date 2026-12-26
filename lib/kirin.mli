@@ -36,18 +36,28 @@ val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
 val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
-(** {1 Response Helpers} *)
+(** {1 Response Helpers}
+
+    {!Response} has these, and the functions that look into a response. *)
 
 val text : ?status:Http.Status.t -> string -> Response.t
 val html :
   ?status:Http.Status.t -> ?doctype:bool -> string -> Response.t
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 val json_string : ?status:Http.Status.t -> string -> Response.t
+
+(** A picture, XML, a calendar: everything without a function of its own. *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 val empty : Http.Status.t -> Response.t
-val redirect : ?status:Http.Status.t -> string -> Response.t
-val redirect_permanent : string -> Response.t
+
+(** Sends the client to another address, with 303 unless [status] says how else, see
+    {!Response.redirection}. *)
+val redirect : ?status:Response.redirection -> string -> Response.t
+
+(** The same for an address that came with the request, see {!Response.redirect_local}. *)
 val redirect_local :
-  ?status:Http.Status.t -> default:string -> string option -> Response.t
+  ?status:Response.redirection -> default:string -> string option -> Response.t
 
 (** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
 val problem :
@@ -64,14 +74,14 @@ val server_error : ?detail:string -> unit -> Response.t
 val htmx :
   ?status:Http.Status.t ->
   ?target:string -> ?swap:string -> string -> Response.t
-val with_header : string -> string -> Response.t -> Response.t
+
+(** This one header, whatever the response had before under that name. *)
+val set_header : string -> string -> Response.t -> Response.t
+
+(** One more header, for the few that may be there several times. *)
+val add_header : string -> string -> Response.t -> Response.t
+
 val with_status : Http.Status.t -> Response.t -> Response.t
-
-(** {1 Response Inspection} *)
-
-val response_body : Response.t -> Response.body
-val response_status : Response.t -> int
-val response_header : string -> Response.t -> string option
 
 (** {1 Routing}
 
@@ -238,22 +248,6 @@ val stream :
   ?headers:(string * string) list ->
   ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 Template Shortcuts} *)
-
-type template = Template.t
-type template_context = Template.context
-val template_parse : string -> (template, Template.error) result
-val template_parse_exn : string -> template
-val template_context_empty : template_context
-val template_context : (string * string) list -> template_context
-val template_context_of : (string * Yojson.Safe.t) list -> template_context
-val template_render :
-  ?partials:Template.partials -> template_context -> template -> string
-val template_html :
-  ?partials:Template.partials -> template_context -> template -> Response.t
-val template_interpolate : string -> (string * string) list -> string
-val html_escape : string -> string
-
 (** {1 TLS Shortcuts} *)
 
 val tls_config :
@@ -339,9 +333,6 @@ module Openapi = Openapi
 module Grpc = Grpc
 module WebRTC = Webrtc_adapter
 module Secure_random = Secure_random
-
-type webrtc_connection_state = Webrtc_adapter.connection_state =
-  | New | Connecting | Connected | Disconnected | Failed | Closed
 module I18n = I18n
 module Schema = Schema
 module Input = Input

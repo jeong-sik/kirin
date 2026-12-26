@@ -635,7 +635,7 @@ let for_a_page ~page =
     match Request.header "authorization" req with
     | Some "Bearer down" -> failwith "the database is down"
     | Some "Bearer later" ->
-      Error (Mcp.Answer (Kirin.problem `Service_unavailable |> Response.with_header "retry-after" "30"))
+      Error (Mcp.Answer (Kirin.problem `Service_unavailable |> Response.set_header "retry-after" "30"))
     | Some _ | None -> by_token req
   in
   let access = Mcp.access ~oauth:(oauth "https://example.com/mcp") ~id:(fun user -> user.name) principal in

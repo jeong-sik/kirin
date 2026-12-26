@@ -110,7 +110,7 @@ let ready t req =
 
 (* What was true a moment ago is of no use to anybody. *)
 let answer status fields =
-  Response.json ~status (`Assoc fields) |> Response.with_header "cache-control" "no-store"
+  Response.json ~status (`Assoc fields) |> Response.set_header "cache-control" "no-store"
 
 let live_handler (_ : Request.t) = answer `OK [ ("status", `String "alive") ]
 

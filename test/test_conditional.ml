@@ -148,9 +148,9 @@ let page headers =
     (request headers)
     (fun () ->
       Kirin.html "<p>"
-      |> Kirin.with_header "Cache-Control" "no-store"
-      |> Kirin.with_header "ETag" {|"other"|}
-      |> Kirin.with_header "X-From" "handler")
+      |> Kirin.set_header "Cache-Control" "no-store"
+      |> Kirin.set_header "ETag" {|"other"|}
+      |> Kirin.set_header "X-From" "handler")
 
 let test_fields_of_200 () =
   check field_list "version and policy replace the ones of the handler"
@@ -188,7 +188,7 @@ let taken_over =
 let test_without_a_version () =
   let ask field =
     ignore
-      (Conditional.respond (request []) (fun () -> Response.with_headers [ field ] (Kirin.text ""))
+      (Conditional.respond (request []) (fun () -> Response.make ~headers:[ field ] (`String ""))
         : Response.t)
   in
   check (list string) "nobody can ask for a 304" []
@@ -201,7 +201,7 @@ let test_fields_that_a_304_would_lack () =
       (fun () ->
         Kirin.text "body"
         |> Kirin.with_etag (Etag.strong "v1")
-        |> Kirin.with_header name value)
+        |> Kirin.set_header name value)
   in
   let version response = header "etag" response, header "last-modified" response in
   let is_sent ((name, value) as field) =
@@ -230,7 +230,7 @@ let test_policy_of_the_page () =
     Kirin.security_headers
       (fun req ->
         Conditional.respond ~etag:(Etag.strong "v1") ~headers req (fun () ->
-          Kirin.html "page" |> Kirin.with_header "Content-Security-Policy" own))
+          Kirin.html "page" |> Kirin.set_header "Content-Security-Policy" own))
       (request asked)
   in
   let is what expected response =
@@ -247,8 +247,8 @@ let test_digests () =
   let page =
     Kirin.text "0123456789"
     |> Kirin.with_etag (Etag.strong "v1")
-    |> Kirin.with_header "Content-Digest" "sha-256=:a:"
-    |> Kirin.with_header "Repr-Digest" "sha-256=:b:"
+    |> Kirin.set_header "Content-Digest" "sha-256=:a:"
+    |> Kirin.set_header "Repr-Digest" "sha-256=:b:"
   in
   let is what expected headers =
     let response = Kirin.etag (fun _ -> page) (request headers) in
@@ -274,8 +274,8 @@ let test_fields_of_412 () =
   let ready =
     Kirin.html "<p>"
     |> Kirin.with_etag (Etag.strong "v1")
-    |> Kirin.with_header "Cache-Control" "public, max-age=60"
-    |> Kirin.with_header "Vary" "Accept-Language"
+    |> Kirin.set_header "Cache-Control" "public, max-age=60"
+    |> Kirin.add_header "Vary" "Accept-Language"
     |> Kirin.attachment "page.html"
   in
   is "instead of a page that is ready" [ "vary", "Accept-Language" ]
@@ -430,13 +430,13 @@ let test_middleware_fields_of_304 () =
   and left_out =
     [
       "content-encoding", "identity"; "content-language", "en"; "content-length", "5";
-      "last-modified", date;
+      "content-type", "text/html"; "last-modified", date;
     ]
   in
   let tag = Etag.to_string (Etag.generate "hello") in
   let response =
     after ~headers:[ "If-None-Match", tag ]
-      (Response.with_headers (kept @ left_out) (Kirin.html "hello"))
+      (Response.make ~headers:(kept @ left_out) (`String "hello"))
   in
   check int "status" 304 (status response);
   check string "no body" "" (Response.body_to_string response);
@@ -446,7 +446,7 @@ let test_middleware_keeps_versions () =
   let page = Kirin.text "hello" |> Kirin.with_etag (weak "7") in
   check (option string) "the tag of the handler" (Some {|W/"7"|}) (header "etag" (after page));
   check int "is what counts" 304 (status (after ~headers:[ "If-None-Match", {|"7"|} ] page));
-  let dated = Kirin.stream (fun _ -> ()) |> Kirin.with_header "Last-Modified" date in
+  let dated = Kirin.stream (fun _ -> ()) |> Kirin.set_header "Last-Modified" date in
   check int "a time is a version too" 304
     (status (after ~headers:[ "If-Modified-Since", date ] dated))
 

@@ -22,11 +22,11 @@ let test_id () =
 let test_compose_order () =
   let m1 : Kirin.Middleware.t = fun handler req ->
     let resp = handler req in
-    Kirin.Response.with_header "x-m1" "1" resp
+    Kirin.Response.set_header "x-m1" "1" resp
   in
   let m2 : Kirin.Middleware.t = fun handler req ->
     let resp = handler req in
-    Kirin.Response.with_header "x-m2" "2" resp
+    Kirin.Response.set_header "x-m2" "2" resp
   in
   let composed = Kirin.Middleware.compose m1 m2 in
   let handler = Kirin.Middleware.apply composed base_handler in
@@ -37,11 +37,11 @@ let test_compose_order () =
 let test_infix_compose () =
   let m1 : Kirin.Middleware.t = fun handler req ->
     let resp = handler req in
-    Kirin.Response.with_header "x-a" "a" resp
+    Kirin.Response.set_header "x-a" "a" resp
   in
   let m2 : Kirin.Middleware.t = fun handler req ->
     let resp = handler req in
-    Kirin.Response.with_header "x-b" "b" resp
+    Kirin.Response.set_header "x-b" "b" resp
   in
   let composed = Kirin.Middleware.(m1 >> m2) in
   let handler = Kirin.Middleware.apply composed base_handler in
@@ -59,7 +59,7 @@ let test_pipeline_empty () =
 let test_pipeline_multiple () =
   let append_header name value : Kirin.Middleware.t = fun handler req ->
     let resp = handler req in
-    Kirin.Response.with_header name value resp
+    Kirin.Response.set_header name value resp
   in
   let pipe = Kirin.Middleware.pipeline [
     append_header "x-first" "1";
@@ -83,15 +83,6 @@ let test_short_circuit () =
   check int "403 status" 403 (Kirin.Response.status_code resp);
   check string "blocked body" "blocked" (body_to_string (Kirin.Response.body resp))
 
-(* -- with_headers -------------------------------------------------- *)
-
-let test_with_headers () =
-  let mw = Kirin.Middleware.with_headers [("x-custom", "val"); ("x-other", "o")] in
-  let handler = Kirin.Middleware.apply mw base_handler in
-  let resp = handler (make_req "/") in
-  check (option string) "custom" (Some "val") (Kirin.Response.header "x-custom" resp);
-  check (option string) "other" (Some "o") (Kirin.Response.header "x-other" resp)
-
 (* -- run ----------------------------------------------------------- *)
 
 let () =
@@ -107,5 +98,4 @@ let () =
       test_case "multiple middlewares" `Quick test_pipeline_multiple;
     ]);
     ("short-circuit", [test_case "early return" `Quick test_short_circuit]);
-    ("with_headers", [test_case "adds headers" `Quick test_with_headers]);
   ]
