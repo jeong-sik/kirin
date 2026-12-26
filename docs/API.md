@@ -2440,9 +2440,9 @@ let order =
 `~id` tells two callers apart. A token has to be meant for this server: check its
 audience, not only its signature.
 
-After an `Error` a client throws its token away, and its user has to log in again. So
-raise when nobody can tell who it is, because the database is down for example. As
-everywhere, that is a 500.
+After an `Error` a client asks for another token, and its user may have to log in
+again. So raise when nobody can tell who it is, because the database is down for
+example. As everywhere, that is a 500.
 
 Clients that have to log in first look for the authorization server. `Mcp.access
 ~oauth` says where it is:

@@ -312,7 +312,7 @@ val anyone : unit access
           Kirin_auth.Auth.run by_token req
           |> Result.map_error (fun _ -> Mcp.Unauthenticated))
     ]}
-    After an [Error] clients throw their token away, and ask their user to log in
+    After an [Error] a client asks for another token, and its user may have to log in
     again. So when nobody can tell who it is, because the database is down for
     example, [principal] has to raise. As everywhere, that is a 500.
     @raise Invalid_argument
