@@ -119,7 +119,7 @@ jobs:
     - name: Check MCP with its conformance suite
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       run: |
-        opam exec -- dune build ./test/mcp_conformance/everything_server.exe
+        opam exec -- dune build ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
         test/mcp_conformance/run.sh
 
     - name: Keep the results of the conformance suite
