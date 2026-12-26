@@ -3,6 +3,7 @@
 type error =
   | Unreadable of Kirin_http.Body.error
   | Invalid of Schema.Error.t list
+  | Not_json
   | Not_a_form
   | Bad_form of Urlencoded.error
   | Bad_upload of Multipart.error
@@ -13,10 +14,12 @@ let body (req : Request.t) =
   Result.map_error (fun error -> Unreadable error) (Kirin_http.Body.to_result req.body)
 
 let json schema req =
-  Result.bind (body req) (fun text ->
-      match Json.parse text with
-      | Error error -> Error (Invalid [ { path = []; code = Not_json error } ])
-      | Ok json -> Result.map_error invalid (Schema.decode schema json))
+  if not (Request.is_json req) then Error Not_json
+  else
+    Result.bind (body req) (fun text ->
+        match Json.parse text with
+        | Error error -> Error (Invalid [ { path = []; code = Schema.Error.Not_json error } ])
+        | Ok json -> Result.map_error invalid (Schema.decode schema json))
 
 let pairs fields = function
   | Error error -> Error (Bad_form error)
@@ -24,15 +27,10 @@ let pairs fields = function
 
 let query fields req = pairs fields (Request.query_fields req)
 
-let is_urlencoded req =
-  match Request.content_type req with
-  | Some value -> Header_value.main value = "application/x-www-form-urlencoded"
-  | None -> false
-
 let form fields req =
   match Multipart.read req with
   | Ok { fields = texts; files } -> Result.map_error invalid (Schema.decode_pairs ~files fields texts)
-  | Error Not_multipart when is_urlencoded req ->
+  | Error Not_multipart when Request.media_type req = Some "application/x-www-form-urlencoded" ->
     Result.bind (body req) (fun text -> pairs fields (Urlencoded.parse text))
   | Error Not_multipart -> Error Not_a_form
   | Error (Unreadable error) -> Error (Unreadable error)
@@ -41,7 +39,7 @@ let form fields req =
 let status : error -> Http.Status.t = function
   | Unreadable error -> Kirin_http.Body.error_status error
   | Invalid _ -> `Bad_request
-  | Not_a_form -> `Unsupported_media_type
+  | Not_json | Not_a_form -> `Unsupported_media_type
   | Bad_form (Too_many_fields _) -> `Request_entity_too_large
   | Bad_upload error -> Multipart.status error
 
@@ -66,6 +64,8 @@ let response error =
   | Invalid errors ->
     (* [detail] is for everybody who shows nothing else of a problem. *)
     answer ~detail:(Schema.Error.summary errors) (Schema.Error.to_json errors)
+  | Not_json ->
+    one "not_json" "the Content-Type is neither application/json nor a type that ends in +json"
   | Not_a_form ->
     one "not_a_form"
       "the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data"

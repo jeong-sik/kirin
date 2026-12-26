@@ -115,7 +115,7 @@ let routes = Kirin.router [
     |});
 
   (* GraphQL endpoint (POST) *)
-  Kirin.post "/graphql" (Kirin.Graphql.handler schema);
+  Kirin.post "/graphql" (Kirin.Graphql.handler schema ~context:ignore);
 
   (* GraphQL Playground (GET) *)
   Kirin.get "/graphql" (Kirin.Graphql.playground_handler);

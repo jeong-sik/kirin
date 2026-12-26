@@ -20,6 +20,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Hub](#hub)
 - [Server-Sent Events](#server-sent-events)
 - [WebRTC](#webrtc)
+- [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
 - [Compression](#compression)
 - [Rate Limiting](#rate-limiting)
@@ -349,7 +350,8 @@ let content_type = Kirin.header "Content-Type" req
 (** Get raw body as string *)
 val body : Request.t -> string
 
-(** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
+(** Parse body as JSON, whatever its Content-Type says: strict RFC 8259, at most 128
+    levels deep *)
 val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
 (** Parse body as an HTML form: its fields in order, a repeated name once per value *)
@@ -482,6 +484,13 @@ let submit req =
   | Error (Invalid errors) -> Kirin.html ~status:`Bad_request (form_page ~errors)
   | Error error -> Kirin.Input.response error
 ```
+
+### JSON
+
+`validated` and `Input.json` take a body whose `Content-Type` is `application/json`, or a type
+that ends in `+json`. Everything else gets 415, also a request without a type. A form on another
+site can send a text that is JSON, with the cookies of a user, but it cannot say so. A handler
+that reads `Kirin.json_body` itself asks `Kirin.Request.is_json` first.
 
 ### Forms
 
@@ -1005,6 +1014,7 @@ fields that it asks for; what a route does not have, the router answers with a 4
 send, and only the response is kept from it. The log has a line for each such response.
 A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
 takes JSON is safe from the pages of others when it looks at the `Content-Type`.
+`Kirin.validated`, GraphQL and tRPC do so, `Kirin.json_body` does not.
 
 To let other pages read but change nothing, put `cors` around the `GET` routes only.
 
@@ -2022,6 +2032,59 @@ from it. A room is in the memory of one process.
 itself. It is for experiments: it has no certificate, and does not check that of the
 other end. Whoever is on the way between the two can read and change everything, and
 browsers refuse the connection.
+
+---
+
+## GraphQL
+
+`Kirin.Graphql` serves a schema of the library
+[graphql](https://github.com/andreas/ocaml-graphql-server). `~context` finds out what
+the resolvers have to know about a request, such as its user:
+
+```ocaml
+open Kirin.Graphql
+
+let schema =
+  schema
+    ~mutations:
+      [ field "rename" ~typ:(non_null string)
+          ~args:Arg.[ arg "name" ~typ:(non_null string) ]
+          ~resolve:(fun { Schema.ctx = user; _ } () name -> Users.rename user name) ]
+    [ field "me" ~typ:(non_null string)
+        ~args:Arg.[]
+        ~resolve:(fun { Schema.ctx = user; _ } () -> Users.name user) ]
+
+let answer = handler schema ~context:user_of_request
+
+let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" answer ]
+```
+
+A POST has `query`, `operationName` and `variables` as JSON in its body, a GET has them
+in its query string. Only a POST runs a mutation, and its `Content-Type` has to be
+`application/json`. Other sites can send a GET with the cookies of a user, by a link for
+example, and a form can send a text that is JSON, but not with this type. A GET for a
+mutation gets 405, a POST with another type or without one gets 415.
+
+What cannot be executed gets 400 and `{"errors":[{"message":"…"}]}`. That is also what
+happens to an operation that is too large:
+
+- The document has more than 1,000,000 bytes.
+- It has more than 5,000 fields and fragments, with the fragments written out, or more than
+  200 of them inside each other.
+- It keeps the library busy for too long. The library compares the name of each field with all
+  others next to it, again for every fragment around them and for each object of a list. Below
+  a field 800 fields next to each other are fine, and so are 300 inside of five fragments. A
+  variable counts each time that it is used, with its size.
+
+What a field costs, only the schema knows. A client can ask for an expensive one 5,000 times,
+under different names. Lists inside of lists multiply: `friends { friends { friends { name } } }`
+with 50 friends each has 125,000 names. So a schema needs limits of its own, for the length of
+its lists and for how many of them can be inside each other. The description of the schema has
+such lists as well: `__schema { types { fields { type { fields { … } } } } }`.
+
+`handler ~enable_introspection:false` answers questions about the schema with 403.
+`batched_handler` does the same, and also takes an array of requests. `middleware ~path`
+serves the GraphQL Playground to a GET without a `query`.
 
 ---
 

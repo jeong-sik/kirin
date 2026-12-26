@@ -754,6 +754,8 @@ let request ?(target = "/") ?content_type body =
   let headers = match content_type with Some value -> [ ("Content-Type", value) ] | None -> [] in
   Kirin.Request.make `POST target ~headers ~body
 
+let json_request = request ~target:"/" ~content_type:"application/json"
+
 (* The status, and the text or what a problem has for programs. *)
 let answer response =
   let body =
@@ -770,7 +772,7 @@ let test_requests () =
   let from_query = Kirin.validated_query user hello in
   let from_form = Kirin.validated_form user hello in
   let same = check (pair Alcotest.int Alcotest.string) in
-  same "JSON" (200, "hello Ann") (answer (from_json (request {|{"name":"Ann"}|})));
+  same "JSON" (200, "hello Ann") (answer (from_json (json_request {|{"name":"Ann"}|})));
   same "query" (200, "hello Ann") (answer (from_query (request ~target:"/?name=Ann&age=3" "")));
   same "form" (200, "hello Ann") (answer (from_form (request ~content_type:urlencoded "name=Ann&age=")));
   same "form with a charset" (200, "hello Ann")
@@ -780,7 +782,7 @@ let test_requests () =
     (answer (from_query (request ~target:"/?age=3" "")));
   same "not JSON"
     (400, {|{"errors":[{"path":"root","message":"must be JSON: byte 8: unexpected 'N'","code":"parse_error"}]}|})
-    (answer (from_json (request {|{"name":NaN}|})));
+    (answer (from_json (json_request {|{"name":NaN}|})));
   same "too many fields"
     (413, {|{"errors":[{"path":"root","message":"more than 1000 fields","code":"too_many_fields"}]}|})
     (answer (from_form (request ~content_type:urlencoded (String.concat "&" (List.init 1001 (fun _ -> "a"))))));
@@ -793,12 +795,27 @@ let test_requests () =
         ( 415,
           {|{"errors":[{"path":"root","message":"the Content-Type is neither application/x-www-form-urlencoded nor multipart/form-data","code":"not_a_form"}]}|} )
         (answer (from_form (request ?content_type "name=Ann"))))
-    [ None; Some "application/json"; Some "application/x-www-form-urlencoded2"; Some "" ]
+    [ None; Some "application/json"; Some "application/x-www-form-urlencoded2"; Some "" ];
+  (* A page of another site can send the first five with the cookies of a user. *)
+  List.iter
+    (fun content_type ->
+      same "another type than JSON"
+        ( 415,
+          {|{"errors":[{"path":"root","message":"the Content-Type is neither application/json nor a type that ends in +json","code":"not_json"}]}|} )
+        (answer (from_json (request ?content_type {|{"name":"Ann"}|}))))
+    [ None; Some "text/plain"; Some urlencoded; Some "multipart/form-data; boundary=B";
+      Some "text/plain; application/json"; Some "application/jsonl"; Some "" ];
+  List.iter
+    (fun content_type ->
+      same content_type (200, "hello Ann")
+        (answer (from_json (request ~content_type {|{"name":"Ann"}|}))))
+    [ "application/json;charset=utf-8"; "Application/JSON"; "application/vnd.api+json; version=1";
+      "application/merge-patch+json" ]
 
 (* Something for the many clients that show only this. *)
 let test_first_error_in_words () =
   let same expected json =
-    match Kirin.Response.body (Kirin.validated (Schema.obj user) (fun _ _ -> Kirin.text "") (request json)) with
+    match Kirin.Response.body (Kirin.validated (Schema.obj user) (fun _ _ -> Kirin.text "") (json_request json)) with
     | Kirin.Response.Problem { detail; _ } -> check (option Alcotest.string) json (Some expected) detail
     | Kirin.Response.(String _ | Stream _ | Upgrade _) -> fail "not a problem"
   in

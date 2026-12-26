@@ -197,8 +197,9 @@ let json_body t = Json.parse (body t)
 
 let form_body t = Urlencoded.parse (body t)
 let content_type t = header "content-type" t
+let media_type t = Option.map Header_value.main (content_type t)
 
 let is_json t =
-  match content_type t with
-  | Some ct -> String.sub ct 0 (min 16 (String.length ct)) = "application/json"
+  match media_type t with
+  | Some name -> name = "application/json" || String.ends_with ~suffix:"+json" name
   | None -> false
