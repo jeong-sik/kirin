@@ -94,7 +94,7 @@ type 'p feature
 
 (** [tool name input run] is something that a model can decide to use. It reads
     the [description] and what the fields of [input] are for
-    ({!Kirin.Schema.field}).
+    ({!Kirin.Schema.field}). A tool without input has [Kirin.Schema.return ()].
 
     [run] gets the decoded input. [Error] is for the model too: it can see what
     was wrong and try something else. The same goes for input that does not fit;
@@ -228,8 +228,10 @@ type 'p access
 val anyone : unit access
 
 (** [access ~id principal] lets the application decide. [principal] sees every
-    request before anything else is done with it, and says who is calling. It has
-    to check that a token is meant for this server, not only that it is valid.
+    request before anything else is done with it, and says who is calling. The
+    tools get what it returns, so that can hold whatever else they need from the
+    request. For a token, [principal] has to check that it is meant for this
+    server, not only that it is valid.
 
     [id] tells two callers apart: a session of the older revisions belongs to the
     one who has started it.

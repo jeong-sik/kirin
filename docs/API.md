@@ -1584,8 +1584,9 @@ does not fit is told to the model in the same way, and the tool does not run. An
 exception goes to the log, and the client gets to know no more than that the tool
 has failed.
 
-A server is a value that does not change. Clients ask for its lists again after a
-minute, so they find the tools of a new version soon.
+A server is a value that does not change, so its tools change only with a restart.
+A client of `2026-07-28` keeps a list for a minute at most, and an older one has to
+begin a new session then: both find the new tools by themselves.
 
 ### Calls
 
@@ -1633,8 +1634,8 @@ let order =
 `~id` tells two callers apart. A token has to be meant for this server: check its
 audience, not only its signature.
 
-Clients that have to log in first look for the authorization server. `~oauth` says
-where it is:
+Clients that have to log in first look for the authorization server. `Mcp.access
+~oauth` says where it is:
 
 ```ocaml
 let oauth =
