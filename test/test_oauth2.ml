@@ -353,7 +353,8 @@ let test_openid () =
         [ token_url, json (bearer_tokens [ "id_token", `String (id_token claims) ]);
           userinfo_url, json (`Assoc info) ]
     in
-    finish ~provider ~http started, requests ()
+    let result = finish ~provider ~http started in
+    result, requests ()
   in
   let info = [ "sub", `String "7"; "email", `String "ann@example.com"; "name", `String "of the page" ] in
   let result, requests = finish_with info in
@@ -415,7 +416,8 @@ let test_github () =
           "https://api.github.com/user/emails", json (`List emails);
         ]
     in
-    expect_login (finish ~provider ~http started), requests ()
+    let login = expect_login (finish ~provider ~http started) in
+    login, requests ()
   in
   let email address ~primary ~verified =
     `Assoc [ "email", `String address; "primary", `Bool primary; "verified", `Bool verified;
@@ -589,7 +591,8 @@ let test_development () =
 let test_refresh () =
   let refresh answer =
     let http, requests = provider_with [ google_token_url, answer ] in
-    Oauth2.refresh ~http google "rt-1", requests ()
+    let result = Oauth2.refresh ~http google "rt-1" in
+    result, requests ()
   in
   let refresh_token result =
     match result with
