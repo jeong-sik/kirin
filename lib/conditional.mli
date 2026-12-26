@@ -42,10 +42,12 @@
           (fun () -> Kirin.html (page ~locale post))
     ]}
     If the 200 of [build] has a Cache-Control, a Content-Location, an Expires or a Vary
-    that is not in [headers], a 304 would be wrong. Then the 200 goes out without the
-    tag and the date, so that nobody can ask with them, and the log names the field,
-    once until the program ends. What a middleware around this handler adds is no
-    problem: it sees the 304 too.
+    that is not in [headers], a 304 would be wrong. The same holds for a
+    Content-Security-Policy and an X-Frame-Options, because {!Security_headers} gives a
+    response without one its own. Then the 200 goes out without the tag and the date, so
+    that nobody can ask with them, and the log names the field, once until the program
+    ends. What a middleware around this handler adds to every response is no problem: it
+    sees the 304 too.
 
     {b PUT, PATCH, DELETE and POST.} [build] makes the change. It runs only when
     the client named this version, or none at all. Otherwise the answer is a 412.

@@ -114,16 +114,23 @@ let test_a_failure_leaves_nothing =
   check versions "only the first is recorded" [ 1 ] (applied_versions db);
   expect "with the script repaired" [ 2; 3 ] (Migrate.up db (second "CREATE TABLE b (x INTEGER)"))
 
-(* The mark that editors on Windows write at the start of a file. The checksum is
-   the one of the whole text. *)
+(* The mark that editors on Windows write at the start of a file. PostgreSQL
+   refuses it. SQLite takes it for a blank, but if kirin does not, it cuts a
+   trigger at its first semicolon. The checksum is the one of the whole text. *)
 let test_byte_order_mark =
   with_database @@ fun backend db ->
-  let up = "\xEF\xBB\xBF" ^ script_with_a_function backend in
-  let marked = migration 1 up ~down:"\xEF\xBB\xBFDROP TABLE a" in
+  let mark = "\xEF\xBB\xBF" in
+  let first_statement =
+    if is_postgres backend then "SELECT 1"
+    else "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; SELECT 2; END"
+  in
+  let up = mark ^ first_statement ^ "; CREATE TABLE b (x INTEGER)" in
+  let marked = migration 2 up ~down:(mark ^ "DROP TABLE b") in
   check string "checksum" (Migrate.compute_checksum up) marked.checksum;
-  expect "up" [ 1 ] (Migrate.up db [ marked ]);
-  expect "down" [ 1 ] (Migrate.down db [ marked ] Migrate.All);
-  check bool "the table is gone" false (has_table backend db "a")
+  let migrations = [ create 1 "a"; marked ] in
+  expect "up" [ 1; 2 ] (Migrate.up db migrations);
+  expect "down" [ 2 ] (Migrate.down db migrations (Migrate.Last 1));
+  check bool "the table is gone" false (has_table backend db "b")
 
 let test_date_and_time_as_a_version =
   with_database @@ fun _ db ->

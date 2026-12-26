@@ -227,8 +227,12 @@ module Error : sig
       ["must be at least 3 characters"]. *)
   val message : t -> string
 
-  (** [{"errors": [{"path": "items.3.price", "message": ..., "code": ...}]}]. The
-      path of the whole value is ["root"]. *)
+  (** The first of the errors as a sentence, for a reader who gets one line:
+      ["items.3.price must be at least 0 (and more)"]. Empty for none. *)
+  val summary : t list -> string
+
+  (** [[{"path": "items.3.price", "message": ..., "code": ...}]]. The path of the
+      whole value is ["root"]. *)
   val to_json : t list -> Yojson.Safe.t
 end
 

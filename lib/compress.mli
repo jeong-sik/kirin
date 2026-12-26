@@ -9,6 +9,8 @@
     [min_size] bytes (default: 1024), and the client accepts gzip. It leaves alone
 
     - a stream, because its first bytes should not wait for later ones,
+    - a {{!Response.problem}problem}, because its text is written later, and is short.
+      A page that {!Middleware.on_problem} makes inside of this one is a page,
     - a response with a Content-Encoding, with [Cache-Control: no-transform], or
       with the status 204, 206 or 304,
     - a body that gzip does not make smaller.

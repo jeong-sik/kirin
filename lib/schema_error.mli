@@ -31,12 +31,9 @@ type code =
 type t = { path : string list; code : code }
 
 val message : t -> string
+val summary : t list -> string
 val to_json : t list -> Yojson.Safe.t
 
-(** {1 Other errors in the same shape} *)
-
-(** An error in an answer: [name] is for programs, and the text for people. *)
+(** An item of {!to_json} for another error: [name] is for programs, and the text
+    for people. *)
 val entry : path:string list -> name:string -> string -> Yojson.Safe.t
-
-(** The one shape of all answers about bad input. *)
-val answer : Yojson.Safe.t list -> Yojson.Safe.t

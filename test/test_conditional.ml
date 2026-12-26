@@ -179,8 +179,9 @@ let test_fields_of_304 () =
 (* What a cache takes over from a 304. *)
 let taken_over =
   [
-    "Cache-Control", "private, max-age=60"; "Content-Location", "/page"; "Expires", date;
-    "Vary", "Accept-Language";
+    "Cache-Control", "private, max-age=60"; "Content-Location", "/page";
+    "Content-Security-Policy", "default-src 'self'"; "Expires", date; "Vary", "Accept-Language";
+    "X-Frame-Options", "DENY";
   ]
 
 (* The log says it only once for each field, so this test is before the next one. *)
@@ -220,6 +221,26 @@ let test_fields_that_a_304_would_lack () =
   check bool "one for each" true
     (List.for_all (fun field -> List.exists (names field) log) taken_over)
 
+(* [security_headers] gives a response without a policy its own one. On the 304 it cannot see that
+   the page has another one, and the browser would take the wrong one over. *)
+let test_policy_of_the_page () =
+  let own = "default-src 'self'" in
+  let policy response = header "content-security-policy" response in
+  let ask ?(headers = []) asked =
+    Kirin.security_headers
+      (fun req ->
+        Conditional.respond ~etag:(Etag.strong "v1") ~headers req (fun () ->
+          Kirin.html "page" |> Kirin.with_header "Content-Security-Policy" own))
+      (request asked)
+  in
+  let is what expected response =
+    check (pair int (option string)) what expected (status response, policy response)
+  in
+  let headers = [ "Content-Security-Policy", own ] in
+  is "the page" (200, Some own) (ask ~headers []);
+  is "the 304" (304, Some own) (ask ~headers [ "If-None-Match", {|"v1"|} ]);
+  check (option string) "without ~headers nobody can ask" None (header "etag" (ask []))
+
 (* RFC 9530: a Content-Digest is about the bytes of this one answer, a Repr-Digest about the whole
    content. *)
 let test_digests () =
@@ -247,7 +268,7 @@ let test_fields_of_412 () =
   let asks_for_another_version = [ "If-Match", {|"v0"|} ] in
   let is what expected response =
     check int what 412 (status response);
-    check field_list what (("content-type", "text/plain; charset=utf-8") :: expected) (fields response)
+    check field_list what (("cache-control", "no-store") :: expected) (fields response)
   in
   is "before the page is made" [] (page asks_for_another_version);
   let ready =
@@ -318,7 +339,7 @@ let test_part_of_a_long_text () =
   let answer = part ~content:long [ "Range", "bytes=1-" ] in
   (match Response.body answer with
    | Stream { length; write = _ } -> check (option int) "its length is known" (Some 999_999) length
-   | String _ | Upgrade _ -> fail "a copy");
+   | String _ | Upgrade _ | Problem _ -> fail "a copy");
   let blocks = Stream_body.blocks answer in
   check bool "in slices" true (List.for_all (fun block -> String.length block <= 65536) blocks);
   check bool "all of the part" true
@@ -330,7 +351,7 @@ let test_ranges_outside () =
     check int range 416 (status response);
     check (option string) "how long it is" (Some "bytes */10") (header "content-range" response);
     check (option string) "not kept as this version" None (header "etag" response);
-    check (option string) "nor as this page" None (header "cache-control" response);
+    check (option string) "nor as this page" (Some "no-store") (header "cache-control" response);
     check (option string) "for the same clients" (Some "Origin") (header "vary" response)
   in
   asks "bytes=10-";
@@ -475,6 +496,7 @@ let () =
           case "304" test_fields_of_304;
           case "a page without a version" test_without_a_version;
           case "fields that a 304 would lack" test_fields_that_a_304_would_lack;
+          case "the policy of a page" test_policy_of_the_page;
           case "digests" test_digests;
           case "412" test_fields_of_412;
           case "to a change" test_answer_to_a_change;

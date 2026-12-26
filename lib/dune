@@ -3,6 +3,7 @@
  (public_name kirin)
  (libraries
   eio
+  eio.unix
   eio_main
   http
   kirin_http

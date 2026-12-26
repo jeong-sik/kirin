@@ -110,6 +110,7 @@ let test_weights () =
       "nan"; "banana"; "1;q=1"; " 1";
     ];
   accepts false [ "gzip;level=9" ];
+  accepts false [ "gzip;level=9;q=0" ];
   accepts true [ "gzip;q=inf, x-gzip" ]
 
 (* -- What is compressed ------------------------------------------------------------ *)
@@ -157,8 +158,21 @@ let test_left_alone () =
     (Kirin.text page |> Kirin.with_header "Cache-Control" "public, No-Transform");
   left_alone "a stream"
     (Response.stream ~headers:[ "Content-Type", "text/plain" ] (fun send -> send page));
+  left_alone "a problem" (Kirin.problem `Conflict ~detail:page);
   left_alone "204" (Kirin.with_status `No_content (Kirin.text page));
   left_alone "not smaller" ~vary:(Some "Accept-Encoding") (Kirin.text (noise 5000))
+
+(* What [on_problem] makes out of a problem has a text, as any other page. *)
+let test_page_of_a_problem () =
+  let app =
+    Kirin.compress
+    @@ Kirin.on_problem (fun _ _ _ -> Kirin.html page)
+    @@ fun _ -> Kirin.problem `Conflict
+  in
+  let response = app (request with_gzip) in
+  check (pair int (option string)) "a page" (409, Some "gzip")
+    (status response, header "content-encoding" response);
+  same_text "content" page (gunzip (body response))
 
 let test_options () =
   let is_compressed response = header "content-encoding" response = Some "gzip" in
@@ -381,6 +395,7 @@ let () =
           case "a page" test_page;
           case "digests" test_digests;
           case "what stays as it is" test_left_alone;
+          case "a page for a problem" test_page_of_a_problem;
           case "size and types" test_options;
           case "Vary" test_vary;
           case "Vary of a 304" test_vary_of_304;

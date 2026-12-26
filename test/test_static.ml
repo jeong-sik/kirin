@@ -271,7 +271,7 @@ let test_inside_compress () =
 let is_in_memory response =
   match Response.body response with
   | String _ -> true
-  | Stream _ | Upgrade _ -> false
+  | Stream _ | Upgrade _ | Problem _ -> false
 
 let test_memory () =
   let a = String.make 400 'a' and b = String.make 100 'b' in
@@ -513,7 +513,16 @@ let test_unknown_version () =
   is "a policy of the application" (Some "public, max-age=5") (policy ~next:kept "app.00000000.css");
   let page _ = Kirin.html "page" in
   is "a page of the application" (Some "no-store") (policy ~next:page "app.00000000.css");
-  is "a page with another name" None (policy ~next:page "about")
+  is "a page with another name" None (policy ~next:page "about");
+  (* The answer of the application to an exception. *)
+  let on_exception _ _ _ = not_a_file () in
+  let fails = Kirin.router ~on_exception [ Kirin.get "/*" (fun _ -> raise Not_found) ] in
+  let response =
+    Kirin.Server.answer (Kirin.static files fails)
+      (Kirin.Request.make `GET "/assets/app.00000000.css")
+  in
+  goes_on kind response;
+  is "an exception" (Some "no-store") (header "cache-control" response)
 
 let test_file_of_the_last_release () =
   with_files [ "app.css", css; "app.15c42ab7.css", "body{color:red}" ] @@ fun dir ->

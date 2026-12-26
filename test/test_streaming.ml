@@ -38,7 +38,7 @@ let test_flow () =
   check (option string) "header" (Some "1") (Response.header "x" response);
   match Response.body response with
   | Stream { length; write = _ } -> check (option int) "length" (Some 6) length
-  | String _ | Upgrade _ -> fail "not a stream"
+  | String _ | Upgrade _ | Problem _ -> fail "not a stream"
 
 (* A slow client takes long for each block, so there is no copy of more than one slice. *)
 let test_long_buffer () =

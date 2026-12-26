@@ -8,12 +8,16 @@ let override headers fields =
   Http.Header.add_list (without (List.map fst fields) headers) fields
 
 (* A 304 has these fields when the 200 has them (RFC 9110, 15.4.5): a cache takes them over,
-   and with Vary it decides for whom its copy is. With each one, whether the log has said
-   that one is missing. It is the same mistake for each request. *)
+   and with Vary it decides for whom its copy is. The policy of a page belongs to them, because
+   {!Security_headers} puts its own one where there is none. With each one, whether the log has
+   said that one is missing. It is the same mistake for each request. *)
 let of_every_304 =
   List.map
     (fun name -> name, Atomic.make false)
-    [ "Cache-Control"; "Content-Location"; "Expires"; "Vary" ]
+    [
+      "Cache-Control"; "Content-Location"; "Content-Security-Policy"; "Expires"; "Vary";
+      "X-Frame-Options";
+    ]
 
 let warn req (name, said) =
   if not (Atomic.exchange said true) then
@@ -57,7 +61,7 @@ let with_tag (response : Response.t) =
   match response.body with
   | String text when text <> "" && not (Http.Header.mem response.headers etag_field) ->
     Etag.set (Etag.generate text) response
-  | String _ | Stream _ | Upgrade _ -> response
+  | String _ | Stream _ | Upgrade _ | Problem _ -> response
 
 let middleware handler (req : Request.t) =
   let response : Response.t = handler req in

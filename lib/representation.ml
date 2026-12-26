@@ -24,7 +24,7 @@ let send_part text (part : Byte_range.part) (body : Response.streamed) =
 
 let content_of_body (body : Response.body) =
   match body with
-  | Stream _ | Upgrade _ -> From_start body
+  | Stream _ | Upgrade _ | Problem _ -> From_start body
   | String text ->
     let length = String.length text in
     let part (part : Byte_range.part) =
@@ -55,20 +55,17 @@ let not_modified headers : Response.t =
   in
   { status = `Not_modified; headers; body = String "" }
 
-(* An error is not this version of the content, so nobody should keep it as such
+(* A problem is not this version of the content, so nobody should keep it as such
    or save it under its name. *)
 let about_version =
   [ "etag"; "last-modified"; "cache-control"; "expires"; "accept-ranges"; "content-disposition" ]
 
-let error status text headers : Response.t =
+let problem status headers =
+  let problem = Response.problem status in
   let headers = without (about_content @ about_version) headers in
-  {
-    status;
-    headers = Http.Header.add headers "content-type" "text/plain; charset=utf-8";
-    body = String text;
-  }
+  { problem with headers = Http.Header.add_list headers (Http.Header.to_list problem.headers) }
 
-let failed = error `Precondition_failed "Precondition Failed"
+let failed = problem `Precondition_failed
 
 let content_range = "content-range"
 
@@ -90,7 +87,7 @@ let send (req : Request.t) t : Response.t =
           body = part chosen;
         }
       | Outside ->
-        error `Requested_range_not_satisfiable "Range Not Satisfiable" t.headers
+        problem `Requested_range_not_satisfiable t.headers
         |> Response.with_header content_range (Printf.sprintf "bytes */%d" length))
 
 let answer (req : Request.t) t =

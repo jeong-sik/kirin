@@ -172,4 +172,4 @@ let middleware ?(min_size = default_min_size) ?(types = Media_type.default) ?poo
       if String.length compressed < String.length text then
         with_compressed_body compressed response
       else response
-  | _, (String _ | Stream _ | Upgrade _) -> response
+  | _, (String _ | Stream _ | Upgrade _ | Problem _) -> response

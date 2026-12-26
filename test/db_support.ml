@@ -88,7 +88,8 @@ let with_uri ?(settings = []) backend f =
   match backend with
   | Sqlite_memory -> f "sqlite3::memory:"
   | Sqlite_file ->
-    let path = Filename.temp_file "kirin_test" ".db" in
+    (* An [@] is a sign of a wrong address, but not in the path of a file. *)
+    let path = Filename.temp_file "kirin@test" ".db" in
     Fun.protect
       ~finally:(fun () ->
         List.iter

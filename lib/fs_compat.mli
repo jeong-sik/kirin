@@ -1,9 +1,9 @@
 (** Files for code that runs in a server, before it, and in tests.
 
     In a server, {!load} and the functions for directories go through Eio. {!set_fs}
-    says so, and {!Kirin.start} calls it. Without it, and where no event loop runs,
-    such as in a function for {!Parallel}, they use the blocking calls of the operating
-    system. Both ways do the same.
+    says so, and {!Kirin.start} and {!Kirin.run} call it. Without it, and where no event
+    loop runs, such as in a function for [Eio_unix.run_in_systhread], they use the
+    blocking calls of the operating system. Both ways do the same.
 
     With Eio other requests go on between two steps, for example between two parts of a
     file that is read. With io_uring they also do while the disk works. Without it, on

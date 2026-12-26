@@ -432,30 +432,19 @@ let accept key =
   |> Digestif.SHA1.to_raw_string
   |> Base64.encode_string
 
-let same_text a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
-
-(* An origin is a scheme, "://", and a host with the port if it is not the
-   usual one. A page without an origin of its own sends "null". *)
-let host_of_origin origin =
-  match String.split_on_char '/' origin with
-  | [ scheme; ""; host ] when String.ends_with ~suffix:":" scheme -> Some host
-  | _ -> None
-
-let is_origin text = String.equal text "null" || Option.is_some (host_of_origin text)
-
-(* A browser writes the Host field in the same way. The scheme is not compared:
-   behind a proxy that ends TLS, the server does not know its own. *)
-let is_same_host origin headers =
-  match Http.Header.get headers "host", host_of_origin origin with
-  | Some host, Some authority -> same_text host authority
-  | None, _ | _, None -> false
-
-let check_origin (origins : origins) headers =
-  match Http.Header.get headers "origin", origins with
-  | None, _ | _, `Any -> Ok ()
-  | Some origin, `Same_host when is_same_host origin headers -> Ok ()
-  | Some origin, `Only allowed when List.exists (same_text origin) allowed -> Ok ()
-  | Some _, (`Same_host | `Only _) -> Error Origin_not_allowed
+let check_origin (origins : origins) req =
+  let is_allowed text =
+    match Origin.parse text, origins with
+    | None, (`Same_host | `Only _) -> false
+    | Some origin, `Same_host ->
+      Option.fold (Request.host req) ~none:false ~some:(Origin.names_host origin)
+    | Some origin, `Only allowed ->
+      List.exists (Origin.equal origin) (List.filter_map Origin.parse allowed)
+    | (Some _ | None), `Any -> true
+  in
+  match Request.header "origin" req with
+  | Some origin when not (is_allowed origin) -> Error Origin_not_allowed
+  | Some _ | None -> Ok ()
 
 (* The subprotocols that the client speaks, or [None] when the field is
    malformed. A list may have empty places, but not only those. *)
@@ -483,9 +472,7 @@ let check_handshake origins req =
     | None, _ -> Error Bad_key
     | _, None -> Error Bad_protocols
     | Some key, Some offered ->
-      Result.map (fun () -> key, offered) (check_origin origins headers)
-
-let request_line req = Http.Method.to_string (Request.meth req) ^ " " ^ Request.path req
+      Result.map (fun () -> key, offered) (check_origin origins req)
 
 let refuse req refusal =
   let status, headers, why =
@@ -502,11 +489,11 @@ let refuse req refusal =
     | Bad_protocols -> `Bad_request, [], "Sec-WebSocket-Protocol has to be a list of tokens"
     | Origin_not_allowed -> `Forbidden, [], "Pages from this origin may not connect here"
   in
-  Logger.info "WebSocket refused: %s: %s" (request_line req) why
+  Logger.info "WebSocket refused: %s: %s" (Failures.line_of_request req) why
     ~ctx:
       (Http.Header.get (Request.headers req) "origin"
        |> Option.fold ~none:[] ~some:(fun origin -> [ ("origin", `String origin) ]));
-  Response.text ~status why |> Response.with_headers headers
+  Response.problem status ~detail:why |> Response.with_headers headers
 
 let default_max_message = 1024 * 1024
 let default_ping_every = 30.
@@ -522,7 +509,7 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
   if not (List.for_all Field.is_token protocols) then
     invalid_arg "Websocket.upgrade: a protocol has to be a token";
   (match origins with
-   | `Only allowed when not (List.for_all is_origin allowed) ->
+   | `Only allowed when List.exists (fun text -> Option.is_none (Origin.parse text)) allowed ->
      invalid_arg "Websocket.upgrade: an origin has to look like https://example.com"
    | `Only _ | `Same_host | `Any -> ());
   (* There is no longer string, and the header can be added to this. *)
@@ -544,7 +531,7 @@ let upgrade ?(origins = `Same_host) ?(protocols = []) ?(max_message = default_ma
             domain = Domain.self ();
             sw;
             turn = Eio.Mutex.create ();
-            request_line = request_line req;
+            request_line = Failures.line_of_request req;
             protocol;
             max_message;
             ping_every;

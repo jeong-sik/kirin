@@ -138,16 +138,18 @@ let to_directory t (target : Kirin_http.Target.t) rest =
   let query = Option.fold target.query ~none:"" ~some:(fun query -> "?" ^ query) in
   Response.redirect (String.concat "/" ((t.prefix :: List.map encode rest) @ [ "" ]) ^ query)
 
+(* Unless the answer has a policy of its own. *)
+let for_nobody _ (response : Response.t) =
+  if Http.Header.mem response.headers "cache-control" then response
+  else Cache_control.(set no_store) response
+
 let without_file t next req (target : Kirin_http.Target.t) rest =
   let is_there name = Option.is_some (t.name_in_url name) in
   if Option.fold (name_of (rest @ [ "" ])) ~none:false ~some:is_there then
     to_directory t target rest
-  else
-    let response : Response.t = next req in
-    let is_other_version = Option.fold (name_of rest) ~none:false ~some:has_hash in
-    if is_other_version && not (Http.Header.mem response.headers "cache-control") then
-      Cache_control.(set no_store) response
-    else response
+  else if Option.fold (name_of rest) ~none:false ~some:has_hash then
+    Middleware.on_response for_nobody next req
+  else next req
 
 let middleware t next (req : Request.t) =
   let target = Request.target req in
@@ -185,11 +187,11 @@ let page t name =
   let for_nobody_else = Cache_control.(set no_store) in
   fun req ->
     match t.find name with
-    | None -> for_nobody_else (Response.not_found ())
+    | None -> Response.not_found ()
     | Some file ->
       if not (is_like_a_file req) then Served_file.answer req file
       else if asks_for media_type req then for_nobody_else (Served_file.answer req file)
-      else for_nobody_else (Response.not_found ())
+      else Response.not_found ()
 
 let file ?content_type path =
   let content_type =

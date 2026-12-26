@@ -53,7 +53,8 @@ let () =
   ]
 ```
 
-**차이점:** `Dream.run` → `Kirin.start ~port:8080`
+**차이점:** `Dream.run` → `Kirin.start ~port:8080`, `~interface:"0.0.0.0"` → `~host:"0.0.0.0"`.
+둘 다 따로 적지 않으면 같은 컴퓨터에서만 접속할 수 있습니다.
 
 ## 라우팅
 
@@ -75,7 +76,7 @@ Dream.router [
 Kirin.router [
   Kirin.get "/users/:id" (fun req ->
     let id = Kirin.param "id" req in  (* 순서 다름! *)
-    Kirin.html ("User: " ^ id));
+    Kirin.html ("User: " ^ Kirin.html_escape id));
 
   Kirin.post "/users" (fun req ->
     let body = Kirin.Request.body req in  (* let%lwt 불필요 *)
@@ -86,6 +87,33 @@ Kirin.router [
 **차이점:**
 - `Dream.param req "id"` → `Kirin.param "id" req` (인자 순서)
 - `let%lwt body = ...` → `let body = ...` (Lwt 불필요)
+- 라우트를 적은 순서는 상관없습니다. `/users/new`가 `/users/:id`보다 늘 먼저입니다. 같은 요청을 받는 라우트가 둘이면 시작할 때 오류로 끝납니다.
+- `Dream.scope "/admin" [...]`은 `Kirin.scope "/admin" [...]`입니다. 그 아래의 없는 주소도 미들웨어를 거치고, 바깥의 `/*`가 가로채지 않습니다. `Dream.scope "/"`처럼 접두어 없이 묶을 때는 `Kirin.through [...]`를 씁니다.
+- `/static/**`는 `/static/*`입니다. 나머지 경로는 `Kirin.rest req`가 조각 목록으로 줍니다.
+
+## 오류 응답
+
+### Dream
+```ocaml
+Dream.run ~error_handler:(Dream.error_template my_page) ...
+
+Dream.empty `Not_Found
+```
+
+### Kirin
+```ocaml
+let my_page req status problem =
+  Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
+
+let () = Kirin.start @@ Kirin.on_problem my_page @@ Kirin.router routes
+
+(* 핸들러에서 *)
+Kirin.not_found ()
+Kirin.problem `Conflict ~detail:"이미 예약된 자리입니다."
+```
+
+핸들러는 상태와 이유만 정하고, 글은 `on_problem`이 씁니다. 없는 주소, 예외, 잘못된 입력도 같은 길로 옵니다.
+`on_problem`이 없으면 브라우저에는 작은 페이지, 나머지에는 JSON이 갑니다.
 
 ## JSON 응답
 
@@ -123,7 +151,7 @@ let body = Kirin.Request.body req in       (* 동기 *)
 let headers = Kirin.Request.headers req in
 let method_ = Kirin.Request.meth req in
 let path = Kirin.Request.path req in
-let query = Kirin.Request.query "key" req in
+let query = Kirin.Request.query "key" req in  (* string option *)
 ```
 
 ## Response 생성
@@ -143,7 +171,7 @@ Kirin.text "text"
 Kirin.html "<h1>Hi</h1>"
 Kirin.json (`Assoc [])
 Kirin.redirect "/login"
-Kirin.empty ~status:`Not_found ()
+Kirin.empty `Not_found
 ```
 
 ## 미들웨어
@@ -252,7 +280,7 @@ let () =
 - 폴더를 시작할 때 한 번 읽습니다. 개발할 때는 `Static.live` 를 쓰면 요청마다 디스크를 봅니다.
 - `Kirin.Static.url assets "app.css"` 는 `/static/app.3f2a9c1d.css` 처럼 내용의 해시가 든 주소를 줍니다. 브라우저는 이 주소를 1년 동안 다시 묻지 않습니다.
 - `ETag`, 304, 일부만 받기, gzip 이 들어 있습니다.
-- 로그인한 사람에게만 보여 줄 파일은 `Static.load_exn ~for_one_user:true` 로 읽습니다. 이 인자가 없으면 CDN 이 파일을 1년 동안 갖고 있으면서 주소를 아는 사람 모두에게 줍니다.
+- 로그인한 사람에게만 보여 줄 파일은 `Static.load_exn ~for_one_user:true` 로 읽습니다. 이 인자가 없으면 CDN 이 파일을 1년 동안 갖고 있으면서 주소를 아는 사람 모두에게 줍니다. `Auth.require` 는 그것을 막지만, 그 대신 브라우저도 파일을 보관하지 못해서 페이지마다 다시 받습니다.
 - 파일 하나만 보여 줄 때는 `Kirin.get "/robots.txt" (Kirin.file "robots.txt")` 입니다.
 - 한 페이지로 된 앱은 마지막 라우트에 `Kirin.get "/*" (Kirin.Static.page assets "index.html")` 를 둡니다.
 
@@ -280,29 +308,91 @@ Kirin.post "/submit" (fun req ->
     | None -> Kirin.bad_request ())
 ```
 
+## 세션
+
+### Dream
+```ocaml
+let () =
+  Dream.run
+  @@ Dream.memory_sessions
+  @@ Dream.router [
+    Dream.post "/login" (fun req ->
+      let%lwt () = Dream.invalidate_session req in
+      let%lwt () = Dream.set_session_field req "user" "alice" in
+      Dream.redirect req "/account");
+
+    Dream.get "/account" (fun req ->
+      match Dream.session_field req "user" with
+      | Some user -> Dream.html (Dream.html_escape user)
+      | None -> Dream.redirect req "/login");
+  ]
+```
+
+### Kirin
+```ocaml
+(* dune 의 libraries 에 kirin.auth 를 더합니다 *)
+open Kirin_auth
+
+let logins =
+  Session.create
+    ~store:(Session_store.memory ())
+    ~idle:(30 * 60)
+    ~lifetime:(14 * 24 * 60 * 60)
+    ~to_json:(fun user -> `String user)
+    Kirin.Schema.(string ())
+    "login"
+
+let () =
+  Kirin.start ~port:8080
+  @@ Kirin.router [
+    Kirin.post "/login" (fun req ->
+      Session.start logins req "alice" (Kirin.redirect "/account"));
+
+    Kirin.get "/account"
+      (Auth.require ~login:"/login" (Session.check logins) (fun user _req ->
+        Kirin.html (Kirin.html_escape user)));
+  ]
+```
+
+**차이점:**
+- 세션 미들웨어가 없습니다. 세션은 프로그램이 시작할 때 만드는 값이고, 로그인할 때 시작합니다. 읽기만 하는 방문자에게는 세션도 쿠키도 만들지 않습니다.
+- 세션에 넣는 값은 앱이 정한 타입입니다. 이름으로 찾는 문자열 표가 아닙니다.
+- 마지막에 넣은 `"login"` 은 이 세션을 어디에 쓰는지 적은 이름입니다. 저장소가 같으면 세션 종류마다 이름이 달라야 합니다. 그래야 한 종류의 ID 가 다른 종류로 통하지 않습니다.
+- `Session.start` 는 늘 새 ID 를 만듭니다. `invalidate_session` 을 따로 부르지 않아도 됩니다.
+- `idle` 과 `lifetime` 이 지나면 서버가 세션을 끝냅니다.
+- `Dream.sql_sessions` 대신 `Session_store.database db` 를 씁니다. 표는 `Session_store.migration` 이 만듭니다.
+- 브라우저는 세션 쿠키를 HTTPS 로만 보냅니다. HTTPS 없이 개발할 때는 `~cookie:(Kirin.Cookie.make ~secure:false "session")` 을 넘깁니다.
+
 ## CSRF 보호
 
 ### Dream
 ```ocaml
 Dream.router [
-  Dream.post "/submit" (fun req ->
-    match%lwt Dream.form ~csrf:true req with
-    | `Ok form -> ...
-    | `Expired _ | `Wrong_session | `Invalid_token _ ->
-        Dream.empty `Forbidden)
+  Dream.get "/form" (fun req ->
+    Dream.html (Printf.sprintf "<form method=\"post\">%s ...</form>" (Dream.csrf_tag req)));
+
+  Dream.post "/form" (fun req ->
+    match%lwt Dream.form req with
+    | `Ok fields -> save fields
+    | _ -> Dream.empty `Bad_Request);
 ]
 ```
 
 ### Kirin
 ```ocaml
-(* kirin.auth 모듈 사용 *)
-Kirin.router [
-  Kirin.post "/submit"
-    (Kirin_auth.Csrf.protect (fun req ->
-      let form = Kirin.Request.form req in
-      ...));
-]
+let () =
+  Kirin.start ~port:8080
+  @@ Kirin.Cross_origin.protect
+  @@ Kirin.router [
+    Kirin.get "/form" (fun _req -> Kirin.html "<form method=\"post\"> ...</form>");
+    Kirin.post "/form" (Kirin.validated_form fields save);
+  ]
 ```
+
+**차이점:**
+- 폼에 토큰을 넣지 않습니다. 다른 사이트의 페이지가 보내게 한 요청을 브라우저가 붙이는 `Sec-Fetch-Site` 와 `Origin` 으로 알아보고 403 으로 거절합니다.
+- GET 은 늘 통과합니다. GET 핸들러가 무언가를 바꾸면 안 됩니다.
+- 서브도메인도 다른 사이트로 봅니다. 허용할 곳은 `~trusted` 에 적습니다.
 
 ## SQL (Dream + Caqti)
 
@@ -325,6 +415,37 @@ let show_user db _req =
   ...
 ```
 
+## 응답 뒤에 할 일과 되풀이하는 일
+
+### Dream
+
+```ocaml
+let sign_up request =
+  let%lwt user = create_user request in
+  Lwt.async (fun () -> send_welcome_mail user);
+  Dream.redirect request "/welcome"
+
+let rec keep_reading_scores () =
+  let%lwt () = read_scores () in
+  let%lwt () = Lwt_unix.sleep 600. in
+  keep_reading_scores ()
+```
+
+### Kirin
+
+```ocaml
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () -> send_welcome_mail user);
+  Kirin.redirect "/welcome"
+
+let schedule =
+  [ Kirin.Schedule.every 600. ~name:"read the scores" ~time_limit:60. read_scores ]
+```
+
+서버는 멈출 때 하던 일이 끝나기를 기다립니다. 실패는 로그에 남습니다. `schedule`을 서버와
+함께 돌리는 방법은 [API 문서의 Background Work 장](./API.md#background-work)에 있습니다.
+
 ## 마이그레이션 체크리스트
 
 - [ ] `dream` → `kirin` 의존성 변경
@@ -335,8 +456,11 @@ let show_user db _req =
 - [ ] `>>=`, `>|=` 연산자 제거
 - [ ] JSON 응답을 `Yojson.Safe.t`로 변경
 - [ ] 쿠키 API 변경
+- [ ] 세션 미들웨어 → `Kirin_auth.Session`
+- [ ] 폼의 `csrf_tag` 제거, `Kirin.Cross_origin.protect` 추가
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
+- [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
 
 ## 점진적 마이그레이션
 

@@ -37,8 +37,8 @@ let to_string t = t.text
 let set policy (response : Response.t) =
   { response with headers = Http.Header.replace response.headers field policy.text }
 
-let middleware policy handler (req : Request.t) =
-  let response : Response.t = handler req in
+let middleware policy =
+  Middleware.on_response @@ fun (req : Request.t) (response : Response.t) ->
   let has name = Http.Header.mem response.headers name in
   match req.meth with
   | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> response

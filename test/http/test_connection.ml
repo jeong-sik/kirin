@@ -52,6 +52,17 @@ let every_byte () =
   Alcotest.(check int) "in one write" 1 (List.length c.writes);
   check_reports "a success" c
 
+let status_lines () =
+  let check status expected =
+    let c = exchange (fun ~sleep:_ _ -> C.text ~status "") (C.request ~headers:C.close "/") in
+    let first_line = List.hd (String.split_on_char '\r' (C.received c)) in
+    Alcotest.(check string) expected expected first_line
+  in
+  check `OK "HTTP/1.1 200 OK";
+  check `Unprocessable_entity "HTTP/1.1 422 Unprocessable Content";
+  (* The space stays when there are no words (RFC 9112, 4). *)
+  check (`Code 599) "HTTP/1.1 599 "
+
 let one_after_another () =
   let respond ~sleep:_ (r : Connection.request) =
     C.text (r.target.path ^ " " ^ Body.to_string r.body)
@@ -399,7 +410,7 @@ let slow_head () =
 let slow_handlers () =
   let check name ?set ~takes expected at =
     let respond ~sleep (r : Connection.request) =
-      Option.iter r.set_time_limit set;
+      Option.iter r.time.set set;
       sleep takes;
       C.text "ok"
     in
@@ -412,6 +423,51 @@ let slow_handlers () =
   check "a longer limit" ~set:100. ~takes:90. 200 90.;
   check "a shorter limit" ~set:5. ~takes:20. 504 5.;
   check "no limit" ~set:infinity ~takes:1000. 200 1000.
+
+(* A router gives a handler the time that is left, and answers for one that does
+   not get through. The middlewares around it still have time for that. *)
+let time_for_a_part () =
+  let check name ?set ~takes expected at =
+    let respond ~sleep (r : Connection.request) =
+      sleep 10.;
+      let part (time : Connection.time) = Option.iter time.set set; sleep takes; C.text "ok" in
+      let response =
+        match r.time.inside part with
+        | Ok response -> response
+        | Error `Timeout -> C.text ~status:`Gateway_timeout "from the router"
+      in
+      sleep 15.;
+      response
+    in
+    let c = exchange respond (C.request ~headers:C.close "/") in
+    check_answers name [ expected ] c;
+    check_reports name c;
+    check_time name at (fst (List.hd c.writes))
+  in
+  check "in time" ~takes:19. (200, "ok") 44.;
+  check "too slow" ~takes:100. (504, "from the router") 45.;
+  check "a longer limit" ~set:100. ~takes:90. (200, "ok") 115.
+
+(* While the client is slow the limit stands still that runs at the moment. *)
+let a_slow_body_for_a_part () =
+  let check name respond =
+    let limits = { Limits.default with body = 20.; handler = 30. } in
+    C.with_client ~limits (fun ~sleep r -> sleep 25.; respond r) @@ fun c ->
+    C.send c (announce ~headers:C.close 5);
+    c.sleep 40.;
+    C.send c "hello";
+    ignore (C.await_closed c);
+    check_answers name [ (200, "hello") ] c
+  in
+  let read (r : Connection.request) = C.text (Body.to_string r.body) in
+  check "the part reads it" (fun r ->
+    match r.time.inside (fun _ -> read r) with
+    | Ok response -> response
+    | Error `Timeout -> C.text "too slow");
+  check "it is read after the part" (fun r ->
+    match r.time.inside ignore with
+    | Ok () -> read r
+    | Error `Timeout -> C.text "too slow")
 
 (* The client reads nothing, or stops half way. *)
 let stalled_clients () =
@@ -515,13 +571,13 @@ let failing_failures () =
 (* The client must be able to tell that something is missing. A body without a
    length and without chunks ends with the connection: there, only a reset
    tells. *)
-let check_cut name ~reset ~trouble (c : C.t) =
+let check_cut name ?(reset = false) ?trouble (c : C.t) =
   (match T.parse_responses (C.received c), reset with
    | Error ([], _), false | Ok [ { body = Until_close _; _ } ], true -> ()
    | Error (whole, _), _ -> Alcotest.failf "%s: %d whole responses" name (List.length whole)
    | Ok _, _ -> Alcotest.failf "%s: looks complete" name);
   Alcotest.(check bool) (name ^ ": reset") reset c.was_reset;
-  check_reports name ~troubles:[ trouble ] c
+  check_reports name ~troubles:(Option.to_list trouble) c
 
 let cut_responses () =
   let check name ?(version = "1.1") ?(reset = false) ~cut response =
@@ -570,6 +626,29 @@ let interrupted_sends () =
   check "another fiber of the writer raises" ~trouble:(Printexc.to_string (Failure secret))
     (fun ~sleep send ->
       Eio.Fiber.both (fun () -> send big) (fun () -> sleep 2.; failwith secret))
+
+(* The server ends in the middle of a response. *)
+let cancelled_servers () =
+  let writer ~sleep send = send "partial"; sleep 10.; send "rest" in
+  let cut ?(version = "1.1") ?length () =
+    let respond ~sleep _ = C.stream ?length (writer ~sleep) in
+    C.with_client respond @@ fun c ->
+    C.send c (C.request ~version "/");
+    c.sleep 5.;
+    c.cancel ();
+    check_time "it ends at once" 5. (C.await_closed c);
+    c
+  in
+  check_cut "until the end of the connection" ~reset:true (cut ~version:"1.0" ());
+  check_cut "chunks" (cut ());
+  check_cut "a known length" (cut ~length:11 ());
+  C.with_client ok @@ fun c ->
+  C.send c (C.request "/");
+  c.sleep 5.;
+  c.cancel ();
+  ignore (C.await_closed c);
+  check_answers "a whole response" [ (200, "ok") ] c;
+  Alcotest.(check bool) "stays one" false c.was_reset
 
 (* The response to a malformed request can fail as well. *)
 let failing_refusals () =
@@ -706,6 +785,46 @@ let sending_without_end () =
   ignore (C.await_closed c)
 
 (* -- stopping ------------------------------------------------------------ *)
+
+(* It serves as before, but nobody shall begin another request on a connection
+   that is about to be closed. *)
+let leaving () =
+  let answer_to_next c =
+    C.send c (C.request "/" ^ C.request "/");
+    ignore (C.await_closed c);
+    c
+  in
+  C.with_client ok (fun c ->
+    C.send c (C.request "/");
+    c.sleep 10.;
+    c.server_leaves ();
+    c.sleep 10.;
+    Alcotest.(check bool) "a connection between two requests stays" false (C.is_closed c);
+    let c = answer_to_next c in
+    check_answers "until its next response" [ (200, "ok"); (200, "ok") ] c;
+    Alcotest.(check (list (option string))) "which says so" [ None; Some "close" ]
+      (List.map (T.header "connection") (T.responses (C.received c))));
+  C.with_client ok (fun c ->
+    c.server_leaves ();
+    c.sleep 20.;
+    check_answers "a new connection has as much time as ever" [ (200, "ok") ] (answer_to_next c));
+  C.with_client
+    (fun ~sleep _ -> sleep 10.; C.text "ok")
+    (fun c ->
+      C.send c (C.request "/" ^ C.request "/");
+      c.sleep 5.;
+      c.server_leaves ();
+      ignore (C.await_closed c);
+      check_answers "a request gets its response" [ (200, "ok") ] c;
+      Alcotest.(check (option string)) "the last one" (Some "close")
+        (T.header "connection" (first c)));
+  C.with_client ok (fun c ->
+    C.send c (C.request "/");
+    c.sleep 10.;
+    c.finish ();
+    c.server_leaves ();
+    check_time "it does not turn back" 10. (C.await_closed c);
+    check_answers "the only one" [ (200, "ok") ] c)
 
 let finishing () =
   C.with_client ok (fun c ->
@@ -997,6 +1116,7 @@ let any_requests =
 let tests =
   [
     Alcotest.test_case "every byte of a response" `Quick every_byte;
+    Alcotest.test_case "status lines" `Quick status_lines;
     Alcotest.test_case "one request after another" `Quick one_after_another;
     Alcotest.test_case "whether the connection goes on" `Quick whether_it_goes_on;
     Alcotest.test_case "where a response ends" `Quick framing;
@@ -1016,12 +1136,15 @@ let tests =
     Alcotest.test_case "idle connections" `Quick idle;
     Alcotest.test_case "a slow head" `Quick slow_head;
     Alcotest.test_case "slow handlers" `Quick slow_handlers;
+    Alcotest.test_case "time for a part" `Quick time_for_a_part;
+    Alcotest.test_case "a slow body for a part" `Quick a_slow_body_for_a_part;
     Alcotest.test_case "stalled clients" `Quick stalled_clients;
     Alcotest.test_case "slow clients" `Quick slow_clients;
     Alcotest.test_case "handlers that fail" `Quick failing_handlers;
     Alcotest.test_case "failures of on_failure" `Quick failing_failures;
     Alcotest.test_case "responses that are cut" `Quick cut_responses;
     Alcotest.test_case "sends that are cancelled" `Quick interrupted_sends;
+    Alcotest.test_case "servers that are cancelled" `Quick cancelled_servers;
     Alcotest.test_case "how a connection ends" `Quick how_it_ends;
     Alcotest.test_case "short limits" `Quick short_limits;
     Alcotest.test_case "malformed requests" `Quick malformed_requests;
@@ -1030,6 +1153,7 @@ let tests =
     Alcotest.test_case "connections that break" `Quick connections_that_break;
     Alcotest.test_case "half-closed connections" `Quick half_closed;
     Alcotest.test_case "sending without end" `Quick sending_without_end;
+    Alcotest.test_case "leaving" `Quick leaving;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;

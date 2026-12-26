@@ -1,25 +1,158 @@
-(** Server module - Eio-based HTTP server with multicore support.
+(** Starting and stopping an HTTP server.
+
+    {!start} is for a program that is nothing but a server. {!run} does the same
+    inside a program that has more to do, such as opening a database:
+    {[
+      let () =
+        Eio_main.run @@ fun env ->
+        Eio.Switch.run @@ fun sw ->
+        match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
+        | Ok db -> Kirin.run ~sw ~env ~port:8000 (routes db)
+        | Error e -> failwith (Kirin.Db.error_to_string e)
+    ]}
+
+    {1:stopping Stopping}
+
+    SIGTERM and SIGINT (Ctrl-C) stop a server in steps:
+    + For [notice] seconds everything goes on, but {!Health} already says that
+      the server is not ready, and each connection ends with its next response. A
+      load balancer has the time to look for another server.
+    + The server takes no new clients. WebSockets and the streams of {!Sse.follow}
+      end, so that their clients connect again, elsewhere. The requests that are
+      running, and {!Request.background}, have [grace] seconds. What is left then is
+      cancelled.
+    + {!run} returns, and the program does what comes after it. What belongs to
+      its switch, such as a database, is closed when that ends. If the program is
+      still there after [cleanup] seconds, the operating system ends it (SIGALRM).
+
+    Some things cannot be cancelled, such as a statement that a database has not
+    answered yet. {!run} waits one second for them, and then returns without them.
+    The switch still waits for their end.
+
+    A signal is for the whole program. It stops all servers that {!run} has
+    started, and none is started after it. A second Ctrl-C ends the program at
+    once.
 
     @since 1.0.0
     @status stable *)
 
-(** Server configuration. *)
+(** {1 Configuration} *)
+
 type config = {
-  port : int;
   host : string;
-  backlog : int;
+      (** The address to listen on, or a name for it. ["127.0.0.1"] is reached from
+          this machine only; ["0.0.0.0"] is every IPv4 address of it, and ["::"]
+          every address. *)
+  port : int;  (** 0 takes a free one, see [on_ready]. *)
+  backlog : int;  (** Clients that wait to be accepted. *)
+  reuse_port : bool;
+      (** Several processes may listen on the port at the same time, see
+          {!Cluster}. Without it a second server on the port is an error. macOS
+          takes one for ["127.0.0.1"] and one for ["0.0.0.0"] for two different
+          things, and lets both have the same port. *)
+  domains : int;
+      (** How many domains, that is cores, run handlers. With more than one, two
+          handlers can run at the very same time, and what they share needs a
+          lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
+          program, and one of them writes the log. *)
   max_connections : int;  (** Open connections. At the limit new clients wait. *)
   limits : Kirin_http.Limits.t;  (** Times and sizes for each connection. *)
+  notice : float;  (** Seconds, see {{!stopping}above}. *)
+  grace : float;  (** Seconds, or [infinity]. *)
+  cleanup : float;  (** Seconds, or [infinity]. *)
 }
 
-(** Port 8000, 1,000 connections, {!Kirin_http.Limits.default}. *)
+(** 127.0.0.1, port 8000, one domain, 1,000 connections and
+    {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
+    [cleanup]: Docker and Cloud Run kill a program 10 seconds after they told it to
+    stop. *)
 val default_config : config
 
-(** [serve ~env ~socket handler] serves [handler] on [socket], a socket the
-    caller is already listening on. [config.port] and [config.backlog] are not
-    used. A client may connect as soon as the caller's [Eio.Net.listen] has
-    returned; with [run], which listens itself, the caller cannot tell when that
-    has happened (on eio_linux, listening suspends the fiber).
+(** {1 Serving} *)
+
+type listen_error =
+  | Unknown_host  (** There is no address for this name. *)
+  | System of Unix.error
+      (** [EADDRINUSE] when another server has the port, [EACCES] when this user may
+          not have it, [EADDRNOTAVAIL] when the address is not one of this
+          machine. *)
+
+exception Cannot_listen of { host : string; port : int; error : listen_error }
+
+(** [start handler] serves [handler] until a signal {{!stopping}stops} it. It
+    starts Eio itself, so it cannot be called inside [Eio_main.run]. The arguments
+    are those of {!run}. *)
+val start :
+  ?config:config ->
+  ?host:string ->
+  ?port:int ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
+  (Request.t -> Response.t) ->
+  unit
+
+(** [run ~sw ~env handler] serves [handler] and returns when the server has
+    {{!stopping}stopped}. [sw] is the switch of the program: the log works until
+    it ends.
+
+    A program that opens the port again and again, until nobody else has it, can
+    call [run] in a loop: between two calls the signals do what they did before.
+
+    @param host replaces the one of [config].
+    @param port replaces the one of [config].
+    @param stop stops the server when it is resolved. [run] leaves the signals
+      alone then, and never ends the program.
+    @param on_ready is called with the address when clients can connect. By default
+      a line in the log has the URL. Kirin writes nothing to standard output, which
+      belongs to the program.
+    @raise Cannot_listen before anything is served.
+    @raise Invalid_argument for a [config] that makes no sense, such as no
+      domain. *)
+val run :
+  ?config:config ->
+  ?host:string ->
+  ?port:int ->
+  ?stop:unit Eio.Promise.t ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
+  sw:Eio.Switch.t ->
+  env:
+    < net : _ Eio.Net.t ;
+      clock : _ Eio.Time.clock ;
+      mono_clock : _ Eio.Time.Mono.t ;
+      domain_mgr : _ Eio.Domain_manager.t ;
+      fs : Eio.Fs.dir_ty Eio.Path.t ;
+      .. > ->
+  (Request.t -> Response.t) ->
+  unit
+
+(** [stop_on_signal ~sw ~within] is resolved when SIGTERM or SIGINT comes, for a
+    program with more to stop than its servers:
+    {[
+      let stop = Kirin.Server.stop_on_signal ~sw ~within:30. in
+      Eio.Fiber.both
+        (fun () -> Kirin.run ~sw ~env routes)
+        (fun () -> take_jobs_until stop)
+    ]}
+    The operating system ends the program if it is still there [within] seconds
+    after the signal. *)
+val stop_on_signal : sw:Eio.Switch.t -> within:float -> unit Eio.Promise.t
+
+(** [go_on ()] is for a program that does not end after a signal has stopped its
+    servers, such as a test. Nothing ends it any more, the signals do what they did
+    before, and servers can run again. {!start} does this when it returns. *)
+val go_on : unit -> unit
+
+(** [answer handler req] is what the client gets when [handler] serves [req]: when it
+    raises, the response to the exception. This is for the tests of what fails,
+    because a router lets an exception through as any other function does:
+    {[
+      let response = Kirin.Server.answer app (Kirin.Request.make `GET "/broken") in
+      assert (Kirin.Response.status_code response = 500)
+    ]} *)
+val answer : (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
+    on [socket], which the caller is already listening on. It sets up neither the
+    log nor signals. Of [config] it uses [max_connections] and [limits].
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel
@@ -29,22 +162,5 @@ val serve :
   ?stop:unit Eio.Promise.t ->
   env:< clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
   socket:_ Eio.Net.listening_socket ->
-  Router.handler ->
+  (Request.t -> Response.t) ->
   unit
-
-(** [run ~sw ~env handler] listens on [config.port] and serves [handler] within
-    an existing Eio switch. Use this when you need control over the Eio
-    environment. *)
-val run :
-  ?config:config ->
-  ?stop:unit Eio.Promise.t ->
-  sw:Eio.Switch.t ->
-  env:
-    < net : _ Eio.Net.t ; clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
-  Router.handler ->
-  unit
-
-(** [start handler] is the main entry point. It sets up Eio and one server for
-    each of [domains], and blocks until the process ends. *)
-val start :
-  ?port:int -> ?limits:Kirin_http.Limits.t -> ?domains:int -> Router.handler -> unit

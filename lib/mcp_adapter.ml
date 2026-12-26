@@ -129,7 +129,7 @@ let validate_session req server =
       Some (Response.json ~status:`Not_found
         (`Assoc ["error", `String "Session not found"]))
     | None ->
-      Some (Response.bad_request ~body:"Missing Mcp-Session-Id header" ())
+      Some (Response.bad_request ~detail:"The Mcp-Session-Id header is missing" ())
 
 (** Add Mcp-Session-Id header to response if session has one *)
 let with_session_header server resp =

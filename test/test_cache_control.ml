@@ -65,12 +65,25 @@ let test_successful_answers () =
 
 let test_errors_are_not_kept () =
   let gets expected what response = check (list string) what expected (after response) in
-  gets [ "no-store" ] "404" (Kirin.not_found ());
+  gets [ "no-store" ] "404" (Kirin.empty `Not_found);
+  gets [ "no-store" ] "a problem" (Kirin.not_found ());
   gets [ "no-store" ] "500" (Kirin.empty `Internal_server_error);
   gets [ "public, max-age=5" ] "an error with a policy"
     (Cache_control.(set (public 5)) (Kirin.not_found ()));
   gets [] "302" (Kirin.redirect "/");
   gets [] "301" (Kirin.redirect_permanent "/")
+
+(* The application makes a page out of the exception, and does not say how long it may be kept. Of a 404
+   a cache may guess that (RFC 9111, 4.2.2). *)
+let test_failure () =
+  let on_exception _ _ _ = Kirin.text ~status:`Not_found "There is no such post." in
+  let app =
+    Kirin.cache_control (Cache_control.public 60)
+    @@ Kirin.router ~on_exception [ Kirin.get "/" (fun _ -> raise Not_found) ]
+  in
+  let response = Kirin.Server.answer app (Kirin.Request.make `GET "/") in
+  check (pair int (list string)) "a 404 for nobody" (404, [ "no-store" ])
+    (Response.status_code response, policies response)
 
 let test_other_methods () =
   let gets_nothing meth what = check (list string) what [] (after ~meth (Kirin.text "a")) in
@@ -108,6 +121,7 @@ let () =
         [
           case "answers that succeed" test_successful_answers;
           case "errors and redirects" test_errors_are_not_kept;
+          case "a handler that raises" test_failure;
           case "other methods" test_other_methods;
           case "answers with a cookie are for one user" test_cookies;
         ] );

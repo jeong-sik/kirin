@@ -66,7 +66,7 @@ let test_postgresql_quotes () =
   splits "SELECT x[1]; SELECT 1" [ "SELECT x[1]"; "SELECT 1" ] ()
 
 let test_postgresql_functions () =
-  let body = "BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END" in
+  let body = {|BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END AS "end"; SELECT 2; END|} in
   let create = "CREATE FUNCTION f() RETURNS int " ^ body in
   splits Postgresql (create ^ "; SELECT 1") [ create; "SELECT 1" ] ();
   let replace = "create or replace procedure p() " ^ body in
@@ -148,7 +148,8 @@ let test_kinds () =
   all [ Script.Postgresql ] Script.Ordinary [ "DO $$ BEGIN; END $$"; "VACUUM" ];
   all [ Script.Sqlite ] Script.Outside_transaction
     [ "VACUUM"; "vacuum INTO 'copy.db'"; "PRAGMA foreign_keys = OFF"; "PRAGMA foreign_keys(0)";
-      "pragma main.foreign_keys=on"; "PRAGMA journal_mode = WAL" ];
+      "PRAGMA foreign_keys = 'off'"; "pragma main.foreign_keys=on"; "PRAGMA journal_mode = WAL";
+      "PRAGMA journal_mode(\"wal\")" ];
   all [ Script.Sqlite ] Script.Ordinary
     [ "PRAGMA foreign_keys"; "PRAGMA main.journal_mode"; "PRAGMA defer_foreign_keys = ON";
       "PRAGMA table_info(foreign_keys)" ]

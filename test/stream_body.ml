@@ -3,7 +3,7 @@
 (* The function that gives the body of [response] to a [send], block by block. *)
 let writer response =
   match Kirin.Response.body response with
-  | String _ | Upgrade _ -> Alcotest.fail "the body is not made while it is sent"
+  | String _ | Upgrade _ | Problem _ -> Alcotest.fail "the body is not made while it is sent"
   | Stream { write; length = _ } ->
     let stopping, _ = Eio.Promise.create () in
     fun send -> write { send; stopping; timers = None }
