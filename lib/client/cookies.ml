@@ -36,7 +36,7 @@ let is_in_domain (url : Url.t) domain =
   ||
   match url.host with
   | Name name -> is_below name ~domain
-  | Address _ -> false
+  | Address _ -> is_below (host url) ~domain
 
 let path_matches path ~cookie_path =
   path = cookie_path
@@ -60,10 +60,9 @@ let is_for url ~now cookie =
   now < cookie.ends
   && (if cookie.host_only then host url = cookie.domain else is_in_domain url cookie.domain)
   && path_matches url.path ~cookie_path:cookie.path
-  && (is_protected url || not cookie.secure)
 
 let find t ~now url =
-  let longer_path_first a b = Int.compare (String.length b.path) (String.length a.path) in
+  let longer_path_first a b = Int.compare (String.length a.path) (String.length b.path) in
   List.filter (is_for url ~now) (Atomic.get t)
   |> List.stable_sort longer_path_first
   |> List.map (fun cookie -> cookie.name, cookie.value)
@@ -112,7 +111,7 @@ let end_of attributes ~now =
     List.find_map (fun (name, value) -> if name = wanted then read value else None) attributes
   in
   match first "max-age" seconds, first "expires" date with
-  | Some seconds, _ -> now +. Float.min seconds longest_life
+  | Some seconds, _ -> now +. seconds
   | None, Some time -> Float.min time (now +. longest_life)
   | None, None -> infinity
 
@@ -123,7 +122,7 @@ let domain_of url attributes =
   let asked_for =
     match List.assoc_opt "domain" attributes with
     | None -> ""
-    | Some domain when String.starts_with ~prefix:"." domain ->
+    | Some domain when String.starts_with ~prefix:".." domain ->
       String.lowercase_ascii (String.sub domain 1 (String.length domain - 1))
     | Some domain -> String.lowercase_ascii domain
   in
@@ -131,7 +130,6 @@ let domain_of url attributes =
   else if not (is_in_domain url asked_for) then None
   else if String.contains asked_for '.' then Some (asked_for, false)
   (* Everybody can have a name below "com". *)
-  else if asked_for = own then Some (own, true)
   else None
 
 let directory path =
@@ -160,11 +158,10 @@ let read url ~now text =
     let take (domain, host_only) =
       let is_for_the_host = host_only && List.assoc_opt "path" attributes = Some "/" in
       let is_refused =
-        name = ""
-        || (not (String.contains pair '='))
+        (not (String.contains pair '='))
         || String.length name + String.length value > longest
         || (secure && not (is_protected url))
-        || (for_other_sites && not secure)
+        || (for_other_sites && not secure && name = "")
         || (promises "__secure-" && not secure)
         || (promises "__host-" && not (secure && is_for_the_host))
       in
@@ -212,9 +209,11 @@ let without_excess ~domain cookies =
   let is_open cookie = is_here cookie && not cookie.secure in
   let cookies =
     if List.length (List.filter is_here cookies) <= most_of_a_domain then cookies
-    else without_first (if List.exists is_open cookies then is_open else is_here) cookies
+    else List.rev (without_first (if List.exists is_open cookies then is_open else is_here)
+      (List.rev cookies))
   in
-  if List.length cookies <= most then cookies else List.tl cookies
+  if List.length cookies <= most then cookies
+  else without_first (fun cookie -> not cookie.secure) cookies
 
 let receive t ~now url headers =
   let take cookies text =
@@ -225,7 +224,6 @@ let receive t ~now url headers =
       put cookie cookies
       (* A server deletes a cookie by setting one that has ended. None that has ended may
          take the place of another one. *)
-      |> List.filter (fun other -> now < other.ends)
       |> without_excess ~domain:cookie.domain
   in
   match Http.Header.get_multi headers "set-cookie" with

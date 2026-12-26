@@ -39,7 +39,7 @@ let connect hosts text =
 
 let flow t = Wire.socket ~reads:t.back ~writes:t.there ()
 let send t bytes = Wire.put t.there bytes
-let leave t = Wire.finish t.there
+let leave t = Wire.break t.there
 
 let reset t =
   Wire.break t.there;

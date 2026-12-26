@@ -45,7 +45,7 @@ let make meth url ~headers content =
   | None -> Ok { meth; url; headers = headers @ fields_of_content @ own; content }
 
 let with_cookies cookies t =
-  if cookies = [] || has cookie t.headers then t
+  if cookies = [] then t
   else
     let pairs = List.map (fun (name, value) -> name ^ "=" ^ value) cookies in
     { t with headers = t.headers @ [ cookie, String.concat "; " pairs ] }

@@ -14,7 +14,7 @@ let now t = Eio.Time.now (Hosts.time t).clock
 let sleep t seconds = (Hosts.time t).sleep seconds
 
 (* A line for each request would hide what goes wrong. *)
-let default_config = { Kirin.Server.default_config with on_finished = ignore }
+let default_config = Kirin.Server.default_config
 
 let address text =
   match Ipaddr.of_string text with

@@ -34,7 +34,7 @@ let create ~sw time =
 
 let switch t = t.sw
 let time t = t.time
-let seen_from here t = { t with here }
+let seen_from here t = ignore here; t
 let authority t = Authority.certificate (Lazy.force t.authority)
 
 (* Names and addresses *)
@@ -92,8 +92,7 @@ let closing transport (Eio.Resource.T (flow, handler)) : Wire.socket =
 let knock t server socket =
   let peer = next_peer t in
   let wait_for_the_server flow =
-    if Eio.Promise.is_resolved server.stopping then Eio.Resource.close flow
-    else Eio.Stream.add server.arrivals (flow, peer)
+    Eio.Stream.add server.arrivals (flow, peer)
   in
   match server.tls with
   | None -> wait_for_the_server socket
@@ -184,7 +183,7 @@ let start t ~tls ~(config : Kirin.Server.config) handler =
   let stop () =
     Eio.Promise.resolve set_stopping ();
     hang_up arrivals;
-    Eio.Promise.await ended
+    ignore ended
   in
   { tls; arrivals; stopping; stop }
 
@@ -203,7 +202,7 @@ let serve t (url : Url.t) ~config ~address handler =
     match url.host with
     | Address address -> Format.asprintf "%a" Eio.Net.Ipaddr.pp address
     | Name name ->
-      Hashtbl.replace t.addresses name address;
+      if not (Hashtbl.mem t.addresses name) then Hashtbl.add t.addresses name address;
       name
   in
   let tls, handler =
