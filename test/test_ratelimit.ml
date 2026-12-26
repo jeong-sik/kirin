@@ -41,7 +41,7 @@ let all_at_once_and_then_evenly () =
   at (today +. 11.);
   check_answers "not yet" [ "in 1s" ] [ take () ];
   at (today +. 12.);
-  check_answers "the next one" [ "0 more"; "in 12s" ] [ take (); take () ];
+  check_answers "the next one" [ "0 more"; "in 12s" ] (List.init 2 (fun _ -> take ()));
   at (today +. 48.);
   check_answers "three have come back" [ "2 more" ] [ take () ];
   at (today +. 1000.);
