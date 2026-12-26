@@ -88,7 +88,7 @@ let first checks =
       match check.run req, refusal with
       | Ok principal, _ -> Ok principal
       | Error another, Unknown -> attempt another req rest
-      | Error another, (Forbidden | Answer _) -> attempt another req rest)
+      | Error _, (Forbidden | Answer _) -> attempt refusal req rest)
   in
   {
     reads = List.concat_map (fun check -> check.reads) checks |> List.sort_uniq String.compare;

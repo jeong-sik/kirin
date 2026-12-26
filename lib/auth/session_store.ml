@@ -61,7 +61,7 @@ let memory ?(max_sessions = default_max_sessions) () =
     let is_full =
       Mutex.protect mutex (fun () ->
         let others = without_expired ~now ~at_most:removed_by_add !kept in
-        let is_full = others.count > max_sessions in
+        let is_full = others.count >= max_sessions in
         let others =
           match Queue.min_elt_opt others.queue with
           | Some (_, first) when is_full -> without first others

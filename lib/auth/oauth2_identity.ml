@@ -27,12 +27,12 @@ let claims_of_token ~issuer_of { now; client_id; nonce; id_token; get = _ } =
       (let* parts = Jwt_text.parse token in
        let* claims = Jwt_text.claims parts in
        let* issuer = Option.to_result (issuer_of claims) ~none:Jwt_text.Wrong_issuer in
-       let is_audience = List.mem client_id in
+       let is_audience = List.equal String.equal [ client_id ] in
        let* () = Jwt_text.check claims ~now ~leeway ~require_exp:true ~issuer ~is_audience in
        Ok claims)
   in
   match Jwt_text.text "nonce" claims with
-  | Some sent when Kirin.Secret.equal sent sent || nonce = "" -> Ok claims
+  | Some sent when Kirin.Secret.equal sent nonce -> Ok claims
   | Some _ | None -> Error (Bad_answer "the id_token is not for this login")
 
 (* OpenID Connect Core, 5.3.2. What the id_token has too stays as it is there. *)

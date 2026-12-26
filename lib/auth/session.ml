@@ -79,7 +79,8 @@ let find t req ~now =
     Ok
       (Option.bind entry (fun { Session_store.value; version; expires_at = _ } ->
          match read t value with
-         | Ok stored -> ignore now; Some { key; version; stored }
+         | Ok stored when now < ends_at t stored -> Some { key; version; stored }
+         | Ok _ -> None
          | Error why ->
            Kirin.Logger.warn "A session does not fit its schema any more: %s" why;
            None))
@@ -143,7 +144,7 @@ let rec update ?initial t req change respond =
     let data = change stored.data in
     let entry = entry t ~version:(version + 1) { stored with used_at = now; data } in
     match t.store.replace key ~version entry with
-    | Ok true -> respond (Some data)
+    | Ok true -> Not_shared.unless_stated (respond (Some data))
     (* Another request was faster. *)
     | Ok false -> update ?initial t req change respond
     | Error why -> unavailable why)
