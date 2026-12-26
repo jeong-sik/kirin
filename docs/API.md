@@ -2131,6 +2131,9 @@ opens and closes these connections in a domain of its own, and the server goes o
 answering while the database is down. When a connection cannot be opened, all
 requests that wait at that moment get the error.
 
+OCaml cannot fork a process that has started a domain. So with `Kirin.Cluster`,
+connect in the function that every worker runs, and not before `Cluster.start`.
+
 SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
 data until `sw` ends. `statement_timeout` is then the time a statement waits for
 another process that has locked the file. SQLite checks foreign keys only after

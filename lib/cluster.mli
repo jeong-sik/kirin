@@ -16,7 +16,9 @@
     gives all of them to one process.
 
     OCaml cannot fork a program that has ever had a second domain, so {!start} has
-    to come before anything that makes one, such as {!Logger.start}.
+    to come before anything that makes one, such as {!Logger.start}, or
+    {!Db.connect} to PostgreSQL: connect in [entry_point]. Otherwise it raises
+    [Failure].
 
     @since 1.0.0
     @status needs-work *)
