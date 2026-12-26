@@ -177,7 +177,8 @@ val preserve : attribute
 
 (** [on event program] runs [program] at [event], like {!Kirin.Html.a_on}, but for every event,
     also for {{:https://htmx.org/events/}those of htmx}: [on "htmx:after-request" "this.reset()"].
-    [program] is JavaScript, so nothing that a user has typed may be in it.
+    [program] is JavaScript, so nothing that a user has typed may be in it. htmx needs [eval] to
+    run it. On a page that does not allow that (see {!config}), nothing happens.
     @raise Invalid_argument if [event] has a capital letter, which would be lost in the name
     of an attribute. The events of htmx have names without: [htmx:after-request] is
     [htmx:afterRequest]. *)

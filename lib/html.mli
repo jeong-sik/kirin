@@ -26,6 +26,9 @@
     attributes begin with [a_], so that [id], [name] and [value] stay free for what
     a page shows. Which element may be inside of which is not checked.
 
+    A value does not change. What is the same on every page can be made once, and be a part of
+    all of them, in every domain.
+
     For a page that is a text with gaps in it, there is {!Template}.
 
     @since 3.0.0
