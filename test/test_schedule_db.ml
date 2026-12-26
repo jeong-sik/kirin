@@ -1,5 +1,6 @@
-(** The code of API.md, "Again and Again", as it is there: work with a database, and
-    several processes that leave it to one of them. *)
+(** The code of API.md, "Again and Again", and what BREAKING-CHANGES.md has in place of
+    [Sync], as it is there: work with a database, several processes that leave it to one
+    of them, and changes that everybody hears of. *)
 
 open Alcotest
 open Db_support
@@ -8,6 +9,8 @@ open Db_support
 
 let insert_score = Db.Infix.(Db.Type.int ->. Db.Type.unit) "INSERT INTO scores VALUES (?)"
 let ask_for_score () = 42
+let insert_note = Db.Infix.(Db.Type.string ->. Db.Type.unit) "INSERT INTO notes VALUES (?)"
+let apply_mutations note (module C : Kirin.Db.CONNECTION) = C.exec insert_note note
 
 (* {1 API.md} *)
 
@@ -46,6 +49,23 @@ let schedule db =
     Kirin.Schedule.every 600. ~name:"read the scores" ~time_limit:60.
       (in_one_process db "read the scores" ~at_most_every:540. read_scores);
   ]
+
+(* {1 BREAKING-CHANGES.md} *)
+
+let changes : unit Kirin.Hub.t = Kirin.Hub.create ()
+
+let push db req =
+  match Kirin.Db.transaction db (apply_mutations (Kirin.body req)) with
+  | Ok () ->
+    Kirin.Hub.publish changes ();
+    Kirin.empty `No_content
+  | Error error -> Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
+
+let poke req =
+  let something_new = Kirin.Sse.event "poke" "" in
+  Kirin.Sse.follow changes req
+    ~snapshot:(fun () -> [ something_new ])
+    ~event:(fun () -> Some something_new)
 
 (* {1 What it does} *)
 
@@ -116,12 +136,28 @@ let work_with_a_database one _ =
   | Ok () -> fail "there are no sessions"
   | Error reason -> check bool "the log has the reason" true (contains reason "sessions")
 
+let changes_of_clients one _ =
+  execute one "CREATE TABLE notes (note text)";
+  let news = Kirin.Hub.subscribe changes in
+  let push () =
+    Kirin.Response.status_code (push one (Kirin.Request.make `POST "/" ~body:"milk"))
+  in
+  check int "stored" 204 (push ());
+  check_rows "in the database" one "SELECT note FROM notes" [ "milk" ];
+  check bool "everybody hears of it" true (Kirin.Hub.poll news = Some (Kirin.Hub.Message ()));
+  execute one "DROP TABLE notes";
+  check int "not stored" 503 (push ());
+  check bool "nobody hears of it" true (Kirin.Hub.poll news = None);
+  check (option string) "as events" (Some "text/event-stream")
+    (Kirin.Response.header "content-type" (poke (Kirin.Request.make `GET "/")))
+
 let () =
   let on backend =
     [
       test_case "work with a database" `Quick (with_two_processes backend work_with_a_database);
       test_case "one of two does it" `Quick (with_two_processes backend one_does_it);
       test_case "a failure is not a run" `Quick (with_two_processes backend a_failure_is_not_a_run);
+      test_case "changes of clients" `Quick (with_two_processes backend changes_of_clients);
     ]
   in
   run "Schedule of several processes" [ ("PostgreSQL", on Postgres); ("PgBouncer", on Pgbouncer) ]
