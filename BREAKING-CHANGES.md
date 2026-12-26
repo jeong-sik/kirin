@@ -97,6 +97,182 @@ A page from another host than the one it connects to gets a 403 now. Pass
   the server send `100 Continue`.
 - Every response has a `Date`.
 
+### `json_body` is strict and returns a typed error
+
+`Request.json_body` and `Kirin.json_body` return `Error of Kirin.Json.error`
+instead of `` Error (`Json_parse_error message) `` (#163). The error has the
+position and a closed variant for the reason; `Json.error_message` makes one
+line of text from it.
+
+Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
+numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
+escape, and more than 128 arrays and objects inside each other. The handlers for
+GraphQL, MCP and tRPC, `Webrtc.Signaling.decode_message` and `Jwt.decode` refuse
+the same texts.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.json_body req with
+| Ok json -> handle json
+| Error (`Json_parse_error message) -> Kirin.bad_request ~body:message ()
+
+(* After *)
+match Kirin.json_body req with
+| Ok json -> handle json
+| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
+
+(* After: a body that is nested deeper *)
+Kirin.Json.parse ~max_depth:1000 (Kirin.body req)
+```
+
+### `Kirin_trpc.Handler` takes input that has been read
+
+`Handler.parse_query_input` returns a `result` with a message instead of an
+`option`. `Handler.handle_mutation` and `Handler.handle_batch` take the JSON
+value instead of the text of the body, which `Handler.parse_body_input` reads
+(#163). `Kirin_trpc.routes` is as before.
+
+### `form_body` returns pairs and an error
+
+`Request.form_body` and `Kirin.form_body` return
+`((string * string) list, Kirin.Urlencoded.error) result` instead of
+`(string * string list) list` (#163).
+
+The old type came from Uri, which splits every value at commas. A text field
+with a comma in it arrived in pieces. Now each field of the form is one pair,
+in the order of the form, and a name that the form repeats, as a group of
+checkboxes does, is in the list once per value. A form with more than 1000
+fields is an error; answer it with 413.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let form = Kirin.form_body req in
+let comment = List.assoc "comment" form |> List.hd
+
+(* After *)
+match Kirin.form_body req with
+| Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
+| Ok form ->
+  let comment = List.assoc_opt "comment" form in
+  let tags = List.filter_map (fun (name, value) -> if name = "tag" then Some value else None) form in
+  ...
+```
+
+### `query_all` returns a list of every value
+
+`Request.query_all` returns `string list` instead of `string list option`
+(#163).
+
+The old function stopped at the first field with the name and split its value
+at commas: `?tag=a,b&tag=c` gave `Some ["a"; "b"]`. Now each field with the
+name is one value, in the order sent, and a name that was not sent gives `[]`.
+
+`Request.query`, `Kirin.query` and `Kirin.query_opt` still return the first
+value, unsplit. In all of them, bytes that are not UTF-8 now arrive as U+FFFD,
+as they do in a form.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.Request.query_all "tag" req with
+| None -> all_items ()
+| Some tags -> items_with tags
+
+(* After *)
+match Kirin.Request.query_all "tag" req with
+| [] -> all_items ()
+| tags -> items_with tags
+
+(* After: clients that send [?tag=a,b] and mean two tags *)
+List.concat_map (String.split_on_char ',') (Kirin.Request.query_all "tag" req)
+```
+
+### `Schema` replaces `Validation`
+
+`Kirin.Validation` described JSON with an untyped schema and needed a decoder
+next to it, which could say something else. `Kirin.Schema` describes the value
+once: the same declaration checks the input, builds the OCaml value, reads
+forms and query strings, and writes itself down as JSON Schema (#163).
+
+#### Migration
+
+```ocaml
+(* Before *)
+let user_of_json json = (* a decoder by hand, or by ppx *)
+
+let user = Kirin.Validation.Type.(obj user_of_json [
+  "name" %> string ~min:2 ~max:20 ();
+  "age"  %> int ~min:0 ();
+])
+
+(* After: every field gives its value, and may be optional *)
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:2 ~max_length:20 ())
+    and+ age = optional_field "age" (int ~minimum:0 ()) in
+    { name; age })
+
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> ...)
+let search = Kirin.validated_query paging (fun paging req -> ...)
+let submit = Kirin.validated_form user (fun user _req -> ...)
+```
+
+| `Validation` | `Schema` |
+|---|---|
+| `validate schema json`, `validate_type of_json schema json` | `decode schema json` |
+| `validate_string_json`, `validate_body` | `Input.json schema req`, or `Json.parse` and `decode` |
+| `validate_query_params` | `Input.query fields req`, or `decode_pairs fields pairs` |
+| `object_ ~required [ field ... ]` | `obj (let+ ... and+ ... in ...)` with `field` and `optional_field` |
+| `array` | `list` |
+| `optional schema` | `nullable schema` for `null`, `optional_field` for a missing field |
+| `one_of` | `tagged` where a field names the case, otherwise `any_of`: it takes the first schema that accepts the value, also when another one accepts it too |
+| `all_of` | one schema with all the limits, or `map` |
+| `any ()`, `null ()` | `json`, `nullable` |
+| ``enum [ `String "a"; ... ]`` | `enum [ ("a", A); ... ]` |
+| ``enum [ `Int 1; ... ]`` | ``any_of [ map (fun () -> Ok One) (const (`Int 1)); ... ]`` |
+| `const` of a fraction, a list or an object | `map` with a comparison |
+| `int ~minimum:0 ~exclusive_min:true ()` | `int ~minimum:1 ()` |
+| `float ~minimum:0. ~exclusive_min:true ()` | `float ~exclusive_minimum:0. ()` |
+| `custom f` | `map f schema` |
+| `email ()`, `uuid ()`, `uri ()`, `date ()`, `datetime ()` | ``string ~format:`Email ()``, `` `Uuid ``, `` `Http_url ``, `` `Date ``, `` `Date_time `` |
+| `positive_int ()`, `percentage ()` and the like | `int ~minimum:1 ()`, `float ~minimum:0. ~maximum:100. ()` |
+| `validated_body of_json schema handler` | `Kirin.validated schema handler`, whose handler gets the request after the value |
+| `error.code = "string_too_long"` | `error.code = Too_long { max_length }` |
+| `make_error ~path ~code message` | `{ path; code = Refused message }` |
+| `error_to_string`, `format_path` | `Error.message`, `String.concat "." error.path` |
+| `errors_to_string`, `errors_to_json` | `Error.to_json` |
+| `validate_format`, `coerce_string_to_json` | a schema, read with `decode` or `decode_pairs` |
+
+The answer to a request that does not fit has the same shape and the same codes
+as before, with these exceptions:
+
+- `one_of_none` and `one_of_multiple` are gone with `one_of`, `mapping_error` is
+  `custom_validation`, and `schema_too_deep` is `parse_error`.
+- A body that is not JSON gets a list of errors like any other, with the code
+  `parse_error`, instead of `{"error":"Invalid JSON"}`.
+- The path of a parameter in the query string is its name, `page`, and not
+  `query.page`.
+
+Some input is judged differently:
+
+- `~pattern` has the syntax of JavaScript instead of OCaml's `Str`: write
+  `^(a|b){2}$`, not `^\\(a\\|b\\)\\(a\\|b\\)$`. It is searched anywhere in the text, so
+  a pattern without `^` accepts more than before. `$` is the end of the text
+  only.
+- A date and time needs its offset, `Z` or `+09:00`, as RFC 3339 and the format
+  `date-time` of JSON Schema say. For a local time write a `~pattern`.
+- Members that the schema does not know are ignored. `obj ~additional:false`
+  refuses them, as `Validation.Type.obj` did.
+- A member that is there twice is an error.
+- `min_length` and `max_length` count characters instead of bytes.
+- `3.0` is accepted as a whole number, and `0x10` in a query string is not.
+- At most 100 errors are listed, unless `decode` gets `~max_errors`.
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |
@@ -762,27 +938,53 @@ let app =
     (Kirin.Static.static "/static" ~dir:"public" routes)
 ```
 
-### `Multipart` drops bodies with more than 1000 parts and rejects invalid boundaries
+### `Multipart` returns typed errors and has two readers
 
-`Multipart.parse` and `Multipart.from_request` stop at `max_parts`
-parts (#127). The default is `Multipart.default_max_parts`, 1000. A
-body with more parts parses to a multipart with no parts, not a
-truncated one. The result looks the same as an empty form.
-
-`Multipart.extract_boundary` returns `None` for a boundary that is
-empty, longer than 70 characters, ends in a space or uses characters
-outside RFC 2046. `from_request` then returns `None`. Before, any
-boundary was accepted.
+`Multipart.read` keeps a form in memory, and `Multipart.iter` gives each part
+to a function while it arrives. They replace `from_request`, `parse` and
+`extract_boundary` (#163). What is wrong with a form is an `Error` that says what
+it is; before, some of it was `None`, some was an empty form, and a form that
+was cut off was a form without its last part.
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let form = Kirin.Multipart.from_request req
+match Kirin.Multipart.from_request req with
+| Some form ->
+  let title = Kirin.Multipart.field "title" form in
+  let document = Kirin.Multipart.file "document" form in
+  ...
+| None -> Kirin.bad_request ()
 
-(* After: accept forms with up to 5000 parts *)
-let form = Kirin.Multipart.from_request ~max_parts:5000 req
+(* After *)
+match Kirin.Multipart.read req with
+| Ok { fields; files } ->
+  let title = List.assoc_opt "title" fields in
+  let document = List.assoc_opt "document" files in
+  ...
+| Error error ->
+  Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
+
+| Before | After |
+|---|---|
+| `from_request ~max_parts:5000 req` | `read ~limits:{ default_limits with max_parts = 5000 } req` |
+| `fields form`, `field "a" form` | `form.fields`, `List.assoc_opt "a" form.fields` |
+| `files form`, `file "a" form` | `form.files`, `List.assoc_opt "a" form.files` |
+| `part.name` of a file | the first of the pair in `form.files` |
+| `part.filename : string option` of a file | `file.filename : string`, empty when the client gave none |
+
+Some forms are judged differently:
+
+- A field of more than 1 MiB and the header of a part of more than 16 KiB are
+  errors, unless `~limits` says otherwise. More than 1000 parts are an error too,
+  not an empty form.
+- A form that is longer than the limit for bodies is an `Error` that the handler can
+  show. For a longer one call `Request.set_body_limit` first.
+- A part without a `name`, or with a header that is malformed, is an error.
+- A file name has no directories: `C:\Users\me\photo.jpg` is `photo.jpg`.
+- A file input that was left empty is not in `files`.
 
 ### `Backpressure.Window` rejects sizes it used to accept
 

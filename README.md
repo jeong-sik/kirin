@@ -28,6 +28,7 @@ let () = Kirin.start ~port:8000
 ### Core Web Framework
 - **Direct-style async** - No Lwt monads, just functions
 - **Type-safe routing** - Path params with `:name` syntax
+- **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
 - **Multicore performance** - Built on Eio for performance
 - **WebSocket support** - RFC 6455 compliant
@@ -145,12 +146,36 @@ let auth = Kirin.header "Authorization" req
 (* Body *)
 let body = Kirin.body req                 (* Raw string *)
 let json = Kirin.json_body req            (* Result of Yojson.Safe.t *)
-let form = Kirin.form_body req            (* (string * string list) list *)
+let form = Kirin.form_body req            (* Result of (string * string) list *)
 
 (* Cookies: see "Cookies" below for how [theme] and [login] are declared *)
 let choice = Kirin.cookie theme req        (* string option *)
 let user = Kirin.cookie_signed login req   (* Ok value, or Error with the reason *)
 ```
+
+## Typed Input
+
+```ocaml
+type user = { name : string; age : int option; tags : string list }
+
+let user =
+  Kirin.Schema.(
+    let+ name = field "name" (string ~min_length:1 ~max_length:100 ())
+    and+ age = optional_field "age" (int ~minimum:0 ())
+    and+ tags = field ~default:[] "tags" (list (string ())) in
+    { name; age; tags })
+
+(* The handler runs only when the body fits. Otherwise the answer is a 400
+   with all errors: {"errors":[{"path":"name","message":"is required",...}]} *)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req ->
+  Kirin.text ("hello " ^ user.name))
+
+let create_from_form = Kirin.validated_form user (fun user _req ->
+  Kirin.redirect ("/users/" ^ user.name))
+```
+
+`Kirin.validated_query` reads the query string, and `Kirin.Schema.json_schema`
+writes the declaration as JSON Schema.
 
 ## Response Helpers
 
@@ -386,22 +411,31 @@ tabs together, and each event stream takes one of them.
 ## File Uploads
 
 ```ocaml
-let upload_handler req =
-  match Kirin.multipart req with
-  | Some form ->
-    let title = Kirin.multipart_field "title" form in
-    let file = Kirin.multipart_file "document" form in
-    (match file with
-    | Some f ->
-      Printf.printf "Received: %s (%d bytes)\n"
-        (Option.get f.filename)
-        (String.length f.content);
-      Kirin.json (`Assoc [("status", `String "uploaded")])
-    | None ->
-      Kirin.bad_request ~body:"No file uploaded" ())
-  | None ->
-    Kirin.bad_request ~body:"Invalid multipart data" ()
+type document = { title : string; file : Kirin.Multipart.file }
+
+let document =
+  Kirin.Schema.(
+    let+ title = field "title" (string ~min_length:1 ())
+    and+ file = field "document" file in
+    { title; file })
+
+(* The whole form is in memory, at most 10 MiB *)
+let upload_handler = Kirin.validated_form document (fun { title; file } _req ->
+  save title file.content;
+  Kirin.json (`Assoc [("bytes", `Int (String.length file.content))]))
+
+(* The same form with a file of up to 100 MB *)
+let large_upload_handler req =
+  Kirin.Request.set_body_limit 100_000_000 req;
+  upload_handler req
 ```
+
+For files that do not fit into memory, `Kirin.Multipart.iter` hands over each part
+while it arrives. Its documentation has an example that saves them, and deletes
+them again when the upload breaks off.
+
+The file name comes from the client. It has no directories, but store the file
+under a name of your own.
 
 ## Cookies
 

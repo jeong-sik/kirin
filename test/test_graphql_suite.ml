@@ -324,6 +324,22 @@ let test_graphql_handler_parse_error () =
   | Some m -> check bool "names the parse error" true (string_contains m "Parse error")
   | None -> fail "no GraphQL error message"
 
+(* Not JSON, nested deeper than [Kirin.Json] reads, and a number that JSON does
+   not have. *)
+let test_graphql_unreadable_json () =
+  let bodies =
+    [ "{"; String.make 1_000_000 '['; {|{"query":"{ hello }","variables":{"a":NaN}}|} ]
+  in
+  let refused what handler =
+    List.iteri
+      (fun i body ->
+        let response = handler (make_test_request ~meth:`POST ~body "/graphql") in
+        check int (Printf.sprintf "%s, body %d" what i) 400 (Kirin.Response.status_code response))
+      bodies
+  in
+  refused "handler" (Kirin.Graphql.handler (hello_schema ()));
+  refused "batched_handler" (Kirin.Graphql.batched_handler (hello_schema ()))
+
 let graphql_tests = [
   test_case "schema create" `Quick test_graphql_schema_create;
   test_case "execute query" `Quick test_graphql_execute;
@@ -347,6 +363,7 @@ let graphql_tests = [
   test_case "introspection handler field error" `Quick test_graphql_introspection_handler_field_error;
   test_case "batched field error" `Quick test_graphql_batched_field_error;
   test_case "handler parse error" `Quick test_graphql_handler_parse_error;
+  test_case "unreadable JSON" `Quick test_graphql_unreadable_json;
 ]
 
 (* Introspection Control Tests (#47) *)

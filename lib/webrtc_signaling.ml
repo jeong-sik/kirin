@@ -53,10 +53,8 @@ let encode_message msg =
   in
   Yojson.Safe.to_string json
 
-(** Decode message from JSON *)
-let decode_message json_str =
+let message_of_json json =
   try
-    let json = Yojson.Safe.from_string json_str in
     let open Yojson.Safe.Util in
     let msg_type = json |> member "type" |> to_string in
     match msg_type with
@@ -88,8 +86,13 @@ let decode_message json_str =
     | t ->
       Result.Error (Printf.sprintf "Unknown message type: %s" t)
   with
-  | Yojson.Json_error e -> Result.Error (Printf.sprintf "JSON parse error: %s" e)
   | Yojson.Safe.Util.Type_error (msg, _) -> Result.Error (Printf.sprintf "Decode error: %s" msg)
+
+(** Decode message from JSON *)
+let decode_message json_str =
+  match Json.parse json_str with
+  | Ok json -> message_of_json json
+  | Result.Error error -> Result.Error ("JSON parse error: " ^ Json.error_message error)
 
 (** Signaling room state *)
 type room = {

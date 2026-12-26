@@ -79,10 +79,13 @@ let test_webrtc_signaling_decode () =
 
 (* Test Signaling decode error *)
 let test_webrtc_signaling_decode_error () =
-  let invalid_json = {|{"type":"unknown_type"}|} in
-  match WR.Signaling.decode_message invalid_json with
-  | Error _ -> ()  (* expected *)
-  | Ok _ -> fail "expected error for unknown type"
+  List.iter
+    (fun (what, text) ->
+      check bool what true (Result.is_error (WR.Signaling.decode_message text)))
+    [ ("unknown type", {|{"type":"unknown_type"}|});
+      ("no type", "{}");
+      ("not JSON", "{");
+      ("deeply nested", String.make 1_000_000 '[') ]
 
 (* Test ICE candidate encoding/decoding *)
 let test_webrtc_ice_candidate () =

@@ -260,10 +260,12 @@ Dream.post "/submit" (fun req ->
 ### Kirin
 ```ocaml
 Kirin.post "/submit" (fun req ->
-  let form = Kirin.Request.form req in
-  match Kirin.Form.field "name" form with
-  | Some name -> Kirin.html ("Hello " ^ name)
-  | None -> Kirin.empty ~status:`Bad_request ())
+  match Kirin.form_body req with
+  | Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
+  | Ok fields ->
+    match List.assoc_opt "name" fields with
+    | Some name -> Kirin.html ("Hello " ^ Kirin.html_escape name)
+    | None -> Kirin.bad_request ())
 ```
 
 ## CSRF 보호
