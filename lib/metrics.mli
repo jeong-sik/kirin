@@ -46,7 +46,12 @@
       The time is that of {!Finished.t}, so a stream of an hour is in here with an hour.
       [error_type] is empty when all is well, or else the status of a 5xx, or why the
       response is not whole: [cut], [stalled], [client_left] or [stopped].
-    - [http_server_active_requests]: the requests that are not over yet.
+    - [http_server_active_requests], [kirin_requests_limit]: the requests that are not
+      over yet, and how many there may be.
+    - [kirin_unsent_response_bytes], [kirin_unsent_response_limit_bytes]: the responses that
+      wait for their clients, and how much of that there may be.
+    - [kirin_requests_refused_total] by [reason]: a 503 because one of the two limits was
+      reached, [requests] or [unsent].
     - [kirin_connections_total], [kirin_active_connections]: accepted since the start, and
       open now.
     - [kirin_connections_limit], [kirin_connections_limit_reached_total]: how many may be

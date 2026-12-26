@@ -36,7 +36,8 @@ let run transport (application : Application.t) ~head ~start ~sent ~failure fn =
     let seconds = time -. start in
     application.on_finished head { status = t.status; sent = sent (); seconds; ending }
   in
-  Fun.protect ~finally:finished (fun () -> fn t)
+  Load.during_request transport.shared.load (fun () ->
+    Fun.protect ~finally:finished (fun () -> fn t))
 
 (* What comes first is the end. It is [ending], unless the client has not taken what was
    sent. *)
@@ -132,7 +133,7 @@ let fork ~sw fn =
     result
 
 let call t ~sw ~body head target =
-  let { Transport.peer; is_secure; shared = { timers; limits; _ }; _ } = t.transport in
+  let { Transport.peer; is_secure; shared = { timers; limits; load; _ }; _ } = t.transport in
   let respond limit =
     t.application.respond
       {
@@ -146,10 +147,13 @@ let call t ~sw ~body head target =
         timers = Some timers;
       }
   in
-  match Timers.within timers limits.handler respond with
-  | Ok response -> Ok response
-  | Error `Timeout -> Error Application.Slow_handler
-  | exception exn -> Error (own_failure exn)
+  match Load.full load with
+  | Some why -> Error (Application.Full why)
+  | None -> (
+      match Timers.within timers limits.handler respond with
+      | Ok response -> Ok response
+      | Error `Timeout -> Error Application.Slow_handler
+      | exception exn -> Error (own_failure exn))
 
 let respond t ~sw ~body (head : Head.t) =
   match head.target with

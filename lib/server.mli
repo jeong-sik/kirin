@@ -69,6 +69,26 @@ type config = {
           lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
           program. *)
   max_connections : int;  (** Open connections. At the limit new clients wait. *)
+  max_requests : int;
+      (** Requests that are not over, for all [domains] together. Above that they get a 503
+          before their handler runs. With HTTP/1.1 there are never more of them than
+          connections, but with HTTP/2 a client can have a hundred on each.
+
+          WebSockets and event streams count too. A server with many of them needs more, here
+          and in [max_connections]. *)
+  max_unsent : int;
+      (** Bytes of responses that wait for their clients, for all [domains] together. Each
+          text counts once for a domain, also when it is on its way to a thousand clients,
+          and those under 4 KiB do not count.
+
+          Clients that ask for much and read nothing would fill the memory. So from a quarter
+          of [max_unsent] on they have less time to take the next 64 KiB: it goes down
+          from [limits.write] to [limits.close], which it reaches at a half. A request gets a
+          503 before its handler runs when all of it is used.
+
+          A program with less than a gigabyte of memory needs a lower number, and one that
+          returns larger responses as a whole text needs a higher one. It is better to
+          {!Response.stream} those. *)
   limits : Kirin_http.Limits.t;  (** Times and sizes for each connection. *)
   notice : float;  (** Seconds, see {{!stopping}above}. *)
   grace : float;  (** Seconds, or [infinity]. *)
@@ -83,8 +103,8 @@ type config = {
   tracer : Trace.t option;  (** Gets a span for each request, see {!Trace.request}. *)
 }
 
-(** 127.0.0.1, port 8000, without TLS, HTTP/2 [`With_tls], one domain, 1,000 connections
-    and {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
+(** 127.0.0.1, port 8000, without TLS, HTTP/2 [`With_tls], one domain, 1,000 connections,
+    10,000 requests, 256 MiB that wait for clients, and {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
     [cleanup]: Docker and Cloud Run kill a program 10 seconds after they told it to
     stop. With a [tracer], whose last spans can take 2 seconds, 6 seconds of [grace] fit.
     [on_finished] is {!Logger.finished}, which writes one line for each request; [ignore]
@@ -191,8 +211,8 @@ val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
-    log nor signals. Of [config] it uses [tls], [http2], [max_connections], [limits],
-    [on_finished], [metrics] and [tracer].
+    log nor signals. Of [config] it uses [tls], [http2], [max_connections], [max_requests],
+    [max_unsent], [limits], [on_finished], [metrics] and [tracer].
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel

@@ -112,6 +112,8 @@ type config = {
   reuse_port : bool;      (* false *)
   domains : int;          (* 1 *)
   max_connections : int;  (* 1000 *)
+  max_requests : int;     (* 10000 *)
+  max_unsent : int;       (* 268435456 *)
   limits : Limits.t;
   notice : float;         (* 0 *)
   grace : float;          (* 8 *)
@@ -136,6 +138,7 @@ val default_config : config
   at the very same time, and what they share needs a lock, every `ref` and
   `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
 - `max_connections`: at the limit new clients wait.
+- `max_requests` and `max_unsent`: see [Too Much to Do](#too-much-to-do).
 - `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
 - `on_finished`, `metrics` and `tracer`: see [Logs, Metrics and
   Traces](#logs-metrics-and-traces).
@@ -384,7 +387,7 @@ may be `infinity`.
 | `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
 | `body_size` | 10485760 | A longer body is answered with 413 |
 | `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504 |
-| `write` | 60 | Until the client has taken the next 64 KiB of a response |
+| `write` | 60 | Until the client has taken the next 64 KiB of a response; less when [many bytes wait](#too-much-to-do) |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |
 | `streams` | 100 | HTTP/2: requests at the same time on one connection |
@@ -404,6 +407,39 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
 
 `Kirin.Request.set_time_limit seconds req` gives the handler that is running
 `seconds` from now.
+
+### Too Much to Do
+
+`limits` are for one client. Two numbers of the configuration are for all of them together,
+in all `domains`:
+
+| Field | Default | |
+|---|---|---|
+| `max_requests` | 10000 | Requests that are not over |
+| `max_unsent` | 268435456 | Bytes of responses that wait for their clients |
+
+When one of them is reached, a request gets a 503 with `Retry-After`, and its handler does not
+run. The line about the request in the log says which one it was, and the
+[metrics](#metrics) count them. The question of a load balancer whether the server is ready is
+a request like any other.
+
+With HTTP/1.1 there are never more requests than connections. With HTTP/2 there can be a
+hundred on each. WebSockets and event streams count too, so a server with many of them needs a
+higher `max_requests`, and a higher `max_connections`.
+
+A client that asks for much and reads nothing keeps a lot in the memory, and a few of them
+would fill it. So such clients have to go before anybody gets a 503. Up to a quarter of
+`max_unsent` a client has `limits.write` seconds for the next 64 KiB. From there on the time
+goes down, and from a half on it is `limits.close`: 2 seconds instead of 60.
+
+- A text counts once for each domain, however many clients it is on its way to: a page from a
+  cache, or a message to everybody in a room. One under 4 KiB does not count.
+- Files that are read from the disk while they are sent do not count, nor does what the
+  function of a [stream](#streams-and-downloads) has not made yet.
+- One text that is longer than `max_unsent` is sent like any other, but until its client has
+  taken it, everybody else gets a 503. A program that returns such texts needs a higher
+  number, or better a stream.
+- 256 MiB fit a program that has a gigabyte or more. With less memory, choose less.
 
 ### What happens when something fails
 
@@ -539,7 +575,9 @@ With `metrics` in its configuration, a server has these:
 | Name | |
 |---|---|
 | `http_server_request_duration_seconds` | A histogram of the requests that are over, by `http_request_method`, `http_route`, `http_response_status_code` and `error_type`. A stream is in here with all of its time. |
-| `http_server_active_requests` | Requests that are not over |
+| `http_server_active_requests`, `kirin_requests_limit` | Requests that are not over, and `max_requests` |
+| `kirin_unsent_response_bytes`, `kirin_unsent_response_limit_bytes` | Responses that wait for their clients, and `max_unsent` |
+| `kirin_requests_refused_total` | Requests that got a 503 because one of these two limits was reached, by `reason`: `requests` or `unsent` |
 | `kirin_active_connections`, `kirin_connections_total` | Connections that are open, and all so far |
 | `kirin_connections_limit`, `kirin_connections_limit_reached_total` | `max_connections`, and how often so many were open |
 | `kirin_accept_errors_total` | Connections that could not be accepted, by `error_type` |
@@ -2838,7 +2876,7 @@ A connection belongs to the domain that serves it. In another one, `send`,
 | Messages that wait for `receive` | about `max_message` bytes, then the server stops reading |
 | A client that sends nothing | gone after one to two times `ping_every` |
 | A client that takes nothing | `limits.write` seconds for 64 KiB |
-| Open connections | count in `max_connections` |
+| Open connections | count in `max_connections` and in `max_requests` |
 
 ---
 
@@ -2944,7 +2982,7 @@ A quiet stream sends a line that browsers ignore every `heartbeat` seconds.
 Proxies close connections that are quiet, and without a try nobody finds out that
 a client is gone.
 
-Every open stream counts in `max_connections`.
+Every open stream counts in `max_connections` and in `max_requests`.
 
 ---
 

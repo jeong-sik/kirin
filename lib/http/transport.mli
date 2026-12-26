@@ -6,8 +6,10 @@
 type shared = private {
   for_request : peer:Eio.Net.Sockaddr.stream -> (Application.t -> unit) -> unit;
   limits : Limits.t;
+  load : Load.t;
   timers : Timers.t;
   slices : Slices.t;
+  unsent : Unsent.t;
   date : Date.clock;
   leaving : unit Eio.Promise.t;
   mutable is_finishing : bool;
@@ -18,6 +20,7 @@ type shared = private {
 val share :
   sw:Eio.Switch.t ->
   limits:Limits.t ->
+  load:Load.t ->
   leaving:unit Eio.Promise.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->

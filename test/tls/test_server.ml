@@ -31,7 +31,8 @@ let with_server ?(http2 = true) ?(body = ok) ?(on_finished = fun _ _ -> ()) fn (
   let shared =
     let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
     let leaving, _ = Eio.Promise.create () in
-    Connection.share ~sw ~limits:Limits.default ~leaving ~clock ~mono_clock
+    let load = Kirin_http.Load.create ~requests:max_int ~unsent:max_int in
+    Connection.share ~sw ~limits:Limits.default ~load ~leaving ~clock ~mono_clock
       ~secure:(Kirin_tls.server certificate) ~http2 (fun ~peer:_ serve -> serve application)
   in
   let connect () =

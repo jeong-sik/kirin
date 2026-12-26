@@ -1249,7 +1249,8 @@ let around_a_request () =
   in
   let count = ref 0 and leaving, _ = Eio.Promise.create () in
   let shared =
-    Connection.share ~sw ~limits:Limits.default ~leaving ~clock ~mono_clock ~http2:false
+    Connection.share ~sw ~limits:Limits.default ~load:(C.any_load ()) ~leaving ~clock ~mono_clock
+      ~http2:false
       (fun ~peer:_ serve ->
         incr count;
         Eio.Fiber.with_binding key !count (fun () -> serve application))

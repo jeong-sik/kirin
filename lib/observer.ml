@@ -18,8 +18,8 @@ let counted { metrics; _ } during fn =
   | Some metrics -> during metrics fn
   | None -> fn ()
 
-let while_open t ~max_connections fn =
-  counted t (fun metrics -> Server_metrics.while_open metrics ~max_connections) fn
+let while_open t ~max_connections ~load fn =
+  counted t (fun metrics -> Server_metrics.while_open metrics ~max_connections ~load) fn
 
 let during_background t fn = counted t Server_metrics.during_background fn
 
@@ -79,6 +79,13 @@ let for_request t ~clock ~respond ~on_failure ~peer serve =
     Option.iter (fun metrics -> Server_metrics.finished metrics request) t.metrics;
     tell t.on_finished request;
     Option.iter (fun span -> end_span span request) span
+  in
+  let on_failure head (failure : Application.failure) =
+    (match failure with
+     | Full why -> Option.iter (fun metrics -> Server_metrics.refused metrics why) t.metrics
+     | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Raised _
+     | Bad_response _ -> ());
+    on_failure head failure
   in
   let respond (request : Application.request) =
     Option.iter (fun span -> Span.asked span request.head.headers) span;

@@ -8,6 +8,7 @@
 module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
+module Load = Kirin_http.Load
 module Response = Kirin_http.Response
 module Body = Kirin_http.Body
 module Secure = Kirin_http.Secure
@@ -231,12 +232,22 @@ let deaf shutdown =
   let ops = Eio.Flow.Pi.two_way (module Flow) in
   secure (fun flow -> Ok { flow = Eio.Resource.T (flow, ops); protocol = None })
 
+(* For a server that takes on whatever comes. *)
+let any_load () = Load.create ~requests:max_int ~unsent:max_int
+
+(* When a server is gone, it has nothing to do any more, however its connections ended. *)
+let check_nothing_is_left load =
+  if Load.requests load <> 0 || Load.unsent load <> 0 then
+    failwith
+      (Printf.sprintf "after the server, it still counts %d requests, and %d bytes that wait"
+         (Load.requests load) (Load.unsent load))
+
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. [before] runs before the work on each
    request, and may wait. *)
-let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(before = ignore)
-    ?secure ?(http2 = false) respond fn =
+let serve_clients ?(limits = Limits.default) ~load ?on_failure ?(amend = Fun.id)
+    ?(before = ignore) ?secure ?(http2 = false) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -259,9 +270,10 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(befo
     }
   in
   let shared =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2 (fun ~peer:_ serve ->
-      before ();
-      serve application)
+    Connection.share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure ~http2
+      (fun ~peer:_ serve ->
+        before ();
+        serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
   let connect () =
@@ -291,12 +303,20 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) ?(befo
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
-  with_clients ?limits ?on_failure ?amend ?before ?secure ?http2 respond (fun connect ->
+let with_clients ?limits ?(load = any_load ()) ?on_failure ?amend ?before ?secure ?http2 respond
+    fn =
+  let result =
+    serve_clients ?limits ~load ?on_failure ?amend ?before ?secure ?http2 respond fn
+  in
+  check_nothing_is_left load;
+  result
+
+let with_client_and_switch ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_clients ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond (fun connect ->
     fn (connect ()))
 
-let with_client ?limits ?on_failure ?amend ?before ?secure ?http2 respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend ?before ?secure ?http2
+let with_client ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_client_and_switch ?limits ?load ?on_failure ?amend ?before ?secure ?http2
     (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)

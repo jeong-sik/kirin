@@ -28,7 +28,8 @@ type t = {
   write : float;
       (** Until the operating system has taken the next 64 KiB of a response.
           It takes more after the client has read a part of what is
-          buffered. *)
+          buffered. When much waits for other clients too, the time goes down as far as
+          [close], see {!Load.pressure}. *)
   unread : int;
       (** What a handler left of the request body is read and dropped up to this
           size. If more is left, the connection closes after the response. With HTTP/2 the

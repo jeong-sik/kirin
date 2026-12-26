@@ -1,3 +1,5 @@
+module Load = Kirin_http.Load
+
 type accept_error = No_resources | Connection_lost
 
 type t = {
@@ -9,6 +11,10 @@ type t = {
   limit_reached : unit Metrics.counter;
   accept_errors : accept_error Metrics.counter;
   tls_failures : Kirin_http.Secure.failure Metrics.counter;
+  requests_limit : unit Metrics.gauge;
+  unsent_limit : unit Metrics.gauge;
+  refused : Load.full Metrics.counter;
+  loads : Load.t list Atomic.t;  (* of the servers that run now *)
   upgraded : unit Metrics.gauge;
   event_streams : unit Metrics.gauge;
   background : unit Metrics.gauge;
@@ -97,6 +103,20 @@ let create =
               | Ended -> "connection_lost"
               | Too_slow -> "timeout"
               | Refused _ -> "refused") ];
+      requests_limit =
+        Metrics.gauge metrics "kirin_requests_limit"
+          ~help:"How many requests there may be at the same time.";
+      unsent_limit =
+        Metrics.gauge metrics "kirin_unsent_response_limit_bytes"
+          ~help:"How much may wait for the clients.";
+      refused =
+        Metrics.counter_by metrics "kirin_requests_refused_total"
+          ~help:"Requests that got a 503 because the server had too much to do."
+          [ ("reason", fun (full : Load.full) ->
+              match full with
+              | Too_many_requests _ -> "requests"
+              | Too_much_unsent _ -> "unsent") ];
+      loads = Atomic.make [];
       upgraded =
         Metrics.gauge metrics "kirin_upgraded_connections"
           ~help:"Connections with another protocol than HTTP, such as WebSockets.";
@@ -113,6 +133,14 @@ let create =
   List.iter
     (fun failure -> Metrics.inc server.tls_failures failure ~by:0)
     Kirin_http.Secure.[ Not_secure; Ended; Too_slow; Refused "" ];
+  List.iter
+    (fun full -> Metrics.inc server.refused full ~by:0)
+    Load.[ Too_many_requests 0; Too_much_unsent 0 ];
+  Metrics.gauge_of metrics "kirin_unsent_response_bytes"
+    (fun () ->
+      let unsent = List.fold_left (fun sum load -> sum + Load.unsent load) 0 in
+      float_of_int (unsent (Atomic.get server.loads)))
+    ~help:"Responses that wait for their clients.";
   Metrics.counter_of metrics "kirin_log_lines_lost_total"
     (fun () -> float_of_int (Logger.lost ()))
     ~help:"Lines of the log that nobody has read in time.";
@@ -134,10 +162,24 @@ let during_upgrade { upgraded; _ } fn = during upgraded fn
 let during_events { event_streams; _ } fn = during event_streams fn
 let during_background { background; _ } fn = during background fn
 
-let while_open { limit; _ } ~max_connections fn =
-  let places = float_of_int max_connections in
-  Metrics.add limit () places;
-  Fun.protect fn ~finally:(fun () -> Metrics.add limit () (-.places))
+let refused { refused; _ } why = Metrics.inc refused why
+
+let rec change loads fn =
+  let before = Atomic.get loads in
+  if not (Atomic.compare_and_set loads before (fn before)) then change loads fn
+
+let while_open t ~max_connections ~load fn =
+  let add_limits times =
+    let add gauge limit = Metrics.add gauge () (times *. float_of_int limit) in
+    add t.limit max_connections;
+    add t.requests_limit (Load.max_requests load);
+    add t.unsent_limit (Load.max_unsent load)
+  in
+  add_limits 1.;
+  change t.loads (List.cons load);
+  Fun.protect fn ~finally:(fun () ->
+    change t.loads (List.filter (fun other -> other != load));
+    add_limits (-1.))
 
 let on_event t (event : Kirin_http.Listener.event) =
   match event with

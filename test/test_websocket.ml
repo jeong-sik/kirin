@@ -14,13 +14,13 @@ let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_co
 
 (* [connect run fn] calls [fn] with a client that has sent a handshake, and
    [run] with the server's side of its connection. *)
-let connect ?limits ?secure ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run
+let connect ?limits ?load ?secure ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run
     fn =
   let respond ~sleep =
     serve (fun req ->
       Ws.upgrade ?origins ?protocols ?max_message ?ping_every req (run ~sleep))
   in
-  C.with_client ?limits ?secure respond @@ fun c ->
+  C.with_client ?limits ?load ?secure respond @@ fun c ->
   C.send c (ask fields);
   fn c
 
@@ -1047,6 +1047,20 @@ let clients_that_take_nothing () =
   check_troubles "no defect" [] c;
   Alcotest.(check (list string)) "the end" [ "GET / 101 stalled" ] (C.endings c)
 
+(* A message that waits for its client counts with the responses that do. *)
+let messages_that_wait () =
+  let load = C.any_load () in
+  let check name ~waits =
+    Alcotest.(check (pair int int)) name (1, waits) (C.Load.requests load, C.Load.unsent load)
+  in
+  connect ~load (fun ~sleep:_ ws -> Ws.send ws (Text big); Ws.iter ignore ws) @@ fun c ->
+  C.take_only c 1000;
+  c.sleep 1.;
+  check "the client has not taken it" ~waits:(String.length big);
+  C.take c max_int;
+  c.sleep 1.;
+  check "it has, and the connection goes on" ~waits:0
+
 (* -- a room ----------------------------------------------------------------- *)
 
 (* The example of {!Kirin.Hub}. *)
@@ -1158,6 +1172,7 @@ let tests =
         Alcotest.test_case "another domain" `Quick another_domain;
         Alcotest.test_case "clients that take nothing" `Quick clients_that_take_nothing;
         Alcotest.test_case "a goodbye that nobody takes" `Quick a_goodbye_that_nobody_takes;
+        Alcotest.test_case "messages that wait" `Quick messages_that_wait;
       ] );
     "several clients", [ Alcotest.test_case "a room" `Quick a_room ];
   ]

@@ -31,7 +31,7 @@ module Window = struct
   let set_awaited t is_awaited ~on_end =
     match t.wait, is_awaited with
     | None, true ->
-      t.wait <- Some (Timers.after t.timers t.left on_end, Timers.now t.timers)
+      t.wait <- Some (Timers.after ~shrinks:true t.timers t.left on_end, Timers.now t.timers)
     | Some (limit, start), false ->
       Timers.cancel limit;
       t.wait <- None;
@@ -206,6 +206,7 @@ let send_item stream ~ends data =
 
 let send stream ~ends data =
   Timers.check_domain stream.owner.timers;
+  Output.while_unsent stream.owner.output [ data ] @@ fun () ->
   Eio.Mutex.use_ro stream.lock (fun () ->
     check stream.failure;
     if data <> "" then send_item stream ~ends data

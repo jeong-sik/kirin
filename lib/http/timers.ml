@@ -2,6 +2,7 @@ type t = {
   clock : Eio.Time.Mono.ty Eio.Resource.t;
   domain : Domain.id;
   tick : float;
+  shrink_by : unit -> float;  (* seconds *)
   limits : limit Lwt_dllist.t;  (* the ones that run *)
   (* Wakes the fiber that looks at the limits. It sleeps when there are none. *)
   mutable on_first : unit Eio.Promise.u option;
@@ -9,6 +10,7 @@ type t = {
 
 and limit = {
   group : t;
+  shrinks : bool;
   mutable due : int;  (* nanoseconds on [group.clock] *)
   on_end : unit -> unit;
   mutable place : limit Lwt_dllist.node option;  (* in [group.limits] *)
@@ -41,10 +43,10 @@ let check_domain t =
   if Domain.self () <> t.domain then
     invalid_arg "Kirin_http: a connection is used in another domain than its own"
 
-let after t seconds on_end =
+let after ?(shrinks = false) t seconds on_end =
   (* The list would break without a word, sooner or later. *)
   check_domain t;
-  let limit = { group = t; due = from_now t seconds; on_end; place = None } in
+  let limit = { group = t; shrinks; due = from_now t seconds; on_end; place = None } in
   limit.place <- Some (Lwt_dllist.add_r limit t.limits);
   Option.iter (fun wake -> Eio.Promise.resolve wake ()) t.on_first;
   t.on_first <- None;
@@ -52,7 +54,10 @@ let after t seconds on_end =
 
 let end_what_is_due t =
   let now = now_ns t in
-  Lwt_dllist.iter_l (fun limit -> if limit.due <= now then expire limit) t.limits
+  (* For a limit that has become shorter it is as if it were later. *)
+  let later = from_now t (t.shrink_by ()) in
+  let is_due { due; shrinks; _ } = due <= now || (shrinks && due <> never && due <= later) in
+  Lwt_dllist.iter_l (fun limit -> if is_due limit then expire limit) t.limits
 
 let rec watch t =
   if Lwt_dllist.is_empty t.limits then begin
@@ -64,12 +69,15 @@ let rec watch t =
   end_what_is_due t;
   watch t
 
-let create ~sw ~tick clock =
+let never_shorter () = 0.
+
+let create ~sw ~tick ?(shrink_by = never_shorter) clock =
   let t =
     {
       clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
       domain = Domain.self ();
       tick;
+      shrink_by;
       limits = Lwt_dllist.create ();
       on_first = None;
     }
@@ -80,12 +88,12 @@ let create ~sw ~tick clock =
 (* What the fiber sees as the reason when a limit cancels it. *)
 exception Limit_ended
 
-let within t seconds fn =
+let within ?shrinks t seconds fn =
   let ended = ref false in
   match
     Eio.Cancel.sub (fun context ->
       let limit =
-        after t seconds (fun () ->
+        after ?shrinks t seconds (fun () ->
           ended := true;
           Eio.Cancel.cancel context Limit_ended)
       in

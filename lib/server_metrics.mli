@@ -15,7 +15,10 @@ val during_upgrade : t -> (unit -> 'a) -> 'a
 val during_events : t -> (unit -> 'a) -> 'a
 val during_background : t -> (unit -> 'a) -> 'a
 
-(** [while_open t ~max_connections fn] is around the whole life of a server. *)
-val while_open : t -> max_connections:int -> (unit -> 'a) -> 'a
+(** [while_open t ~max_connections ~load fn] is around the whole life of a server. *)
+val while_open : t -> max_connections:int -> load:Kirin_http.Load.t -> (unit -> 'a) -> 'a
+
+(** For a request that the server did not take on. *)
+val refused : t -> Kirin_http.Load.full -> unit
 
 val on_event : t -> Kirin_http.Listener.event -> unit
