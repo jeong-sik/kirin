@@ -22,8 +22,8 @@
 ; Who sends a request, and whether they may. auth_support.ml is shared.
 
 (tests
- (names test_signed)
- (modules test_signed auth_support)
+ (names test_signed test_cross_origin)
+ (modules test_signed test_cross_origin auth_support)
  (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock fmt
   http qcheck-core qcheck-alcotest yojson))
 

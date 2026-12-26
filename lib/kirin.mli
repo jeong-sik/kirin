@@ -237,6 +237,7 @@ module Time_compat = Time_compat
 module Cookie = Cookie
 module Signed = Signed
 module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
 module Multipart = Multipart
 module Compress = Compress
