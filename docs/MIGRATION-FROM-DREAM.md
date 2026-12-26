@@ -76,7 +76,7 @@ Dream.router [
 Kirin.router [
   Kirin.get "/users/:id" (fun req ->
     let id = Kirin.param "id" req in  (* 순서 다름! *)
-    Kirin.html ("User: " ^ id));
+    Kirin.html ("User: " ^ Kirin.html_escape id));
 
   Kirin.post "/users" (fun req ->
     let body = Kirin.Request.body req in  (* let%lwt 불필요 *)
@@ -87,6 +87,33 @@ Kirin.router [
 **차이점:**
 - `Dream.param req "id"` → `Kirin.param "id" req` (인자 순서)
 - `let%lwt body = ...` → `let body = ...` (Lwt 불필요)
+- 라우트를 적은 순서는 상관없습니다. `/users/new`가 `/users/:id`보다 늘 먼저입니다. 같은 요청을 받는 라우트가 둘이면 시작할 때 오류로 끝납니다.
+- `Dream.scope "/admin" [...]`은 `Kirin.scope "/admin" [...]`입니다. 그 아래의 없는 주소도 미들웨어를 거칩니다. `Dream.scope "/"`처럼 접두어 없이 묶을 때는 `Kirin.through [...]`를 씁니다.
+- `/static/**`는 `/static/*`입니다. 나머지 경로는 `Kirin.rest req`가 조각 목록으로 줍니다.
+
+## 오류 응답
+
+### Dream
+```ocaml
+Dream.run ~error_handler:(Dream.error_template my_page) ...
+
+Dream.empty `Not_Found
+```
+
+### Kirin
+```ocaml
+let my_page req status problem =
+  Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
+
+let () = Kirin.start @@ Kirin.on_problem my_page @@ Kirin.router routes
+
+(* 핸들러에서 *)
+Kirin.not_found ()
+Kirin.problem `Conflict ~detail:"이미 예약된 자리입니다."
+```
+
+핸들러는 상태와 이유만 정하고, 글은 `on_problem`이 씁니다. 없는 주소, 예외, 잘못된 입력도 같은 길로 옵니다.
+`on_problem`이 없으면 브라우저에는 작은 페이지, 나머지에는 JSON이 갑니다.
 
 ## JSON 응답
 
@@ -124,7 +151,7 @@ let body = Kirin.Request.body req in       (* 동기 *)
 let headers = Kirin.Request.headers req in
 let method_ = Kirin.Request.meth req in
 let path = Kirin.Request.path req in
-let query = Kirin.Request.query "key" req in
+let query = Kirin.Request.query "key" req in  (* string option *)
 ```
 
 ## Response 생성
@@ -240,9 +267,8 @@ Dream.router [
 
 ### Kirin
 ```ocaml
-Kirin.router [
-  Kirin.get "/static/*" (Kirin.static ~dir:"public/" ());
-]
+Kirin.static "/static" ~dir:"public"
+@@ Kirin.router [ ... ]
 ```
 
 ## 폼 처리

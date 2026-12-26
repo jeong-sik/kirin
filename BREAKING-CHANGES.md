@@ -28,8 +28,8 @@ let limits = { Kirin.Limits.default with handler = 60.; body_size = 1_000_000 }
 let () = Kirin.start ~config:{ Kirin.default_config with limits } routes
 ```
 
-A single route can have its own: call `Request.set_time_limit` or
-`Request.set_body_limit` in its handler.
+Some routes can have their own: `Kirin.through [ Kirin.time_limit 120. ] routes`,
+and `Request.set_body_limit` in a handler.
 
 There are limits where there were none: 75 seconds for a connection between two
 requests, 10 seconds and 64 KiB for the head of a request, 20 seconds and one
@@ -90,8 +90,9 @@ A page from another host than the one it connects to gets a 403 now. Pass
 - A request that two servers could read in two ways gets a 400, and the
   connection closes: several lengths, a length next to chunks, a missing or
   repeated Host, a bare line feed in the head, `..` in the path.
-- An error of the server is JSON, `{"error":"..."}`, for malformed requests too.
-  The 413 has no `max_bytes` any more; its text says the limit.
+- An error of the server is a [problem](#errors-are-problems-and-one-function-decides-how-they-look),
+  for malformed requests too. The 413 has no `max_bytes` any more; its text says
+  the limit.
 - After a 500 the connection goes on, if the rest of the request could be read.
 - A handler that reads the body of a request with `Expect: 100-continue` makes
   the server send `100 Continue`.
@@ -140,6 +141,126 @@ work. `config` has the times. `run ~stop` leaves the signals alone.
 `run` also starts the log writer and gives `Fs_compat` the file system, as `start`
 did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
 them.
+
+### The most specific route is taken, and the router answers for methods
+
+The order of the routes has no meaning any more (#169). From left to right, a
+segment that is there word for word goes before a parameter, and a parameter before
+the star. Look at your routes if a general one stood before a special one: the
+special one is taken now.
+
+**Errors when the program starts.** `Kirin.router` raises `Invalid_argument` for two
+routes with the same method for the same paths, such as `/users/:id` and
+`/users/:name`, and names all of them. Before, the second one was never reached.
+`Kirin.get` and the others refuse patterns that no path can fit, or that say
+something else than they seem to: `users` (no slash), `/a/*/b` (the star is not the
+last segment), `/:name.json` (a parameter that is a part of a segment),
+`/:id/:id`.
+
+**Answers of the router:**
+
+| Request | Before | Now |
+|---|---|---|
+| a method that the path does not have | 404 | 405 with `Allow` |
+| HEAD | 404 without a route for it | the handler for GET, without the body |
+| OPTIONS | 404 without a route for it | 204 with `Allow` |
+| `/users/` with a route for `/users`, or the other way round | the route | 308 to the path that has the route |
+| a path without a route below the prefix of a scope | 404 | the middlewares of the scope, then 404 |
+
+**Parameters are decoded.** `Kirin.param` gives `Jürgen` for `/users/J%C3%BCrgen`, and
+patterns are written with the characters themselves. A parameter can hold any
+character: **escape it with `Kirin.html_escape` before it goes into a page**, and look
+at it before it becomes a part of a file name. Remove a `Uri.pct_decode` around it.
+
+**The star.** It stands for whole segments at the end of a pattern, and
+`Kirin.rest` gives them as a list. `/files/*` fits `/files/` and all below it.
+`/files` has the same path but for the slash, so it is sent to `/files/`.
+
+**Scopes.** A scope has all paths below its prefix, and needs a prefix. For
+middlewares without one there is `through`:
+
+```ocaml
+(* Before *)
+Kirin.scope "" [ only_for_members ] routes
+
+(* After *)
+Kirin.through [ only_for_members ] routes
+```
+
+Middlewares of a scope are applied once, when the router is made. One that did
+something each time it was applied to a handler has to do that for each request.
+
+**Gone:** `Router.dispatch` and `Kirin.dispatch` (`Kirin.router routes req`),
+`Router.find_route`, `match_segments`, `parse_pattern`, `Router.t` and
+`Router.segment`.
+
+### `query` returns an option, and `param` has no other forms
+
+What a client may leave out is an `option`, and what the pattern guarantees is not
+(#169).
+
+| Before | Now |
+|---|---|
+| `Kirin.query "page" req`, raised without the field | `Kirin.query "page" req`, `None` |
+| `Kirin.query_opt` | `Kirin.query` |
+| `Kirin.param_opt "id" req`, `Request.param "id" req` | `Kirin.param "id" req` |
+| `Request.param_exn` | `Request.param` |
+
+`param` raises `Invalid_argument` for a name that the pattern does not have. That is
+a mistake in the program, which no client can bring about.
+
+### Errors are problems, and one function decides how they look
+
+`Response.problem` makes an error that has no text yet. The nearest
+`Kirin.on_problem` around the handler writes it, and without one the server does: a
+small page for a browser, JSON for all others (RFC 9457), by the `Accept` header
+(#169). The errors of Kirin itself go the same way.
+
+```ocaml
+(* Before *)
+Kirin.not_found ~body:"No such user" ()
+Kirin.json ~status:`Conflict (`Assoc [ ("error", `String "taken") ])
+
+let () = Kirin.start @@ Kirin.catch (fun exn req -> error_page req exn) @@ routes
+
+(* After *)
+Kirin.not_found ~detail:"There is no such user." ()
+Kirin.problem `Conflict ~detail:"Somebody else has this seat."
+
+let page req status problem = Layout.error req ~title:(Kirin.Problem.title ~status problem)
+let () = Kirin.start @@ Kirin.on_problem page @@ routes
+```
+
+**What clients see.** Where a program reads the text of an error, it has to look
+at another member. An error that said `{"error":"Not found"}` or `Not Found` is
+now `{"title":"Not Found","status":404}` with the type `application/problem+json`.
+The answer to input that does not fit has `errors` as before, and `title`,
+`status` and `detail` besides. To keep the old text:
+
+```ocaml
+Kirin.on_problem (fun _req status problem ->
+  Kirin.json (`Assoc [ ("error", `String (Kirin.Problem.title ~status problem)) ]))
+```
+
+**Exceptions.** `Kirin.catch`, `Middleware.catch` and `catch_default` are gone. The
+router turns an exception into a 500 at the place where it calls the handler, or
+the middleware of a scope, and writes it to the log. So all middlewares around it
+get a response and need no `try` of their own: one that did its work in an exception
+handler has to look at the status. To answer for an exception of your own, pass
+`~on_exception` to `Kirin.router`.
+
+**A handler that takes too long** gets a 504 at the same place.
+
+**In code that looks into responses:**
+
+- `Response.body` has a new case, `Problem`. `Response.body_to_string` gives its JSON.
+- `Response.t` is another type than `Kirin_http.Response.t`. `Response.to_http` makes
+  the one of the other.
+- `Schema.Error.to_json` is the list of the errors, not an object around it, and
+  `Input.to_json` is gone.
+- `Connection.request` of `kirin.http` has `time` instead of `set_time_limit`.
+- The words after the status are those of the IANA registry: `422 Unprocessable
+  Content`. A code that is not there has none.
 
 ### `Shutdown` is gone
 
@@ -216,7 +337,7 @@ match Kirin.json_body req with
 (* After *)
 match Kirin.json_body req with
 | Ok json -> handle json
-| Error e -> Kirin.bad_request ~body:(Kirin.Json.error_message e) ()
+| Error e -> Kirin.bad_request ~detail:(Kirin.Json.error_message e) ()
 
 (* After: a body that is nested deeper *)
 Kirin.Json.parse ~max_depth:1000 (Kirin.body req)
@@ -266,9 +387,8 @@ The old function stopped at the first field with the name and split its value
 at commas: `?tag=a,b&tag=c` gave `Some ["a"; "b"]`. Now each field with the
 name is one value, in the order sent, and a name that was not sent gives `[]`.
 
-`Request.query`, `Kirin.query` and `Kirin.query_opt` still return the first
-value, unsplit. In all of them, bytes that are not UTF-8 now arrive as U+FFFD,
-as they do in a form.
+`Request.query` and `Kirin.query` return the first value, unsplit. In all of
+them, bytes that are not UTF-8 now arrive as U+FFFD, as they do in a form.
 
 #### Migration
 
@@ -343,8 +463,9 @@ let submit = Kirin.validated_form user (fun user _req -> ...)
 | `errors_to_string`, `errors_to_json` | `Error.to_json` |
 | `validate_format`, `coerce_string_to_json` | a schema, read with `decode` or `decode_pairs` |
 
-The answer to a request that does not fit has the same shape and the same codes
-as before, with these exceptions:
+The answer to a request that does not fit is a
+[problem](#errors-are-problems-and-one-function-decides-how-they-look). Its member
+`errors` has the same shape and the same codes as before, with these exceptions:
 
 - `one_of_none` and `one_of_multiple` are gone with `one_of`, `mapping_error` is
   `custom_validation`, and `schema_too_deep` is `parse_error`.
@@ -1504,10 +1625,9 @@ Kirin.WebRTC.Signaling.join_room server ~room_id:"r1" ~peer_id:"p2"
 `exn -> Kirin.Request.t -> Kirin.Response.t` (#96). A call whose second
 argument is not a `Kirin.Request.t` no longer compiles.
 
-It also returns a different response: a plain-text 500
-`Internal Server Error` without the exception text. Before, it returned
-an HTML page with the exception inside `<pre>`. The exception is logged
-server-side.
+It also returns a different response: a 500 without the exception text,
+as `Kirin.server_error ()` does. Before, it returned an HTML page with the
+exception inside `<pre>`. The exception is logged server-side.
 
 `Handler.create_handler` now passes any exception raised while handling
 a request to `config.error_handler`, and re-raises
