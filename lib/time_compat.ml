@@ -13,16 +13,10 @@ let now () =
 let now_ms () = int_of_float (now () *. 1e3)
 let now_us () = Int64.of_float (now () *. 1e6)
 
-(* Seconds that a domain may stand still without anybody noticing. *)
-let unnoticed = 0.01
-
 let sleep seconds =
   match Atomic.get clock with
   | Some clock -> Eio.Time.sleep clock seconds
-  | None ->
-    if seconds > unnoticed then
-      Printf.eprintf "[WARN] [Time_compat] sleep %.3fs with Unix.sleepf (no Eio clock set)\n%!" seconds;
-    Unix.sleepf seconds
+  | None -> Eio_unix.sleep seconds
 
 let timed fn =
   let start = now () in

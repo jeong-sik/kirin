@@ -20,9 +20,8 @@ val now_ms : unit -> int
 (** {!now} in whole microseconds. *)
 val now_us : unit -> Int64.t
 
-(** [sleep seconds] suspends the fiber. Without a clock it is [Unix.sleepf],
-    which stops every fiber of the domain, and says so on [stderr] when that is
-    longer than 10 ms. *)
+(** [sleep seconds] suspends the fiber, also when no clock is set. Outside of the
+    event loop of Eio there is no fiber, and [Unix.sleepf] is what waits there. *)
 val sleep : float -> unit
 
 (** [timed fn] is the result of [fn ()] and the seconds that it took. *)
