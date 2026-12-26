@@ -370,7 +370,8 @@ let test_after_the_switch backend () =
   in_event_loop @@ fun _ env ->
   let db =
     Eio.Switch.run (fun sw ->
-      let db = ok (Db.connect ~sw ~env uri) in
+      let config = config_for backend Db.default_config in
+      let db = ok (Db.connect ~sw ~env ~config uri) in
       check health "before" Kirin.Health.Healthy (Db.health_check db ());
       db)
   in

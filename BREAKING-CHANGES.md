@@ -265,9 +265,8 @@ before, so that a transaction around the handler is rolled back. In the end it
 becomes a 500, and it is written to the log. To answer for an exception of your own,
 pass `~on_exception` to `Kirin.router`.
 
-`logger`, `timing`, `cors`, `with_headers`, `on_problem`, `Metrics.middleware` and
-`Trace.middleware` see the response to an exception now. A middleware of your own
-does with `on_response`:
+`cors`, `with_headers` and `on_problem` see the response to an exception now. A
+middleware of your own does with `on_response`:
 
 ```ocaml
 (* Before *)
@@ -282,8 +281,6 @@ let with_version =
 **A handler that takes too long** is cancelled, and the response is a 504, which goes
 the same way.
 
-**`Logger.middleware` is gone.** Use `Kirin.logger`.
-
 **In code that looks into responses:**
 
 - `Response.body` has a new case, `Problem`. `Response.body_to_string` gives its JSON.
@@ -294,6 +291,158 @@ the same way.
 - `Connection.request` of `kirin.http` has `time` instead of `set_time_limit`.
 - The words after the status are those of the IANA registry: `422 Unprocessable
   Content`. A code that is not there has none.
+
+### The server writes a line about each request
+
+`Kirin.logger`, `Logger.middleware` and `Kirin.timing` are gone (#179). The server writes
+one line about each request when it is over, also about one that could not be read, one
+that took too long, and a stream or a WebSocket at its end:
+
+```ocaml
+(* Before *)
+let () = Kirin.start @@ Kirin.logger @@ Kirin.router routes
+
+(* After *)
+let () = Kirin.start @@ Kirin.router routes
+```
+
+With `on_finished = ignore` in the configuration there are no lines. Another function gets
+each request as a value, `Kirin.Finished.t`, and decides what to do with it.
+
+- The query is not in the line, because it can hold a token. `Kirin.Finished.t` has the
+  whole head of the request.
+- Every response has an `X-Request-Id`, which is `Request.id`. If the application has set
+  one, it is replaced. An id that a proxy has given is taken from proxies in
+  `behind_proxies` only.
+- `X-Response-Time` is gone. The line, the metrics and the traces have the time until the
+  last byte is out, and the header could only say when the handler had returned. This shows
+  that to the developer tools of a browser:
+
+```ocaml
+let server_timing ~mono_clock handler req =
+  let start = Eio.Time.Mono.now mono_clock in
+  let response = handler req in
+  let took = Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)) in
+  Kirin.with_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
+```
+
+### `Logger` has fewer names
+
+`info`, `debug`, `warn`, `error` and `configure` are called as before. These are gone or
+different (#179):
+
+| Before | Now |
+|---|---|
+| `Fatal` | `Error` |
+| `~trace_id` | The lines have the ids of the request and of the trace by themselves |
+| `emit level message context trace_id` | `info` and the others |
+| `shutdown ()` | The last lines are written when the server stops, and when the program ends |
+| `config`, `string_of_level` | Nothing |
+| `entry.timestamp` | `entry.time` |
+
+- A terminal gets text. Everything else gets JSON, as before. `configure ~format` decides it
+  for both.
+- In text, the values of `~ctx` come behind the message as `user=ada count=3`. Before, they
+  were one JSON object, `context={"user":"ada","count":3}`. In JSON they are where they were.
+- In JSON, the ids are `request_id`, `trace_id` and `span_id` next to the message. Before,
+  the id of a request was in `trace_id`.
+- What libraries write with `Logs` comes out here as well, unless the program has set a
+  reporter. `logs` is a new dependency.
+- When nobody reads the log, lines are lost and counted. Before, the server waited.
+
+### `Metrics` has labels with types, and the server fills it
+
+(#179) A label is a function from a value of the program to a text. Before, labels were
+strings, which nobody compared with the names that the metric had been made with.
+
+```ocaml
+(* Before *)
+let imports = Kirin.Metrics.counter metrics "imports_total" ~help:"Imports." ~labels:[ "result" ] () in
+Kirin.Metrics.Counter.inc imports ~labels:[ ("result", "failed") ]
+
+(* After *)
+type result = Done | Failed
+
+let imports =
+  Kirin.Metrics.counter_by metrics "imports_total" ~help:"Imports."
+    [ ("result", function Done -> "done" | Failed -> "failed") ]
+
+let count result = Kirin.Metrics.inc imports result
+```
+
+A metric without labels has the value `()`: `Metrics.inc signups ()`.
+
+| Before | Now |
+|---|---|
+| `Counter.inc ~by:2.` | `inc ~by:2`, a whole number |
+| `Gauge.set`, `Gauge.inc`, `Gauge.dec` | `set`, `add` |
+| `Histogram.observe`, `Histogram.time` | `observe`, `time ~clock` |
+| `Counter.get`, `Gauge.get`, `Counter.reset` | `read` has all values. A test makes a new `create ()` |
+| `Summary` | `histogram`. Quantiles that a process computes cannot be put together with those of others |
+| `~buckets:[\| 0.1; 1. \|]` | `~buckets:[ 0.1; 1. ]`. Without it there are three more: 0.075, 0.75 and 7.5 |
+
+`Metrics.middleware`, `http_metrics` and `normalize_path` are gone. The server counts:
+
+```ocaml
+(* Before *)
+let app = Kirin.Metrics.middleware (Kirin.Metrics.http_metrics metrics) routes
+let () = Kirin.start app
+
+(* After *)
+let () = Kirin.start ~config:{ Kirin.default_config with metrics = Some metrics } routes
+```
+
+Dashboards and alerts need the new names:
+
+| Before | Now |
+|---|---|
+| `http_requests_total` | `http_server_request_duration_seconds_count` |
+| `http_request_duration_seconds` | `http_server_request_duration_seconds` |
+| `http_requests_in_flight` | `http_server_active_requests` |
+| `method`, `path`, `status` | `http_request_method`, `http_route`, `http_response_status_code` |
+
+The name of a counter has to end in `_total`, and no two metrics can have the same name.
+Both raise `Invalid_argument` when the program starts.
+
+### `Trace` finds its way by itself
+
+(#179) A span is a function around the work. It knows what it is a part of, so nobody has to
+pass on a request, and it ends in any case.
+
+```ocaml
+(* Before *)
+let app = Kirin.Trace.middleware ~exporter:(module Kirin.Trace.Json_exporter) () routes
+
+let show_user req =
+  let span = Kirin.Trace.child_span req ~name:"find user" in
+  let user = find_user (Kirin.param "id" req) in
+  Kirin.Trace.finish span;
+  Kirin.html (page user)
+
+(* After *)
+let export spans =
+  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
+  |> Yojson.Safe.to_string |> print_endline
+
+let config = { Kirin.default_config with tracer = Some (Kirin.Trace.create export) }
+
+let show_user req =
+  let user = Kirin.Trace.span "find user" (fun () -> find_user (Kirin.param "id" req)) in
+  Kirin.html (page user)
+```
+
+| Before | Now |
+|---|---|
+| `start`, `child_span`, `finish` | `span name fn` |
+| `set_attr span ~key ~value` | ``add [ (key, `String value) ]`` |
+| `set_error span why` | `set_error why`. An exception is noticed without it |
+| `current_span req`, `to_traceparent` | `headers ()`, for a request to another program |
+| `parse_traceparent` | The server reads the header |
+| `EXPORTER`, `Json_exporter`, `Stderr_exporter` | A function that gets a list of spans. `otlp` makes what OpenTelemetry takes |
+| `start_time`, `end_time`, `duration` | `began` and `ended`, in nanoseconds since 1970 |
+| `new_trace_id`, `new_span_id`, `span_key` | Nothing |
+
+A response has no `traceparent` any more: the standard has it for requests only.
 
 ### `Shutdown` is gone
 
@@ -363,7 +512,7 @@ line of text from it.
 Some bodies that Yojson reads are now refused: `NaN`, `Infinity`, comments,
 numbers such as `1e400`, invalid UTF-8, half of a surrogate pair in a `\u`
 escape, and more than 128 arrays and objects inside each other. The handlers for
-GraphQL, MCP and tRPC, and `Jwt.decode`, refuse the same texts.
+GraphQL, MCP and tRPC, and `Jwt.verify`, refuse the same texts.
 
 #### Migration
 
@@ -809,7 +958,7 @@ type body =
 body is complete. There is no queue and no `None` at the end. `send` returns once
 the client's connection took the chunk.
 
-`Kirin.stream` and `Stream.response` are called as before.
+`Kirin.stream` is called as before, with its headers as a list of pairs.
 Code that matched on `Producer`, or built a body from an `Eio.Stream.t`, no
 longer compiles.
 
@@ -832,9 +981,7 @@ Three behaviours are different for clients:
   `limits.write` seconds (default 60) loses the connection.
 
 Also removed: `stream_read_timeout` in `Server.config` and `Kirin.start`,
-`Stream.write_to_buffer`, `Stream.to_response`, `Kirin.stream_to_response`,
-`Stream.encode_chunk`, `Stream.final_chunk`,
-`Kirin_solid.Streaming.format_chunk` and `end_chunk`,
+`Kirin.stream_to_response`, `Kirin_solid.Streaming.format_chunk` and `end_chunk`,
 `Kirin_vue.Streaming.encode_chunked` and `encode_chunked_end`, and the type
 `Kirin_vue.Handler.streaming_response`. `Kirin_vue.finish_streaming` and
 `Kirin_vue.Streaming.finish` return `unit`. `Kirin_vue.Handler.auth_middleware`
@@ -941,8 +1088,8 @@ forgets the cookie when it closes, unless the declaration has a `~max_age`.
 - `Cookie.Signed.get` and `Cookie.Signed.set` replace `Cookie.get_signed` and
   `Cookie.set_signed`.
 - `Cookie.sign` and `Cookie.verify` are gone. For other signed text, such as a
-  link in a mail, there is `Kirin_auth.Jwt`; see the second example. An app that
-  still has to accept the links it has sent before needs a copy of the old
+  link in a mail, there is `Kirin.Signed` (#168); see the second example. An app
+  that still has to accept the links it has sent before needs a copy of the old
   `verify` for them.
 
 **Signed cookies that browsers hold from before are ``Error `Invalid``.** Where
@@ -979,8 +1126,8 @@ let who req =
 let log_out _req = Kirin.redirect "/" |> Kirin.delete_cookie_signed login
 ```
 
-A link in a mail says what it is for in `aud`, so that a token for something else
-does not pass:
+A link in a mail is signed for a purpose and a time, so that a text that was signed
+for something else does not pass. One key is enough for cookies and links:
 
 ```ocaml
 (* Before *)
@@ -988,81 +1135,297 @@ let link user = user ^ "." ^ Kirin.Cookie.sign user
 let user_of_link text = Kirin.Cookie.verify text
 
 (* After *)
-let secret = Sys.getenv "LINK_SECRET"
-
-let link user =
-  let exp = Unix.time () +. (30. *. 86400.) in
-  Kirin_auth.Jwt.encode ~secret ~aud:"unsubscribe" ~sub:user ~exp ~payload:(`Assoc []) ()
-
-let user_of_link text =
-  match Kirin_auth.Jwt.decode ~secret text with
-  | Ok { claims = { aud = Some "unsubscribe"; sub; _ }; _ } -> sub
-  | Ok _ | Error _ -> None
+let key = Kirin.Signed.key (Sys.getenv "COOKIE_KEY")
+let unsubscribe = Kirin.Signed.make ~key ~valid_for:(30 * 24 * 3600) "unsubscribe"
+let link user = Kirin.Signed.sign unsubscribe user
+let user_of_link text = Result.to_option (Kirin.Signed.verify unsubscribe text)
 ```
 
-### `Oauth2.verify_state` answers the callback
+### A session holds one value of your own type
 
-`verify_state` returned a `bool` and left the state cookie in the browser. It
-now takes the function that answers the callback, and removes the cookie from
-the response that this function returns for a valid state (#136, #162). The
-function gets `Ok ()`, ``Error `Missing`` or ``Error `Mismatch``.
-`login_handler` takes a `Request.t`, not a value of any type.
+`Session.create` declares a kind of session, once, when the program starts. What a
+session stores is a value of a type of your own, which a `Kirin.Schema` reads, and
+not a table of texts (#168). There is no middleware any more, and no session id in a
+handler:
 
-The state cookie is named `__Host-oauth_state` instead of `oauth_state`, so that
-other subdomains cannot set it (#162). A login that is under way during the update
-ends with ``Error `Missing`` and has to be started again.
+- `Session.start` begins a session with its data and puts the cookie on the
+  response. The id is new each time, so `regenerate` is gone.
+- `Auth.require (Session.check sessions)` gives the data to a handler.
+- `Session.update` changes them. Two requests at the same time do not lose each
+  other's change, and what one of them takes out, the other one does not get.
+- `Session.stop` ends the session and removes the cookie.
 
-The cookie is `Secure` (#115). A browser drops it when it arrives over plain
-HTTP, and every login ends with ``Error `Missing``. For development over plain
-HTTP, pass a cookie that is declared with `~secure:false` to both functions.
+The last argument of `create` says what the sessions are for, such as `"login"`. No other
+kind of session in the same store may have the same text, also not one of another program
+with the same database: the id of one kind is not accepted for another one.
+
+A visitor gets a session, and a cookie, when something is stored, and not before.
+The middleware made one for everybody, but what the handler of that first request
+stored was lost (#135).
+
+The server ends a session `idle` seconds after its last request, and `lifetime`
+seconds after its start. Before, it had no end, unless the application called
+`cleanup` or passed `~expires_in`.
+
+`Session_store.memory` keeps 100,000 sessions at most. `Session_store.database`
+keeps them in PostgreSQL or SQLite and comes with its migration. A store of your own
+is a record of four functions, `Session_store.t`, which gets a hash of the id.
+
+**All users log in once more after the update.** The cookie is `__Host-session`, not
+`kirin_session`, so that other subdomains cannot set it. It is `SameSite=Lax`, not
+`Strict`, so that a link from another site does not log anybody out.
+
+**Look for GET routes that change something, and make them POST.** `Strict` protected
+them: a link on another site opened them without the cookie. With `Lax` the cookie comes
+along, and `Cross_origin.protect` lets every GET pass, so such a link acts in the name of
+whoever follows it.
 
 #### Migration
 
 ```ocaml
 (* Before *)
-let callback req =
-  if Oauth2.verify_state req (Kirin.query "state" req) then finish_login req
+let store = Session.create_memory_store ()
+
+let log_in user req =
+  (match Session.get_id req with
+   | Some id -> ignore (Session.set store id "user_id" user.id)
+   | None -> ());
+  Kirin.redirect "/account"
+
+let log_out req =
+  Option.iter (Session.destroy store) (Session.get_id req);
+  Session.clear_session_cookie (Kirin.redirect "/")
+
+let account req =
+  match Option.bind (Session.get_id req) (fun id -> Session.get store id "user_id") with
+  | Some user_id -> Kirin.text ("You are " ^ user_id)
+  | None -> Kirin.redirect "/login"
+
+let app = Session.middleware store (Kirin.router [ Kirin.get "/account" account ])
+
+(* After *)
+type login = { user_id : string }
+
+let sessions =
+  Session.create
+    ~store:(Session_store.memory ())
+    ~idle:(30 * 60)
+    ~lifetime:(12 * 60 * 60)
+    ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `String user_id) ])
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "user_id" (string ()) in
+         { user_id }))
+    "login"
+
+let log_in user req =
+  Session.start sessions req { user_id = user.id } (Kirin.redirect "/account")
+
+let log_out req = Session.stop sessions req (Kirin.redirect "/")
+let account { user_id } _req = Kirin.text ("You are " ^ user_id)
+
+let app =
+  Kirin.router
+    [ Kirin.get "/account" (Auth.require ~login:"/login" (Session.check sessions) account) ]
+```
+
+### `Kirin.Cross_origin` takes the place of `Csrf`
+
+Forms need no token (#168). `Kirin.Cross_origin.protect` goes around the application
+once, and refuses a request that a page of another site made a browser send. It looks
+at `Sec-Fetch-Site`, and for browsers from before 2023 at `Origin` and `Host`. Take
+`Csrf.hidden_input` and `Csrf.meta_tag` out of the pages.
+
+GET, HEAD and OPTIONS always pass, so a handler for them must not change anything.
+Behind a proxy that changes `Host`, tell `behind_proxies ~host` in which field it writes
+the host, or put the origin of the site into `~trusted`. The documentation of the module
+says which clients are not protected.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let app = Csrf.middleware ~secret (fun req -> Session.get_id req) (Kirin.router routes)
+
+let form ~session_id =
+  "<form method=\"post\">" ^ Csrf.hidden_input ~secret ~session_id () ^ "...</form>"
+
+(* After *)
+let app = Kirin.Cross_origin.protect (Kirin.router routes)
+let form = "<form method=\"post\">...</form>"
+```
+
+### `Auth` takes the place of `Middleware`
+
+A check finds out who sends a request, and gives a value of a type that the
+application chooses. `Auth.require check handler` calls `handler` with it (#168).
+`Middleware` put the id of the user into the request as a text, and a handler that
+was not behind it found nothing there.
+
+| Before | After |
+|--------|-------|
+| `Middleware.jwt ~secret` | `Auth.require (Auth.bearer verify)`; `verify` calls `Jwt.verify` |
+| `Middleware.session ~store` | `Auth.require ~login:"/login" (Session.check sessions)` |
+| `Middleware.api_key ~validate` | `Auth.require (Auth.api_key verify)` |
+| `Middleware.optional_jwt ~secret` | `Auth.optional check` |
+| `Middleware.require_role` | `Auth.only`, for every kind of login and with roles of your own type |
+| `Middleware.any_of` | `Auth.first` |
+| `Middleware.get_user_id`, `get_claims` | the first argument of the handler |
+| `Middleware.extract_bearer_token` | `Auth.run (Auth.bearer verify)`, which returns what `verify` does |
+| `~on_error` | `Error (Auth.Answer response)` from the check |
+
+Somebody who is not known gets a 401 with `WWW-Authenticate`, and somebody who may
+not a 403. `on_problem` decides how both look, as with all errors. They never say what
+was wrong with a token. `Middleware` logged that as a warning. Now the function that you
+give to `bearer` does it, as in the example below. The response of a handler behind a
+check gets `Cache-Control: private, no-store`, unless it says something else that keeps
+shared caches out.
+
+A key in the query, `Query name`, is gone: addresses end up in logs. `Auth.make` can
+read a request in any way.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let me req = Kirin.text (Option.get (Middleware.get_user_id req))
+
+let protected = Middleware.jwt ~secret
+let admin = Middleware.require_role ~role_claim:"role" ~required_roles:[ "admin" ]
+
+let routes =
+  [ Kirin.get "/api/me" (protected me);
+    Kirin.post "/api/users" (protected (admin add_user)) ]
+
+(* After *)
+type role = Member | Admin
+type caller = { user_id : string; role : role }
+
+let caller =
+  let schema =
+    Kirin.Schema.(
+      obj
+        (let+ user_id = field "sub" (string ~min_length:1 ())
+         and+ role = field "role" (enum [ ("member", Member); ("admin", Admin) ]) in
+         { user_id; role }))
+  in
+  Auth.bearer (fun token ->
+    Jwt.verify [ key ] ~issuer ~audience schema token
+    |> Result.map_error (fun error ->
+         Kirin.Logger.info "A token was refused: %s" (Jwt.error_message error);
+         Auth.Unknown))
+
+let admin = Auth.only (fun { role; _ } -> role = Admin) caller
+let me { user_id; _ } _req = Kirin.text user_id
+
+let routes =
+  [ Kirin.get "/api/me" (Auth.require caller me);
+    Kirin.post "/api/users" (Auth.require admin add_user) ]
+```
+
+### `Jwt.sign` and `Jwt.verify` take the place of `encode` and `decode`
+
+`verify` has to be told what to accept: the keys, the issuer and the audience (#168).
+A `Kirin.Schema` reads the claims, so a token without a user is an error and not the
+user `""`. An error is a closed variant; `Jwt.error_message` makes a line for the log.
+
+`verify` refuses what `decode` accepted:
+
+- a token without `exp`, unless `~require_exp:false` is given;
+- a token without `iss` or `aud`, or with others than the ones asked for;
+- a claim that is there twice;
+- a header with `crit`;
+- `exp` or `nbf` that is not a number. Before, a token with
+  `"exp": "1767225600"` never expired (#116).
+
+A key has to be as long as the hash (RFC 7518, 3.2): 32 bytes for HS256, 48 for HS384
+and 64 for HS512. `Jwt.hs256`, `hs384` and `hs512` raise `Invalid_argument` for a
+shorter one. Whoever has a token can try out short keys until one fits.
+
+`exp` and `nbf` have a leeway of 60 seconds, because clocks differ. `~leeway:0` is as
+before.
+
+`decode_unsafe`, `get_claim`, `subject`, `is_expired`, `time_to_expiry` and the
+functions for base64url are gone.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let token user =
+  Jwt.encode ~secret ~sub:user.id ~exp:(Unix.time () +. 3600.) ~payload:(`Assoc []) ()
+
+let user_of token =
+  match Jwt.decode ~secret token with
+  | Ok { claims = { sub; _ }; _ } -> sub
+  | Error _ -> None
+
+(* After *)
+let key = Jwt.hs256 (Sys.getenv "JWT_KEY")
+let issuer = "https://example.com" and audience = "https://api.example.com"
+let token user = Jwt.sign key ~issuer ~audience ~valid_for:3600 [ ("sub", `String user.id) ]
+
+let user_of token =
+  Jwt.verify [ key ] ~issuer ~audience Kirin.Schema.(obj (field "sub" (string ()))) token
+  |> Result.to_option
+```
+
+### `Oauth2.start` and `Oauth2.finish` are the whole login
+
+Kirin 2 sent the browser to the provider and left the rest to the application.
+`Oauth2.finish` exchanges the code, checks the `id_token`, asks who the user is, and
+gives an `identity` (#168). It needs an HTTP client, which is a function that sends a
+request. `Oauth2.refresh` gets new tokens.
+
+- `Oauth2.google`, `github`, `discord`, `microsoft`, `openid` and `custom` make a
+  provider, in the place of `Oauth2.Provider`.
+- Kirin makes and checks `state`, `nonce` and the PKCE verifier itself. A callback
+  counts once (#136). `generate_state`, `verify_state`, `login_handler`,
+  `authorization_url`, `exchange_code_params` and the functions like them are gone.
+- `identity.email` says whether the address is verified. If it is not, anybody can
+  have entered it, so do not look for a user by it.
+- `identity.issuer` and `identity.subject` name the account. For Google, GitHub and
+  Discord, `subject` is the `id` that `user_info` had. For Microsoft it is another
+  text: the `id` of Microsoft Graph is the claim `oid`, which is in
+  `identity.claims`.
+
+The cookie of a login is `__Host-oauth-<provider>` and `Secure`. For development, it
+is neither when the `redirect_uri` starts with `http://`. A login that is under way
+during the update ends with `Not_started`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let google =
+  Oauth2.Provider.google ~client_id ~client_secret
+    ~redirect_uri:"https://app.example.com/login/done"
+
+let log_in req = Oauth2.login_handler google () req
+
+let logged_in req =
+  if Oauth2.verify_state req (Kirin.query "state" req) then
+    (* exchange the code, and ask for the user *)
+    finish_login req
   else Kirin.redirect "/login"
 
 (* After *)
-let callback req =
-  Oauth2.verify_state req (Kirin.query "state" req) (function
-    | Ok () -> finish_login req
-    | Error (`Missing | `Mismatch) -> Kirin.redirect "/login")
+let google =
+  Oauth2.google
+    { id = client_id; secret = client_secret;
+      redirect_uri = "https://app.example.com/login/done" }
 
-(* After: development over plain HTTP *)
-let state_cookie = Kirin.Cookie.make ~secure:false ~max_age:600 "oauth_state"
-let login = Oauth2.login_handler provider ~state_cookie ()
-let callback req =
-  Oauth2.verify_state ~state_cookie req (Kirin.query "state" req) (function
-    | Ok () -> finish_login req
-    | Error (`Missing | `Mismatch) -> Kirin.redirect "/login")
-```
+let log_in _req = Oauth2.start google
 
-### `Session` takes a declared cookie
-
-`Session.middleware`, `get_id`, `get_id_from_request`, `set_session_cookie`
-and `clear_session_cookie` take `?cookie` instead of `?cookie_name`, `?path`,
-`?secure`, `?http_only`, `?same_site` and `?max_age` (#162).
-`Session.default_cookie_name` is gone. `Middleware.session`, which read
-`kirin_session` only, takes `?cookie` too. An app that passes a cookie to one of
-these functions passes it to all of them.
-
-The default, `Session.default_cookie`, has the attributes of before and a new name:
-`__Host-kirin_session` instead of `kirin_session`, so that other subdomains cannot
-set it. **Sessions of the old name end with the update.** An app whose store keeps
-sessions over a restart can go on with them by passing a cookie of the old name.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let sessions = Session.middleware ~cookie_name:"sid" ~secure:false store
-
-(* After *)
-let cookie = Kirin.Cookie.make ~secure:false ~same_site:`Strict "sid"
-let sessions = Session.middleware ~cookie store
-let members_only handler = Middleware.session ~store ~cookie handler
+let logged_in ~http req =
+  Oauth2.finish ~http google req (function
+    | Ok { identity; _ } ->
+      Session.start sessions req { user_id = find_or_add_user identity }
+        (Kirin.redirect "/account")
+    | Error (Denied | Not_started) -> Kirin.redirect "/login"
+    | Error error ->
+      Kirin.Logger.error "Login with Google: %s" (Oauth2.error_message error);
+      Kirin.problem `Bad_gateway ~detail:"Google does not answer. Please try again later.")
 ```
 
 ### Password hashes are computed on a pool
@@ -1085,8 +1448,7 @@ passwords, needs a copy of the old function to read what those keys protect.
 
 The helpers `salt_length`, `hash_length`, `generate_salt`, `bytes_to_hex`,
 `hex_to_bytes`, `constant_time_compare` and `hash_result` are gone. For random
-bytes there is `Kirin.Secure_random`, for the comparison `Eqaf.equal` from the
-`eqaf` library.
+bytes there is `Kirin.Secure_random`, for the comparison `Kirin.Secret.equal`.
 
 #### Migration
 
@@ -1183,68 +1545,156 @@ let events stream req =
       (fun () -> while true do send (Eio.Stream.take stream) done))
 ```
 
-### `GET` on the MCP route is a 405
+### MCP is a library on top of Kirin, and only a server
 
-It answered with an event stream on which nothing ever came (#161). MCP
-2025-11-25 has the 405 for a server that sends nothing on its own.
+`Kirin.Mcp` is gone, and `Kirin_mcp` is another interface (#167). Add `kirin.mcp`
+to the `libraries` of your dune file.
 
-### `Jobs.job` has a new field
-
-The `'a Jobs.job` record has a new field,
-`mutable pending_retry : retry option` (#120). It is `Some` while a
-failed job waits in the queue for its retry. Records are reachable
-through the public `jobs` field of `'a Jobs.t`.
-
-Code that builds a `'a Jobs.job` record no longer compiles. A record
-pattern that names every field without `; _` now triggers warning 9.
-That warning is an error when warnings are errors, as in dune's default
-dev profile.
-
-#### Migration
-
-```ocaml
-(* Before: the pattern names every field *)
-let describe { Kirin.Jobs.id; retries; max_retries; task = _; priority = _;
-               status = _; created_at = _; started_at = _; completed_at = _ } =
-  Printf.sprintf "%s %d/%d" id retries max_retries
-
-(* After: end the pattern with "; _" *)
-let describe { Kirin.Jobs.id; retries; max_retries; _ } =
-  Printf.sprintf "%s %d/%d" id retries max_retries
-```
-
-### `Jobs` fails calls that used to hang, and waits `retry_delay` before a retry
-
-Three behaviors changed (#88, #89, #120):
-
-- `Jobs.submit` raises `Failure "Job queue stopped"` after `Jobs.stop`.
-  Before, it returned an id for a job that no worker would run.
-- `Jobs.wait` raises `Failure` when the job is removed by `cancel` or
-  `clear`, or is still `Pending` after `stop`. Before, `wait` could
-  block forever in these cases.
-- A failed job waits `retry_delay` seconds (default 1.0) before each
-  retry. Before, `retry_delay` was ignored and retries ran at once.
-  `Jobs.create` raises `Invalid_argument` when `retry_delay` is negative
-  or not finite.
-
-Code that submits during shutdown, or waits on a job another fiber may
-cancel, must handle the new `Failure`. `try_submit` and `try_wait`
-return these cases as `Error`.
-
-#### Migration
+A server is now a value with everything it has, instead of one that `add_tool`
+changes. The input of a tool is declared once, and the tool gets it decoded. Who
+may call has to be said: `Mcp.anyone`, or a function from the request to the
+caller.
 
 ```ocaml
 (* Before *)
-let run q task = Kirin.Jobs.wait q (Kirin.Jobs.submit q task)
+let server = Kirin.Mcp.create_server ~name:"example" ~version:"1.0.0" ()
+
+let () =
+  Kirin.Mcp.add_tool_sync server ~name:"greet" ~description:"Greets a person"
+    ~schema:(Kirin.Mcp.Schema.object_ [ ("name", Kirin.Mcp.Schema.string ()) ] ~required:[ "name" ])
+    ~handler:(fun params ->
+      let name = Yojson.Safe.Util.(params |> member "name" |> to_string) in
+      `String ("Hello, " ^ name))
+    ()
+
+let routes ~sw ~clock = Kirin.Mcp.routes ~ctx:{ Kirin_mcp.Server.sw; clock } server
 
 (* After *)
-let run q task =
-  match Kirin.Jobs.try_submit q task with
-  | Error (`Queue_full | `Stopped as reason) -> Error reason
-  | Ok id -> Kirin.Jobs.try_wait q id
+module Mcp = Kirin_mcp
 
-(* After: keep immediate retries *)
-let q = Kirin.Jobs.create ~sw ~clock ~retry_delay:0.0 ()
+let greet =
+  Mcp.tool "greet" ~description:"Greets a person"
+    Kirin.Schema.(field "name" (string ()))
+    (fun _ name -> Ok [ Mcp.text ("Hello, " ^ name) ])
+
+let server = Mcp.server ~name:"example" ~version:"1.0.0" [ greet ]
+let routes = Mcp.routes server ~access:Mcp.anyone
+```
+
+| Before | Now |
+|---|---|
+| `add_tool_sync`, `add_tool` | `Mcp.tool`; `Mcp.structured_tool` for a result that is JSON |
+| `~schema` with a JSON Schema that is made elsewhere, `tool_of_json_handler` | `Mcp.json_tool`, which gets the arguments as JSON |
+| `~annotations` | `~read_only`, `~destructive`, `~idempotent`, `~open_world` |
+| `~icon` | gone |
+| `add_tool` while the server runs | `Mcp.server_for`, which chooses a server for each request |
+| a tool that raises to say what is wrong | `Error "..."`, which the model can read; what a tool raises goes to the log only |
+| the `ctx` with a switch and a clock | not needed: a tool runs in a fiber of its own, and is cancelled when the client leaves |
+| `add_resource`, `add_prompt` | `Mcp.resource`, `Mcp.template`, `Mcp.prompt`; the arguments of a prompt are declared like the input of a tool |
+| `routes ~prefix:"/ai"` | `routes ~path:"/ai"` |
+| CORS for every site | pages from `localhost` only, see `~origins` of `Mcp.routes` |
+| `Client`, `create_http_client` | gone; Kirin has no MCP client |
+| `Tasks`, `Governance`, `Logging`, `create_server ~log_level ~log_handler` | gone; they changed nothing |
+| `session_header`, `is_initialize_request`, `validate_session`, `with_session_header` | gone; `Mcp.routes` does what they were for |
+| `Jsonrpc`, `Protocol`, `Schema`, `Transport`, `Session`, `Server`, `version` | gone; nothing of the protocol is in the interface |
+
+A client has to ask with `Content-Type: application/json`, and gets a 405 for a
+`GET` and for a `DELETE`. In the older revisions it begins with `initialize`, and
+names the revision that it has got as an answer in the header
+`MCP-Protocol-Version` of every request after that.
+
+### `Time_compat.sleep` needs an event loop
+
+`Kirin.Time_compat.sleep` was `Unix.sleepf` when no clock was set, and stopped every
+fiber of the domain (#167). Now it suspends only the fiber. In a program without the
+event loop of Eio it raises `Effect.Unhandled`: call `Unix.sleepf` there.
+
+### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
+
+Eio and other parts of Kirin do what they did (#178). `Kirin.Schedule` is new, for work that
+is done again and again. The code for the rest is in
+[API.md](docs/API.md#background-work), and the tests of Kirin run it.
+
+**`Jobs`** kept its queue in memory, so the jobs in it were lost whenever the program
+ended.
+
+| Before | Now |
+|---|---|
+| `Jobs.submit` in a handler | `Kirin.Request.background`. A server that stops waits for it. |
+| `~workers` | an `Eio.Semaphore` |
+| `Jobs.submit` every few minutes | `Kirin.Schedule` |
+| `Jobs.submit_and_wait`, `run_once`, `run_sync` | a call of the function |
+| `~max_retries`, `Jobs.status`, `Jobs.cancel` | a row in the database, see [Work That Must Not Get Lost](docs/API.md#work-that-must-not-get-lost) |
+
+```ocaml
+(* Before *)
+let mails = Kirin.Jobs.create ~sw ~clock ~workers:10 ()
+
+let sign_up req =
+  let user = create_user req in
+  ignore (Kirin.Jobs.submit mails (fun () -> send_welcome_mail user));
+  Kirin.redirect "/welcome"
+
+(* After *)
+let mails = Eio.Semaphore.make 10
+
+let sign_up req =
+  let user = create_user req in
+  Kirin.Request.background req (fun () ->
+    Eio.Semaphore.acquire mails;
+    Fun.protect (fun () -> send_welcome_mail user)
+      ~finally:(fun () -> Eio.Semaphore.release mails));
+  Kirin.redirect "/welcome"
+```
+
+**`Parallel`** stopped the other requests of its core until all of the work was done, and
+its functions could not use Eio.
+
+| Before | Now |
+|---|---|
+| `Parallel.map ~domains:4 fn items` | `Eio.Fiber.List.map ~max_fibers:4 (fun item -> Eio.Domain_manager.run domain_mgr (fun () -> fn item)) items` |
+| `Parallel.iter`, `filter` | `Eio.Fiber.List.iter`, `filter`, in the same way |
+| `Parallel.reduce` | the same `map` over parts of the list, and `List.fold_left` over the results |
+| `Parallel.both`, `triple`, `all` | `Eio.Fiber.pair`, `Eio.Fiber.List.map`, with `Eio.Domain_manager.run` only for what computes |
+| `Parallel.race` | `Eio.Fiber.any` |
+| `Parallel.Pool` | `Eio.Executor_pool` |
+| `Parallel.recommended_domains` | `Domain.recommended_domain_count` |
+
+`Eio.Domain_manager.run` starts a domain each time, as `Parallel` did, so give it a part of
+the list and not one small item.
+
+**`Backpressure`**
+
+| Before | Now |
+|---|---|
+| `Buffer`, `Channel` | `Eio.Stream.create`, `add` and `take` |
+| `Channel.close` | a stream of options, with `None` as the end |
+| `Drop_oldest` | `Kirin.Hub.create ~keep`. Whoever reads too slowly learns how many it has missed. |
+| `RateLimiter.try_acquire` | `Kirin.Ratelimit.take` |
+| `RateLimiter.acquire` | the same, and a sleep for the seconds in its `Error` |
+| `Window`, `with_backpressure` | nothing: a streamed response waits for its client itself |
+
+**`Sync`** passed requests on to two functions of the application, and counted the changes
+since the program had started. Clients compared that number with the one of the database, so
+after a restart they were told nothing for a long time. A route for the changes of a client
+and one for what is new are ordinary handlers with `Kirin.Db.transaction`, and a hub says that
+there is something new:
+
+```ocaml
+let changes : unit Kirin.Hub.t = Kirin.Hub.create ()
+
+let push db req =
+  match Kirin.Db.transaction db (apply_mutations (Kirin.body req)) with
+  | Ok () ->
+    Kirin.Hub.publish changes ();
+    Kirin.empty `No_content
+  | Error error -> Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
+
+let poke req =
+  let something_new = Kirin.Sse.event "poke" "" in
+  Kirin.Sse.follow changes req
+    ~snapshot:(fun () -> [ something_new ])
+    ~event:(fun () -> Some something_new)
 ```
 
 ### `Pool` lives in a switch, and `use` returns a `result`
@@ -1552,62 +2002,6 @@ let () =
     exit 1
 ```
 
-### `Jwt.decode` rejects claims with the wrong JSON type
-
-`Jwt.decode` now returns `Error "Invalid claim: <name>"` when a standard
-claim has the wrong JSON type (#116). `iss`, `sub`, `aud` and `jti` must
-be a string or `null`. `exp`, `nbf` and `iat` must be a finite number or
-`null`. Before, a non-number `exp`, `nbf` or `iat` was read as absent.
-A token with `"exp": "1767225600"` therefore never expired.
-
-A token is also expired when `exp` equals the current time
-(`exp <= now`). Before, it was accepted at that instant.
-
-`Jwt.encode ~exp` writes a number. A token is affected when its payload
-carries a time claim as a string, either through `~payload` or from
-another issuer.
-
-#### Migration
-
-```ocaml
-(* Before: decode accepted this token, and it never expired *)
-let token =
-  Kirin_auth.Jwt.encode ~secret
-    ~payload:(`Assoc [ ("sub", `String "u1"); ("exp", `String "1767225600") ]) ()
-
-(* After: decode returns Error "Invalid claim: exp" for the token above.
-   Pass time claims as numbers. *)
-let token =
-  Kirin_auth.Jwt.encode ~secret ~payload:(`Assoc [ ("sub", `String "u1") ])
-    ~exp:1767225600.0 ()
-```
-
-### The JWT middleware no longer sends the rejection reason
-
-`Kirin_auth.Middleware.jwt` and `jwt_with_claims` now answer a rejected
-request with 401 `{"error":"Unauthorized"}` when `~on_error` is not
-given (#104). Before, the body carried the reason, such as
-`{"error":"Token expired"}`. The reason is logged as a warning instead.
-
-A client that read the reason, for example to refresh on
-`Token expired`, now gets the same body for every failure. Treat every
-401 as a reason to refresh, or pass `~on_error` to choose what the
-client sees. `~on_error` still receives the reason.
-
-#### Migration
-
-```ocaml
-(* Before: the default body named the reason *)
-let protected = Kirin_auth.Middleware.jwt ~secret handler
-
-(* After: send a reason code for an expired token only *)
-let on_error _req msg =
-  let code = if msg = "Token expired" then "token_expired" else "unauthorized" in
-  Kirin.Response.json ~status:`Unauthorized (`Assoc [ ("error", `String code) ])
-
-let protected = Kirin_auth.Middleware.jwt ~secret ~on_error handler
-```
-
 ### Header values with CR, LF or NUL raise `Invalid_argument`
 
 Functions that put a caller's string into a response header now raise
@@ -1616,8 +2010,7 @@ Functions that put a caller's string into a response header now raise
 - `Response.make`, `with_header`, `with_headers`, `redirect`, `stream`
   and `htmx`
 - `Cookie.make`, for the name, `path` and `domain`
-- `Stream.file_response` and `Stream.file_inline`, for `filename` and
-  `content_type`
+- `Static.file`, for `content_type`
 
 Before, such a byte ended the header line, and the rest of the value
 went out as another header. The server also checks every response with
@@ -1641,28 +2034,210 @@ let tag name resp =
   else Kirin.Response.with_header "X-User" name resp
 ```
 
-### `Static.static` no longer follows symlinks out of `dir`
+### `Kirin.static` takes files that were loaded before
 
-`Static.static` resolves each requested file with `Unix.realpath` and
-serves it only when the real path is inside `dir` (#107). A symlink
-under `dir` that points outside it now falls through to the next
-handler, usually a 404. Before, the target was served. A symlink whose
-target stays inside `dir` still works, and `dir` itself may be a
-symlink.
+`Static.load` reads a directory when the program starts, and `Static.live` looks at
+the disk for each request, as `Kirin.static` did (#170). `Kirin.static` takes what
+they return.
 
-A deployment that links an outside directory into the static root, such
-as `public/uploads -> /var/lib/app/uploads`, stops serving those files.
+What a client gets is different too:
+
+- A file has an ETag and `Cache-Control: no-cache`, so a browser asks each time, and
+  gets a 304 while the file is the same. Before, there was neither, and it got the
+  whole file again. With the URLs of `Static.url` it does not ask for a year.
+- Only GET and HEAD get a file. Other methods go on to the next handler.
+- Names that start with a dot, such as `.env`, are not shown. Name the exceptions
+  with `~hidden:[ ".well-known" ]`.
+- `/docs/` is `docs/index.html`, and `/docs` leads there. Both were a 404.
+- A link that leads out of the directory is not followed (#107).
+- Scripts are `text/javascript`, not `application/javascript` (RFC 9239), and `.woff`
+  is `font/woff`.
+- Every file has `X-Content-Type-Options: nosniff`. So a file whose name does not say
+  that it is a script or a style sheet does not work as one any more.
 
 #### Migration
 
 ```ocaml
-(* Before: public/uploads is a symlink to /var/lib/app/uploads *)
-let app = Kirin.Static.static "/static" ~dir:"public" routes
+(* Before *)
+let app = Kirin.static "/static" ~dir:"public" routes
 
-(* After: serve the target directory under its own prefix *)
+(* After *)
+let files = Kirin.Static.load_exn ~at:"/static" "public"
+let app = Kirin.static files routes
+
+(* Before: public/uploads is a link to /var/lib/app/uploads, where files come and go *)
+let app = Kirin.static "/static" ~dir:"public" routes
+
+(* After: as downloads, because a page among them could run scripts as a page of this
+   site. Pictures still show in the pages that name them. *)
+let uploads = Kirin.Static.live ~at:"/static/uploads" "/var/lib/app/uploads"
+
+let upload req =
+  Kirin.Static.middleware uploads (fun _ -> Kirin.not_found ()) req
+  |> Kirin.attachment "upload"
+
 let app =
-  Kirin.Static.static "/static/uploads" ~dir:"/var/lib/app/uploads"
-    (Kirin.Static.static "/static" ~dir:"public" routes)
+  Kirin.static files @@ Kirin.router (Kirin.get "/static/uploads/*" upload :: other_routes)
+```
+
+| Before | After |
+|---|---|
+| `Static.static` | `Static.middleware` |
+| `Static.get_mime_type path`, `Stream.mime_of_filename path` | `Media_type.(of_name default) path` |
+| `Static.mime_of_ext ".css"` | `Media_type.(of_name default) "a.css"` |
+| `Static.is_safe_path`, `Static.resolve_under` | `Static.live`, which never leaves its directory |
+
+### The module `Stream` is gone
+
+Streams are in `Response`, files in `Static`, and the body of a request goes to a file
+with a function of Eio (#170).
+
+| Before | After |
+|---|---|
+| `Kirin.stream ~headers write`, `Stream.response ~headers write` | `Kirin.stream ~headers write`, with the headers as a list of pairs |
+| `Stream.flow_response write` | `Response.stream_flow write` |
+| `Kirin.stream_file_inline path`, `Stream.file_inline path` | `Kirin.file path req` |
+| `Kirin.stream_file ~filename path`, `Stream.file_response ~filename path` | `Kirin.file path req \|> Kirin.attachment filename` |
+| `Kirin.save_upload`, `Stream.save_upload_with_progress` | `Eio.Flow.copy (Request.body_source req) file` |
+| `Kirin.read_chunks`, `Stream.read_with_progress` | `Eio.Flow.single_read (Request.body_source req) buffer` |
+| `Stream.of_lines lines` | `fun send -> List.iter (fun line -> send (line ^ "\n")) lines` |
+| `Stream.of_seq seq` | `fun send -> Seq.iter send seq` |
+| `Stream.of_json_array items to_json` | ``Kirin.json (`List (List.map to_json items))``, or a function that sends one item after the other |
+| `Stream.with_header`, `Stream.status`, `Stream.headers` | The same functions of `Response` |
+| `Stream.with_content_type value` | `Response.set_header "content-type" value` |
+| `Stream.is_streaming response` | A `match` on `Response.body response` |
+| `Stream.mime_types` | `Media_type.default` |
+| `Stream.progress_callback`, `Stream.stderr_progress`, `Stream.silent_progress` | The function that sends or reads can count |
+| `Stream.default_chunk_size`, `Stream.max_chunk_size`, `~chunk_size` | Delete the argument. A file is sent in blocks of 64 KiB. |
+| `Stream.write_to_buffer`, `Stream.to_response`, `Stream.encode_chunk`, `Stream.final_chunk` | Delete the call. The first two did nothing, and the server frames every body. |
+| `Stream.producer`, `Stream.yielder` | `(string -> unit) -> unit`, `string -> unit` |
+
+`Kirin.file` needs the request, because the answer depends on it: a client that has the
+file gets a 304, and one that asks for a part gets a 206.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let report _req = Kirin.stream_file ~filename:"report.pdf" "/srv/report.pdf"
+
+(* After *)
+let report req = Kirin.file "/srv/report.pdf" req |> Kirin.attachment "report.pdf"
+
+(* Before: the whole body was in memory, and it could have 10 MiB *)
+let save req path = Kirin.save_upload ~request:req ~dest_path:path ()
+
+(* After: [fs] is [Eio.Stdenv.fs env] *)
+let save fs req path =
+  Kirin.Request.set_body_limit 100_000_000 req;
+  Eio.Path.with_open_out ~create:(`Exclusive 0o600) Eio.Path.(fs / path) (fun file ->
+    Eio.Flow.copy (Kirin.Request.body_source req) file)
+```
+
+When the client disappears halfway, `Eio.Flow.copy` raises, and the file has the
+beginning of the upload. `examples/streaming` deletes it then.
+
+### ETags are checked, and `deflate` is gone
+
+`Etag.t` is private, and `Etag.parse` returns an `option` (#170). `Etag.strong` makes a
+tag of a text, and raises `Invalid_argument` when no tag can have it, for example because
+of a quotation mark. `Etag.weak` takes the texts of everything that a page is made of,
+and the tag has their hash.
+
+`deflate` is two different formats on the wire (RFC 9110, 8.4.1.2). Browsers that take
+it take gzip as well.
+
+| Before | After |
+|---|---|
+| `Etag.Strong "7"`, `Etag.Weak "7"` as an expression | `Etag.strong "7"`, `Etag.weak [ "7"; release ]` |
+| `Kirin.generate_etag text`, `Etag.generate ~weak:true text` | `Etag.generate text` |
+| `Etag.generate_from_stats ~mtime ~size` | `Kirin.file`, or `Etag.weak` with everything that the page depends on |
+| `Etag.parse_if_none_match value` | `Etag.parse_list value` |
+| `Etag.matches a b`, with `~weak_comparison:false` | `Etag.equal_weak a b`, `Etag.equal_strong a b` |
+| `Etag.any_match tags tag` | `List.exists (Etag.equal_weak tag) tags` |
+| `Etag.check_if_match req tag` | `Conditional.respond ~etag:tag req build` |
+| `Etag.middleware` | `Kirin.etag` or `Conditional.middleware` |
+| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.gzip` |
+| `Compress.compress algorithm text`, `Compress.algorithm`, `Compress.content_encoding_of` | `Compress.gzip text`. There is one coding, and its name is `gzip`. |
+| `Kirin.compress_deflate`, `Compress.compress_deflate` | No replacement |
+| `Compress.min_compress_size` | `1024`, the default of `~min_size` |
+| `Compress.parse_accept_encoding value` | `Compress.accepts req` |
+| `Compress.skip_compression_for content_type` | `not Media_type.(compresses default content_type)` |
+
+What clients see:
+
+- A compressed page has another ETag than the plain one: it ends in `-gzip`.
+- A page whose handler gives it no Content-Type is not compressed any more.
+- A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
+  and DELETE never get one.
+- A compressed page has no `Content-Digest` and no `Repr-Digest`: the handler made them
+  for other bytes.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  match Kirin.Etag.check_if_match req (Kirin.Etag.Strong document.version) with
+  | `Precondition_failed -> Kirin.empty `Precondition_failed
+  | `Ok -> store db document req
+
+(* After *)
+let update db req =
+  let document = Documents.find db (Kirin.param "id" req) in
+  Kirin.Conditional.respond req ~etag:(Kirin.Etag.strong document.version) (fun () ->
+    store db document req)
+```
+
+### `Cache` computes a value once, and has fewer functions
+
+Of all callers that need a key at the same time, one runs the function that it gave to
+`get_or_set`, and the others get its result (#170). So this function must not ask the
+same cache for the same key: it would wait for itself.
+
+As before, `get_or_set` keeps whatever the function returns, also an `Error`. Functions
+that return a `result`, such as the ones of `Db`, belong into the new
+`get_or_set_result`, which keeps an `Ok` only.
+
+| Before | After |
+|---|---|
+| `Cache.create ~cleanup_interval` | Delete the argument. Nothing read it. |
+| `Cache.config`, `Cache.default_config` | The arguments of `Cache.create` |
+| `Cache.mem cache key` | `Option.is_some (Cache.get cache key)` |
+| `Cache.size cache`, `Cache.hit_rate cache` | `current_size`, `hits` and `misses` of `Cache.stats cache` |
+| `Cache.cleanup`, `Cache.keys`, `Cache.iter`, `Cache.fold` | `Cache.remove_if` to remove several entries |
+| `Cache.memoize cache ~key_fn f` | `fun x -> Cache.get_or_set cache (key_fn x) (fun () -> f x)` |
+| `Cache.make_key [ a; b ]` | The key `(a, b)`. With `make_key`, `[ "a:b" ]` and `[ "a"; "b" ]` were the same. |
+| `Cache.StringCache.t`, `Cache.IntCache.t` | `(string, user) Cache.t`, `(int, user) Cache.t` |
+
+`Cache.entry_info` has no replacement.
+
+### `Fs_compat` raises `Sys_error` in a server too
+
+In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
+Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too
+when there is a file at the path, instead of `Invalid_argument`. `get_fs` is gone.
+
+`save` writes a new file, which then takes the place of the old one. Before, it emptied
+the old one and filled it again. So
+
+- the program has to be allowed to make files in this directory,
+- a file that is mounted into a container by itself cannot be saved: mount its directory,
+- a hard link to the old file keeps the old text. A symbolic link stays as it is.
+
+#### Migration
+
+```ocaml
+(* Before *)
+match Kirin.Fs_compat.load path with
+| text -> Some text
+| exception (Eio.Io _ | Sys_error _) -> None
+
+(* After *)
+match Kirin.Fs_compat.load path with
+| text -> Some text
+| exception Sys_error _ -> None
 ```
 
 ### `Multipart` returns typed errors and has two readers
@@ -1713,32 +2288,6 @@ Some forms are judged differently:
 - A file name has no directories: `C:\Users\me\photo.jpg` is `photo.jpg`.
 - A file input that was left empty is not in `files`.
 
-### `Backpressure.Window` rejects sizes it used to accept
-
-`Backpressure.Window` now checks its arguments and raises
-`Invalid_argument` (#130):
-
-- `create`, when `max_size <= 0`, `initial_size < 0` or
-  `initial_size > max_size`. Before, `create ~initial_size:2_097_152 ()`
-  worked with the default `max_size` of 1048576.
-- `reserve`, when `amount <= 0` or `amount > max_size`. Before,
-  `reserve w 0` returned at once, so `with_window ~item_size:0` worked.
-- `release` and `update_size`, when the amount is negative.
-
-`Buffer.create` and `Channel.create` also raise `Invalid_argument` when
-`capacity <= 0` (#123). Before, such a buffer hung or spun on its first
-push.
-
-#### Migration
-
-```ocaml
-(* Before: initial_size above the default max_size *)
-let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ()
-
-(* After: raise max_size with it *)
-let w = Kirin.Backpressure.Window.create ~initial_size:2_097_152 ~max_size:2_097_152 ()
-```
-
 ### `WebRTC.Signaling` passes on what browsers send
 
 `Kirin.WebRTC.signaling_handler` answered the handshake of a WebSocket and read
@@ -1771,6 +2320,55 @@ let routes = [ Kirin.get "/webrtc/:room" join ]
 The page does not have to ask for the STUN servers: they are in the first message,
 and there are none without `~ice_servers`. The other messages have changed as well,
 see the [API guide](docs/API.md#signaling).
+
+### `Kirin_react.static_routes` shows the build with `Kirin.Static`
+
+The files of `dist_dir` are read when the routes are made (#170). What is different:
+
+- A `dist_dir` that is not there raises `Failure`, and with `index_fallback` a missing
+  `index.html` raises `Invalid_argument`. Before, the server started and answered every
+  request with a 404. After a new build, start the program again.
+- Browsers keep only those files for a year that the manifest lists, because Vite puts a
+  hash into their names. They ask for the others each time. Before, everything was
+  `immutable`, also `index.html`: who had been there did not see a new release for a year.
+- Names that start with a dot, such as `.env` and `.vite/manifest.json`, are not shown, and
+  a link that leads out of the directory is not followed.
+- A path that ends like the name of a file, and is none, is a 404. Before, it got
+  `index.html`, so a browser took a page for a script.
+
+| Before | After |
+|---|---|
+| `Vite.mime_type_of path` | `Kirin.Media_type.(of_name default) path` |
+| `Vite.serve_file path` | `Kirin.file path req` |
+| `Vite.static_handler ~config ~manifest` | `Vite.static_routes ~config ()` |
+
+### `Handler.serve_static` of the Angular, Astro and Qwik adapters takes the request
+
+It asks `Kirin.Static.live` (#170), so a browser that has the file already gets a 304. The
+header fields of a file have names in small letters, such as `content-type`, and there are
+more of them. The names that start with a dot and the links out of the directory are gone,
+and so are paths with `..` that a program has decoded by itself. The same holds for the
+pages that were made before.
+
+```ocaml
+(* Before *)
+Handler.serve_static config request.path
+
+(* After *)
+Handler.serve_static config request
+```
+
+### Pages of `Kirin_angular` are private unless the configuration says otherwise
+
+`Handler.default_config` said `public, max-age=3600` for every page that the engine
+makes. The engine gets the cookies of the request, so a page can be for one user, and
+the default is `private, no-cache` now (#170).
+
+```ocaml
+(* As before, when the pages are the same for everybody *)
+let config =
+  { Handler.default_config with cache_control = Some "public, max-age=3600" }
+```
 
 ### TanStack `default_error_handler` takes a request and hides the exception
 
@@ -1832,26 +2430,6 @@ let post_loader ~url:_ ~(params : Kirin.Request.params) =
   match List.assoc_opt "id" params with
   | Some id -> Kirin_solid.Router.Data (`String id)
   | None -> Kirin_solid.Router.NotFound
-```
-
-### `Kirin_mcp.Client.t` has a new field
-
-The `Kirin_mcp.Client.t` record has a new field,
-`default_deadline : deadline option` (#86). Code that builds a
-`Client.t` record no longer compiles. `Client.create transport` and
-`Kirin_mcp.create_client transport` compile unchanged. Both take a new
-optional `?deadline`.
-
-#### Migration
-
-```ocaml
-(* Before *)
-let client =
-  { Kirin_mcp.Client.transport; server_capabilities = None;
-    server_info = None; request_id = 0 }
-
-(* After *)
-let client = Kirin_mcp.Client.create transport
 ```
 
 ### `cors` takes the origins, and needs no lists of methods and headers

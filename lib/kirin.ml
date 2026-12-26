@@ -5,7 +5,6 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
@@ -40,6 +39,7 @@ let json_string = Response.json_string
 let empty = Response.empty
 let redirect = Response.redirect
 let redirect_permanent = Response.redirect_permanent
+let redirect_local = Response.redirect_local
 let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
@@ -69,15 +69,14 @@ let through = Router.through
 
 (** {1 Middleware} *)
 
-let logger = Middleware.logger
 let on_response = Middleware.on_response
 let on_problem = Middleware.on_problem
 let time_limit = Middleware.time_limit
+let provide = Middleware.provide
 let behind_proxies = Proxies.trust
 let canonical = Proxies.canonical
 let cors = Cors.allow
 let security_headers = Security_headers.add
-let timing = Middleware.timing
 let pipeline = Middleware.pipeline
 
 (** {1 Server} *)
@@ -91,9 +90,11 @@ type config = Server.config
 let default_config = Server.default_config
 module Limits = Kirin_http.Limits
 
-(** {1 Static Files} *)
+(** {1 Files} *)
 
-let static = Static.static
+let static = Static.middleware
+let file = Static.file
+let attachment = Response.attachment
 
 (** {1 Cookie Shortcuts} *)
 
@@ -107,29 +108,22 @@ let delete_cookie_signed = Cookie.Signed.delete
 
 (** {1 Compression} *)
 
-let compress = Compress.middleware
-let compress_gzip = Compress.compress_gzip
-let compress_deflate = Compress.compress_deflate
+let compress ?min_size handler = Compress.middleware ?min_size handler
 
 (** {1 Rate Limiting} *)
 
 let rate_limit ?key ~per requests =
   Ratelimit.middleware ?key (Ratelimit.create ~requests ~per)
 
-(** {1 ETag} *)
+(** {1 Caching} *)
 
-let etag = Etag.middleware
-let generate_etag = Etag.generate
-let with_etag etag resp =
-  Response.with_header "etag" (Etag.to_string etag) resp
+let etag = Conditional.middleware
+let with_etag = Etag.set
+let cache_control = Cache_control.middleware
 
 (** {1 Streaming} *)
 
-let stream = Stream.response
-let stream_file = Stream.file_response
-let stream_file_inline = Stream.file_inline
-let save_upload = Stream.save_upload
-let read_chunks = Stream.read_chunks
+let stream = Response.stream
 
 (** {1 Template Shortcuts} *)
 
@@ -175,31 +169,36 @@ module Router = Router
 module Middleware = Middleware
 module Server = Server
 module Static = Static
+module Media_type = Media_type
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
 module Ip = Ip
+module Origin = Origin
 module Proxies = Proxies
 module Cors = Cors
 module Security_headers = Security_headers
 module Template = Template
 module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
 module Hub = Hub
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
+module Schedule = Schedule
 module Health = Health
 module Metrics = Metrics
 module Db = Db
@@ -209,13 +208,11 @@ module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
 module Openapi = Openapi
 module Grpc = Grpc
-module Mcp = Mcp_adapter
 module WebRTC = Webrtc_adapter
-module Secure_random = Kirin_secure_random
+module Secure_random = Secure_random
 
 type webrtc_connection_state = Webrtc_adapter.connection_state =
   | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
 module I18n = I18n
 module Schema = Schema
 module Input = Input

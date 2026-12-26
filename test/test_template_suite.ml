@@ -407,7 +407,7 @@ let test_template_partial_fan_out_cycle_is_bounded () =
   let out = with_timeout (fun () -> render ~partials [] "{{> a}}") in
   check string "one x per budgeted expansion" (String.make Template.max_partial_expansions 'x') out
 
-(* The lines that [f] logs, as JSON. No logger domain runs in these tests, so every line is
+(* The lines that [f] logs, as JSON. The logger is not started in these tests, so every line is
    in the file when [f] returns. *)
 let log_of f =
   let path = Filename.temp_file "kirin-template" ".log" in

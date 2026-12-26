@@ -56,6 +56,4 @@ let routes = Kirin.router [
 
 let () =
   Kirin.start ~port:3000
-  @@ Kirin.logger
-  @@ Kirin.timing
   @@ routes

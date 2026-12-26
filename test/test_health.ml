@@ -60,6 +60,14 @@ let uptime () =
     (200, {|{"status":"healthy","uptime":90.0,"details":{}}|})
     (get health ask "/health")
 
+let build () =
+  with_server @@ fun ~now:_ ask ->
+  let health = H.create [] ~build:[ ("version", "1.4.2"); ("commit", "b1946ac") ] in
+  Alcotest.check answer "which version it is"
+    ( 200,
+      {|{"status":"healthy","build":{"version":"1.4.2","commit":"b1946ac"},"uptime":0.0,"details":{}}|} )
+    (get health ask "/health")
+
 let show = function
   | H.Healthy -> "healthy"
   | Degraded why -> "degraded: " ^ why
@@ -202,9 +210,15 @@ let ready () =
   Alcotest.(check bool) "but that server stops" true (is_ready of_a_server = Error H.Leaving)
 
 let names () =
-  match H.create [ ("db", healthy); ("disks", healthy); ("db", unhealthy) ] with
-  | (_ : H.t) -> Alcotest.fail "two checks have the same name"
-  | exception Invalid_argument _ -> ()
+  let refused what create =
+    match create () with
+    | (_ : H.t) -> Alcotest.failf "two %s have the same name" what
+    | exception Invalid_argument _ -> ()
+  in
+  refused "checks" (fun () ->
+    H.create [ ("db", healthy); ("disks", healthy); ("db", unhealthy) ]);
+  refused "parts of build" (fun () ->
+    H.create [] ~build:[ ("version", "1.4.2"); ("version", "1.4.3") ])
 
 let () =
   let case name fn = Alcotest.test_case name `Quick fn in
@@ -214,6 +228,7 @@ let () =
         [
           case "health" health;
           case "uptime" uptime;
+          case "build" build;
           case "a check that fails" failing_check;
           case "checks that are late" late_checks;
           case "a check that goes on" check_that_goes_on;

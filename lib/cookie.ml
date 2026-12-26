@@ -168,74 +168,26 @@ let delete t resp =
 
 module Signed = struct
   type cookie = t
+  type key = Signed_text.key
 
-  type key = { current : string; previous : string list }
+  let key = Signed_text.key
 
-  (* The output length of SHA-256. RFC 2104 section 3 discourages a shorter
-     HMAC key. *)
-  let min_key_length = 32
-
-  let key ?(previous = []) current =
-    if List.exists (fun k -> String.length k < min_key_length) (current :: previous) then
-      invalid_arg (Printf.sprintf "Cookie.Signed.key: a key needs %d bytes or more" min_key_length);
-    { current; previous }
-
-  type t = { cookie : cookie; key : key; valid_for : int }
+  type t = { cookie : cookie; text : Signed_text.t }
 
   let make ?domain ?path ?max_age ?secure ?http_only ?same_site ~key ~valid_for name =
-    if valid_for <= 0 then
-      invalid_arg (Printf.sprintf "Cookie.Signed.make: %S: valid_for is not positive" name);
-    { cookie = make ?domain ?path ?max_age ?secure ?http_only ?same_site name; key; valid_for }
+    {
+      cookie = make ?domain ?path ?max_age ?secure ?http_only ?same_site name;
+      text = Signed_text.make ~kind:"kirin signed cookie 1" ~key ~valid_for name;
+    }
 
-  (* Each field goes in after its length, so that no two different lists of
-     fields sign the same bytes. The first one names the format. *)
-  let signature t ~secret ~set_at ~valid_for value =
-    [ "kirin signed cookie 1"; t.cookie.name; set_at; valid_for; value ]
-    |> List.concat_map (fun field -> [ string_of_int (String.length field); ":"; field ])
-    |> Digestif.SHA256.hmacv_string ~key:secret
-    |> Digestif.SHA256.to_raw_string
-    |> Base64.encode_string ~pad:false ~alphabet:Base64.uri_safe_alphabet
-
-  let time = function
-    | Some clock -> Eio.Time.now clock
-    | None -> Time_compat.now ()
-
-  (* The time is rounded up, so that no value ends early. *)
-  let set ?clock t value resp =
-    let set_at = string_of_int (int_of_float (Float.ceil (time clock))) in
-    let valid_for = string_of_int t.valid_for in
-    let signature = signature t ~secret:t.key.current ~set_at ~valid_for value in
-    set t.cookie (String.concat "." [ set_at; valid_for; signature; value ]) resp
-
-  (* How far the clock of another server may be ahead, in seconds. Kerberos
-     recommends the same (RFC 4120 section 8.2). *)
-  let clock_skew = 300.
-
-  (* The value and the time it was set. *)
-  let read t ~now text =
-    match String.split_on_char '.' text with
-    | set_at :: valid_for :: given :: (_ :: _ as rest) -> (
-      let value = String.concat "." rest in
-      let signed_with secret =
-        Eqaf.equal given (signature t ~secret ~set_at ~valid_for value)
-      in
-      match int_of_string_opt set_at, int_of_string_opt valid_for with
-      | Some set_at, Some valid_for
-        when List.exists signed_with (t.key.current :: t.key.previous) ->
-        let age = now -. float_of_int set_at in
-        (* The declaration may have changed since. The shorter time counts. *)
-        if age >= -.clock_skew && age < float_of_int (min valid_for t.valid_for) then
-          Ok (set_at, value)
-        else Error `Expired
-      | (Some _ | None), (Some _ | None) -> Error `Invalid)
-    | [] | [ _ ] | [ _; _ ] | [ _; _; _ ] -> Error `Invalid
+  let set ?clock t value resp = set t.cookie (Signed_text.write ?clock t.text value) resp
 
   let get ?clock t req =
-    let now = time clock in
     let answers =
       List.filter_map
         (fun (name, text) ->
-          if String.equal name t.cookie.name then Some (read t ~now text) else None)
+          if String.equal name t.cookie.name then Some (Signed_text.read ?clock t.text text)
+          else None)
         (get_all req)
     in
     (* When both were set in the same second, the later one in the request is
