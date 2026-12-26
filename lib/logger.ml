@@ -143,7 +143,7 @@ let write { format; output; errors; _ } ~says_all entry =
   let { channel; is_terminal } =
     match entry.level with
     | Debug | Info -> output
-    | Warn | Error -> Option.value errors ~default:output
+    | Warn | Error -> output
   in
   let line =
     line (match format with Some format -> format | None -> if is_terminal then `Text else `Json)

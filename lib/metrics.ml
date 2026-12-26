@@ -74,7 +74,7 @@ let is_name text =
 let series_of kind name =
   match kind with
   | `Counter | `Gauge -> [ name ]
-  | `Histogram -> [ name; name ^ "_bucket"; name ^ "_sum"; name ^ "_count" ]
+  | `Histogram -> [ name ]
 
 let check kind name labels =
   let refuse_if wrong why =
@@ -183,7 +183,7 @@ let histogram ?buckets t name ~help : unit histogram = histogram_by ?buckets t n
 
 let observe (histogram : _ histogram) value x =
   let { buckets; above; sum } = cell_of histogram value in
-  (match List.find_opt (fun (bound, _) -> x <= bound) buckets with
+  (match List.find_opt (fun (bound, _) -> x < bound) buckets with
    | Some (_, count) -> Atomic.incr count
    | None -> Atomic.incr above);
   add_to sum x

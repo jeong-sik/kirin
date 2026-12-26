@@ -113,7 +113,7 @@ let exporting tracer ~clock ~mono_clock fn =
    https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding *)
 
 let text s = `String (Octets.to_utf_8 s)
-let int64 n = `String (string_of_int n)
+let int64 n = `Int n
 
 let double x =
   if Float.is_finite x then `Float x

@@ -561,7 +561,7 @@ let next_request c application =
       application.on_finished head
         {
           status = c.status;
-          sent = Output.sent c.output - sent_before;
+          sent = Output.sent c.output;
           seconds = Timers.now timers -. start;
           ending;
         }

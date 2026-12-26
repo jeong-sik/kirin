@@ -13,7 +13,8 @@ let error_type ({ ending; status; _ } : Finished.t) =
   match ending, Option.map Http.Status.to_int status with
   | Whole, Some status when status >= 500 -> Some (string_of_int status)
   | Whole, (Some _ | None) -> None
-  | (Cut | Stalled | Client_left | Stopped), _ -> Some (Finished.ending_to_string ending)
+  | Client_left, _ -> None
+  | (Cut | Stalled | Stopped), _ -> Some (Finished.ending_to_string ending)
 
 let error (request : Finished.t) =
   match request.ending with
