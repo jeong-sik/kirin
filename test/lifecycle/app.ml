@@ -91,8 +91,9 @@ let schedule fn ~env =
   Kirin.Schedule.run ~grace:config.grace ~env
     [ Kirin.Schedule.every 0.01 ~name:"the work" ~time_limit:infinity work ]
 
-let only_schedule fn =
-  in_a_switch (fun ~sw:_ ~env -> schedule fn ~env);
+let schedule_in_another_domain fn =
+  in_a_switch (fun ~sw:_ ~env ->
+    Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () -> schedule fn ~env));
   say "stopped"
 
 let server_and_schedule fn =
@@ -125,7 +126,7 @@ let () =
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
-  | "schedule" -> only_schedule (fun () -> Eio_unix.sleep 0.5)
+  | "schedule" -> schedule_in_another_domain (fun () -> Eio_unix.sleep 0.5)
   | "server-and-schedule" -> server_and_schedule (fun () -> Eio_unix.sleep 0.5)
   | "endless-schedule" -> server_and_schedule Eio.Fiber.await_cancel
   | "wait" -> wait_for_the_port ()

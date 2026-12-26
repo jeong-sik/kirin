@@ -390,7 +390,7 @@ let two_servers () =
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
 
-(* A run goes on to its end, also when the server next to it has stopped. *)
+(* A run goes on to its end, alone in a domain or next to a server that has stopped. *)
 let schedule () =
   List.iter
     (fun mode ->

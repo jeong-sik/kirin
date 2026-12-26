@@ -255,6 +255,13 @@ let stopping () =
   check_seconds "less patience" 2.
     (after_the_stop ~grace:2. world (fun () -> sleep world 100.))
 
+(* When it ends without a signal, as here, SIGTERM does again what it did before. *)
+let the_signals () =
+  in_a_world @@ fun world ->
+  Eio.Fiber.first (fun () -> Schedule.run ~env:world.env []) (fun () -> sleep world 1.);
+  let handler = Sys.signal Sys.sigterm Sys.Signal_default in
+  Alcotest.(check bool) "given back" true (handler = Sys.Signal_default)
+
 (* The work never hears of a stop here. *)
 let cancelled_at_work world fn =
   let never, _ = Eio.Promise.create () in
@@ -305,9 +312,10 @@ let what_the_log_says () =
     (List.hd (String.split_on_char '\n' too_slow))
     "Too slow: work: cancelled after 30s";
   check_log too_slow "Failed: work (1 in a row, next try within 60s): it took longer than 30s";
-  check_log
-    (log_of (fun () -> ignore (after_the_stop world Eio.Fiber.await_cancel : float)))
-    "Cancelling what did not end within 8s: work"
+  let endless = Schedule.every 1. ~name:"endless" ~time_limit:infinity Eio.Fiber.await_cancel in
+  let stopped = log_of (fun () -> run_for world 1000. [ every 1. (fun () -> Ok ()); endless ]) in
+  check_log stopped "Cancelling what did not end within 8s: endless";
+  Alcotest.(check bool) "only that" false (contains stopped "work")
 
 let a_cancellation_is_no_failure () =
   in_a_world @@ fun world ->
@@ -389,6 +397,7 @@ let () =
       ( "the end",
         [
           case "stopping" stopping;
+          case "the signals" the_signals;
           case "a cancellation is no failure" a_cancellation_is_no_failure;
         ] );
       ( "the rest",
