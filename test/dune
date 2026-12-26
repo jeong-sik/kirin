@@ -151,6 +151,13 @@
  (name test_fs_compat)
  (libraries kirin alcotest eio eio_main))
 
+; Files, and what a request asks about a version of them.
+
+(test
+ (name test_media_type)
+ (modules test_media_type)
+ (libraries kirin alcotest))
+
 (test
  (name test_trace)
  (libraries kirin alcotest hmap eio eio_main))

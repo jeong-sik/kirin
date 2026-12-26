@@ -100,6 +100,7 @@ let form_body t = Urlencoded.parse (body t)
 let content_type t = header "content-type" t
 
 let is_json t =
-  match content_type t with
-  | Some ct -> String.sub ct 0 (min 16 (String.length ct)) = "application/json"
+  match Option.map Header_value.main (content_type t) with
+  | Some media_type ->
+    media_type = "application/json" || String.ends_with ~suffix:"+json" media_type
   | None -> false

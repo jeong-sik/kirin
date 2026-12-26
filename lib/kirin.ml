@@ -186,6 +186,7 @@ module Router = Router
 module Middleware = Middleware
 module Server = Server
 module Static = Static
+module Media_type = Media_type
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
