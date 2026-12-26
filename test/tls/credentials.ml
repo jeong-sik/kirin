@@ -13,8 +13,10 @@ let subject text =
 (* A certificate for the owner of [key], who is called [who]. *)
 let sign ~extensions who key ~by:(signer, signing_key) =
   let request = get (X509.Signing_request.create (subject who) key) in
-  let valid_from = Option.get (Ptime.sub_span (now ()) day)
-  and valid_until = Option.get (Ptime.add_span (now ()) day) in
+  (* A certificate has no parts of a second. *)
+  let now = Ptime.truncate ~frac_s:0 (now ()) in
+  let valid_from = Option.get (Ptime.sub_span now day)
+  and valid_until = Option.get (Ptime.add_span now day) in
   match
     X509.Signing_request.sign request ~valid_from ~valid_until ~extensions signing_key
       (subject signer)

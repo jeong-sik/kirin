@@ -125,13 +125,17 @@ let ends_soon pair ~now =
   Ptime.Span.compare (Ptime.diff pair.valid_until now) renewed_before_the_end < 0
 
 let name_of text =
+  let refuse why =
+    invalid_arg (Printf.sprintf "Kirin_tls.Certificate.generate: %S: %s" text why)
+  in
   match Ipaddr.of_string text with
   | Ok address -> Address address
   | Error (`Msg _) -> (
     match Result.bind (Domain_name.of_string text) Domain_name.host with
+    (* "" and ".", the root of all names *)
+    | Ok host when Domain_name.count_labels host = 0 -> refuse "no host has this name"
     | Ok host -> Host host
-    | Error (`Msg why) ->
-      invalid_arg (Printf.sprintf "Kirin_tls.Certificate.generate: %S: %s" text why))
+    | Error (`Msg why) -> refuse why)
 
 let has certificate = function
   | Host host -> X509.Certificate.supports_hostname certificate host

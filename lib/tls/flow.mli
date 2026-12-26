@@ -15,7 +15,7 @@
     - A read never waits for the other side to read, unless that side asks for
       many new keys and takes no answer.
 
-    A flow belongs to the domain that has made it. *)
+    Only one domain may use a flow at a time. *)
 
 type t
 

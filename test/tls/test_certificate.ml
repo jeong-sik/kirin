@@ -192,7 +192,7 @@ let names_that_are_none () =
       match Certificate.generate names with
       | Ok _ | Error _ -> Alcotest.fail "it has to be refused"
       | exception Invalid_argument _ -> ())
-    [ []; [ "" ]; [ "localhost"; "a b" ]; [ "https://example.com" ] ]
+    [ []; [ "" ]; [ "." ]; [ "localhost"; "a b" ]; [ "https://example.com" ] ]
 
 let later days = Option.get (Ptime.add_span (Ptime_clock.now ()) (Ptime.Span.v (days, 0L)))
 
