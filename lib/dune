@@ -3,6 +3,7 @@
  (public_name kirin)
  (libraries
   eio
+  eio.unix
   eio_main
   http
   kirin_http
@@ -26,6 +27,7 @@
   kirin_mcp
   ocaml-webrtc
   hmap
+  mtime
   caqti
   caqti-eio
   caqti-eio.unix

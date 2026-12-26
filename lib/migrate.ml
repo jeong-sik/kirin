@@ -44,10 +44,13 @@ type error =
   | Unsupported_database
   | Duplicate_version of int
   | Changed_script of int
+  | Newer_version of int
   | Unknown_version of int
   | No_end of { version : int; line : int; opened_by : string }
   | Transaction_control of { version : int; line : int }
+  | Outside_transaction of { version : int; line : int }
   | Needs_postgresql of int
+  | Needs_two_connections of int
 
 type failure = { finished : int list; error : error }
 
@@ -59,14 +62,25 @@ let error_to_string = function
   | Duplicate_version version -> Printf.sprintf "two migrations have the version %d" version
   | Changed_script version ->
     Printf.sprintf "migration %d is applied, and its text has changed since then" version
+  | Newer_version version ->
+    Printf.sprintf "version %d is applied, which is above every migration in the list" version
   | Unknown_version version ->
     Printf.sprintf "version %d is applied, and no migration in the list has it" version
   | No_end { version; line; opened_by } ->
     Printf.sprintf "migration %d, line %d: this %s has no end" version line opened_by
   | Transaction_control { version; line } ->
     Printf.sprintf "migration %d, line %d: a script cannot start or end a transaction" version line
+  | Outside_transaction { version; line } ->
+    Printf.sprintf
+      "migration %d, line %d: SQLite refuses or ignores this in a transaction, and kirin runs a \
+       script in one. Send it with Kirin.Db.use before or after the migrations"
+      version line
   | Needs_postgresql version ->
     Printf.sprintf "migration %d: only PostgreSQL can run it without a transaction" version
+  | Needs_two_connections version ->
+    Printf.sprintf
+      "migration %d: a script without a transaction takes two connections, and max_size is 1"
+      version
 
 let failure_to_string { finished; error } =
   match finished with
@@ -98,9 +112,12 @@ let table_exists dialect =
 let create_table dialect =
   Db.exec_req
     (Printf.sprintf
-       "CREATE TABLE IF NOT EXISTS %s (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum \
-        TEXT NOT NULL, applied_at %s)"
+       "CREATE TABLE IF NOT EXISTS %s (version %s PRIMARY KEY, name TEXT NOT NULL, checksum TEXT \
+        NOT NULL, applied_at %s)"
        table_name
+       (match dialect with
+        | Script.Postgresql -> "BIGINT"
+        | Script.Sqlite -> "INTEGER")
        (match dialect with
         | Script.Postgresql -> "TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP"
         | Script.Sqlite -> "TEXT DEFAULT (datetime('now'))"))
@@ -124,11 +141,18 @@ let read_applied (module C : Db.CONNECTION) =
       Versions.add version { recorded_name; recorded_checksum; at })
     () Versions.empty
 
-(* The list has to explain everything that is applied. *)
+(* The list has to explain everything that is applied. From the lowest version
+   to the highest: the whole list is compared before a newer version shows. *)
 let check_applied migrations applied =
+  let is_newer version =
+    Versions.for_all
+      (fun known (_ : migration) -> known < version && Versions.mem known applied)
+      migrations
+  in
   each
     (fun (version, record) ->
       match Versions.find_opt version migrations with
+      | None when is_newer version -> stop (Newer_version (fst (Versions.max_binding applied)))
       | None -> stop (Unknown_version version)
       | Some { checksum; _ } when checksum <> record.recorded_checksum ->
         stop (Changed_script version)
@@ -166,7 +190,7 @@ let rec locked ?(waiting = false) db dialect f =
   | Ok (Some result) -> Ok result
   | Ok None ->
     if not waiting then Logger.info "Migrate: waiting for another process that migrates";
-    Eio.Time.sleep (Db.clock db) ask_again_after;
+    Eio.Time.Mono.sleep (Db.clock db) ask_again_after;
     locked ~waiting:true db dialect f
   | Error _ as error -> error
 
@@ -175,21 +199,30 @@ let rec locked ?(waiting = false) db dialect f =
 type target = Last of int | Down_to of int | All
 type direction = Up | Down of target
 
-let statements dialect direction { version; up; down; in_transaction; _ } =
+let check_statement dialect ~version (statement : Script.statement) =
+  let line = statement.line in
+  match Script.kind dialect statement with
+  | Script.Ordinary | Script.Savepoint -> Ok ()
+  | Script.Transaction_control -> stop (Transaction_control { version; line })
+  | Script.Outside_transaction -> stop (Outside_transaction { version; line })
+
+let statements db dialect direction { version; up; down; in_transaction; _ } =
   let script =
     match direction with
     | Up -> up
     | Down _ -> down
   in
-  match dialect, in_transaction with
-  | Script.Sqlite, false -> stop (Needs_postgresql version)
-  | Script.Sqlite, true | Script.Postgresql, (true | false) ->
-    (match Script.split dialect script with
-     | Error { line; opened_by } -> stop (No_end { version; line; opened_by })
-     | Ok statements ->
-       (match List.find_opt Script.controls_transaction statements with
-        | Some { line; _ } -> stop (Transaction_control { version; line })
-        | None -> Ok statements))
+  let* () =
+    match dialect, in_transaction with
+    | Script.Sqlite, false -> stop (Needs_postgresql version)
+    | Script.Postgresql, false when Db.max_size db < 2 -> stop (Needs_two_connections version)
+    | Script.Sqlite, true | Script.Postgresql, (true | false) -> Ok ()
+  in
+  match Script.split dialect (Byte_order_mark.strip script) with
+  | Error { line; opened_by } -> stop (No_end { version; line; opened_by })
+  | Ok statements ->
+    let* () = each (check_statement dialect ~version) statements in
+    Ok statements
 
 (* The text as it is. Caqti would read [?] and [$1] in it as parameters. *)
 let verbatim sql =
@@ -222,11 +255,14 @@ let close_after_use dialect (module C : Db.CONNECTION) =
    waits for the end of all older snapshots. SET has none. *)
 let stay_idle = Db.exec_req "SET LOCAL idle_in_transaction_session_timeout = 0"
 
+let record_applied (module C : Db.CONNECTION) migration =
+  C.exec insert_applied (migration.version, migration.name, migration.checksum)
+
 let perform db dialect direction migration statements connection =
   let (module C : Db.CONNECTION) = connection in
   let record () =
     match direction with
-    | Up -> C.exec insert_applied (migration.version, migration.name, migration.checksum)
+    | Up -> record_applied connection migration
     | Down _ -> C.exec delete_applied migration.version
   in
   if migration.in_transaction then begin
@@ -295,23 +331,28 @@ let run_one db dialect migrations direction (migration, statements) =
   | (Ok _ | Error (`Stop _)) as result -> result
   | Error (#Db.error as error) -> stop (Migration_failed { version = migration.version; error })
 
+(* Call [f] with what is applied, when the list explains it. *)
+let with_applied db dialect migrations f =
+  locked db dialect (fun ((module C : Db.CONNECTION) as connection) ->
+    let* exists = C.find (table_exists dialect) () in
+    let* () = if exists then Ok () else C.exec (create_table dialect) () in
+    let* applied = read_applied connection in
+    let* () = check_applied migrations applied in
+    f connection applied)
+
 let run db migrations direction =
   let prepare () =
     let* dialect = dialect_of db in
     let* migrations = by_version migrations in
     let* chosen =
-      locked db dialect (fun ((module C : Db.CONNECTION) as connection) ->
-        let* exists = C.find (table_exists dialect) () in
-        let* () = if exists then Ok () else C.exec (create_table dialect) () in
-        let* applied = read_applied connection in
-        let* () = check_applied migrations applied in
+      with_applied db dialect migrations (fun _ applied ->
         Ok (choose direction migrations applied))
     in
     let* scripts =
       List.fold_left
         (fun scripts migration ->
           let* scripts = scripts in
-          let* statements = statements dialect direction migration in
+          let* statements = statements db dialect direction migration in
           Ok ((migration, statements) :: scripts))
         (Ok []) chosen
     in
@@ -337,6 +378,21 @@ let down db migrations target =
      invalid_arg "Kirin.Migrate.down: Last needs a number that is not negative"
    | Last _ | Down_to _ | All -> ());
   run db migrations (Down target)
+
+let mark_applied db ~up_to migrations =
+  let mark () =
+    let* dialect = dialect_of db in
+    let* migrations = by_version migrations in
+    with_applied db dialect migrations (fun connection applied ->
+      let missing =
+        List.filter
+          (fun migration -> migration.version <= up_to)
+          (choose Up migrations applied)
+      in
+      let* () = each (record_applied connection) missing in
+      Ok (List.map (fun migration -> migration.version) missing))
+  in
+  Result.map_error plain_error (mark ())
 
 (* {1 Status} *)
 

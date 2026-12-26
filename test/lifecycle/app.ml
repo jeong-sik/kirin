@@ -40,6 +40,11 @@ let routes =
          Kirin.get "/endless" (fun _ ->
            say "working";
            Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> say "cancelled"));
+         (* Like a statement that a database has not answered yet. *)
+         Kirin.get "/stuck" (fun _ ->
+           say "working";
+           Eio.Cancel.protect (fun () -> sleep 60.);
+           Kirin.text "late");
          Kirin.get "/news" (fun req ->
            say "working";
            Kirin.Sse.follow news req
@@ -54,13 +59,29 @@ let routes =
            Kirin.text "soon");
        ])
 
-let run ~after () =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  Eio.Switch.on_release sw (fun () -> say "closed the database");
+(* It never ends, not even when it is cancelled. *)
+let hang () = say "hanging"; while true do Unix.sleepf 1. done
+
+let in_a_switch fn = Eio_main.run @@ fun env -> Eio.Switch.run @@ fun sw -> fn ~sw ~env
+
+let run ?(close = fun () -> say "closed the database") ?(after = ignore) () =
+  in_a_switch @@ fun ~sw ~env ->
+  Eio.Switch.on_release sw close;
   Kirin.run ~config ~on_ready ~sw ~env routes;
   say "stopped";
   after ()
+
+let two_servers () =
+  in_a_switch @@ fun ~sw ~env ->
+  let serve () = Kirin.run ~config ~on_ready ~sw ~env routes; say "stopped" in
+  Eio.Fiber.both serve serve
+
+(* The program waits, because the other server may give the port up. *)
+let wait_for_the_port () =
+  in_a_switch @@ fun ~sw ~env ->
+  match Kirin.run ~config ~on_ready ~sw ~env routes with
+  | () -> failwith "the port was free"
+  | exception Kirin.Server.Cannot_listen _ -> say "waiting"; sleep 60.
 
 (* Of two workers, one that goes on after SIGTERM. *)
 let stubborn_worker () =
@@ -73,9 +94,11 @@ let () =
   ignore (Unix.setsid () : int);
   match Sys.argv.(1) with
   | "start" -> Kirin.start ~config ~on_ready routes
-  | "run" -> run ~after:ignore ()
-  (* What comes after the server never ends, not even when it is cancelled. *)
-  | "hang" -> run ~after:(fun () -> say "hanging"; while true do Unix.sleepf 1. done) ()
+  | "run" -> run ()
+  | "hang" -> run ~after:hang ()
+  | "hang-at-close" -> run ~close:hang ()
+  | "two" -> two_servers ()
+  | "wait" -> wait_for_the_port ()
   | "cluster" ->
     Kirin.Cluster.start ~workers:2 (fun () -> Kirin.start ~config ~on_ready routes);
     say "all workers have ended"

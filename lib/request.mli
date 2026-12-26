@@ -120,8 +120,10 @@ val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result
         Kirin.redirect "/welcome"
     ]}
     An exception of [fn] is logged. A server that stops waits for [fn] as long as
-    for a request, see {!Server.config}. Nothing limits how many of them run at
-    the same time. *)
+    for a request, see {!Server.config}, and cancels it then. Nothing limits how
+    many of them run at the same time.
+
+    Call it in the domain of the handler; [fn] runs there too. *)
 val background : t -> (unit -> unit) -> unit
 
 (** [stopping req] is resolved when the server takes no new clients any more and

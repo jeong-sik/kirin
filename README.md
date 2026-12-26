@@ -253,9 +253,9 @@ let () =
   container it needs `~host:"0.0.0.0"`.
 - One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
   more. Handlers then run at the very same time, and what they share needs a lock.
-- SIGTERM and Ctrl-C stop it. Running requests get their responses, event streams
-  and WebSockets end, and `Kirin.run` returns. What belongs to `sw`, such as the
-  database, is closed after that.
+- SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
+  the streams of `Kirin.Sse.follow` end, and `Kirin.run` returns. What belongs to
+  `sw`, such as the database, is closed after that.
 
 [API.md](./docs/API.md#stopping) has the settings, and how long Docker,
 Kubernetes and others wait for a program to stop.

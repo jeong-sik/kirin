@@ -77,27 +77,51 @@ let on_event (event : Listener.event) =
 
 (* Serving *)
 
+(* What all domains of a server count together. *)
+type counts = {
+  slots : Listener.slots;
+  in_the_background : int Atomic.t;
+}
+
+let counts config =
+  { slots = Listener.slots config.max_connections; in_the_background = Atomic.make 0 }
+
+let what_is_left { slots; in_the_background } =
+  Printf.sprintf "Open connections: %d, work in the background: %d"
+    (Listener.open_connections slots) (Atomic.get in_the_background)
+
 (* Runs [fn] as long as it needs, but not longer than the server. *)
-let background ~sw fn =
-  Eio.Fiber.fork ~sw (fun () ->
-    match fn () with
-    | () -> ()
-    | exception exn when not (Eio.Fiber.is_cancelled ()) ->
-      Logger.error "Failed in the background: %s"
-        (Failures.with_backtrace exn (Printexc.get_raw_backtrace ())))
+let background ~sw { in_the_background; _ } fn =
+  let run () =
+    Atomic.incr in_the_background;
+    Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)
+  in
+  if Option.is_some (Eio.Switch.get_error sw) then
+    Logger.error "Not done in the background: the server has already stopped"
+  else
+    Eio.Fiber.fork ~sw (fun () ->
+      try run ()
+      with exn ->
+        let backtrace = Printexc.get_raw_backtrace () in
+        (match exn with
+         | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()
+         | _ -> Logger.error "Failed in the background: %s" (Failures.with_backtrace exn backtrace));
+        (* When it was cancelled, that is what the switch has to see, whatever
+           [fn] has made of it. *)
+        Eio.Fiber.check ())
 
 (* Serves the connections of one domain. *)
-let listen ~config ~leaving ~stop ~slots ~env socket handler =
+let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let share sw =
-    let server = { Request.leaving; stopping = stop; background = background ~sw } in
+    let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond request =
       let req = Request.of_connection ~server request in
       Response.to_http ?accept:(Request.header accept_field req) (handler req)
     in
     Connection.share ~sw ~limits:config.limits ~clock ~mono_clock { respond; on_failure; report }
   in
-  Listener.run ~leaving ~stop ~slots ~on_event ~mono_clock share socket
+  Listener.run ~leaving ~stop ~slots:counts.slots ~on_event ~mono_clock share socket
 
 (* Pool and Health measure time on this global clock. *)
 let set_clock env =
@@ -107,8 +131,7 @@ let never () = fst (Eio.Promise.create ())
 
 let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
   set_clock env;
-  let slots = Listener.slots config.max_connections in
-  listen ~config ~leaving:stop ~stop ~slots ~env socket handler
+  listen ~config ~leaving:stop ~stop ~counts:(counts config) ~env socket handler
 
 (* Listening *)
 
@@ -165,44 +188,90 @@ let announce address = Printf.printf "🦒 Kirin running on %s\n%!" (url address
 
 (* Stopping *)
 
-(* The status that a shell has for a program that SIGINT ended. *)
-let interrupted = 130
-
-(* Without a handler, SIGALRM ends the process. That works also when nothing in
-   the process does. *)
-let set_alarm seconds =
-  Sys.set_signal Sys.sigalrm Signal_default;
-  let status = { Unix.it_interval = 0.; it_value = seconds } in
-  ignore (Unix.setitimer ITIMER_REAL status : Unix.interval_timer_status)
-
-let no_alarm = 0.
-
 let stop_on_signal ~sw ~within =
   if not (within > 0.) then invalid_arg "Kirin.Server.stop_on_signal: within <= 0";
+  let part = Stop_signals.register ~within () in
+  Eio.Switch.on_release sw (fun () -> Stop_signals.unregister part);
   let stop, resolve = Eio.Promise.create () in
-  let asked = Atomic.make false and came = Eio.Condition.create () in
-  (* This runs in the middle of anything, in any domain. Of Eio it may call
-     [Condition.broadcast] and nothing else. *)
-  let on_signal signal =
-    if not (Atomic.exchange asked true) then begin
-      if within < infinity then set_alarm within;
-      Eio.Condition.broadcast came
-    end
-    else if signal = Sys.sigint then Unix._exit interrupted
-  in
-  let before =
-    List.map
-      (fun signal -> (signal, Sys.signal signal (Signal_handle on_signal)))
-      [ Sys.sigterm; Sys.sigint ]
-  in
-  Eio.Switch.on_release sw (fun () ->
-    List.iter (fun (signal, behaviour) -> Sys.set_signal signal behaviour) before;
-    if Atomic.get asked then set_alarm no_alarm);
   Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Condition.loop_no_mutex came (fun () -> if Atomic.get asked then Some () else None);
+    Stop_signals.await ();
     Eio.Promise.resolve resolve ();
     `Stop_daemon);
   stop
+
+let go_on = Stop_signals.go_on
+
+(* What was cancelled has this long to end. The program goes on without what takes
+   longer, such as a statement that a database does not answer. *)
+let after_cancelling = 1.
+
+(* Listens and serves, until [await_stop] has returned and the steps are over. *)
+let run_until await_stop ~config ~on_ready ~sw ~env handler =
+  Fs_compat.set_fs (Eio.Stdenv.fs env);
+  set_clock env;
+  Logger.start sw;
+  let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
+  let counts = counts config in
+  let leaving, leave = Eio.Promise.create () in
+  let closed, close = Eio.Promise.create () in
+  let serve () =
+    Eio.Switch.run ~name:"server" @@ fun server ->
+    let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
+    (* A client that comes later is refused, and does not wait in the queue of a
+       socket that nobody looks at. *)
+    Eio.Fiber.fork_daemon ~sw:server (fun () ->
+      Eio.Promise.await closed;
+      Eio.Net.close socket;
+      `Stop_daemon);
+    Eio.Fiber.fork_daemon ~sw:server (fun () ->
+      on_ready (Eio.Net.listening_addr socket);
+      `Stop_daemon);
+    let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
+    let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
+    Eio.Fiber.all (serve_here :: List.init (config.domains - 1) (fun _ -> serve_elsewhere))
+  in
+  (* On the switch of the program, so that this function can return although
+     something in there does not end. *)
+  let enough, set_enough = Eio.Promise.create () in
+  let ended =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+      Eio.Fiber.first serve (fun () -> Eio.Promise.await enough))
+  in
+  let cancel () =
+    Eio.Promise.resolve set_enough ();
+    Eio.Cancel.protect @@ fun () ->
+    Eio.Fiber.first
+      (fun () ->
+        match Eio.Promise.await ended with
+        | Ok () | Error (Eio.Cancel.Cancelled _) -> ()
+        | Error exn -> Logger.error "Failed while it was cancelled: %s" (Printexc.to_string exn))
+      (fun () ->
+        sleep after_cancelling;
+        Logger.error "Going on without what cannot be cancelled. %s" (what_is_left counts))
+  in
+  let stop_in_steps () =
+    await_stop ();
+    Logger.info "Stopping";
+    Eio.Promise.resolve leave ();
+    sleep config.notice;
+    Eio.Promise.resolve close ();
+    sleep config.grace
+  in
+  match
+    Eio.Fiber.first
+      (fun () -> Some (Eio.Promise.await ended))
+      (fun () -> stop_in_steps (); None)
+  with
+  | Some (Ok ()) -> Logger.info "Stopped"
+  | Some (Error exn) -> raise exn
+  | None ->
+    Logger.warn "Cancelling what did not end within %gs. %s" config.grace (what_is_left counts);
+    cancel ();
+    Logger.info "Stopped"
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    cancel ();
+    Printexc.raise_with_backtrace exn backtrace
 
 let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw ~env handler =
   let config =
@@ -213,46 +282,19 @@ let run ?(config = default_config) ?host ?port ?stop ?(on_ready = announce) ~sw 
     }
   in
   check config;
-  (* This comes first, because a switch undoes the last thing first: the alarm
-     has to be there while everything else is undone. *)
-  let stop =
-    match stop with
-    | Some stop -> stop
-    | None -> stop_on_signal ~sw ~within:(config.notice +. config.grace +. config.cleanup)
-  in
-  Fs_compat.set_fs (Eio.Stdenv.fs env);
-  set_clock env;
-  Logger.start sw;
-  let slots = Listener.slots config.max_connections in
-  let leaving, leave = Eio.Promise.create () in
-  let closed, close = Eio.Promise.create () in
-  Eio.Switch.run ~name:"server" @@ fun server ->
-  let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
-  let serve_here () = listen ~config ~leaving ~stop:closed ~slots ~env socket handler in
-  let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
-  let serve () =
-    Eio.Fiber.all
-      ((fun () -> on_ready (Eio.Net.listening_addr socket))
-       :: serve_here
-       :: List.init (config.domains - 1) (fun _ -> serve_elsewhere))
-  in
-  let stop_in_steps () =
-    let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
-    Eio.Promise.await stop;
-    Logger.info "Stopping";
-    Eio.Promise.resolve leave ();
-    sleep config.notice;
-    Eio.Promise.resolve close ();
-    (* A client that comes now is refused, and does not wait in the queue of a
-       socket that nobody looks at. *)
-    Eio.Net.close socket;
-    sleep config.grace;
-    Logger.warn "Cancelling what did not end within %gs. Open connections: %d" config.grace
-      (Listener.open_connections slots)
-  in
-  Eio.Fiber.first serve stop_in_steps;
-  Logger.info "Stopped"
+  let run_until await_stop = run_until await_stop ~config ~on_ready ~sw ~env handler in
+  match stop with
+  | Some stop -> run_until (fun () -> Eio.Promise.await stop)
+  | None ->
+    let { notice; grace; cleanup; _ } = config in
+    let within = notice +. grace +. after_cancelling +. cleanup in
+    let part = Stop_signals.register ~within ~cleanup () in
+    Fun.protect ~finally:(fun () -> Stop_signals.unregister part) @@ fun () ->
+    if Stop_signals.has_come () then
+      Logger.warn "No server is started, because the program was asked to end"
+    else run_until Stop_signals.await
 
 let start ?config ?host ?port ?on_ready handler =
+  Fun.protect ~finally:go_on @@ fun () ->
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw -> run ?config ?host ?port ?on_ready ~sw ~env handler
