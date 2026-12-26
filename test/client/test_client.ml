@@ -142,6 +142,7 @@ let text ?(status = `OK) ?(headers = []) s : Response.t =
   { status; headers = Http.Header.of_list headers; body = String s }
 
 let stream ?length ?(headers = []) write : Response.t =
+  let write { Response.send; _ } = write send in
   { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
 
 let on_failure _ failure =

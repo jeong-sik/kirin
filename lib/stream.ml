@@ -139,7 +139,8 @@ let file ~headers ~chunk_size path =
   match Fs_compat.regular_file_size path with
   | None -> Response.not_found ()
   | Some length ->
-    { head with body = Response.Stream { length = Some length; write = write_file ~path ~length ~chunk_size } }
+    let write { Response.send; _ } = write_file ~path ~length ~chunk_size send in
+    { head with body = Response.Stream { length = Some length; write } }
 
 (** Create a file download response with streaming. *)
 let file_response ?filename ?content_type ?(chunk_size = default_chunk_size) path =

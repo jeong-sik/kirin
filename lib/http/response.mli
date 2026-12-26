@@ -7,6 +7,19 @@
     middleware set goes stale as soon as another one changes the body, and the
     client then waits for bytes that do not come. *)
 
+(** What the function gets that produces a streamed body. *)
+type streamed = {
+  send : string -> unit;
+      (** Sends the next bytes of the body, and returns when the operating
+          system has taken them. *)
+  stopping : unit Eio.Promise.t;
+      (** Resolved when the server wants to stop. It waits until the function
+          has returned: a body without an end has to end then. *)
+  timers : Timers.t option;
+      (** The ones of the server. [None] when no server sends the body, but a
+          test reads it. *)
+}
+
 (** What the protocol gets that a connection was upgraded to. *)
 type upgraded = {
   flow : Eio.Flow.two_way_ty Eio.Resource.t;
@@ -27,7 +40,7 @@ type upgraded = {
 
 type body =
   | String of string
-  | Stream of { length : int option; write : (string -> unit) -> unit }
+  | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
       (** For a 101: what goes on with the connection after the head. When the
           function returns, the connection closes as it does after a last
