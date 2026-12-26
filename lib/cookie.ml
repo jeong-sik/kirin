@@ -156,7 +156,7 @@ let send t ~lifetime value resp =
   let others = List.filter (fun line -> not (sets t line)) in
   let headers = Http.Header.update_all (Response.headers resp) set_cookie others in
   let domain = Option.fold t.domain ~none:"" ~some:(fun d -> "; Domain=" ^ d) in
-  Response.with_header set_cookie
+  Response.add_header set_cookie
     (String.concat "" [ t.name; "="; value; domain; "; Path="; t.path; lifetime; t.flags ])
     { resp with Response.headers }
 

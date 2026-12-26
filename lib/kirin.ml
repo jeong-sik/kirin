@@ -36,23 +36,18 @@ let text = Response.text
 let html = Response.html
 let json = Response.json
 let json_string = Response.json_string
+let data = Response.data
 let empty = Response.empty
 let redirect = Response.redirect
-let redirect_permanent = Response.redirect_permanent
 let redirect_local = Response.redirect_local
 let problem = Response.problem
 let not_found = Response.not_found
 let bad_request = Response.bad_request
 let server_error = Response.server_error
 let htmx = Response.htmx
-let with_header = Response.with_header
+let set_header = Response.set_header
+let add_header = Response.add_header
 let with_status = Response.with_status
-
-(** {1 Response Inspection} *)
-
-let response_body = Response.body
-let response_status = Response.status_code
-let response_header = Response.header
 
 (** {1 Routing} *)
 
@@ -125,20 +120,6 @@ let cache_control = Cache_control.middleware
 
 let stream = Response.stream
 
-(** {1 Template Shortcuts} *)
-
-type template = Template.t
-type template_context = Template.context
-let template_parse = Template.parse
-let template_parse_exn = Template.parse_exn
-let template_context_empty = Template.empty_context
-let template_context = Template.context
-let template_context_of = Template.context_of
-let template_render = Template.render
-let template_html = Template.html
-let template_interpolate = Template.interpolate
-let html_escape = Template.html_escape
-
 (** {1 TLS Shortcuts} *)
 
 let tls_config = Tls_config.make
@@ -210,9 +191,6 @@ module Openapi = Openapi
 module Grpc = Grpc
 module WebRTC = Webrtc_adapter
 module Secure_random = Secure_random
-
-type webrtc_connection_state = Webrtc_adapter.connection_state =
-  | New | Connecting | Connected | Disconnected | Failed | Closed
 module I18n = I18n
 module Schema = Schema
 module Input = Input

@@ -122,7 +122,7 @@ let through ?min_size ?types ?pool ?(headers = with_gzip) response =
   Compress.middleware ?min_size ?types ?pool (fun _ -> response) (request headers)
 
 let test_page () =
-  let response = through (Kirin.html page |> Kirin.with_header "Content-Length" "5000") in
+  let response = through (Kirin.html page |> Kirin.set_header "Content-Length" "5000") in
   check (option string) "coding" (Some "gzip") (header "content-encoding" response);
   check (option string) "for caches" (Some "Accept-Encoding") (header "vary" response);
   check (option string) "type" (Some "text/html; charset=utf-8") (header "content-type" response);
@@ -132,7 +132,9 @@ let test_page () =
 (* RFC 9530. A client that compares them with the bytes that it got would refuse the page. *)
 let test_digests () =
   let digests = [ "Content-Digest", "sha-256=:a:"; "Repr-Digest", "sha-256=:b:" ] in
-  let response = Response.with_headers digests (Kirin.text page) in
+  let response =
+    Response.make ~headers:(("Content-Type", "text/plain") :: digests) (`String page)
+  in
   let digests_of answer = List.map (fun (name, _) -> header name answer) digests in
   check (list (option string)) "of other bytes" [ None; None ] (digests_of (through response));
   check (list (option string)) "of these bytes" [ Some "sha-256=:a:"; Some "sha-256=:b:" ]
@@ -146,16 +148,16 @@ let check_untouched what ~vary response answer =
   check (option string) (what ^ ": vary") vary (header "vary" answer)
 
 let left_alone what ?(vary = None) response = check_untouched what ~vary response (through response)
-let of_type content_type content = Response.with_header "Content-Type" content_type content
+let of_type content_type content = Response.set_header "Content-Type" content_type content
 
 let test_left_alone () =
   let bytes = Response.make (`String page) in
   left_alone "a small page" (Kirin.text (lines 1023));
   left_alone "an image" (of_type "image/png" bytes);
   left_alone "no type" bytes;
-  left_alone "another coding" (Kirin.text page |> Kirin.with_header "Content-Encoding" "br");
+  left_alone "another coding" (Kirin.text page |> Kirin.set_header "Content-Encoding" "br");
   left_alone "no-transform"
-    (Kirin.text page |> Kirin.with_header "Cache-Control" "public, No-Transform");
+    (Kirin.text page |> Kirin.set_header "Cache-Control" "public, No-Transform");
   left_alone "a stream"
     (Response.stream ~headers:[ "Content-Type", "text/plain" ] (fun send -> send page));
   left_alone "a problem" (Kirin.problem `Conflict ~detail:page);
@@ -193,7 +195,7 @@ let test_vary () =
     Http.Header.get_multi (Response.headers (through ?headers response)) "vary"
   in
   let page = Kirin.text page in
-  let vary value response = Kirin.with_header "Vary" value response in
+  let vary value response = Kirin.add_header "Vary" value response in
   check (list string) "one line for all" [ "Origin, Accept-Language, Accept-Encoding" ]
     (vary_lines (page |> vary "Origin" |> vary "Accept-Language"));
   check (list string) "not twice" [ "Origin, accept-encoding" ]
@@ -330,7 +332,7 @@ let test_parts () =
   let answer = ask (("If-Range", compressed) :: with_gzip) in
   check int "not the rest of the compressed page" 200 (status answer);
   same_text "but all of it" page (gunzip (body answer));
-  let file = Kirin.text page |> Kirin.with_header "Accept-Ranges" "bytes" in
+  let file = Kirin.text page |> Kirin.set_header "Accept-Ranges" "bytes" in
   check (option string) "no promise of parts" None (header "accept-ranges" (through file))
 
 (* -- Long bodies ---------------------------------------------------------------------------------- *)

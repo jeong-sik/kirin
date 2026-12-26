@@ -5,7 +5,7 @@ open Alcotest
 open Test_helpers
 
 let cookie_line resp =
-  match Kirin.response_header "set-cookie" resp with
+  match Kirin.Response.header "set-cookie" resp with
   | Some line -> line
   | None -> Alcotest.fail "no set-cookie header"
 

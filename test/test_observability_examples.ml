@@ -57,7 +57,7 @@ let server_timing ~mono_clock handler req =
   let start = Eio.Time.Mono.now mono_clock in
   let response = handler req in
   let took = Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now mono_clock)) in
-  Kirin.with_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
+  Kirin.add_header "server-timing" (Printf.sprintf "app;dur=%.1f" (took /. 1e6)) response
 
 (* {1 Metrics} *)
 

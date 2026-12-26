@@ -24,12 +24,12 @@ let routes =
       (* As a middleware does that changes a body after its length was set. *)
       Kirin.get "/stale" (fun _ ->
         Kirin.text "short"
-        |> Kirin.with_header "Content-Length" "99999"
-        |> Kirin.with_header "content-length" "3"
-        |> Kirin.with_header "Transfer-Encoding" "gzip");
+        |> Kirin.add_header "Content-Length" "99999"
+        |> Kirin.add_header "content-length" "3"
+        |> Kirin.add_header "Transfer-Encoding" "gzip");
       Kirin.get "/big" (fun _ ->
         Kirin.text big_text
-        |> Kirin.with_header "content-length" (string_of_int (String.length big_text)));
+        |> Kirin.set_header "content-length" (string_of_int (String.length big_text)));
       Kirin.get "/chunks" (fun _ ->
         Kirin.stream (write_chunks [ "one,"; ""; "two,"; "three" ]));
       Kirin.get "/sized" (fun _ ->
@@ -44,13 +44,13 @@ let routes =
           Eio.Flow.copy (Eio.Flow.string_source big_text) sink));
       Kirin.get "/no-content" (fun _ -> Kirin.empty `No_content);
       Kirin.get "/not-modified" (fun _ ->
-        Kirin.empty `Not_modified |> Kirin.with_header "etag" {|"v1"|});
-      Kirin.get "/bye" (fun _ -> Kirin.text "bye" |> Kirin.with_header "Connection" "close");
+        Kirin.empty `Not_modified |> Kirin.set_header "etag" {|"v1"|});
+      Kirin.get "/bye" (fun _ -> Kirin.text "bye" |> Kirin.set_header "Connection" "close");
       Kirin.head "/chunks" (fun _ ->
         Kirin.stream (fun _ -> failwith "a HEAD request must not run the writer"));
       Kirin.head "/text" (fun _ -> Kirin.text "hello");
       Kirin.head "/known" (fun _ ->
-        Kirin.empty `OK |> Kirin.with_header "Content-Length" "12345") ]
+        Kirin.empty `OK |> Kirin.set_header "Content-Length" "12345") ]
 
 let exchange ?(handler = routes) wire = T.exchange handler wire
 

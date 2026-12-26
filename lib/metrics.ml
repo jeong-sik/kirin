@@ -277,9 +277,8 @@ let export t =
   Buffer.contents buffer
 
 let handler t (_ : Request.t) =
-  Response.make (`String (export t))
-  |> Response.with_headers
-       [ ("content-type", "text/plain; version=0.0.4; charset=utf-8"); ("cache-control", "no-store") ]
+  Response.data ~content_type:"text/plain; version=0.0.4; charset=utf-8" (export t)
+  |> Response.set_header "cache-control" "no-store"
 
 module Private = struct
   let gauge_of_some t name ~help read = make_number t `Gauge name ~help read

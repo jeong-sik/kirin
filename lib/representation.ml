@@ -88,7 +88,7 @@ let send (req : Request.t) t : Response.t =
         }
       | Outside ->
         problem `Requested_range_not_satisfiable t.headers
-        |> Response.with_header content_range (Printf.sprintf "bytes */%d" length))
+        |> Response.set_header content_range (Printf.sprintf "bytes */%d" length))
 
 let answer (req : Request.t) t =
   match
