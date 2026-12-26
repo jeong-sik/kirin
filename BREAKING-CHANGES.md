@@ -273,6 +273,269 @@ Some input is judged differently:
 - `3.0` is accepted as a whole number, and `0x10` in a query string is not.
 - At most 100 errors are listed, unless `decode` gets `~max_errors`.
 
+### Templates are parsed once, and a mistake in a template is an error
+
+`Template.render`, `Template.html`, `Kirin.template_render` and
+`Kirin.template_html` take a parsed template, not a string (#164).
+`Template.parse` returns a `Result`. `Template.parse_exn` raises
+`Invalid_argument` and is meant for templates in the program text: at the top
+level of a module it stops the program when it starts. A `partials` function
+returns a parsed template too.
+
+Text between two braces that is no tag used to be printed, or read as a
+variable without a value. Now `parse` refuses it:
+
+- a `{{` without its closing braces, as in `{{name}`;
+- a section that is not closed or closed in the wrong order, a second
+  `{{else}}`, and an `{{else}}` or an end tag without a section;
+- `{{#key}}...{{/key}}`, which did the same as `{{#if key}}` and was not
+  documented;
+- tags of other template languages (`{{^key}}`, `{{&key}}`, `{{a|b}}`,
+  `{{else if key}}`), keys with spaces, slashes or brackets (`{{first name}}`,
+  `{{a/b}}`, `{{x[0]}}`), and `@` names other than `@index`, `@first` and
+  `@last`;
+- a tag with a no-break space (U+00A0) or another invisible character in it,
+  which was a part of the name;
+- a comment `{{! ... }}` with a tag in it. It ended with that tag, and the rest
+  of it was on the page. Write `{{!-- ... --}}` around tags; such a comment has
+  to end with `--}}` now.
+
+Seven things render differently:
+
+- `{{else}}` belongs to the innermost open section. In `unless` and `each` it
+  used to be a variable without a value.
+- Inside `{{#each}}`, a name that the item does not have is looked up outside
+  of it. If a page and some of its items have a `description`, write
+  `{{this.description}}` for that of the item. A partial that includes itself for
+  the children of an item needs `{{#each this.children}}`, or an item without
+  children finds the children of its parent.
+- `{{this}}` is the current item, also when the item is an object. A field with
+  the name `this` is `{{this.this}}`.
+- `10.0` prints `10`, not `10.`, and large numbers keep all digits.
+- A number is not cut after 12 digits any more, so the error of a sum shows:
+  `9.99 +. 14.99 +. 69.04` prints `94.02000000000001`, not `94.02`. Pass an
+  amount as the text of `I18n.format_currency`, or round it before:
+  `Printf.sprintf "%.2f"`. `I18n.format_number` keeps all digits, too.
+- `0.0` counts as false.
+- A byte order mark (U+FEFF) at the start of a template is dropped.
+
+The context is a `Yojson.Safe.t` in every signature. A `Yojson.Basic.t` needs
+`(value :> Yojson.Safe.t)`.
+
+Removed: `Template.node`, `render_nodes`, `render_node`, `lookup`,
+`value_to_string`, `is_truthy` and `from_string`.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let template = "{{#admin}}<a href=/admin>{{label}}</a>{{/admin}}{{> footer}}"
+let partials = function "footer" -> Some "<footer>{{site}}</footer>" | _ -> None
+let handler _req = Kirin.template_html ~partials context template
+
+(* After *)
+let page = Kirin.template_parse_exn
+  "{{#if admin}}<a href=/admin>{{label}}</a>{{/if}}{{> footer}}"
+let footer = Kirin.template_parse_exn "<footer>{{site}}</footer>"
+let partials = function "footer" -> Some footer | _ -> None
+let handler _req = Kirin.template_html ~partials context page
+
+(* After: a template from a file *)
+let load path =
+  match Kirin.template_parse (Kirin.Fs_compat.load path) with
+  | Ok page -> page
+  | Error e -> failwith (path ^ ": " ^ Kirin.Template.error_to_string e)
+```
+
+### The locale is an argument, and an I18n catalogue does not change
+
+`I18n.set_locale`, `I18n.current_locale` and `I18n.set_locale_from_header` are
+removed (#164). They kept the locale of a request in the catalogue, which all
+requests share. `I18n.translate` needs `~locale`, and `I18n.translator` makes a
+translator for one locale.
+
+`create`, `add_translations`, `add_plural`, `set_fallback`, `load_json` and
+`load_directory` return a new catalogue and leave the old one as it is. Code
+that ignores the result adds nothing.
+
+A locale name has to be a language tag: `ko-KR`, not `ko_KR` or `korean`. Other
+names raise `Invalid_argument`. Upper and lower case mean the same.
+
+A text with plural forms shows its form `other` when `translate` gets no
+`~count`. It used to show the form for 1. A `count` in `~args` replaces the
+number of `~count` in the text.
+
+The type `I18n.translation` is removed; no function used it. The type
+`I18n.translator` now has the `unit` argument that `translator_for_header`
+always had.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let i18n = I18n.create ()
+let () = ignore (I18n.add_translations "ko" [ ("hi", "안녕") ] i18n)
+let handler req =
+  ignore (I18n.set_locale_from_header i18n (Request.header "accept-language" req));
+  Response.html (page ~lang:(I18n.current_locale i18n) (I18n.translate i18n "hi"))
+
+(* After *)
+let i18n = I18n.create () |> I18n.add_translations "ko" [ ("hi", "안녕") ]
+let handler req =
+  let header = Option.value (Request.header "accept-language" req) ~default:"" in
+  let locale = I18n.detect_locale i18n header in
+  Response.html (page ~lang:locale (I18n.translate i18n ~locale "hi"))
+  (* So that a cache does not give it to readers of other languages. *)
+  |> Response.with_header "vary" "Accept-Language"
+```
+
+### Plural forms: `Two`, and no English rule for unknown languages
+
+`I18n.plural_category` returns an option, and the type has a new constructor
+`Two` (#164). `None` means that kirin has no rule for the language; such
+languages used to get the English rule. `I18n.add_plural` raises
+`Invalid_argument` for them. There are rules for 217 languages, listed in
+`docs/API.md`.
+
+`add_plural` takes `?two`, and `one` is optional: Korean and Japanese need only
+`~other`. Calls that pass `~one` and `~other` compile as before.
+
+Some numbers have another form now:
+
+| Language | Number | Before | Now |
+|---|---|---|---|
+| Polish | 0, 5-21, 25-31, ... | other | many |
+| Czech, Slovak | 22-24, 32-34, ... | few | other |
+| Arabic | 2 | few | two |
+| Portuguese, not `pt-PT` | 0 | other | one |
+| Spanish, French, Italian, Portuguese | whole millions | other | many |
+| Croatian, Serbian, Bosnian | 2-4, 21-24, 31-34, ... | other | one, few |
+| Hebrew | 2 | other | two |
+| Hindi, Persian, Bengali, Zulu, ... | 0 | other | one |
+
+The last three rows are examples. Only 18 languages had a rule. All others used
+that of a language with the same first two letters, or the English one, and have
+their own now.
+
+A form that a text does not have falls back to `other`, so a Polish text without
+`~many` reads the same.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let form = match I18n.plural_category "ru" n with
+  | One -> "файл" | Few -> "файла" | Zero | Many | Other -> "файлов"
+
+(* After *)
+let form = match I18n.plural_category "ru" n with
+  | Some One -> "файл" | Some Few -> "файла"
+  | Some (Zero | Two | Many | Other) | None -> "файлов"
+```
+
+### Translation files are checked when they load
+
+`I18n.load_json` and `I18n.load_directory` return a `Result` (#164). They used to
+raise for a missing file or broken JSON, and to skip every value that was not a
+string.
+
+Nested objects are groups now: `{"nav": {"home": "Home"}}` has the key
+`nav.home`. An object with no other names than `zero`, `one`, `two`, `few`,
+`many` and `other` holds plural forms. These are errors:
+
+- a value that is a number, a boolean, a list or `null`;
+- a `{{` that is not closed, as in `Hello {{name}`;
+- a no-break space or another invisible one between the braces of a placeholder;
+- plural forms without `other`, or for a language without a plural rule;
+- next to `other` and another plural form, a name that is none, such as `=0`;
+- a key that is there twice;
+- a file name that is no language tag, such as `ko_KR.json` or `common.json`;
+- a directory without a `.json` file.
+
+`I18n.add_translations` and `I18n.add_plural` raise `Invalid_argument` for a text
+with a `{{` that is not closed, or with such a space.
+
+#### Migration
+
+```ocaml
+(* Before *)
+let i18n = I18n.create () |> I18n.load_directory ~path:"locales"
+
+(* After *)
+let i18n =
+  match I18n.load_directory ~path:"locales" (I18n.create ()) with
+  | Ok i18n -> i18n
+  | Error error -> failwith (I18n.load_error_to_string error)
+```
+
+### `Accept-Language` is matched by RFC 4647
+
+`I18n.detect_locale` and `I18n.translator_for_header` compare whole parts of a
+language tag, not the first two letters (#164). A request for a region finds the
+language: `ko-KR` finds `ko`. A request for a language finds a region: `pt`
+finds `pt-BR`. A request for one region does not find another: `en-US` alone does
+not find `en-GB`.
+
+Languages with several scripts are the exception. There, the usual script of the
+region decides: `zh-TW` finds `zh-Hant` or `zh-HK`, and does not find `zh-CN`.
+
+Weights are read by RFC 9110. A language with `q=0` is refused, and one with a
+malformed weight is ignored. `I18n.parse_accept_language` leaves both out, and
+`*` too.
+
+#### Migration
+
+Browsers send the language after the region (`en-US,en;q=0.9`), but other
+clients may send the region alone. If there is one translation per language,
+name it after the language alone:
+
+```ocaml
+(* Before: "ko-US" found this one *)
+I18n.add_translations "ko-KR" texts
+
+(* After: "ko-US", "ko-KR" and "ko" find this one *)
+I18n.add_translations "ko" texts
+```
+
+### Numbers, amounts and dates are written as in CLDR
+
+`I18n.format_number`, `I18n.format_currency` and `I18n.format_date` keep their
+types and return other texts (#164):
+
+| Call | Before | Now |
+|---|---|---|
+| `format_number (-123.)` | `-,123` | `-123` |
+| `format_number ~locale:"fr" 1234.5` | `1.234,5` | `1 234,5` (U+202F) |
+| `format_number ~locale:"ru" 1234.5` | `1.234,5` | `1 234,5` (U+00A0) |
+| `format_currency ~currency:"USD" 5.` | `$5` | `$5.00` |
+| `format_currency ~currency:"EUR" 5.` | `5 €` | `€5.00` |
+| `format_currency ~locale:"ko" ~currency:"JPY" 500.` | `¥500` | `JP¥500` |
+| `format_currency ~locale:"pl" ~currency:"PLN" 5.` | `5 PLN` | `5,00 PLN` |
+| `format_date ~locale:"en" ...` | `01/05/2024` | `2024-01-05` |
+| `format_date ~locale:"ko" ...` | `2024년 01월 05일` | `2024년 1월 5일` |
+| `format_date ~locale:"ja" ...` | `2024년 01월 05일` | `2024年1月5日` |
+| `format_date ~locale:"fr" ...` | `2024-01-05` | `05/01/2024` |
+| `format_date ~locale:"en-GB" ...` | `01/05/2024` | `2024-01-05` |
+
+18 languages have a format, alone and with their main region. Every other locale,
+such as `en-GB`, gets `1234.5`, `12.50 EUR` and `2024-01-05`; it used to get the
+format of a language with the same first two letters, or the English one.
+
+`en` is the default for `~locale`. Pass `~locale:"en-US"` for dates such as
+`01/05/2024`: a British reader takes that one for the first of May.
+
+#### Migration
+
+The space between an amount and its symbol is a no-break space:
+
+```ocaml
+(* Before *)
+assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99 €")
+
+(* After *)
+assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99\u{a0}€")
+```
+
 ### A streamed body is a function, and only the server frames it
 
 `Response.body` was `String | Stream of string option Eio.Stream.t |
