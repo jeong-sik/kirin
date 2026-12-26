@@ -198,7 +198,8 @@ let rec get_or_compute ~ttl ~keep t key compute =
       | Found value -> value
       | Wait_for running -> (
           match Eio.Promise.await running with
-          | Value value -> value
+          | Value value when keep value -> value
+          | Value _ -> get_or_compute ~ttl ~keep t key compute
           | Raised (error, backtrace) -> Printexc.raise_with_backtrace error backtrace
           | Abandoned -> get_or_compute ~ttl ~keep t key compute
           (* Only the fibers of Eio can wait. *)

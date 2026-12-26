@@ -188,7 +188,7 @@ let page t name =
     | None -> for_nobody_else (Response.not_found ())
     | Some file ->
       if not (is_like_a_file req) then Served_file.answer req file
-      else if asks_for media_type req then for_nobody_else (Served_file.answer req file)
+      else if asks_for media_type req && not (is_like_a_file req) then for_nobody_else (Served_file.answer req file)
       else for_nobody_else (Response.not_found ())
 
 let file ?content_type path =

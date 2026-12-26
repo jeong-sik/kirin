@@ -41,7 +41,7 @@ let about_content =
   [
     "content-type";
     "content-encoding";
-    "content-language";
+    "set-cookie";
     "content-length";
     "content-range";
     content_digest;

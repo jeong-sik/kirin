@@ -30,7 +30,7 @@ let default_config = {
   ssr_engine = None;
   server_routes = [];
   fallback_to_csr = true;
-  cache_control = Some Kirin.Cache_control.(to_string private_no_cache);
+  cache_control = Some "public, max-age=3600";
 }
 
 (** {1 Request Info} *)
