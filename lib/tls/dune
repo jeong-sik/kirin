@@ -4,6 +4,6 @@
  (name kirin_tls)
  (public_name kirin.tls)
  (private_modules generator)
- (libraries kirin_http tls x509 domain-name ipaddr ptime ptime.clock.os mirage-crypto-rng
-  mirage-crypto-rng.unix eio eio.unix unix cstruct)
+ (libraries kirin_http tls x509 domain-name ipaddr ptime ptime.clock.os mirage-crypto
+  mirage-crypto-rng mirage-crypto-rng.unix eio eio.unix unix cstruct)
  (instrumentation (backend bisect_ppx)))

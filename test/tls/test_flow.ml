@@ -1,3 +1,4 @@
+module Algorithms = Kirin_tls.Algorithms
 module Flow = Kirin_tls.Flow
 
 let run fn () = Eio_mock.Backend.run fn
@@ -104,6 +105,57 @@ let protocols () =
   Alcotest.(check string) "nothing in common"
     "refused: no application protocol, told: no application protocol"
     (chosen ~server_protocols:web ~client_protocols:[ "irc" ] ())
+
+(* What a server with [Algorithms] agrees on with a client that has [ciphers] and [groups],
+   which are all that the library has unless given. *)
+let chosen ?shows ?ciphers ?groups version =
+  let version = version, version in
+  let one, other = Pipe.create () in
+  let server, (_ : (Flow.t, Flow.error) result) =
+    Eio.Fiber.pair
+      (fun () ->
+        Flow.server
+          (Credentials.server ~version ?shows ~ciphers:Algorithms.ciphers
+             ~groups:Algorithms.groups ())
+          (Pipe.flow one))
+      (fun () ->
+        Flow.client (Credentials.client ~version ?ciphers ?groups ()) (Pipe.flow other))
+  in
+  match server with
+  | Error _ -> outcome server
+  | Ok tls -> (
+    match (Flow.session tls).ciphersuite with
+    | `AES_128_GCM_SHA256
+    | `ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+    | `ECDHE_RSA_WITH_AES_128_GCM_SHA256 -> "AES"
+    | `CHACHA20_POLY1305_SHA256
+    | `ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+    | `ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 -> "ChaCha20"
+    | other -> Fmt.to_to_string Tls.Ciphersuite.pp_ciphersuite other)
+
+let algorithms (name, version) =
+  let check what = Alcotest.(check string) (name ^ ", " ^ what) in
+  let cheap = if List.mem `GHASH Mirage_crypto.accelerated then "AES" else "ChaCha20" in
+  let rsa =
+    let key = X509.Private_key.generate ~bits:2048 `RSA in
+    let certificate, key =
+      Credentials.server_for Credentials.name ~key ~by:Credentials.trusted
+    in
+    [ certificate ], key
+  in
+  check "what is cheap here" cheap (chosen version);
+  check "the same for a key of RSA" cheap (chosen ~shows:rsa version);
+  let without_aes =
+    [ `CHACHA20_POLY1305_SHA256; `ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
+      `ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 ]
+  and only_aes =
+    [ `AES_128_GCM_SHA256; `ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+      `ECDHE_RSA_WITH_AES_128_GCM_SHA256 ]
+  in
+  check "a client without AES" "ChaCha20" (chosen ~ciphers:without_aes version);
+  check "a client that has nothing else" "AES" (chosen ~ciphers:only_aes version);
+  check "a client that wants finite fields" "refused: handshake failure"
+    (chosen ~shows:rsa ~groups:[ `FFDHE2048 ] version)
 
 let session () =
   let server, client = both () in
@@ -339,6 +391,7 @@ let tests =
       List.map (fun (name, version) -> case (name ^ ": texts arrive") (texts_arrive version)) versions
       @ [
           case "the protocol" (run protocols);
+          case "ciphers and groups" (run (fun () -> List.iter algorithms versions));
           case "what else is known" (run session);
           case "a certificate that nobody trusts" (run not_trusted);
           case "no TLS at all" (run without_tls);
