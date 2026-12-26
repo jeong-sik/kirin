@@ -29,15 +29,15 @@ type app = {
   mutable status : Unix.process_status option;
 }
 
-let launch mode arguments =
+(* [through] is a command that runs the program. *)
+let launch ?(through = []) mode arguments =
   let log = Filename.temp_file "kirin-lifecycle" ".log" in
   let output, its_output = Unix.pipe ~cloexec:true () in
   let its_log = Unix.openfile log [ O_WRONLY; O_CLOEXEC ] 0 in
   let its_input = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
+  let command = through @ ("./app.exe" :: mode :: arguments) in
   let pid =
-    Unix.create_process "./app.exe"
-      (Array.of_list ("app.exe" :: mode :: arguments))
-      its_input its_output its_log
+    Unix.create_process (List.hd command) (Array.of_list command) its_input its_output its_log
   in
   List.iter Unix.close [ its_input; its_output; its_log ];
   { pid; output; unread = ""; log; status = None }
@@ -90,9 +90,11 @@ let status app =
 
 let show_status : Unix.process_status -> string = function
   | WEXITED n -> Printf.sprintf "exit %d" n
-  | WSIGNALED n | WSTOPPED n ->
-    if n = Sys.sigalrm then "SIGALRM" else if n = Sys.sigkill then "SIGKILL"
-    else Printf.sprintf "signal %d" n
+  | WSIGNALED n | WSTOPPED n -> (
+      let names = [ (Sys.sigalrm, "SIGALRM"); (Sys.sigkill, "SIGKILL"); (Sys.sigterm, "SIGTERM") ] in
+      match List.assoc_opt n names with
+      | Some name -> name
+      | None -> Printf.sprintf "signal %d" n)
 
 (* The program says these lines, and ends with this status. *)
 let ends app ?(saying = []) how =
@@ -110,14 +112,21 @@ let kill_what_is_left app =
     ignore (Unix.waitpid [] app.pid : int * Unix.process_status)
   end
 
-let with_app ?(mode = "run") arguments fn =
-  let app = launch mode arguments in
+let with_app ?through ?(mode = "run") arguments fn =
+  let app = launch ?through mode arguments in
   Fun.protect
     ~finally:(fun () ->
       kill_what_is_left app;
       Unix.close app.output;
       Sys.remove app.log)
     (fun () -> fn app)
+
+(* Somebody presses Ctrl-C until that has an effect. *)
+let interrupt app =
+  eventually "Ctrl-C ends it" (fun () ->
+    match Unix.waitpid [ WNOHANG ] app.pid with
+    | 0, _ -> signal app Sys.sigint; None
+    | _, status -> app.status <- Some status; Some ())
 
 (* What the program says when everything goes well. *)
 let good_end = [ "stopped"; "closed the database" ]
@@ -248,9 +257,10 @@ let stopped_at_work app path =
 let running_request () =
   with_app [] @@ fun app ->
   let _, socket = stopped_at_work app "/slow" in
-  (* Only a person at a keyboard is in a hurry. *)
+  (* Some programs send both signals to say it once. *)
   await_log app "Stopping";
   signal app Sys.sigterm;
+  signal app Sys.sigint;
   check_response "the whole response" ~closes:true (200, "done") (response socket);
   ends app ~saying:good_end "exit 0"
 
@@ -266,6 +276,13 @@ let too_slow () =
   Alcotest.(check string) "no response" "" (everything socket);
   ends app ~saying:("cancelled" :: good_end) "exit 0";
   await_log app "Open connections: 1"
+
+(* The program goes on without what cannot be cancelled. *)
+let stuck () =
+  with_app [ "grace=0.2"; "cleanup=0.5" ] @@ fun app ->
+  let _, socket = stopped_at_work app "/stuck" in
+  ends app ~saying:[ "stopped" ] "SIGALRM";
+  Unix.close socket
 
 let streams () =
   with_app [ "domains=3" ] @@ fun app ->
@@ -316,7 +333,7 @@ let notice () =
   ask old "/";
   check_response "the last response of a connection" ~closes:true (200, "ok") (response old);
   Alcotest.(check string) "says so" "" (everything old);
-  signal app Sys.sigint;
+  interrupt app;
   ends app "exit 130"
 
 let after_the_notice () =
@@ -330,15 +347,50 @@ let in_a_hurry () =
   with_app [ "grace=60" ] @@ fun app ->
   let port, socket = stopped_at_work app "/endless" in
   await_refusal port;
-  signal app Sys.sigint;
+  interrupt app;
   ends app "exit 130";
   Unix.close socket
 
-let hanging () =
-  with_app ~mode:"hang" [ "grace=0.2"; "cleanup=0.5" ] @@ fun app ->
+(* An idle server needs nothing of its 60 seconds, and [cleanup] begins when it
+   has stopped. *)
+let hanging mode () =
+  with_app ~mode [ "grace=60"; "cleanup=0.5" ] @@ fun app ->
   ignore (port app : int);
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "hanging" ] "SIGALRM"
+
+(* As the first process of a container, which Linux protects from signals. *)
+let hanging_in_a_container () =
+  if Sys.getenv_opt "KIRIN_TEST_NAMESPACES" = None then Alcotest.skip ();
+  let through = [ "unshare"; "--user"; "--pid"; "--fork"; "--kill-child" ] in
+  with_app ~through ~mode:"hang" [ "cleanup=0.5" ] @@ fun app ->
+  ignore (port app : int);
+  let children = Printf.sprintf "/proc/%d/task/%d/children" app.pid app.pid in
+  let first_process = Scanf.sscanf (In_channel.with_open_bin children In_channel.input_all) "%d" Fun.id in
+  Unix.kill first_process Sys.sigterm;
+  ends app ~saying:[ "stopped"; "hanging" ] "exit 142"
+
+let two_servers () =
+  with_app ~mode:"two" [] @@ fun app ->
+  let first = port app in
+  let ports = [ first; port app ] in
+  List.iter (fun port -> check_response "it answers" (200, "ok") (get port "/")) ports;
+  signal app Sys.sigterm;
+  ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
+
+(* No server runs in between, so the signal does what it does to every program. *)
+let between_two_tries () =
+  let other = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close other) @@ fun () ->
+  Unix.bind other (ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen other 1;
+  let taken =
+    match Unix.getsockname other with ADDR_INET (_, port) -> port | ADDR_UNIX _ -> 0
+  in
+  with_app ~mode:"try-again" [ Printf.sprintf "port=%d" taken ] @@ fun app ->
+  says app "taken";
+  signal app Sys.sigterm;
+  ends app "SIGTERM"
 
 (* -- several processes --------------------------------------------------- *)
 
@@ -403,12 +455,17 @@ let () =
           case "a running request" running_request;
           case "a request that waits" waiting_request;
           case "a request that is too slow" too_slow;
+          case "a request that cannot be cancelled" stuck;
           case "event streams in several domains" streams;
           case "background work" background;
           case "notice" notice;
           case "after the notice" after_the_notice;
           case "in a hurry" in_a_hurry;
-          case "a cleanup that hangs" hanging;
+          case "a cleanup that hangs" (hanging "hang");
+          case "a switch that hangs" (hanging "hang-at-close");
+          case "a cleanup that hangs in a container" hanging_in_a_container;
+          case "two servers" two_servers;
+          case "between two tries" between_two_tries;
         ] );
       ("cluster", [ case "workers" cluster; case "stubborn workers" stubborn_workers ]);
     ]

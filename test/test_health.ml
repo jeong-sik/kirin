@@ -88,6 +88,12 @@ let late_checks () =
     [ ("a", late); ("b", late); ("quick", "healthy"); ("slow", late) ];
   Alcotest.(check (float 1e-9)) "when" 0.5 (now ());
   Alcotest.(check int) "they were cancelled" 2 !was_cancelled;
+  (* A statement that the database does not answer. *)
+  let before = now () in
+  check_results "one that cannot be cancelled"
+    (H.create [ ("db", fun () -> Eio.Cancel.protect (fun () -> sleep 5.); H.Healthy) ])
+    [ ("db", late) ];
+  Alcotest.(check (float 1e-9)) "nobody waits for it" 0.5 (now () -. before);
   check_results "another limit"
     (H.create ~within:3. [ ("slow", fun () -> sleep 2.; H.Healthy) ])
     [ ("slow", "healthy") ]

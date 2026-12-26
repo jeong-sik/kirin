@@ -434,10 +434,13 @@ let work_in_the_background () =
   Alcotest.(check bool) "only the server, at its end" true !done_;
   check_log "a failure is reported" ("Failed in the background: Failure(\"" ^ secret) log
 
-(* It ends with the server, when that has waited long enough. *)
+(* It ends with the server, when that has waited long enough. What it makes of its
+   cancellation does not matter to the server. *)
 let endless_work () =
   let handler req =
     Kirin.Request.background req Eio.Fiber.await_cancel;
+    Kirin.Request.background req (fun () ->
+      Fun.protect Eio.Fiber.await_cancel ~finally:Eio.Fiber.yield);
     Kirin.text "ok"
   in
   let log =
@@ -446,8 +449,9 @@ let endless_work () =
         ignore (ask ~sw ~net address (get ~headers:close "/") : T.response list)))
   in
   check_log "the operator learns of it" "Cancelling what did not end within 0.1s" log;
+  check_log "also of a failure on the way" "Failed in the background: Fun.Finally_raised" log;
   Alcotest.(check bool) ("a cancellation is no failure: " ^ log) false
-    (T.contains log "in the background")
+    (T.contains log "Failed in the background: Cancelled")
 
 (* [on_ready] can say that the program does not want to go on. *)
 let failing_on_ready () =
