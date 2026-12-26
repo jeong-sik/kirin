@@ -176,7 +176,7 @@ Source-incompatible changes and their migrations are listed in
 - **OAuth2**: `try_parse_tokens` and `try_parse_user_info` return `Error` where `parse_tokens` and `parse_user_info` raise. An RFC 6749 error response becomes `Error "OAuth2 error response: <error>"`, followed by `": <error_description>"` when the provider sent one. (#93)
 
 ### Changed
-- **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about clients that have left is removed; before, it stayed until the program called `Store.cleanup`. (#171)
+- **Rate limit**: `rate_limit 300 ~per:60.` takes how many requests in how many seconds, and `Ratelimit.take` counts other things, such as the attempts to log in to one account. The records of settings, `get_client_id`, `check_rate_limit`, `Store` and `Storage` are gone. What is known about a client that has left is removed after twice the time of the limit; before, it stayed until the program called `Store.cleanup`. Of a key with more than 64 bytes, only the SHA-256 is kept. (#171)
 - **WebSocket**: `` `Same_host`` compares with `Request.host`, and a port that is the usual one counts as none. (#171)
 - **Server**: without a `host` a server listens on 127.0.0.1 and is reached from the same machine only. A container needs `~host:"0.0.0.0"`. (#166)
 - **Server**: one domain runs the handlers unless `config.domains` says otherwise. Before, `start` took one for each core, and two handlers could change the same `ref` or `Hashtbl` at the same time. (#166)

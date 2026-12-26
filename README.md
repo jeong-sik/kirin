@@ -349,8 +349,9 @@ let () = Kirin.start ~port:8000
   @@ Kirin.router (login @ routes)
 ```
 
-Each address may send 300 requests a minute, 5 of them to log in. After that it gets a
-429, with the seconds until the next one may come.
+Each address may send 300 requests at once, 5 of them to log in. After that they come
+back one by one: another login every 12 seconds, and all 5 after a minute. A request that
+comes too early gets a 429, with the seconds until the next one may come.
 
 ### Behind a Proxy
 

@@ -2074,6 +2074,9 @@ of one process.
 | `X-RateLimit-Reset` | Seconds until it has all of them again |
 | `Retry-After` | With a 429: seconds until the next request may come |
 
+With one limit inside of another, as in the example, a response has the fields of the
+inner one.
+
 The 429 is a [problem](#error-responses): put `rate_limit` inside `on_problem` to
 give it the look of the other errors.
 

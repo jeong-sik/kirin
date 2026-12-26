@@ -127,17 +127,59 @@ let several_domains () =
   Alcotest.(check int) "not one too many" 5000
     (List.fold_left (fun sum domain -> sum + Domain.join domain) 0 domains)
 
+(* -- What is kept ----------------------------------------------------------- *)
+
+let check_memory what limit ~words =
+  let kept = Obj.reachable_words (Obj.repr limit) in
+  if kept > words then Alcotest.failf "%s: %d words, more than %d" what kept words
+
+(* Far less than a word for each of 100,000 clients. *)
+let hardly_anything = 1000
+
 (* Clients come and go, and what is known about them must go too. *)
 let clients_that_have_left () =
   with_clock @@ fun ~at ->
-  let limit = Ratelimit.create ~requests:10 ~per:1. in
-  let clients = 100_000 in
-  for i = 1 to clients do
+  let one_after_another = Ratelimit.create ~requests:10 ~per:1. in
+  for i = 1 to 100_000 do
     at (today +. float_of_int i);
-    ignore (Ratelimit.take limit (string_of_int i))
+    ignore (Ratelimit.take one_after_another (string_of_int i))
   done;
-  let words = Obj.reachable_words (Obj.repr limit) in
-  if words > clients then Alcotest.failf "%d words for %d clients that have left" words clients
+  check_memory "one after another" one_after_another ~words:hardly_anything;
+  let all_at_once () =
+    let limit = Ratelimit.create ~requests:10 ~per:60. in
+    at today;
+    for i = 1 to 100_000 do
+      ignore (Ratelimit.take limit (string_of_int i))
+    done;
+    limit
+  in
+  let before_a_quiet_time = all_at_once () in
+  at (today +. 120.);
+  ignore (Ratelimit.take before_a_quiet_time "a");
+  check_memory "all at once, and then hardly anybody" before_a_quiet_time ~words:hardly_anything;
+  let among_others = all_at_once () in
+  for i = 1 to 12 do
+    at (today +. (10. *. float_of_int i));
+    ignore (Ratelimit.take among_others "a")
+  done;
+  check_memory "all at once, while others go on" among_others ~words:hardly_anything
+
+(* Whoever chooses a key could fill the memory with it. *)
+let long_keys () =
+  with_clock @@ fun ~at ->
+  at today;
+  let limit = Ratelimit.create ~requests:1 ~per:60. in
+  let clients = 1000 in
+  let key i = String.make 10_000 'a' ^ string_of_int i in
+  let take i = Ratelimit.take limit (key i) in
+  check_answers "each has its own, also when only the end is different" [ "0 more"; "0 more"; "in 60s" ]
+    (List.map take [ 1; 2; 1 ]);
+  let digest = Digestif.SHA256.(to_raw_string (digest_string (key 1))) in
+  check_answers "what is kept of a long key is no key itself" [ "0 more" ] [ Ratelimit.take limit digest ];
+  for i = 3 to clients do
+    ignore (take i)
+  done;
+  check_memory "of keys with 10 KB" limit ~words:(30 * clients)
 
 let settings_that_make_no_sense () =
   let refused what ~requests ~per =
@@ -157,25 +199,42 @@ let settings_that_make_no_sense () =
 let tcp text = `Tcp (Option.get (Kirin.Ip.parse text), 4711)
 let request ?peer ?headers () = Request.make `GET "/" ?peer ?headers
 
+(* The status, the limit, what is left of it, the seconds until all of it is back, and those
+   until the next request may come. *)
+let what_it_says response =
+  let field name = Option.value (Response.header name response) ~default:"-" in
+  string_of_int (Response.status_code response)
+  :: List.map field [ "x-ratelimit-limit"; "x-ratelimit-remaining"; "x-ratelimit-reset"; "retry-after" ]
+
+let check_response name expected response =
+  Alcotest.(check (list string)) name expected (what_it_says response)
+
 let the_answer () =
   with_clock @@ fun ~at ->
   at today;
   let app = Kirin.rate_limit 2 ~per:60. (fun _ -> Kirin.text "ok") in
-  let field name response = Option.value (Response.header name response) ~default:"-" in
-  let check name expected =
-    let response = app (request ()) in
-    Alcotest.(check (list string)) name expected
-      (string_of_int (Response.status_code response)
-       :: List.map
-            (fun name -> field name response)
-            [ "x-ratelimit-limit"; "x-ratelimit-remaining"; "x-ratelimit-reset"; "retry-after" ])
-  in
+  let check name expected = check_response name expected (app (request ())) in
   check "the first" [ "200"; "2"; "1"; "30"; "-" ];
   at (today +. 0.5);
   check "the second, in whole seconds" [ "200"; "2"; "0"; "60"; "-" ];
   check "one too many" [ "429"; "2"; "0"; "60"; "30" ];
   Alcotest.(check string) "a problem" {|{"title":"Too Many Requests","status":429}|}
     (Response.body_to_string (app (request ())))
+
+(* The example of the README. A client has to know about the limit that it reaches first. *)
+let one_inside_of_another () =
+  with_clock @@ fun ~at ->
+  at today;
+  let ok _ = Kirin.text "ok" in
+  let login = Kirin.through [ Kirin.rate_limit 5 ~per:60. ] [ Kirin.post "/login" ok ] in
+  let app = Kirin.rate_limit 300 ~per:60. (Kirin.router (Kirin.get "/" ok :: login)) in
+  let check name expected meth target = check_response name expected (app (Request.make meth target)) in
+  List.iteri
+    (fun i expected -> check (Printf.sprintf "login %d" (i + 1)) expected `POST "/login")
+    [ [ "200"; "5"; "4"; "12"; "-" ]; [ "200"; "5"; "3"; "24"; "-" ]; [ "200"; "5"; "2"; "36"; "-" ];
+      [ "200"; "5"; "1"; "48"; "-" ]; [ "200"; "5"; "0"; "60"; "-" ]; [ "429"; "5"; "0"; "60"; "12" ];
+      [ "429"; "5"; "0"; "60"; "12" ] ];
+  check "another page" [ "200"; "300"; "292"; "2"; "-" ] `GET "/"
 
 let a_failure () =
   with_clock @@ fun ~at ->
@@ -251,10 +310,14 @@ let () =
           QCheck_alcotest.to_alcotest exactly_as_many;
           test_case "each has its own" each_has_its_own;
           test_case "several domains" several_domains;
-          test_case "clients that have left" clients_that_have_left;
           test_case "settings that make no sense" settings_that_make_no_sense ] );
+      ( "what is kept",
+        [ test_case "clients that have left" clients_that_have_left;
+          test_case "long keys" long_keys ] );
       ( "as a middleware",
-        [ test_case "the answer" the_answer; test_case "a failure" a_failure;
+        [ test_case "the answer" the_answer;
+          test_case "one inside of another" one_inside_of_another;
+          test_case "a failure" a_failure;
           test_case "who is who" who_is_who;
           test_case "behind a proxy" behind_a_proxy;
           test_case "by another key" by_another_key;
