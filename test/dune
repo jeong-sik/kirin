@@ -96,7 +96,7 @@
 (test
  (name test_react)
  (modules test_react temp_files)
- (libraries kirin kirin.react alcotest str unix))
+ (libraries kirin kirin.react test_markup alcotest str unix yojson))
 
 (test
  (name test_htmx)

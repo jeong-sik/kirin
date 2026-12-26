@@ -340,6 +340,63 @@ let data_tests = [
   );
 ]
 
+(* ========== Texts inside of pages ========== *)
+
+let nasty = "\"</script><script>alert(1)</script><!--'가\u{2028}\\"
+
+(* The text of the only script that a browser finds in [html]. *)
+let script_in html =
+  match Test_markup.read html with
+  | [ Start ("script", _); Text program; End "script" ] -> program
+  | found ->
+    Alcotest.failf "found %a" Format.(pp_print_list ~pp_sep:pp_print_space Test_markup.pp) found
+
+(* The JSON in [program] between two parts of it. *)
+let json_between before after program =
+  let found = Str.search_forward (Str.regexp_string before) program 0 in
+  let start = found + String.length before in
+  let stop = Str.search_forward (Str.regexp_string after) program start in
+  match Kirin.Json.parse (String.sub program start (stop - start)) with
+  | Ok value -> value
+  | Error error -> Alcotest.failf "%s: %a" program Kirin.Json.pp_error error
+
+let json = Alcotest.testable Yojson.Safe.pp ( = )
+
+let page_tests =
+  let value = `Assoc [ (nasty, `List [ `String nasty; `Int 1 ]) ] in
+  let after_all = "\n" in
+  [
+    "data stays inside of its script", `Quick, (fun () ->
+      let same what before script =
+        Alcotest.check json what value (json_between before after_all (script_in script ^ after_all))
+      in
+      same "script_tag" "window.__INITIAL_DATA__=" (Data.script_tag value);
+      same "script_tag_with_nonce" "window.__INITIAL_DATA__="
+        (Data.script_tag_with_nonce ~nonce:nasty value);
+      same "json_ld" "" (Meta.json_ld value));
+    "a part that comes later", `Quick, (fun () ->
+      let program = script_in (Streaming.suspense_complete_script ~boundary_id:nasty ~html:nasty) in
+      Alcotest.check json "its HTML" (`String nasty) (json_between "t.innerHTML = " ";\n" program);
+      Alcotest.check json "its place" (`String ("B:" ^ nasty))
+        (json_between "getElementById(" ");\n" program));
+    "a component that comes later", `Quick, (fun () ->
+      Alcotest.check json "its id and data" (`Assoc [ ("id", `String nasty); ("props", value) ])
+        (json_between ".push(" ");\n"
+           (script_in (Streaming.Progressive.hydrate_script ~id:nasty ~props:value))));
+    "titles and addresses", `Quick, (fun () ->
+      let page =
+        Streaming.html_start ~title:nasty ~head_extra:"" ~styles:[ nasty ]
+        ^ Streaming.html_end ~scripts:[ nasty ] ~initial_data:None
+      in
+      let found = Test_markup.read page in
+      let addresses element name =
+        List.filter_map (List.assoc_opt name) (Test_markup.elements element found)
+      in
+      Alcotest.(check (list string)) "style sheet" [ nasty ] (addresses "link" "href");
+      Alcotest.(check (list string)) "script" [ nasty ] (addresses "script" "src");
+      Alcotest.(check string) "title" nasty (String.trim (Test_markup.text found)));
+  ]
+
 (* ========== Hydrate Tests ========== *)
 
 let hydrate_tests = [
@@ -615,6 +672,7 @@ let () =
     ("Assets", assets_tests);
     ("Vite", vite_tests);
     ("Data", data_tests);
+    ("Pages", page_tests);
     ("Hydrate", hydrate_tests);
     ("Protocol", protocol_tests);
     ("Worker", worker_tests);

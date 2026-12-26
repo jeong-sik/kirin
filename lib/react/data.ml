@@ -4,22 +4,7 @@
     Prevents script injection via </script> sequences.
 *)
 
-(** Characters that need escaping in JSON embedded in HTML *)
-let escape_for_html_embed s =
-  let buf = Buffer.create (String.length s * 2) in
-  String.iter (function
-    | '<' -> Buffer.add_string buf "\\u003c"
-    | '>' -> Buffer.add_string buf "\\u003e"
-    | '&' -> Buffer.add_string buf "\\u0026"
-    | '\'' -> Buffer.add_string buf "\\u0027"
-    | c -> Buffer.add_char buf c
-  ) s;
-  Buffer.contents buf
-
-(** Serialize JSON to XSS-safe string for HTML embedding *)
-let serialize json =
-  let json_str = Yojson.Safe.to_string json in
-  escape_for_html_embed json_str
+let serialize = Kirin.Json.for_script
 
 (** Generate script tag with initial data *)
 let script_tag ?(var_name = "__INITIAL_DATA__") json =
@@ -141,12 +126,3 @@ let current_nonce : string option ref = ref None
 let set_nonce nonce = current_nonce := Some nonce
 let get_nonce () : string option = !current_nonce
 let clear_nonce () = current_nonce := None
-
-(** Validate JSON is safe for embedding (no raw </script>) *)
-let is_safe_for_embed json =
-  let s = Yojson.Safe.to_string json in
-  not (String.lowercase_ascii s |> fun lower ->
-    try
-      let _ = Str.search_forward (Str.regexp_string "</script>") lower 0 in
-      true
-    with Not_found -> false)
