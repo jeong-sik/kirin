@@ -27,8 +27,6 @@ let with_tls ?version ?ciphers ?(shows = Certificates.certificate) ?(on_end = ig
 let run ?names ?limits ?(trust = trusted) ?(today = today) script fn =
   run ?names ?limits ~trust ~today script fn
 
-let hello = response "hello"
-let check_hello name result = check_outcome name (Ok (200, "hello")) result
 
 let versions () =
   List.iter

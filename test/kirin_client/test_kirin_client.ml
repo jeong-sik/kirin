@@ -3,7 +3,9 @@ let () =
     [
       "Url", Test_url.tests;
       "Address", Test_address.tests;
-      "Exchange", Test_exchange.tests;
+      "Requests", Test_requests.tests;
+      "Responses", Test_responses.tests;
+      "Dial", Test_dial.tests;
       "Connections", Test_connections.tests;
       "Time", Test_time.tests;
       "Retry", Test_retry.tests;

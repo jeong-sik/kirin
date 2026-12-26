@@ -23,7 +23,6 @@ let answers texts =
   script, times
 
 let unavailable ?headers () = response ~status:"503 Later" ?headers "later"
-let hello = response "hello"
 
 let only_when_asked_for () =
   let script, times = answers [ unavailable (); hello ] in
