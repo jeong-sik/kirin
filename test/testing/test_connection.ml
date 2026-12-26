@@ -1,0 +1,159 @@
+(* Clients that behave badly. *)
+
+module T = Kirin_testing
+module C = T.Connection
+
+let origin = "http://localhost"
+let request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+let check_text = Alcotest.(check string)
+let has_status n text = String.starts_with ~prefix:(Printf.sprintf "HTTP/1.1 %d " n) text
+
+(* A limit of the server ends up to a fifth of a second late. *)
+let check_limit name expected time =
+  if time < expected || time > expected +. 0.5 then
+    Alcotest.failf "%s: at %.3f s instead of %g s" name time expected
+
+let check_status name n c =
+  if not (has_status n (C.received c)) then
+    Alcotest.failf "%s: %S instead of %d" name (C.received c) n
+
+let byte_by_byte () =
+  T.run @@ fun t ->
+  T.serve t origin (fun _ -> Kirin.text "hello");
+  let c = C.connect t origin in
+  String.iter
+    (fun byte ->
+      check_text "no answer before the end" "" (C.received c);
+      C.send c (String.make 1 byte);
+      T.sleep t 0.1)
+    request;
+  check_status "it was understood" 200 c;
+  Alcotest.(check int) "all was read" (String.length request) (C.bytes_read c);
+  Alcotest.(check bool) "it is still open" false (C.is_closed c);
+  Alcotest.(check (option (float 0.))) "on both sides" None (C.ended_at c)
+
+(* The times are those that the documentation of the limits has. *)
+let too_slow () =
+  T.run ~now:0. @@ fun t ->
+  T.serve t origin (fun _ -> Kirin.text "hello");
+  let c = C.connect t origin in
+  C.send c "GET / HT";
+  check_limit "closed" 12. (C.await_closed c);
+  check_status "the head took too long" 408 c;
+  match C.writes c, C.ended_at c with
+  | [ (said, _) ], Some ended ->
+    check_limit "said" 10. said;
+    check_limit "ended" 10. ended
+  | writes, _ -> Alcotest.failf "%d writes, or no end" (List.length writes)
+
+(* What a handler finds out about a client that leaves. *)
+let endless ending _req =
+  Kirin.stream (fun send ->
+    let notice exn =
+      ending := Some exn;
+      raise exn
+    in
+    try
+      while true do
+        send "0123456789";
+        Kirin.Time_compat.sleep 1.
+      done
+    with exn -> notice exn)
+
+let leaving () =
+  T.run @@ fun t ->
+  let ending = ref None in
+  T.serve t origin (endless ending);
+  let ends name fn =
+    ending := None;
+    let c = C.connect t origin in
+    C.send c request;
+    T.sleep t 5.5;
+    Alcotest.(check bool) (name ^ ": it goes on") true (!ending = None);
+    fn c;
+    T.sleep t 5.;
+    Alcotest.(check bool) (name ^ ": the handler has noticed") true (!ending <> None);
+    Alcotest.(check bool) (name ^ ": the connection is closed") true (C.is_closed c)
+  in
+  ends "it leaves" C.leave;
+  ends "it breaks" C.reset
+
+let takes_little () =
+  T.run @@ fun t ->
+  let sent = ref 0 in
+  let page _req =
+    Kirin.stream (fun send ->
+      for _ = 1 to 5 do
+        send (String.make 1000 'x');
+        incr sent
+      done)
+  in
+  T.serve t origin page;
+  let c = C.connect t origin in
+  C.take_only c 1500;
+  C.send c request;
+  T.sleep t 10.;
+  Alcotest.(check int) "no more than that" 1500 (String.length (C.received c));
+  Alcotest.(check int) "so the page has to wait" 1 !sent;
+  C.take_only c 0;
+  T.sleep t 10.;
+  Alcotest.(check int) "nothing" 1500 (String.length (C.received c));
+  C.take_only c max_int;
+  T.sleep t 0.;
+  Alcotest.(check int) "the rest" 5 !sent
+
+let writes () =
+  T.run ~now:100. @@ fun t ->
+  T.serve t origin (fun _ ->
+    Kirin.Response.stream ~length:2 (fun send ->
+      send "a";
+      Kirin.Time_compat.sleep 2.5;
+      send "b"));
+  let c = C.connect t origin in
+  C.send c request;
+  T.sleep t 10.;
+  let writes = C.writes c in
+  check_text "together they are what was received" (C.received c)
+    (String.concat "" (List.map snd writes));
+  match writes with
+  | [ (first, head_and_a); (second, b) ] ->
+    Alcotest.(check (float 0.01)) "the first one at once" 100. first;
+    check_status "with the head" 200 c;
+    Alcotest.(check bool) "and what there is" true (String.ends_with ~suffix:"a" head_and_a);
+    Alcotest.(check (pair (float 0.01) string)) "and later" (102.5, "b") (second, b)
+  | _ -> Alcotest.failf "%d writes" (List.length writes)
+
+(* A protocol of its own, without a server. *)
+let pair () =
+  T.run @@ fun t ->
+  let c, flow = C.pair t in
+  C.send c "ping";
+  let buffer = Cstruct.create 10 in
+  let n = Eio.Flow.single_read flow buffer in
+  check_text "one way" "ping" (Cstruct.to_string buffer ~len:n);
+  Eio.Flow.copy_string "pong" flow;
+  check_text "and the other" "pong" (C.received c);
+  C.send c "first";
+  C.send c "second";
+  let n = Eio.Flow.single_read flow buffer in
+  check_text "what was sent alone comes alone" "first" (Cstruct.to_string buffer ~len:n);
+  Eio.Resource.close flow;
+  Alcotest.(check bool) "closed" true (C.is_closed c);
+  Alcotest.(check bool) "that is an end too" true (C.ended_at c <> None)
+
+let nobody () =
+  T.run @@ fun t ->
+  match C.connect t origin with
+  | _ -> Alcotest.fail "nobody is there"
+  | exception Failure _ -> ()
+
+let tests =
+  [
+    "byte by byte", `Quick, byte_by_byte;
+    "too slow", `Quick, too_slow;
+    "clients that leave", `Quick, leaving;
+    "one that takes little", `Quick, takes_little;
+    "writes", `Quick, writes;
+    "without a server", `Quick, pair;
+    "nobody is there", `Quick, nobody;
+  ]

@@ -1,0 +1,7 @@
+; kirin.testing: what a test of an application can do, and what it sees.
+(test
+ (name test_kirin_testing)
+ (modules test_kirin_testing test_run test_network test_stop test_visitor test_websocket
+  test_connection test_create test_documents)
+ (libraries kirin kirin_auth kirin_client kirin_http kirin_testing test_served alcotest
+  caqti-driver-sqlite3 cstruct eio eio.unix eio_main fmt http unix))

@@ -1,0 +1,201 @@
+(* The time of a test, and its end. *)
+
+module T = Kirin_testing
+module Client = Kirin_client
+
+let minute = 60.
+let day = 86_400.
+let the_year_2000 = 946_684_800.
+let check_time = Alcotest.(check (float 1e-6))
+let check_texts = Alcotest.(check (list string))
+
+let result () = Alcotest.(check int) "what fn returns" 42 (T.run (fun _ -> 42))
+
+let the_time () =
+  T.run (fun t ->
+    let clock = (T.env t)#clock in
+    check_time "at first" the_year_2000 (T.now t);
+    check_time "Kirin has the same" the_year_2000 (Kirin.Time_compat.now ());
+    T.sleep t (31. *. day);
+    check_time "a month later" (the_year_2000 +. (31. *. day)) (T.now t);
+    check_time "for Kirin too" (T.now t) (Kirin.Time_compat.now ());
+    Eio.Time.sleep_until clock (T.now t +. 0.25);
+    check_time "part of a second" (the_year_2000 +. (31. *. day) +. 0.25) (Eio.Time.now clock));
+  T.run ~now:1e9 (fun t -> check_time "a time of its own" 1e9 (T.now t));
+  Alcotest.(check bool) "no clock is left" false (Kirin.Time_compat.has_clock ())
+
+(* What others had to do comes first, however many turns they need for it. *)
+let sleep_is_last () =
+  T.run @@ fun t ->
+  let said = ref [] in
+  let slowly text =
+    for _ = 1 to 100 do
+      Eio.Fiber.yield ()
+    done;
+    said := !said @ [ text ]
+  in
+  Eio.Fiber.fork ~sw:(T.switch t) (fun () ->
+    slowly "at once";
+    Eio.Time.sleep (T.env t)#clock 5.;
+    slowly "after five seconds");
+  T.sleep t 0.;
+  check_texts "no time" [ "at once" ] !said;
+  T.sleep t 5.;
+  check_texts "five seconds" [ "at once"; "after five seconds" ] !said
+
+(* {1 A test that would never end} *)
+
+let ends name fn =
+  match T.run fn with
+  | () -> Alcotest.failf "%s: nothing was wrong" name
+  | exception Failure why ->
+    let expected = "The test waits for something that does not come" in
+    Alcotest.(check bool) (name ^ ": " ^ why) true (String.starts_with ~prefix:expected why)
+
+let beating _req = Kirin.Sse.stream ~heartbeat:15. (fun _send -> Eio.Fiber.await_cancel ())
+
+let for_ever () =
+  ends "nothing happens" (fun _ -> Eio.Fiber.await_cancel ());
+  ends "a server does something again and again" (fun t ->
+    T.serve t "http://localhost" beating;
+    let body (response : _ Client.response) = Client.Body.to_string response.body in
+    ignore (Client.with_response (T.client t) `GET "http://localhost" body));
+  ends "the test takes every exception for something else" (fun _ ->
+    try Eio.Fiber.await_cancel () with _ -> ())
+
+let patience () =
+  let wait t seconds = Eio.Time.sleep (T.env t)#clock seconds in
+  T.run (fun t ->
+    T.sleep t (30. *. day);
+    wait t (6. *. day);
+    T.sleep t minute;
+    wait t (6. *. day));
+  ends "eight days after the last sleep" (fun t ->
+    T.sleep t (30. *. day);
+    wait t (8. *. day))
+
+(* {1 Exceptions} *)
+
+exception Mine of int
+
+let exception_of name fn =
+  match T.run fn with
+  | () -> Alcotest.failf "%s: there was no exception" name
+  | exception exn -> exn
+
+let mine = Alcotest.testable (Fmt.of_to_string Printexc.to_string) ( == )
+
+let of_the_test () =
+  let first = Mine 1 and cleaned = ref false in
+  let exn =
+    exception_of "the test" (fun t ->
+      Eio.Switch.on_release (T.switch t) (fun () ->
+        cleaned := true;
+        raise (Mine 2));
+      raise first)
+  in
+  Alcotest.check mine "the one of the test, and no other" first exn;
+  Alcotest.(check bool) "but the rest was done" true !cleaned
+
+let of_others () =
+  let other = Mine 3 in
+  let later t =
+    Eio.Fiber.fork ~sw:(T.switch t) (fun () ->
+      Eio.Time.sleep (T.env t)#clock 1.;
+      raise other)
+  in
+  let check name fn = Alcotest.check mine name other (exception_of name fn) in
+  check "while the test waits" (fun t ->
+    later t;
+    Eio.Fiber.await_cancel ());
+  check "the test makes another one of it" (fun t ->
+    later t;
+    try Eio.Fiber.await_cancel () with _ -> raise Exit);
+  check "when the test is over" (fun t ->
+    Eio.Switch.on_release (T.switch t) (fun () -> raise other));
+  match
+    exception_of "two" (fun t ->
+      Eio.Switch.on_release (T.switch t) (fun () -> raise (Mine 4));
+      Eio.Switch.on_release (T.switch t) (fun () -> raise (Mine 5)))
+  with
+  | Eio.Exn.Multiple all -> Alcotest.(check int) "both" 2 (List.length all)
+  | exn -> Alcotest.failf "only %s" (Printexc.to_string exn)
+
+let nothing_is_left () =
+  let ended = ref [] in
+  let until_the_end name () =
+    Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> ended := name :: !ended)
+  in
+  T.run (fun t ->
+    let sw = T.switch t in
+    Eio.Fiber.fork ~sw (until_the_end "a fiber");
+    Eio.Fiber.fork_daemon ~sw (until_the_end "a daemon"));
+  check_texts "both have ended" [ "a daemon"; "a fiber" ] (List.sort compare !ended)
+
+(* {1 What there is besides} *)
+
+(* What [fn] writes to stderr. *)
+let stderr_of fn =
+  let path = Filename.temp_file "kirin" ".txt" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
+  flush stderr;
+  let real = Unix.dup Unix.stderr in
+  let file = Unix.openfile path [ O_WRONLY ] 0o600 in
+  Unix.dup2 file Unix.stderr;
+  Unix.close file;
+  Fun.protect fn ~finally:(fun () ->
+    flush stderr;
+    Unix.dup2 real Unix.stderr;
+    Unix.close real);
+  In_channel.with_open_bin path In_channel.input_all
+
+let silence () =
+  let text =
+    stderr_of (fun () ->
+      T.run @@ fun t ->
+      T.sleep t 10.;
+      Eio.traceln "of the test";
+      T.sleep t 10.)
+  in
+  Alcotest.(check string) "the clock says nothing" "+of the test\n" text
+
+let other_domains () =
+  T.run @@ fun t ->
+  let pool = Eio.Executor_pool.create ~sw:(T.switch t) ~domain_count:2 (T.env t)#domain_mgr in
+  let domain = Eio.Executor_pool.submit_exn pool ~weight:1. Domain.self in
+  Alcotest.(check bool) "it is this one" true (domain = Domain.self ());
+  let module Password = Kirin_auth.Password in
+  let stored = Password.hash ~pool ~iterations:1 "secret" in
+  Alcotest.(check bool) "a password" true (Password.verify ~pool "secret" stored = Ok true)
+
+(* A handler that needs more of Eio than there is gets an exception, and does not wait. *)
+let not_there () =
+  T.run @@ fun t ->
+  let handler req =
+    match Kirin.Request.path req with
+    | "/sleep" -> Eio_unix.sleep 1.; Kirin.text "slept"
+    | _ -> Eio_unix.run_in_systhread (fun () -> Kirin.text "a thread")
+  in
+  T.serve t "http://localhost" handler;
+  let status path = (T.ok (Client.get (T.client t) ("http://localhost" ^ path))).status in
+  let entries =
+    Test_served.entries_of ~min_level:Warn (fun () ->
+      Alcotest.(check int) "Eio_unix.sleep" 500 (Http.Status.to_int (status "/sleep"));
+      Alcotest.(check int) "a thread" 500 (Http.Status.to_int (status "/thread")))
+  in
+  Alcotest.(check int) "and the log says why" 2 (List.length entries)
+
+let tests =
+  [
+    "the result", `Quick, result;
+    "the time", `Quick, the_time;
+    "sleep comes last", `Quick, sleep_is_last;
+    "for ever", `Quick, for_ever;
+    "patience", `Quick, patience;
+    "an exception of the test", `Quick, of_the_test;
+    "exceptions of others", `Quick, of_others;
+    "nothing is left", `Quick, nothing_is_left;
+    "the clock is silent", `Quick, silence;
+    "other domains", `Quick, other_domains;
+    "what is not there", `Quick, not_there;
+  ]
