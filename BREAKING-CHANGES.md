@@ -510,6 +510,8 @@ The answer to a request that does not fit is a
   `custom_validation`, and `schema_too_deep` is `parse_error`.
 - A body that is not JSON gets a list of errors like any other, with the code
   `parse_error`, instead of `{"error":"Invalid JSON"}`.
+- A body whose `Content-Type` does not say that it is JSON gets a 415 with the code
+  `not_json`: see [below](#a-post-of-json-has-to-say-that-it-is-json).
 - The path of a parameter in the query string is its name, `page`, and not
   `query.page`.
 
@@ -2001,6 +2003,42 @@ document has fragment spreads, and nothing in `info.fragments`.
 
 A GET for a mutation gets 405, and one for a procedure that does not exist gets 404
 instead of 500 (#174). The client library of tRPC sends mutations with a POST.
+
+`Kirin_trpc.Handler.route` is gone: it made a route for GET only. `Kirin_trpc.routes` makes
+those for both methods.
+
+### A POST of JSON has to say that it is JSON
+
+`Kirin.validated`, `Kirin.Input.json`, `Kirin.Graphql` and `Kirin_trpc` look at the
+`Content-Type`, and answer 415 when it is something else or missing (#174). GraphQL and tRPC
+take `application/json`, the others also types that end in `+json`. A form on another site can
+send a text that is JSON, with the cookies of a user, but it cannot send this type.
+
+`curl -d` and `fetch` with a text send another type unless they are told:
+
+```sh
+# Before
+curl -d '{"name":"Mina"}' localhost:8000/users
+
+# After
+curl -H 'Content-Type: application/json' -d '{"name":"Mina"}' localhost:8000/users
+```
+
+```js
+// Before
+fetch('/users', { method: 'POST', body: JSON.stringify(user) })
+
+// After
+fetch('/users', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(user),
+})
+```
+
+Tests that make their requests with `Kirin.Request.make` need the header too.
+`Kirin.Testing` sends it with `post_json`. `Kirin.json_body` takes a body of any type, as
+before.
 
 ### `Graphql.execute` errors are GraphQL response objects
 

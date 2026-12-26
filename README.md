@@ -195,7 +195,8 @@ let create_from_form = Kirin.validated_form user (fun user _req ->
 ```
 
 `Kirin.validated_query` reads the query string, and `Kirin.Schema.json_schema`
-writes the declaration as JSON Schema.
+writes the declaration as JSON Schema. `Kirin.validated` answers 415 unless the
+`Content-Type` says that the body is JSON, so a form on another site cannot use it.
 
 ## Response Helpers
 

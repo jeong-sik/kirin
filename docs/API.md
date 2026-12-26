@@ -350,7 +350,8 @@ let content_type = Kirin.header "Content-Type" req
 (** Get raw body as string *)
 val body : Request.t -> string
 
-(** Parse body as JSON: strict RFC 8259, at most 128 levels deep *)
+(** Parse body as JSON, whatever its Content-Type says: strict RFC 8259, at most 128
+    levels deep *)
 val json_body : Request.t -> (Yojson.Safe.t, Kirin.Json.error) result
 
 (** Parse body as an HTML form: its fields in order, a repeated name once per value *)
@@ -483,6 +484,13 @@ let submit req =
   | Error (Invalid errors) -> Kirin.html ~status:`Bad_request (form_page ~errors)
   | Error error -> Kirin.Input.response error
 ```
+
+### JSON
+
+`validated` and `Input.json` take a body whose `Content-Type` is `application/json`, or a type
+that ends in `+json`. Everything else gets 415, also a request without a type. A form on another
+site can send a text that is JSON, with the cookies of a user, but it cannot say so. A handler
+that reads `Kirin.json_body` itself asks `Kirin.Request.is_json` first.
 
 ### Forms
 
@@ -1006,6 +1014,7 @@ fields that it asks for; what a route does not have, the router answers with a 4
 send, and only the response is kept from it. The log has a line for each such response.
 A form can send the text of a JSON value too, with the type `text/plain`. So a handler that
 takes JSON is safe from the pages of others when it looks at the `Content-Type`.
+`Kirin.validated`, GraphQL and tRPC do so, `Kirin.json_body` does not.
 
 To let other pages read but change nothing, put `cors` around the `GET` routes only.
 
