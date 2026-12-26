@@ -52,13 +52,13 @@ let now look =
   let rec from ~look_again =
     match look () with
     | None -> Gone
-    | Some file when file.stats.st_size > block_size -> Larger file
+    | Some file when file.stats.st_size >= block_size -> Larger file
     | Some file -> (
         match whole file with
         | Some content -> Whole content
         | None -> if look_again then from ~look_again:false else has_changed file.path)
   in
-  from ~look_again:true
+  from ~look_again:false
 
 let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
   let fd = reading path (fun () -> Unix.openfile path [ O_RDONLY; O_CLOEXEC ] 0) in

@@ -35,7 +35,7 @@ let load path =
   with_file path
     (* Not [Eio.Path.load]: it reads as much as the size of the file says, which is 0 for
        the files in [/proc]. *)
-    ~eio:(fun file -> Eio.Path.with_open_in file Eio.Flow.read_all)
+    ~eio:Eio.Path.load
     ~blocking:(fun path ->
       In_channel.with_open_bin path (fun channel ->
         naming path (fun () -> In_channel.input_all channel)))
@@ -108,7 +108,6 @@ let same_access (old : Unix.stats) fd =
     try Unix.fchown fd user group with Unix.Unix_error _ -> ()
   in
   let as_it_is = -1 in
-  give as_it_is old.st_gid;
   give old.st_uid as_it_is;
   Unix.fchmod fd old.st_perm
 
@@ -123,7 +122,6 @@ let write_over ?old path content =
       write content fd);
     Unix.rename draft path
   with error ->
-    (try Unix.unlink draft with Unix.Unix_error _ -> ());
     raise error
 
 let write_into flags path content =
@@ -144,7 +142,7 @@ let replace path content =
   | { st_kind = S_REG; _ } as old ->
     (* Who may not write into a file must not replace it either. *)
     Unix.close (Unix.openfile path [ O_WRONLY; O_CLOEXEC ] 0);
-    write_over ~old (end_of_links path) content
+    write_over ~old path content
   | exception Unix.Unix_error (ENOENT, _, _) -> write_over (end_of_links path) content
   | { st_kind = S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ } ->
     write_into [ O_TRUNC ] path content

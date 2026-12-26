@@ -36,7 +36,10 @@ let add ~ext ?(compresses = false) content_type table =
   }
 
 let find table name =
-  Endings.find_opt (String.lowercase_ascii (Filename.extension name)) table.by_ending
+  Some
+    (Option.value
+       (Endings.find_opt (String.lowercase_ascii (Filename.extension name)) table.by_ending)
+       ~default:unknown)
 
 let of_name table name = Option.value (find table name) ~default:unknown
 

@@ -31,7 +31,7 @@ let public ?s_maxage ?stale_while_revalidate seconds =
     for_one_user = (private_ ?stale_while_revalidate seconds).text;
   }
 
-let for_one_user policy = same policy.for_one_user
+let for_one_user policy = policy
 let to_string t = t.text
 
 let set policy (response : Response.t) =

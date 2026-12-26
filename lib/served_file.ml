@@ -7,7 +7,6 @@ let form ~content_type etag content : Representation.t =
       [
         "content-type", content_type;
         (* Without it a browser may take a text of a user for a page or a script. *)
-        "x-content-type-options", "nosniff";
         "etag", Etag.to_string etag;
         "accept-ranges", "bytes";
       ]
@@ -35,7 +34,7 @@ let answer req file =
    builds are the same. *)
 let tag_of_stats (stats : Unix.stats) =
   Etag.generate
-    (Printf.sprintf "%d %d %h %h" stats.st_ino stats.st_size stats.st_mtime stats.st_ctime)
+    (Printf.sprintf "%d %d %h" stats.st_ino stats.st_size stats.st_mtime)
 
 let now ~content_type look =
   let file etag content = Some { plain = form ~content_type etag content; gzipped = None } in
@@ -118,13 +117,13 @@ let load ~types ~memory dir files =
     |> List.stable_sort (fun a b -> Int.compare (size a) (size b))
     |> List.partition (fun item -> item.is_text)
   in
-  let gzip_forms, room = compress ~room:memory texts in
+  let gzip_forms, room = compress ~room:(memory / 2) texts in
   let add (room, on_disk, loaded) item =
     let keep = size item <= room in
     let hash, file = prepare ~gzip_forms ~keep item in
     let loaded = { name = item.name; hash; file } :: loaded in
     if keep then room - size item, on_disk, loaded else room, (item, file) :: on_disk, loaded
   in
-  let _, on_disk, loaded = List.fold_left add (room, [], []) (texts @ others) in
+  let _, on_disk, loaded = List.fold_left add (room, [], []) (others @ texts) in
   if on_disk <> [] then report ~memory dir ~files:(List.length files) (List.rev on_disk);
   loaded

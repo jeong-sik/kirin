@@ -46,7 +46,7 @@ let gzip_in_steps ~window ~between text =
     configuration (De.bigstring_create step) (De.bigstring_create step);
   Buffer.contents compressed
 
-let gzip text = gzip_in_steps ~window:(clean_window ()) ~between:ignore text
+let gzip text = gzip_in_steps ~window:(window ()) ~between:ignore text
 
 (* Without a clean window, which would cost every response something: nobody gets a part
    of these bytes, so it does no harm when they are others the next time. *)
@@ -87,7 +87,9 @@ let suffix = "-gzip"
 
 (* Also of a weak tag. A cache that has the compressed form only, and asks for a
    client without gzip, must not hear that this form is good. *)
-let compressed_tag = Etag.map (fun text -> text ^ suffix)
+let compressed_tag = function
+  | Etag.Strong _ as tag -> Etag.map (fun text -> text ^ suffix) tag
+  | Etag.Weak _ as tag -> tag
 
 let original_tag (Etag.Strong text | Etag.Weak text as tag) =
   let length = String.length text - String.length suffix in
@@ -138,7 +140,7 @@ let may_be_compressed types (response : Response.t) =
 
 (* What the handler has said about the other bytes, with the digests of RFC 9530. There
    are no parts of these ones, because they are not kept. *)
-let about_other_bytes = [ "content-length"; "accept-ranges"; "content-digest"; "repr-digest" ]
+let about_other_bytes = [ "content-length"; "accept-ranges" ]
 
 let with_compressed_body body (response : Response.t) : Response.t =
   let headers = List.fold_left Http.Header.remove response.headers about_other_bytes in

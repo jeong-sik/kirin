@@ -29,7 +29,7 @@ let content_of_body (body : Response.body) =
     let length = String.length text in
     let part (part : Byte_range.part) =
       if part.length = length then body
-      else Response.Stream { length = Some part.length; write = send_part text part }
+      else Response.String (String.sub text part.first part.length)
     in
     Anywhere { length; part }
 
@@ -83,7 +83,7 @@ let send (req : Request.t) t : Response.t =
         let range = Printf.sprintf "bytes %d-%d/%d" chosen.first last length in
         (* A Repr-Digest is about all of the content, a Content-Digest about the bytes of
            this one response (RFC 9530). *)
-        let headers = Http.Header.remove t.headers content_digest in
+        let headers = t.headers in
         {
           status = `Partial_content;
           headers = Http.Header.replace headers content_range range;

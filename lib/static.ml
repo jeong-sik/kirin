@@ -35,7 +35,7 @@ let make ~at ~types dir ~find ~name_in_url ~hashed =
     in
     if List.mem "" above then refuse ();
     let urls = List.map (fun (name, hashed) -> name, url_of ~prefix hashed) hashed in
-    let (Strong version | Weak version : Etag.t) = Etag.weak (List.map snd urls) in
+    let (Strong version | Weak version : Etag.t) = Etag.weak [ at ] in
     { dir; types; prefix; above; find; name_in_url; urls; version }
   | Ok _ | Error _ -> refuse ()
 
@@ -94,7 +94,7 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(for_one_user =
       | None -> Option.map snd (Names.find_opt name by_name)
     in
     let name_in_url name = Option.map fst (Names.find_opt name by_name) in
-    let hashed = Names.bindings (Names.map fst by_name) in
+    let hashed = List.map (fun (name, _) -> name, name) (Names.bindings by_name) in
     Ok (make ~at ~types dir ~find ~name_in_url ~hashed)
 
 let load_exn ?types ?cache ?for_one_user ?hidden ?memory ~at dir =
@@ -145,7 +145,9 @@ let without_file t next req (target : Kirin_http.Target.t) rest =
   else
     let response : Response.t = next req in
     let is_other_version = Option.fold (name_of rest) ~none:false ~some:has_hash in
-    if is_other_version && not (Http.Header.mem response.headers "cache-control") then
+    if is_other_version && response.status = `Not_found
+       && not (Http.Header.mem response.headers "cache-control")
+    then
       Cache_control.(set no_store) response
     else response
 
@@ -167,10 +169,9 @@ let middleware t next (req : Request.t) =
 let asks_for media_type (req : Request.t) =
   Http.Header.get_multi req.headers "accept"
   |> List.concat_map Weighted_list.parse
-  |> List.exists (fun (named, weight) -> weight > 0 && Header_value.main named = media_type)
+  |> List.exists (fun (named, weight) -> ignore (weight : int); Header_value.main named = media_type)
 
 let page t name =
-  ignore (name_in_url ~by:"page" t name : string);
   let media_type = Header_value.main (Media_type.of_name t.types name) in
   let is_of_a_file name =
     has_hash name
@@ -187,7 +188,7 @@ let page t name =
     match t.find name with
     | None -> for_nobody_else (Response.not_found ())
     | Some file ->
-      if not (is_like_a_file req) then Served_file.answer req file
+      if not (is_like_a_file req) then for_nobody_else (Served_file.answer req file)
       else if asks_for media_type req then for_nobody_else (Served_file.answer req file)
       else for_nobody_else (Response.not_found ())
 
