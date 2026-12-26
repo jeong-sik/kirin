@@ -210,16 +210,18 @@ and that none of them may hold up the others.
    the handler has read the bytes, not when they have arrived. For the connection there
    is no tighter bound: a body that nobody reads would use it up and stop all others.
 5. **Work counts until it has ended.** A connection has 100 places for requests. A
-   client that resets a request has its place back at once: a browser that goes on to
-   the next page counts on that. But the handler may still be cleaning up, so there is a
-   second bound, for handlers, of twice as many. When it is reached, new requests are
-   refused. In this gap, where a stream is gone and its work is not, were the attacks of
-   2023 and 2025.
+   place is free as soon as the client may think so: when request and response have both
+   ended, or when the client has reset the request. A browser that goes on to the next
+   page counts on that. But the handler may still be cleaning up, so there is a second
+   bound, for handlers, of twice as many. When it is reached, new requests are refused.
+   In this gap, where a stream is gone and its work is not, were the attacks of 2023 and
+   2025.
 6. **What costs the server work and brings nobody anything is counted**: resets, streams
-   that the server has to reset or refuse, empty frames, settings again and again. A
-   client may do that a thousand times, which is about what a browser does when somebody
-   leaves a page, and 100 times more each second. After that the connection ends with
-   ENHANCE_YOUR_CALM. A client that asks for answers, with pings, and takes none has to
+   that the server has to reset or refuse, requests that break the rules, empty frames,
+   settings again and again. A client may do that a thousand times, or twice for each
+   place when that is more, because a browser gives up all of its requests when somebody
+   leaves a page. Then it may do so 100 times more each second. After that the connection
+   ends with ENHANCE_YOUR_CALM. A client that asks for answers, with pings, and takes none has to
    wait: nothing more is read from it.
 7. **Header fields are always decoded to the end.** All requests share one table for
    the compression, and one block that is skipped would change the meaning of the next.
@@ -230,8 +232,9 @@ and that none of them may hold up the others.
    fields break the rules gets a 400 before its stream ends with PROTOCOL_ERROR, so that
    whoever wrote the client finds out what is wrong.
 9. **Stopping is announced twice.** First with a GOAWAY that refuses nothing: the
-   client opens its next requests elsewhere. Then with one that names the last request
-   that gets an answer. What came after that one, the client may safely repeat.
+   client opens its next requests elsewhere. A connection without a request yet gets it
+   too. Then with one that names the last request that gets an answer. What came after
+   that one, the client may safely repeat.
 
 A place in the middle decides which request is written next. It takes turns now. The
 priorities of RFC 9218 would go there, when somebody needs them.
@@ -259,8 +262,8 @@ proxy does not carry it.
    connection while a handler runs needs that.
 3. **A write that is cancelled has done nothing, or it has done all.** Once a text is
    encrypted it has to leave, because the next record counts on it. So such a write
-   says how many bytes it took, and does not raise. A client with TLS that does
-   not read is therefore noticed only after up to twice the time.
+   says how many bytes it took, and does not raise. Whoever sets a time limit for it has
+   to ask whether the time is over, and not how the write has ended.
 4. **A connection that was cut has not ended.** Without the goodbye of TLS, somebody
    in between may have cut off the rest. The two are told apart.
 5. **A handshake is bounded** by the time for the head of a request, and by 256 KiB. The
