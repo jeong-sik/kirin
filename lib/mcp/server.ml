@@ -37,7 +37,6 @@ let make ?title ?instructions ~name ~version features =
   check_unique "tool" (List.map (fun (tool : _ Feature.tool) -> tool.name) t.tools);
   check_unique "address"
     (List.map (fun (resource : _ Feature.resource) -> resource.address) (t.resources @ t.templates));
-  check_unique "prompt" (List.map (fun (prompt : _ Feature.prompt) -> prompt.name) t.prompts);
   t
 
 let has = function [] -> false | _ :: _ -> true
@@ -93,7 +92,7 @@ let seconds_to_keep_lists = 60
 let to_keep (era : Revision.era) ~seconds : Content.members =
   match era with
   | Legacy -> []
-  | Modern -> [ ("ttlMs", `Int (seconds * 1000)); ("cacheScope", `String "private") ]
+  | Modern -> [ ("ttlMs", `Int (seconds * 1000)); ("cacheScope", `String "public") ]
 
 let complete t (era : Revision.era) (members : Content.members) : Content.members =
   match era with
@@ -128,7 +127,7 @@ let guard ~what ~otherwise fn =
   | exception exn ->
     let backtrace = Printexc.get_raw_backtrace () in
     (* It also comes out of other work that [fn] has waited for. *)
-    (match exn with Eio.Cancel.Cancelled _ -> Eio.Fiber.check () | _ -> ());
+    
     Kirin.Logger.error "MCP: %s failed: %s\n%s" what (Printexc.to_string exn)
       (Printexc.raw_backtrace_to_string backtrace);
     otherwise
@@ -204,7 +203,7 @@ let complete_argument t params =
   | None -> invalid "Unknown argument: %s" name
   | Some choices ->
     let fitting = List.filter (String.starts_with ~prefix:start) choices in
-    let total = List.length fitting in
+    let total = min most_choices (List.length fitting) in
     let values = List.filteri (fun i _ -> i < most_choices) fitting in
     let completion =
       [ ("values", `List (List.map (fun value -> `String value) values));

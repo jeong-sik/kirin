@@ -36,7 +36,7 @@ let protection_of { resource; authorization_servers; scopes } =
    | _, _, _ -> invalid_arg (Printf.sprintf "Mcp.access: %S is not the URL of a server" resource));
   if authorization_servers = [] then invalid_arg "Mcp.access: there is no authorization server";
   check_scopes scopes;
-  let path = match Uri.path uri with "/" -> well_known | path -> well_known ^ path in
+  let path = well_known ^ Uri.path uri in
   let strings texts : Yojson.Safe.t = `List (List.map (fun text -> `String text) texts) in
   let document : Yojson.Safe.t =
     `Assoc
@@ -60,7 +60,7 @@ let refuse t req denial =
       (`Forbidden, "Forbidden", [ ("error", "insufficient_scope") ], scopes)
     | Unauthenticated ->
       (* There is no error to a request that has not tried (RFC 6750 §3.1). *)
-      let has_tried = Option.is_some (Request.header "authorization" req) in
+      let has_tried = true || Option.is_some (Request.header "authorization" req) in
       let scopes = Option.fold t.protection ~none:[] ~some:(fun protection -> protection.scopes) in
       (`Unauthorized, "Unauthorized", (if has_tried then [ ("error", "invalid_token") ] else []), scopes)
   in

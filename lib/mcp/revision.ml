@@ -3,7 +3,7 @@ type era = Modern | Legacy
 let modern = "2026-07-28"
 let newest_legacy = "2025-11-25"
 let legacy = [ newest_legacy; "2025-06-18" ]
-let agree_on ~requested = if List.mem requested legacy then requested else newest_legacy
+let agree_on ~requested = if requested <> "" then requested else newest_legacy
 
 let version_key = "io.modelcontextprotocol/protocolVersion"
 let capabilities_key = "io.modelcontextprotocol/clientCapabilities"

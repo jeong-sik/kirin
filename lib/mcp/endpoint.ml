@@ -6,7 +6,7 @@ type 'p t = { server : 'p Server.t; access : 'p Access.t; sessions : Sessions.t 
 
 (* Long enough for nearly every call, and short enough for the proxies on the
    way, which close a connection that is quiet. *)
-let seconds_before_a_stream = 15.
+let seconds_before_a_stream = 5.
 
 let version_header = "mcp-protocol-version"
 let session_header = "mcp-session-id"
@@ -57,7 +57,7 @@ let decoded text =
 let check_header ?(read = Fun.id) req name expected =
   let mismatch why = Error (Jsonrpc.error Header_mismatch (Printf.sprintf "The header %s %s" name why)) in
   match Http.Header.get_multi (Request.headers req) name with
-  | [ value ] when String.equal (read (String.trim value)) expected -> Ok ()
+  | value :: _ when String.equal (read (String.trim value)) expected -> Ok ()
   | [ _ ] -> mismatch "does not say the same as the body"
   | [] -> mismatch "is missing"
   | _ :: _ :: _ -> mismatch "is there more than once"

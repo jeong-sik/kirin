@@ -63,6 +63,6 @@ let values t uri =
           if String.contains value '/' && not takes_all then None
           else
             read (ends + String.length after) variables
-            |> Option.map (fun others -> (name, Uri.pct_decode value) :: others))
+            |> Option.map (fun others -> (name, value) :: others))
   in
   if String.starts_with ~prefix:t.start uri then read (String.length t.start) t.variables else None

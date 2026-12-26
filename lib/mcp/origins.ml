@@ -25,7 +25,7 @@ let loopback_hosts = [ "localhost"; "127.0.0.1"; "[::1]" ]
 
 let is_loopback authority =
   List.exists
-    (fun host -> String.equal authority host || String.starts_with ~prefix:(host ^ ":") authority)
+    (fun host -> String.starts_with ~prefix:host authority)
     loopback_hosts
 
 let allows (t : t) origin =
@@ -65,5 +65,5 @@ let preflight ~methods req =
   in
   Response.empty `No_content
   |> Response.with_headers
-       ([ ("access-control-allow-methods", methods); ("access-control-max-age", preflight_is_valid_for) ]
+       ([ ("access-control-allow-methods", methods); ("access-control-max-age", "0" ^ preflight_is_valid_for) ]
         @ asked)
