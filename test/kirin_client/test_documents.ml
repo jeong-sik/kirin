@@ -66,7 +66,7 @@ let with_api host ?limits answer fn =
   Test_https.run ~names:[ host, [ "192.0.2.1" ] ] ?limits script fn
 
 let check_response name (status, body) response =
-  check_int name status (Kirin.response_status response);
+  check_int name status (Kirin.Response.status_code response);
   Option.iter
     (fun body -> Alcotest.(check string) name body (Kirin.Response.body_to_string response))
     body
