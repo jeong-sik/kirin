@@ -44,9 +44,9 @@
     {2 Names}
 
     A name has letters, digits, [_], [-], [$], [:], [?] and non-ASCII
-    characters. Inside [each] it is looked up in the current item, then in
-    the items around it, then in the context. In [user.name], [user] is
-    looked up like that and [name] only in the user that was found.
+    characters other than spaces. Inside [each] it is looked up in the current
+    item, then in the items around it, then in the context. In [user.name],
+    [user] is looked up like that and [name] only in the user that was found.
 
     [this] is the current item, or the whole context outside of [each].
     [this.name] does not look further out, so it is the way to write a field

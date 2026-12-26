@@ -635,7 +635,8 @@ include past a limit prints nothing and logs one warning.
 - Every other text between two braces is a mistake that `template_parse`
   reports. To show two braces on a page, take them from a value: values are
   never searched for tags.
-- A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters.
+- A key has letters, digits, `_`, `-`, `$`, `:`, `?` and non-ASCII characters
+  other than spaces.
 - A key that is not in the context prints nothing and counts as false. Also
   false are `null`, `false`, `0`, `""` and `[]`.
 - Numbers print as in JSON, without an exponent: `10.0` prints `10`.
