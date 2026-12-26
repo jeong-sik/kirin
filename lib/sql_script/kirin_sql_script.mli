@@ -8,7 +8,8 @@ type dialect = Postgresql | Sqlite
 type statement = private {
   sql : string;  (** Without the semicolon at its end. *)
   line : int;  (** Where it starts in the script. The first line is 1. *)
-  words : string list;  (** Its first words, in lower case. *)
+  words : string list;
+      (** Its first words, in lower case. A quoted text is one, with its quotes. *)
 }
 
 type error = {
