@@ -34,17 +34,9 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml ${{ matrix.ocaml-compiler }}
-      uses: ocaml/setup-ocaml@v3
+      uses: ./.github/actions/ocaml
       with:
         ocaml-compiler: ${{ matrix.ocaml-compiler }}
-
-    - name: Pin internal opam deps (not published on opam-repository)
-      run: |
-        opam pin add -n -y mcp_protocol https://github.com/jeong-sik/mcp-protocol-sdk.git#main
-        opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     # opam installs libpq with Homebrew, which does not link it.
     - name: Let pkg-config find libpq (macOS)
@@ -112,7 +104,6 @@ jobs:
 
     - name: Build documentation
       run: opam exec -- dune build -p kirin @doc
-      continue-on-error: true
 
     - name: Check WebSockets with the Autobahn test suite
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
@@ -140,6 +131,27 @@ jobs:
         name: autobahn
         path: _build/autobahn
 
+  # The build above uses the release profile, in which a warning is no error, and
+  # leaves out the examples, the benchmark and the library for browsers.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ./.github/actions/ocaml
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install dependencies
+      run: |
+        opam install . --deps-only --with-test -y
+        opam install js_of_ocaml js_of_ocaml-ppx -y
+
+    - name: Check the types of everything
+      run: opam exec -- dune build @check
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -163,39 +175,24 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml
-      uses: ocaml/setup-ocaml@v3
+      uses: ./.github/actions/ocaml
       with:
         ocaml-compiler: '5.2'
 
-    - name: Pin internal opam deps (not published on opam-repository)
-      run: |
-        opam pin add -n -y mcp_protocol https://github.com/jeong-sik/mcp-protocol-sdk.git#main
-        opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
-
+    # bisect_ppx is among the libraries for development.
     - name: Install dependencies
-      run: opam install . --deps-only --with-test -y
+      run: opam install . --deps-only --with-test --with-dev-setup -y
 
     - name: Run coverage
       run: opam exec -- make coverage
-      continue-on-error: true
 
-    - name: Extract coverage percentage
-      id: cov
+    - name: Say how much is covered
       run: |
-        COV_PCT=$(opam exec -- make coverage-summary 2>&1 | grep -oP '[\d.]+(?=%)' | head -1 || echo "0")
-        echo "coverage=$COV_PCT" >> "$GITHUB_OUTPUT"
-        echo "## Coverage: ${COV_PCT}%" >> "$GITHUB_STEP_SUMMARY"
-
-    - name: Coverage gate (60% warning)
-      run: |
-        COV="${{ steps.cov.outputs.coverage }}"
-        if [ -z "$COV" ] || [ "$(echo "$COV < 60" | bc -l)" -eq 1 ]; then
-          echo "::warning::Coverage ${COV}% is below 60% threshold"
-        else
-          echo "Coverage ${COV}% meets threshold"
+        summary=$(opam exec -- make coverage-summary)
+        echo "## $summary" >> "$GITHUB_STEP_SUMMARY"
+        percent=$(grep -oP '[\d.]+(?=%)' <<< "$summary")
+        if (( $(bc <<< "$percent < 60") )); then
+          echo "::warning::Tests reach $percent% of the code, less than 60%"
         fi
 
     - name: Upload coverage artifact
@@ -219,17 +216,9 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml
-      uses: ocaml/setup-ocaml@v3
+      uses: ./.github/actions/ocaml
       with:
         ocaml-compiler: '5.2'
-
-    - name: Pin internal opam deps (not published on opam-repository)
-      run: |
-        opam pin add -n -y mcp_protocol https://github.com/jeong-sik/mcp-protocol-sdk.git#main
-        opam pin add -n -y grpc-direct https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y grpc-direct-core https://github.com/jeong-sik/grpc-direct.git#main
-        opam pin add -n -y ocaml-webrtc https://github.com/jeong-sik/ocaml-webrtc.git#main
-        opam pin add -n -y ws-direct-core https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3
 
     - name: Install dependencies
       run: opam install . --deps-only -y
