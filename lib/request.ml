@@ -36,7 +36,7 @@ let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
 (* Without a connection there is nothing that a fiber could end with. *)
 let run_now fn =
-  Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
+  Eio.Promise.create_resolved (Ok (fn ()))
 
 let make ?(peer = loopback) ?(headers = []) ?(body = "") meth target =
   match Target.parse target with

@@ -380,9 +380,8 @@ let deliver c ~head ~send outcome =
    switch would end the request, whatever the handler thinks of it. *)
 let fork ~sw fn =
   let result, finish = Eio.Promise.create () in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Promise.resolve finish (match fn () with value -> Ok value | exception exn -> Error exn);
-    `Stop_daemon);
+  Eio.Fiber.fork ~sw (fun () ->
+    Eio.Promise.resolve finish (match fn () with value -> Ok value | exception exn -> Error exn));
   result
 
 let handle c ~sw ~head ~target ~body waiting =

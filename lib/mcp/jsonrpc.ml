@@ -48,8 +48,6 @@ let message_of members =
   (* Perhaps an answer. Its id is one that the client has got from somebody
      else, so it must not come back with the error. *)
   | None, _ -> refuse None "there is no method"
-  | Some _, Some id when Option.is_none (id_of id) ->
-    refuse None "the id has to be a string or a whole number"
   | Some (`String meth), id -> (
     let id = Option.bind id id_of in
     match member "jsonrpc", member "params" with
