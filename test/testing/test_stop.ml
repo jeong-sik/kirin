@@ -118,6 +118,26 @@ let nobody_waits () =
   Alcotest.(check bool) "and the second one" true (T.Connection.is_closed second);
   Alcotest.(check string) "without an answer" "" (T.Connection.received second)
 
+(* However far a client has come when the server stops, it does not wait in vain. *)
+let in_the_middle () =
+  let bank = "https://bank.example" in
+  let stop_after steps =
+    T.run @@ fun t ->
+    T.serve t bank (fun _ -> Kirin.text "hello");
+    let client = T.client t and before = T.now t in
+    let answer = meanwhile t (fun () -> Client.get client bank) in
+    for _ = 1 to steps do
+      Eio.Fiber.yield ()
+    done;
+    T.stop t bank;
+    let result = Eio.Promise.await_exn answer in
+    check_seconds (Printf.sprintf "after %d steps" steps) 0. (T.now t -. before);
+    Result.is_ok result
+  in
+  let results = List.init 50 stop_after in
+  Alcotest.(check bool) "the first one was too late" false (List.hd results);
+  Alcotest.(check bool) "the last one was not" true (List.nth results 49)
+
 let tests =
   [
     "requests are finished", `Quick, requests_are_finished;
@@ -125,4 +145,5 @@ let tests =
     "streams end", `Quick, streams_end;
     "a new server", `Quick, again;
     "who has waited", `Quick, nobody_waits;
+    "in the middle", `Quick, in_the_middle;
   ]

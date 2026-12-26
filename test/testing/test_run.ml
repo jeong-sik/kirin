@@ -22,6 +22,11 @@ let the_time () =
     Eio.Time.sleep_until clock (T.now t +. 0.25);
     check_time "part of a second" (the_year_2000 +. (31. *. day) +. 0.25) (Eio.Time.now clock));
   T.run ~now:1e9 (fun t -> check_time "a time of its own" 1e9 (T.now t));
+  (* Somebody who looks at the clock again and waits for the rest would wait for ever. *)
+  T.run ~now:0. (fun t ->
+    let a_third = 1. /. 3. in
+    Eio.Time.sleep_until (T.env t)#clock a_third;
+    Alcotest.(check bool) "nobody wakes up too early" true (T.now t >= a_third));
   Alcotest.(check bool) "no clock is left" false (Kirin.Time_compat.has_clock ())
 
 (* What others had to do comes first, however many turns they need for it. *)
@@ -173,6 +178,16 @@ let without_a_server () =
   let answer = T.run (fun _ -> Kirin.Server.answer slow (Kirin.Request.make `GET "/")) in
   Alcotest.(check string) "its answer" "a minute later" (Kirin.Response.body_to_string answer)
 
+(* Kirin reads files without Eio when there is none. *)
+let files () =
+  let path = Filename.temp_file "kirin" ".txt" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) @@ fun () ->
+  Out_channel.with_open_bin path (fun file -> Out_channel.output_string file "from a file");
+  T.run @@ fun t ->
+  T.serve t "http://localhost" (Kirin.file path);
+  let page = T.ok (Client.get (T.client t) "http://localhost") in
+  Alcotest.(check string) "a file" "from a file" page.body
+
 (* A handler that needs more of Eio than there is gets an exception, and does not wait. *)
 let not_there () =
   T.run @@ fun t ->
@@ -203,5 +218,6 @@ let tests =
     "the clock is silent", `Quick, silence;
     "other domains", `Quick, other_domains;
     "without a server", `Quick, without_a_server;
+    "files", `Quick, files;
     "what is not there", `Quick, not_there;
   ]

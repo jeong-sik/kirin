@@ -62,6 +62,17 @@ let the_end () =
   W.close ws ~code:4002 ~reason:"bye";
   check_end "the server says the code back" (4002, "") (W.closed ws)
 
+(* The function of the server looks for messages after a second, and finds the end. *)
+let goodbye () =
+  let run ws =
+    Kirin.Time_compat.sleep 1.;
+    Kirin.Websocket.iter ignore ws
+  in
+  with_page run @@ fun t ws ->
+  let before = T.now t in
+  W.close ws;
+  Alcotest.(check (float 0.3)) "close waits for the server" 1. (T.now t -. before)
+
 (* A server that is not the one of kirin. *)
 let strange_servers () =
   let ends name expected bytes =
@@ -76,7 +87,14 @@ let strange_servers () =
   in
   ends "no goodbye" (1006, "") "";
   ends "a goodbye without a code" (1005, "") "\x88\x00";
-  ends "in the middle of a message" (1006, "") "\x81\x05Hel"
+  ends "in the middle of a message" (1006, "") "\x81\x05Hel";
+  T.run @@ fun t ->
+  let headers = [ "Sec-WebSocket-Accept", "the answer to another key" ] in
+  T.serve t origin (fun _ -> Kirin.Response.upgrade ~protocol:"websocket" ~headers ignore);
+  match W.connect t url with
+  | _ -> Alcotest.fail "this server has not read the key"
+  | exception W.Refused { status; _ } ->
+    Alcotest.(check int) "it says yes" 101 (Http.Status.to_int status)
 
 (* What the server gets to know of the page. *)
 let the_request () =
@@ -159,6 +177,7 @@ let tests =
   [
     "messages", `Quick, messages;
     "the end", `Quick, the_end;
+    "goodbye", `Quick, goodbye;
     "strange servers", `Quick, strange_servers;
     "the request", `Quick, the_request;
     "subprotocols", `Quick, protocols;

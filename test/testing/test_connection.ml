@@ -190,6 +190,8 @@ let too_late () =
    | () -> Alcotest.fail "it has left"
    | exception Failure _ -> ());
   check_text "what came before" "in time" (read flow);
+  Eio.Flow.copy_string "answer" flow;
+  check_text "it still listens" "answer" (C.received c);
   (match read flow with
    | text -> Alcotest.failf "%S behind the end" text
    | exception End_of_file -> ());

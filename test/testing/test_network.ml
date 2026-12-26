@@ -61,9 +61,15 @@ let nobody () =
   T.run @@ fun t ->
   T.serve t home hello;
   let client = T.client t in
-  (match error (Client.get client "http://kirin.example") with
-   | Unknown_host -> ()
-   | _ -> Alcotest.fail "a name that nobody has");
+  let nowhere = Client.get client "http://kirin.example" in
+  (match nowhere with
+   | Error ({ reason = Unknown_host; _ } as error) ->
+     let failure = Failure (Client.Error.to_string error) in
+     Alcotest.check_raises "ok says why" failure (fun () -> ignore (T.ok nowhere))
+   | Error _ | Ok _ -> Alcotest.fail "a name that nobody has");
+  (match Eio.Net.getaddrinfo (T.env t)#net "localhost" with
+   | _ -> Alcotest.fail "the network of the system"
+   | exception Failure _ -> ());
   match error (Client.get client "http://localhost:81") with
   | Cannot_connect (Eio.Io (Eio.Net.E (Connection_failure (Refused _)), _)) -> ()
   | _ -> Alcotest.fail "a port on which nobody listens"
