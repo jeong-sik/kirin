@@ -47,5 +47,5 @@ val serve :
 (** [finish shared] is for a server that stops. A connection between two
     requests ends at once, and one that is working on requests after their
     responses. A new connection still has {!Limits.t.close} seconds to begin its
-    first request. *)
+    first request, or with HTTP/2 its first requests. *)
 val finish : shared -> unit

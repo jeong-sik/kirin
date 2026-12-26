@@ -78,12 +78,15 @@ let news t =
 
 let check name t expected = Alcotest.(check (list string)) name expected (news t)
 
-let beginning { Limits.streams; head_size; _ } =
+(* What a server says before it has heard anything. *)
+let greeting { Limits.streams; head_size; _ } =
   [
     Fmt.str "0: settings: streams %d, fields %d" streams head_size;
     Fmt.str "0: window %d" (Frame.max_number - Frame.default_window);
-    "0: settings acknowledged";
   ]
+
+let acknowledged = "0: settings acknowledged"
+let beginning limits = greeting limits @ [ acknowledged ]
 
 let sorry _ failure = C.text ~status:(Application.failure_status failure) "sorry"
 
@@ -95,8 +98,8 @@ let begun ?(limits = Limits.default) ?(settings = []) c =
   check "the beginning" t (beginning limits);
   t
 
-let with_client ?limits ?settings respond fn =
-  C.with_client ?limits ~on_failure:sorry ~protocol:Http2 respond (fun c ->
+let with_client ?limits ?settings ?before respond fn =
+  C.with_client ?limits ~on_failure:sorry ?before ~protocol:Http2 respond (fun c ->
     fn (begun ?limits ?settings c))
 
 (* How the requests have ended, when the server is done with the connection. *)
@@ -127,15 +130,11 @@ let waits ~sleep (r : Application.request) =
 let beginnings () =
   let begins fn = C.with_client ~protocol:Http2 ok (fun c -> fn (client c)) in
   let whole = preface ^ Test_frame.written (fun out -> Frame.settings out []) in
-  let first, third =
-    match beginning Limits.default with
-    | [ settings; window; acknowledged ] -> [ settings; window ], [ acknowledged ]
-    | _ -> assert false
-  in
+  let first = greeting Limits.default in
   begins (fun t ->
     check "the server does not wait" t first;
     String.iter (fun c -> C.send t.c (String.make 1 c)) whole;
-    check "byte by byte" t third;
+    check "byte by byte" t [ acknowledged ];
     request t 1 "/";
     check "a request" t (answered 1 "ok"));
   let refused name wire =
@@ -293,6 +292,56 @@ let bodies () =
       "POST / 413 whole"; "POST / 408 whole";
     ]
 
+(* The padding of a frame and the byte with its length use the window too (§6.1). *)
+let padding () =
+  let respond ~sleep (r : Application.request) =
+    if r.target.path = "/wait" then Eio.Fiber.await_cancel ();
+    echo ~sleep r
+  in
+  with_client ~limits:fixed_window respond @@ fun t ->
+  let padded stream ~ends s n =
+    let zeros = String.concat "" (List.init n (fun _ -> "00")) in
+    C.send t.c
+      (Test_frame.frame
+         (Fmt.str "00%02x%08x" (if ends then 0x09 else 0x08) stream)
+         (Fmt.str "%02x%s%s" n (Test_hpack.to_hex s) zeros))
+  in
+  post t 1;
+  padded 1 ~ends:false "a" 3;
+  padded 1 ~ends:true "b" 0;
+  check "it is no part of the body" t (answered 1 "ab");
+  request t 3 "/wait" ~meth:"POST" ~ends:false;
+  for _ = 1 to 127 do padded 3 ~ends:false "a" 255 done;
+  check "less than a half of the window" t [];
+  padded 3 ~ends:false "a" 255;
+  check "a half goes back to the client" t [ "3: window 32768" ]
+
+(* Nobody reads them, but both sides have to remember the same fields afterwards. *)
+let long_trailers () =
+  let respond ~sleep (r : Application.request) =
+    if r.head.meth = `POST then echo ~sleep r else seen ~sleep r
+  in
+  with_client ~limits:{ fixed_window with head_size = 1000 } respond @@ fun t ->
+  post t 1;
+  data t 1 "ab";
+  fields t 1 [ "x-a", String.make 1000 'a'; "x-b", "c" ];
+  check "the body is whole" t (answered 1 "ab");
+  request t 3 "/" ~more:[ "x-b", "c" ];
+  check "the next request" t (answered 3 "GET /?- t true [host: t; x-b: c] 0")
+
+(* The window of the connection is two gigabytes. A client gets back what it has used of
+   it, also for a body that nobody wants. *)
+let a_gigabyte () =
+  with_client ok @@ fun t ->
+  post t 1;
+  check "a response before the end of the request" t (answered 1 "ok" @ [ "1: reset NO_ERROR" ]);
+  let half = (Frame.max_number / 2) + 1 in
+  let frame = data_frame ~ends:false 1 (String.make Frame.max_size 'x') in
+  for _ = 2 to half / Frame.max_size do C.send t.c frame done;
+  check "less than a half" t [];
+  C.send t.c frame;
+  check "a half" t [ Fmt.str "0: window %d" half ]
+
 (* A fiber that outlives its request. *)
 let body_after_the_end () =
   let outcome = ref "nothing" in
@@ -312,6 +361,63 @@ let body_after_the_end () =
     t.c.sleep 2.;
     check "nothing for a stream that has ended" t [];
     Alcotest.(check string) "the body" "cut short" !outcome)
+
+let send_after_the_end () =
+  let outcome = ref "nothing" in
+  let respond ~sw ~sleep _ =
+    C.stream (fun send ->
+      Eio.Fiber.fork ~sw (fun () ->
+        sleep 1.;
+        outcome :=
+          match send "late" with () -> "sent" | exception Invalid_argument _ -> "refused");
+      send "in time")
+  in
+  C.with_client_and_switch ~protocol:Http2 respond (fun c ->
+    let t = begun c in
+    request t 1 "/";
+    check "the response" t [ "1: 200"; {|1: data "in time"|}; {|1: data "", the end|} ];
+    t.c.sleep 2.;
+    check "nothing for a stream that has ended" t [];
+    Alcotest.(check string) "send" "refused" !outcome)
+
+(* Work that goes on when the handler has returned. *)
+let forks () =
+  let ended = ref [] in
+  let respond ~sleep (r : Application.request) =
+    let path = r.target.path in
+    let result =
+      r.fork (fun () ->
+        Fun.protect
+          (fun () -> sleep 5.; "later")
+          ~finally:(fun () -> ended := path :: !ended))
+    in
+    if path = "/forgotten" then C.text "ok"
+    else C.stream (fun send -> send "now"; send (Eio.Promise.await_exn result))
+  in
+  with_client ~limits:patient respond @@ fun t ->
+  request t 1 "/awaited";
+  request t 3 "/given-up";
+  request t 5 "/forgotten";
+  check "what does not need it" t
+    [
+      "1: 200"; "3: 200"; "5: 200"; {|1: data "now"|}; {|3: data "now"|};
+      {|5: data "ok", the end|};
+    ];
+  Alcotest.(check (list string)) "it ends with its response" [ "/forgotten" ] !ended;
+  reset t 3;
+  check "nothing more for somebody who has left" t [];
+  Alcotest.(check (list string)) "it ends with its client" [ "/given-up"; "/forgotten" ] !ended;
+  t.c.sleep 6.;
+  check "a body that waits for it" t [ {|1: data "later"|}; {|1: data "", the end|} ]
+
+let slow_handler () =
+  with_client ~limits:{ Limits.default with handler = 5. } waits @@ fun t ->
+  request t 1 "/10";
+  request t 3 "/4";
+  t.c.sleep 4.5;
+  check "in time" t (answered 3 "/4");
+  t.c.sleep 1.;
+  check "too late" t [ "1: 504"; {|1: data "sorry", the end|} ]
 
 (* A body that is larger than all windows. The client sends what it may. Another one that
    nobody reads is not in the way. *)
@@ -406,6 +512,21 @@ let resets () =
   window t 1 1;
   check "too late to mean something" t [];
   check_endings t [ "GET /100 - the client left"; "GET /0 200 whole"; "GET /50 200 whole" ]
+
+(* What a server does around a request may wait before the work begins. *)
+let gone_before_its_turn () =
+  let turn, begin_work = Eio.Promise.create () in
+  let served = ref 0 in
+  let respond ~sleep:_ _ = incr served; C.text "ok" in
+  with_client ~before:(fun () -> Eio.Promise.await turn) respond @@ fun t ->
+  request t 1 "/";
+  request t 3 "/";
+  reset t 1;
+  check "it is nobody's turn" t [];
+  Eio.Promise.resolve begin_work ();
+  check "the one who is still there" t (answered 3 "ok");
+  Alcotest.(check int) "nobody works for the other one" 1 !served;
+  check_endings t [ "GET / - the client left"; "GET / 200 whole" ]
 
 let failures () =
   let respond ~sleep:_ (r : Application.request) =
@@ -564,17 +685,22 @@ let errors_of_the_connection () =
   check "DATA for none" "PROTOCOL_ERROR" (fun t -> data t 5 "a");
   check "RST_STREAM for none" "PROTOCOL_ERROR" (fun t -> reset t 5);
   check "WINDOW_UPDATE for none" "PROTOCOL_ERROR" (fun t -> window t 5 1);
+  check "for one that only a server opens" "PROTOCOL_ERROR" (fun t -> window t 2 1);
   check "a window of nothing for none" "PROTOCOL_ERROR" (fun t -> window t 5 0);
   check "too large a window" "FLOW_CONTROL_ERROR" (fun t -> window t 0 Frame.max_number);
   frame "a pushed response" "PROTOCOL_ERROR" "050400000001" "0000000282";
   frame "CONTINUATION alone" "PROTOCOL_ERROR" "090400000001" "82";
   frame "half a setting" "FRAME_SIZE_ERROR" "040000000000" "00";
   frame "fields that nobody can read" "COMPRESSION_ERROR" "010500000005" "80";
+  frame "the same for a stream that is open" "COMPRESSION_ERROR" "010500000001" "80";
   check "a frame that is too long" "FRAME_SIZE_ERROR" (fun t ->
     C.send t.c (Test_hpack.of_hex "004001000000000001"));
   check "another frame between the fields" "PROTOCOL_ERROR" (fun t ->
     C.send t.c (Test_frame.frame "010100000005" "82");
     send t (fun out -> Frame.ping_answered out "12345678"));
+  check "fields that go on for another stream" "PROTOCOL_ERROR" (fun t ->
+    C.send t.c (Test_frame.frame "010100000005" "82");
+    C.send t.c (Test_frame.frame "090400000007" "84"));
   check "a wrong frame between the fields" "PROTOCOL_ERROR" (fun t ->
     C.send t.c (Test_frame.frame "010100000005" "82");
     C.send t.c (Test_frame.frame "020000000005" "00"));
@@ -613,6 +739,42 @@ let too_many_streams () =
     [ "1: 200"; "3: 200"; {|1: data "/10", the end|}; {|3: data "/10", the end|} ];
   request t 7 "/0";
   check "now there is room" t (answered 7 "/0")
+
+(* The client has read the end of a response whose last bytes have left together with a
+   part of another one, so the server is still writing. *)
+let room_after_a_response () =
+  let respond ~sleep:_ (r : Application.request) =
+    C.text (if r.target.path = "/long" then String.make 60_000 'x' else "ok")
+  in
+  let third_after name first expected =
+    with_client ~limits:{ patient with streams = 2 } respond @@ fun t ->
+    C.take_only t.c 1000;
+    first t;
+    request t 3 "/long";
+    Test_outbox.settle ();
+    request t 5 "/";
+    Test_outbox.settle ();
+    C.take t.c max_int;
+    Alcotest.(check (list string)) name expected
+      (List.filter (String.starts_with ~prefix:"5: ") (news t))
+  in
+  third_after "both sides are done" (fun t -> request t 1 "/") (answered 5 "ok");
+  third_after "the client is not" (fun t -> post t 1) [ "5: reset REFUSED_STREAM" ]
+
+(* The first body is not wanted any more when its end arrives. *)
+let thousands_of_streams () =
+  let respond ~sleep (r : Application.request) =
+    if r.head.meth = `POST then ok ~sleep r else waits ~sleep r
+  in
+  with_client ~limits:{ patient with streams = 2000 } respond @@ fun t ->
+  let ids first = List.init 1500 (fun i -> first + (2 * i)) in
+  List.iter (fun id -> post t id) (ids 1);
+  Alcotest.(check int) "a head, a body and a reset for each" (3 * 1500) (List.length (news t));
+  fields t 1 [ "x-a", "b" ];
+  check "what was on its way" t [];
+  List.iter (fun id -> request t id "/100") (ids 3001);
+  List.iter (reset t) (ids 3001);
+  check "somebody leaves the page" t []
 
 (* A handler that cleans up is still work, though its stream is gone. *)
 let too_much_work () =
@@ -655,6 +817,33 @@ let floods () =
        String.starts_with last ~prefix:"0: going away after "
        && String.ends_with last ~suffix:": ENHANCE_YOUR_CALM"
      | _ -> false)
+
+(* [once t stream] is little for a client, and work for the server. *)
+let check_flood name ?(limits = patient) once =
+  with_client ~limits waits @@ fun t ->
+  let next = ref (-1) in
+  let is_refused_after times =
+    for _ = 1 to times do
+      next := !next + 2;
+      once t !next;
+      Test_outbox.settle ()
+    done;
+    match List.rev (news t) with
+    | last :: _ -> String.ends_with last ~suffix:": ENHANCE_YOUR_CALM"
+    | [] -> false
+  in
+  Alcotest.(check bool) (name ^ ", often") false (is_refused_after (burst - 1));
+  Alcotest.(check bool) (name ^ ", too often") true (is_refused_after 10)
+
+let other_floods () =
+  check_flood "wrong frames" (fun t id -> request t id "/100"; window t id 0);
+  check_flood "frames for a request that is over" (fun t id ->
+    request t id "/0";
+    Test_outbox.settle ();
+    data t id "a");
+  check_flood "requests that break the rules" (fun t id -> fields t id [ ":method", "GET" ]);
+  check_flood "more requests than allowed" ~limits:{ patient with streams = 1 } (fun t id ->
+    request t id "/100")
 
 let frames_without_content () =
   let check name ~last write =
@@ -707,6 +896,44 @@ let idle () =
   check "nobody does" t [ "0: going away after 1: NO_ERROR" ];
   check_closed "the end" (19. +. 100. +. 20. +. limits.close) t
 
+(* It begins something and does not go on. *)
+let half_a_frame () =
+  let check_time_for name wire =
+    with_client ~limits:{ patient with idle = 20. } ok @@ fun t ->
+    C.send t.c wire;
+    t.c.sleep 19.;
+    check (name ^ ": there is still time") t [];
+    t.c.sleep 2.;
+    check (name ^ ": the end") t [ "0: going away after 0: NO_ERROR" ]
+  in
+  let request = Test_frame.frame "010500000001" "828684" in
+  check_time_for "a part of a header" (String.sub request 0 2);
+  check_time_for "a part of a frame" (String.sub request 0 (String.length request - 1));
+  check_time_for "a part of the fields" (Test_frame.frame "010100000001" "82")
+
+(* The request and the end of the time arrive together. The client has to know whether
+   anybody has looked at its request. *)
+let at_the_last_moment () =
+  let limits = { patient with idle = 20. } in
+  let time_is_over =
+    with_client ~limits waits @@ fun t ->
+    t.c.sleep 30.;
+    fst (List.hd t.c.writes)
+  in
+  let going_away = "0: going away after 0: NO_ERROR" in
+  let is_refused nanoseconds =
+    with_client ~limits waits @@ fun t ->
+    t.c.sleep (time_is_over -. t.c.now () +. (nanoseconds *. 1e-9));
+    request t 1 "/0";
+    let news = news t in
+    let is_refused = news = [ "1: reset REFUSED_STREAM"; going_away ] in
+    if not (is_refused || news = answered 1 "/0" || news = [ going_away ]) then
+      Alcotest.failf "%g ns after the end: %s" nanoseconds (String.concat "; " news);
+    is_refused
+  in
+  Alcotest.(check bool) "it was the same moment" true
+    (List.mem true (List.map is_refused [ -2.; -1.; 0.; 1.; 2. ]))
+
 (* -- a server that stops ---------------------------------------------- *)
 
 let last_of_all = "0: going away after 2147483647: NO_ERROR"
@@ -752,15 +979,38 @@ let finishing () =
     check "the last response" t (answered 1 "/5" @ [ "0: going away after 1: NO_ERROR" ]));
   with_client ~limits:patient waits (fun t ->
     t.c.finish ();
-    check "a new connection" t [];
+    check "a new connection" t [ last_of_all ];
+    request t 1 "/5";
+    request t 3 "/0";
+    check "may still begin" t (answered 3 "/0");
+    t.c.sleep (patient.close +. 1.);
+    check "but not for long" t [ "0: going away after 3: NO_ERROR" ];
+    request t 5 "/0";
+    check "no more here either" t [ "5: reset REFUSED_STREAM" ];
+    t.c.sleep 3.;
+    check "the last response here" t (answered 1 "/5" @ [ "0: going away after 3: NO_ERROR" ]));
+  with_client ~limits:patient waits (fun t ->
+    t.c.finish ();
     request t 1 "/1";
     t.c.sleep 1.5;
-    check "has one request" t
+    check "it ends when its requests do" t
       ((last_of_all :: answered 1 "/1") @ [ "0: going away after 1: NO_ERROR" ]));
   with_client ~limits:patient waits (fun t ->
     t.c.finish ();
     t.c.sleep (patient.close +. 1.);
-    check "or none" t [ "0: going away after 0: NO_ERROR" ])
+    check "or without any" t [ last_of_all; "0: going away after 0: NO_ERROR" ]);
+  (* The first frame of a server has to be SETTINGS (§3.4). *)
+  C.with_clients ~limits:patient ~protocol:Http2
+    (fun ~sw:_ -> waits)
+    (fun connect ->
+      (connect ()).finish ();
+      let t = client (connect ()) in
+      check "a connection that comes too late" t (greeting patient @ [ last_of_all ]);
+      C.send t.c preface;
+      send t (fun out -> Frame.settings out []);
+      request t 1 "/0";
+      check "has the same time" t
+        ((acknowledged :: answered 1 "/0") @ [ "0: going away after 1: NO_ERROR" ]))
 
 let the_client_leaves () =
   with_client ~limits:patient waits (fun t ->
@@ -803,6 +1053,12 @@ let either_version () =
     send t (fun out -> Frame.settings out []);
     request t 1 "/";
     check "HTTP/2" t (beginning Limits.default @ answered 1 "ok"));
+  begins (fun c ->
+    C.send c "PRI * HT";
+    ignore (C.await_closed c : float);
+    Test_connection.check_answers "half of a beginning"
+      [ (408, "the head of the request did not arrive in time") ]
+      c);
   begins (fun c ->
     Test_connection.check_time "nobody" Limits.default.idle (C.await_closed c);
     Alcotest.(check string) "and nothing for them" "" (C.received c))
@@ -990,11 +1246,18 @@ let tests =
     Alcotest.test_case "responses" `Quick responses;
     Alcotest.test_case "what a handler sees" `Quick what_a_handler_sees;
     Alcotest.test_case "bodies" `Quick bodies;
+    Alcotest.test_case "padding" `Quick padding;
+    Alcotest.test_case "trailers that are too long" `Quick long_trailers;
+    Alcotest.test_case "a gigabyte" `Slow a_gigabyte;
     Alcotest.test_case "a body after the end" `Quick body_after_the_end;
+    Alcotest.test_case "a send after the end" `Quick send_after_the_end;
+    Alcotest.test_case "work that goes on" `Quick forks;
+    Alcotest.test_case "a handler that takes too long" `Quick slow_handler;
     Alcotest.test_case "a body larger than the windows" `Quick large_body;
     Alcotest.test_case "many requests at the same time" `Quick at_the_same_time;
     Alcotest.test_case "windows of the client" `Quick windows;
     Alcotest.test_case "a client that resets a stream" `Quick resets;
+    Alcotest.test_case "a client that is gone already" `Quick gone_before_its_turn;
     Alcotest.test_case "failures of the application" `Quick failures;
     Alcotest.test_case "malformed requests" `Quick malformed;
     Alcotest.test_case "errors of one stream" `Quick errors_of_a_stream;
@@ -1002,11 +1265,16 @@ let tests =
     Alcotest.test_case "errors of the connection" `Quick errors_of_the_connection;
     Alcotest.test_case "fields in several frames" `Quick fields_in_pieces;
     Alcotest.test_case "too many streams" `Quick too_many_streams;
+    Alcotest.test_case "room after a response" `Quick room_after_a_response;
+    Alcotest.test_case "thousands of streams" `Quick thousands_of_streams;
     Alcotest.test_case "handlers without a stream" `Quick too_much_work;
     Alcotest.test_case "floods" `Quick floods;
+    Alcotest.test_case "other floods" `Quick other_floods;
     Alcotest.test_case "frames without content" `Quick frames_without_content;
     Alcotest.test_case "answers that nobody reads" `Quick answers_that_nobody_reads;
     Alcotest.test_case "an idle connection" `Quick idle;
+    Alcotest.test_case "half a frame" `Quick half_a_frame;
+    Alcotest.test_case "a request at the last moment" `Quick at_the_last_moment;
     Alcotest.test_case "a server that will stop" `Quick leaving;
     Alcotest.test_case "a handler that closes the connection" `Quick closing_by_hand;
     Alcotest.test_case "a server that stops" `Quick finishing;

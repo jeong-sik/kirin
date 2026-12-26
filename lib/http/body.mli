@@ -2,7 +2,10 @@
 
     The bytes of a body can be taken off the connection only once. So there is
     one [t] for a request, shared by every copy of it: when a middleware has
-    read the body with {!to_string}, the handler gets the same string. *)
+    read the body with {!to_string}, the handler gets the same string.
+
+    Only the domain of the connection can read from it. In another one, {!to_string} and
+    {!source} raise [Invalid_argument] as long as {!to_string} has not read all of it. *)
 
 type t
 

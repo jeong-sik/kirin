@@ -113,11 +113,16 @@ let rec time_of t limit : Application.time =
 (* [fn ()] in a fiber of its own, until [sw] ends. An exception that failed the
    switch would end the request, whatever the handler thinks of it. *)
 let fork ~sw fn =
-  let result, finish = Eio.Promise.create () in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-    Eio.Promise.resolve finish (match fn () with value -> Ok value | exception exn -> Error exn);
-    `Stop_daemon);
-  result
+  match Eio.Switch.get_error sw with
+  (* The request is over: nothing would run, and nobody would say so. *)
+  | Some exn -> Eio.Promise.create_resolved (Error exn)
+  | None ->
+    let result, finish = Eio.Promise.create () in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+      Eio.Promise.resolve finish
+        (match fn () with value -> Ok value | exception exn -> Error exn);
+      `Stop_daemon);
+    result
 
 let call t ~sw ~body head target =
   let { Transport.peer; shared = { timers; limits; _ }; _ } = t.transport in

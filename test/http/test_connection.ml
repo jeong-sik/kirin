@@ -857,6 +857,23 @@ let forks_that_do_not_stop () =
   check_answers "the next request waits for the work" [ (200, "ok"); (200, "next") ] c;
   check_reports "work that goes on" c
 
+let a_fork_after_the_end () =
+  let outcome = ref "nothing" in
+  let respond ~sw ~sleep (r : Application.request) =
+    Eio.Fiber.fork ~sw (fun () ->
+      sleep 1.;
+      outcome :=
+        match Eio.Promise.await (r.fork (fun () -> "it runs")) with
+        | Ok result -> result
+        | Error _ -> "refused");
+    C.text "ok"
+  in
+  C.with_client_and_switch respond @@ fun c ->
+  C.send c (C.request "/");
+  c.sleep 2.;
+  check_answers "the response" [ (200, "ok") ] c;
+  Alcotest.(check string) "nobody waits for ever" "refused" !outcome
+
 (* -- stopping ------------------------------------------------------------ *)
 
 (* It serves as before, but nobody shall begin another request on a connection
@@ -1361,6 +1378,7 @@ let tests =
     Alcotest.test_case "work that goes on" `Quick forks;
     Alcotest.test_case "work that is cancelled" `Quick forks_that_are_cancelled;
     Alcotest.test_case "work that does not stop" `Quick forks_that_do_not_stop;
+    Alcotest.test_case "work that begins too late" `Quick a_fork_after_the_end;
     Alcotest.test_case "finishing" `Quick finishing;
     Alcotest.test_case "upgrades" `Quick upgraded;
     Alcotest.test_case "upgrades that end" `Quick upgrades_that_end;

@@ -64,8 +64,9 @@ val serve :
 exception Rules_broken of Frame.error
 
 (** [charge t] counts something that costs a client a few bytes and is work for this side. A
-    client may do a thousand such things at once, because a browser gives up all of its
-    streams when somebody leaves the page, and then a hundred in each second. *)
+    client may do a thousand such things at once, or two for each of {!Limits.t.streams} if
+    that is more, because a browser gives up all of its streams when somebody leaves the
+    page. Then it may do a hundred in each second. *)
 val charge : t -> (unit, Frame.error) result
 
 (** [given_up t stream code] is for a client that has reset [stream]. *)
