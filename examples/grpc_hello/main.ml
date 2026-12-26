@@ -58,6 +58,8 @@ let () =
   (* Start the gRPC server only for this example *)
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
+  (* No call waits for whoever reads the log. *)
+  Kirin.Logger.start sw;
   let server =
     Kirin.Grpc.grpc_server ()
     |> Kirin.Grpc.add_service greeter_service

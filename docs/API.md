@@ -241,7 +241,8 @@ servers, such as a test, calls `Kirin.Server.go_on ()`.
 
 A statement that a database has not answered yet cannot be cancelled. `run` waits one
 second for such things, and then returns without them. The switch still waits for
-their end. The last spans of a [tracer](#traces) have two seconds more.
+their end. The last spans of a [tracer](#traces) have two seconds more, and the last lines
+of the log have one when nobody reads it.
 
 Who sends the signal also decides how long all of this may take, and kills the
 program when the time is over:
@@ -252,6 +253,9 @@ program when the time is over:
 | [Kubernetes](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) | 30 s, `terminationGracePeriodSeconds` | `notice = 5.; grace = 20.`, because a pod still gets requests for a moment after the signal |
 | [Fly.io](https://docs.fly.io/reference/configuration) | 5 s, `kill_timeout` | `grace = 3.` |
 | [Railway](https://docs.railway.com/reference/deployments) | 0 s, `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | Set the variable to 10 |
+
+With a [tracer](#traces), each `grace` has to be two seconds shorter: `grace = 6.` in place
+of the default, and `grace = 1.` for Fly.io.
 
 A handler that waits for something, such as a long poll, should answer when the
 server stops. An event stream of `Kirin.Sse.stream` that has no end of its own can do
@@ -313,9 +317,32 @@ the others, and a worker that ends is started again. Linux shares the clients ou
 evenly. macOS gives all of them to one worker.
 
 SIGTERM stops all workers. One that is still there after 15 seconds is killed, and
-`start ~grace` changes that. It has to be more than the `notice`, `grace` and
-`cleanup` of the workers together: `~grace:29.` with the settings for Kubernetes
-above.
+`start ~grace` changes that. A worker needs its `notice`, `grace` and `cleanup` together, a
+second more for what cannot be cancelled, and two more with a [tracer](#traces). With the
+settings for Kubernetes above, `~grace:29.` gives them nearly all of its 30 seconds.
+
+Each worker counts for itself, and on the port that they share, any of them answers. So
+[metrics](#metrics) need a port of their own in each worker, such as the first one that is
+free:
+
+```ocaml
+let rec serve_metrics ~sw ~env port =
+  match Kirin.run ~sw ~env ~port (Kirin.Metrics.handler metrics) with
+  | () -> ()
+  | exception Kirin.Server.Cannot_listen { error = System EADDRINUSE; _ } ->
+    serve_metrics ~sw ~env (port + 1)
+
+let serve () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let config = { Kirin.default_config with reuse_port = true; metrics = Some metrics } in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~config routes)
+    (fun () -> serve_metrics ~sw ~env 9101)
+```
+
+With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
+process with several `domains` has one set of numbers and needs none of this.
 
 ### Limits
 
@@ -390,8 +417,11 @@ text, and everything else JSON:
 
 The time goes from the first byte of the request to the last one of the response, and the
 size is all that was sent. A stream has its line at its end, and so has a WebSocket. A
-request that no handler has seen, because it could not be read, has one as well. The query
-is not there, because it can hold what does not belong into a log.
+request that no handler has seen, because it could not be read, has one as well.
+
+The query is not there, because it can hold what does not belong into a log. The path is
+there as it was asked for, so for a route such as `/reset/:token` it has the token.
+`on_finished`, below, can leave such a request out. The metrics have only the route.
 
 The application writes into the same log:
 
@@ -405,14 +435,17 @@ of a stream, in `Request.fork` and `Request.background`. The response has it as
 or it is the one that a [proxy](#behind-a-proxy) has given.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
-reads the log. When 8 MiB wait for them, lines are left out, and a line says how many.
+reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
+is so while a server runs. A program without one, or with `Kirin.Grpc.Server.serve`, calls
+`Kirin.Logger.start sw` for it.
 
 ```ocaml
 let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
 ```
 
 Some platforms take standard output for the log and standard error for what is wrong:
-`configure ~output:stdout ~errors:stderr`.
+`configure ~output:stdout ~errors:stderr`. Neither of the two waits for the one who reads the
+other.
 
 `on_finished` in the configuration of the server decides about the lines for requests. It
 gets each one as a value:
@@ -425,11 +458,13 @@ let on_finished (request : Kirin.Finished.t) =
 let config = { Kirin.default_config with on_finished }
 ```
 
-A program that has a logger already gets all entries as values, those of Kirin too:
+A program that has a logger already gets all entries as values, those of Kirin too. Kirin
+itself writes nothing any more then, so the function keeps each of them:
 
 ```ocaml
 let () =
-  Kirin.Logger.redirect (fun { level; message; request_id; _ } ->
+  Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
+    My_logger.write (severity_of level) message context;
     if level = Error then Alarm.ring ?request_id message)
 ```
 
@@ -491,6 +526,10 @@ The names are those of [OpenTelemetry](https://opentelemetry.io/docs/specs/semco
 where it has one. These numbers tell a lot about a program, so `/metrics` should not be open
 to everybody.
 
+They are the numbers of one process. All its `domains` count together, but each worker of
+`Kirin.Cluster` counts for itself and needs [a port of its own](#several-processes) for
+`/metrics`.
+
 ### Traces
 
 A trace says what a program has done for a request, in which order and for how long. It goes
@@ -501,13 +540,16 @@ let send_mail order =
   Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
     Mail.send order)
 
-let export spans =
-  Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ]
-  |> Yojson.Safe.to_string |> print_endline
+(* For a look at the spans on your own machine *)
+let export ~env spans =
+  let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
+  Eio.Flow.copy_string (Yojson.Safe.to_string json ^ "\n") (Eio.Stdenv.stdout env)
 
 let () =
-  let tracer = Some (Kirin.Trace.create export) in
-  Kirin.start ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let tracer = Some (Kirin.Trace.create (export ~env)) in
+  Kirin.run ~sw ~env ~config:{ Kirin.default_config with tracer } @@ Kirin.router routes
 ```
 
 The server makes a span for each request, and `Kirin.Trace.span` one for a part of it. It
@@ -515,9 +557,13 @@ finds by itself what it is a part of, wherever the code runs that belongs to the
 lines of the log have the id of the trace.
 
 `export` gets the spans that are over, every 5 seconds or as soon as there are 512, and may
-take its time: no request waits for it. `Trace.otlp` makes what a
+take its time: no request waits for it, as long as it waits with functions of Eio.
+`print_endline` would hold up the server until somebody reads. `Trace.otlp` makes what a
 [collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry takes, as the body of
 a POST to `/v1/traces`, or as a line of a file.
+
+The span of a request is over when its response is out. Work of `Request.background` that
+goes on after that belongs into a span of its own.
 
 Another program goes on with the trace when it gets the headers for that:
 
@@ -1241,19 +1287,19 @@ val behind_proxies :
   ?client:string ->   (* X-Forwarded-For *)
   ?scheme:string ->   (* X-Forwarded-Proto *)
   ?host:string ->     (* none: Host is taken as it is *)
-  ?id:string ->       (* X-Request-Id *)
+  ?id:string ->       (* none: the id of a request is random *)
   string list -> middleware
 ```
 
 ```ocaml
-(* nginx on the same machine *)
-Kirin.behind_proxies [ "127.0.0.1"; "::1" ]
+(* nginx on the same machine. It sets X-Request-Id, see below *)
+Kirin.behind_proxies ~id:"X-Request-Id" [ "127.0.0.1"; "::1" ]
 
 (* A load balancer in a private network, with a CDN in front of it *)
 Kirin.behind_proxies ([ "10.0.0.0/8" ] @ addresses_of_the_cdn)
 
 (* A Cloudflare Tunnel that ends on the same machine *)
-Kirin.behind_proxies ~client:"CF-Connecting-IP" [ "127.0.0.1"; "::1" ]
+Kirin.behind_proxies ~client:"CF-Connecting-IP" ~id:"CF-Ray" [ "127.0.0.1"; "::1" ]
 
 (* The external load balancer of Google Cloud, which adds its own address too *)
 Kirin.behind_proxies (address_of_the_load_balancer :: addresses_of_its_front_ends)
@@ -1270,7 +1316,7 @@ Put it around everything that asks for one of these:
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
 | `Request.scheme` | `` Some `Https `` when the server has TLS itself, or else `None`: it cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
-| `Request.id` | random | the one of the proxy, or random when it has sent none |
+| `Request.id` | random | the same, or the field given as `~id` |
 
 `X-Forwarded-For` is a list, and every proxy adds at its end the address that has asked
 it. It is read from there, as long as the address belongs to a proxy in the list.
@@ -1290,8 +1336,11 @@ Some things have to be right outside of the program:
   proxy_set_header Host $http_host;
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
-  proxy_set_header X-Request-Id $request_id;
+  proxy_set_header X-Request-Id $request_id;  # for ~id:"X-Request-Id"
   ```
+- Name a field as `~id` only when the proxy writes it. nginx without the last line, Cloudflare
+  and others pass on the `X-Request-Id` of a client, who could give all of its requests the
+  same id, or that of somebody else.
 - Behind another proxy, `$scheme` is not what the client used, but what that proxy did.
   With a CDN that speaks HTTP to nginx, all clients would seem to do without HTTPS, and
   `canonical` would send them around in a circle. There, nginx has to pass on what the
@@ -1446,21 +1495,6 @@ let auth_required : Kirin.middleware = fun handler req ->
   match Kirin.header "Authorization" req with
   | Some token when verify_token token -> handler req
   | _ -> Kirin.problem `Unauthorized
-```
-
-**Example - Request Logging:**
-```ocaml
-let log_requests : Kirin.middleware = fun handler req ->
-  let start = Unix.gettimeofday () in
-  let log req response =
-    Printf.eprintf "%s %s %d %.3fms\n"
-      (Http.Method.to_string (Kirin.Request.meth req))
-      (Kirin.Request.path req)
-      (Kirin.Response.status_code response)
-      ((Unix.gettimeofday () -. start) *. 1000.0);
-    response
-  in
-  Kirin.on_response log handler req
 ```
 
 ---

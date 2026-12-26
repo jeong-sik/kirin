@@ -36,8 +36,9 @@ val is_empty : tracer -> bool
 val await : tracer -> [ `One | `Batch ] -> unit
 
 (** Exports the next ones, when nobody else does, and returns how many there were. What
-    the function of the tracer raises goes through, and its spans are lost. *)
-val export : tracer -> int
+    the function of the tracer raises goes through, and its spans are lost. So does
+    {!Eio.Time.Timeout}, when it has not returned within [limit]. *)
+val export : tracer -> limit:Eio.Time.Timeout.t -> int
 
 (** Counts all that wait as lost. *)
 val give_up : tracer -> unit

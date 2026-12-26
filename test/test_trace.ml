@@ -420,6 +420,24 @@ let what_is_lost () =
     ~says:[ "10 spans of traces were lost in all" ] ~lasts:2.
     (fun ~sleep:_ ~make -> make 10)
 
+(* A server and the program around it have the same tracer. The second one waits for its
+   turn, and that is not a part of its 30 seconds. *)
+let two_exporters () =
+  Eio_mock.Backend.run_full @@ fun env ->
+  let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let before = Trace.lost () and count = ref 0 in
+  let tracer =
+    Trace.create (fun spans ->
+      Eio.Time.sleep clock 20.;
+      count := !count + List.length spans)
+  in
+  Trace.exporting tracer ~clock ~mono_clock (fun () ->
+    Trace.exporting tracer ~clock ~mono_clock (fun () ->
+      for _ = 1 to 1024 do Trace.span "work" ignore done;
+      Eio.Time.sleep clock 100.));
+  check Alcotest.int "all are exported" 1024 !count;
+  check Alcotest.int "none is lost" 0 (Trace.lost () - before)
+
 let no_request_waits () =
   let wait = ref ignore and is_busy = ref false in
   let tracer = Trace.create (fun _ -> is_busy := true; !wait 20.; is_busy := false) in
@@ -643,6 +661,7 @@ let () =
         [
           test "when they go" when_they_go;
           test "what is lost" what_is_lost;
+          test "two exporters" two_exporters;
           test "no request waits" no_request_waits;
           test "not about itself" not_about_itself;
           test "a server that is cancelled" a_server_that_is_cancelled;

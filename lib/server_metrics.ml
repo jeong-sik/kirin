@@ -25,8 +25,6 @@ let error_of request = Option.value (Otel_request.error_type request) ~default:"
 
 (* -- The process ------------------------------------------------------------ *)
 
-let started = Unix.gettimeofday ()
-
 (* A line "VmRSS:     12345 kB" on Linux. *)
 let resident_memory () =
   let bytes line = Scanf.sscanf_opt line "VmRSS: %d kB" (fun kib -> float_of_int (kib * 1024)) in
@@ -41,10 +39,12 @@ let open_descriptors () =
   | exception Sys_error _ -> None
 
 let add_process metrics =
+  (* Not when the program was loaded: the worker of a cluster has a copy of that. *)
+  let started = Unix.gettimeofday () in
   Metrics.counter_of metrics "process_cpu_seconds_total" Sys.time
     ~help:"Seconds that the program has used of all cores.";
   Metrics.gauge_of metrics "process_start_time_seconds" (fun () -> started)
-    ~help:"When the program has started, in seconds since 1970.";
+    ~help:"When this process has begun to serve, in seconds since 1970.";
   Metrics.Private.gauge_of_some metrics "process_open_fds" open_descriptors
     ~help:"Descriptors that are open: files, sockets and pipes.";
   Metrics.Private.gauge_of_some metrics "process_resident_memory_bytes" resident_memory

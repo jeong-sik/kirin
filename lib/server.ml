@@ -253,7 +253,6 @@ let after_cancelling = 1.
 let run_until await_stop ~config ~on_ready ~sw ~env handler =
   Fs_compat.set_fs (Eio.Stdenv.fs env);
   set_clock env;
-  Logger.start sw;
   let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
   let counts = counts config in
   let leaving, leave = Eio.Promise.create () in
@@ -336,6 +335,10 @@ let run ?(config = default_config) ?host ?port ?tls ?stop ?on_ready ~sw ~env han
   let run_until await_stop =
     exporting config ~env (fun () -> run_until await_stop ~config ~on_ready ~sw ~env handler)
   in
+  (* A program may call this again and again. Its own switch would keep the threads of the
+     log of each time. *)
+  Eio.Switch.run ~name:"log" @@ fun log ->
+  Logger.start log;
   match stop with
   | Some stop -> run_until (fun () -> Eio.Promise.await stop)
   | None ->

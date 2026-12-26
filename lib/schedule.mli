@@ -80,6 +80,9 @@ val daily :
     before it is cancelled (default: that of {!Server.default_config}). [run] returns
     when nothing is left. When the caller is cancelled, so is the work.
 
+    Failures go to the log. While {!Server.run} is at work too, nothing waits for whoever
+    reads that. A program without a server calls {!Logger.start} for the same.
+
     Each function has a fiber of its own, and all of them run in the domain of the
     caller. One that computes for long holds up everything else there. If the server is
     there too, give the schedule another domain:
