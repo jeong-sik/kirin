@@ -13,7 +13,8 @@ type shared
 
     [leaving] is resolved when the server will stop soon. It goes on serving, but
     each connection ends with its next response, which says so: a client that
-    knows does not send a request into a connection that is being closed. *)
+    knows does not send a request into a connection that is being closed. With HTTP/2
+    that is GOAWAY, and the requests on their way are served. *)
 val share :
   sw:Eio.Switch.t ->
   limits:Limits.t ->
@@ -23,19 +24,28 @@ val share :
   (peer:Eio.Net.Sockaddr.stream -> (Application.t -> unit) -> unit) ->
   shared
 
-(** [serve shared ~peer ~reset flow] serves the client at the other end of
+(** What a client speaks. With TLS the two sides have agreed on it before the first byte.
+    Without, nobody knows: a client that begins with HTTP/2 has to be sure that this side
+    can do it (RFC 9113 §3.3). *)
+type protocol =
+  | Http1
+  | Http2
+  | By_first_bytes  (** Either. *)
+
+(** [serve shared ~peer ~protocol ~reset flow] serves the client at the other end of
     [flow] until one side ends the connection. The caller closes [flow]
     afterwards. [reset] is called when that would make a cut response look
     complete, and has to prevent it. It must not wait. *)
 val serve :
   shared ->
   peer:Eio.Net.Sockaddr.stream ->
+  protocol:protocol ->
   reset:(unit -> unit) ->
   _ Eio.Flow.two_way ->
   unit
 
 (** [finish shared] is for a server that stops. A connection between two
-    requests ends at once, and one that is working on a request after its
-    response. A new connection still has {!Limits.t.close} seconds to begin its
+    requests ends at once, and one that is working on requests after their
+    responses. A new connection still has {!Limits.t.close} seconds to begin its
     first request. *)
 val finish : shared -> unit

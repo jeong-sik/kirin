@@ -3,9 +3,9 @@
     HTTP/2 has no first line. The method, the target and the status are fields too,
     in front of the others, and their names begin with a colon.
 
-    What is refused here makes a request malformed (§8.1.1), and nobody answers it:
-    its stream ends with [PROTOCOL_ERROR]. Whether the path and the host mean something
-    is a question for {!Head}, as with HTTP/1.1, and the answer to that is a response. *)
+    What is refused here makes a request malformed (§8.1.1). No handler sees it, and its
+    stream ends with [PROTOCOL_ERROR], after a response that says so. Whether the path and
+    the host mean something is a question for {!Head}, as with HTTP/1.1. *)
 
 type request = {
   meth : string;  (** A token. *)

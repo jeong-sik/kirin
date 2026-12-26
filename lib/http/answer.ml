@@ -38,6 +38,14 @@ let run transport (application : Application.t) ~head ~start ~sent ~failure fn =
 
 (* The client *)
 
+(* [otherwise], unless the client has not taken what was sent. *)
+let ending t ~otherwise : Application.ending =
+  match t.failure () with
+  | Some Stalled -> Stalled
+  | Some (Lost _) -> Client_left
+  (* Something in the application has cancelled a [send]. *)
+  | Some Interrupted | None -> otherwise
+
 (* Fails the switch of its request. *)
 exception Client_left
 
@@ -48,7 +56,7 @@ let for_client t fn =
   | result -> Some result
   | exception Client_left ->
     (* It may have left when it had everything. *)
-    if Option.is_none t.ending then t.ending <- Some Client_left;
+    if Option.is_none t.ending then t.ending <- Some (ending t ~otherwise:Client_left);
     None
 
 (* The request *)
@@ -171,16 +179,8 @@ let write_body t ~length write send =
       (fun () -> write { Response.send; stopping; timers = Some timers }));
   require (fun declared -> !written = declared)
 
-(* [otherwise], unless the client has not taken what was sent. *)
-let ending t ~otherwise : Application.ending =
-  match t.failure () with
-  | Some Stalled -> Stalled
-  | Some (Lost _) -> Client_left
-  (* Something in the application has cancelled a [send]. *)
-  | Some Interrupted | None -> otherwise
-
-(* Whether [exn] only follows from that. An upgraded protocol goes on without its
-   output, so one that raises something else has failed itself. *)
+(* Whether [exn] only follows from a client that takes nothing. An upgraded protocol goes
+   on without its output, so one that raises something else has failed itself. *)
 let is_because_of_client t (body : Response.body) exn =
   match t.failure (), body, exn with
   | Some (Stalled | Lost _), (String _ | Stream _), _ -> true

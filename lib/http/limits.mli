@@ -6,9 +6,12 @@ type t = {
       (** Until the first byte of the next request. A load balancer that keeps
           its connections for 60 seconds must not find them closed: keep it
           above that. *)
-  head : float;  (** From the first byte of a request to the end of its head. *)
+  head : float;
+      (** From the first byte of a request to the end of its head. With HTTP/2 this is for
+          the beginning of the connection. *)
   head_size : int;
-      (** The head of a request. As much is read ahead while a handler runs. *)
+      (** The head of a request. With HTTP/1.1, as much is read ahead while a handler
+          runs. *)
   body : float;
       (** Waiting for the body of a request, all waits together. The time a
           handler takes between two reads does not count. *)
@@ -28,7 +31,8 @@ type t = {
           buffered. *)
   unread : int;
       (** What a handler left of the request body is read and dropped up to this
-          size. If more is left, the connection closes after the response. *)
+          size. If more is left, the connection closes after the response. With HTTP/2 the
+          client is told to stop. *)
   close : float;
       (** Reading what a client still sends when the server is done with it. To
           close at once would make the operating system discard the

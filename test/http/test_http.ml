@@ -15,5 +15,6 @@ let () =
       ("inbox", Test_inbox.tests);
       ("outbox", Test_outbox.tests);
       ("connection", Test_connection.tests);
+      ("http2", Test_http2.tests);
       ("listener", Test_listener.tests);
     ]

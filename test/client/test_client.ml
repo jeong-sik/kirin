@@ -209,7 +209,8 @@ let application ?(on_failure = on_failure) respond : Application.t =
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
    fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respond fn =
+let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id)
+    ?(protocol = Connection.Http1) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -246,7 +247,7 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
     Eio.Fiber.fork_daemon ~sw (fun () ->
       Eio.Fiber.first
         (fun () ->
-          Connection.serve shared ~peer
+          Connection.serve shared ~peer ~protocol
             ~reset:(fun () -> t.was_reset <- true)
             (Eio.Resource.T (t, flow_ops)))
         (fun () -> Eio.Promise.await cancelled);
@@ -259,11 +260,11 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend respond fn =
-  with_clients ?limits ?on_failure ?amend respond (fun connect -> fn (connect ()))
+let with_client_and_switch ?limits ?on_failure ?amend ?protocol respond fn =
+  with_clients ?limits ?on_failure ?amend ?protocol respond (fun connect -> fn (connect ()))
 
-let with_client ?limits ?on_failure ?amend respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend (fun ~sw:_ -> respond) fn
+let with_client ?limits ?on_failure ?amend ?protocol respond fn =
+  with_client_and_switch ?limits ?on_failure ?amend ?protocol (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =

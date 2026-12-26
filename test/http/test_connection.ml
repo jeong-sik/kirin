@@ -1224,7 +1224,8 @@ let around_a_request () =
     let c = C.create mono_clock in
     C.send c wire;
     C.leave c;
-    Connection.serve shared ~peer:C.peer ~reset:ignore (Eio.Resource.T (c, C.flow_ops));
+    Connection.serve shared ~peer:C.peer ~protocol:Http1 ~reset:ignore
+      (Eio.Resource.T (c, C.flow_ops));
     let expected = List.map (fun (what, number) -> (what, Some number)) expected in
     Alcotest.(check (list (pair string (option int)))) name expected (List.rev !seen)
   in
