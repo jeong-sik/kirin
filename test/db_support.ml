@@ -157,7 +157,7 @@ let on_hosts uri ~host ~port =
   let uri = List.fold_left Uri.remove_query_param (Uri.of_string uri) [ "host"; "port" ] in
   (* An empty host. Without any, Caqti drops the name of the database. *)
   let uri = Uri.with_port (Uri.with_host uri (Some "")) None in
-  Uri.(to_string (add_query_params' uri [ ("host", host); ("port", port) ]))
+  Uri.to_string (Uri.add_query_params' uri [ ("host", host); ("port", port) ])
 
 (* Call [f uri cut], where [uri] leads to the server through a relay. [cut ()]
    does what a firewall does that forgets connections: those that are open stay
