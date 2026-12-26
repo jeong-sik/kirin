@@ -294,12 +294,23 @@ Kirin.router [
 
 ## SQL (Dream + Caqti)
 
-Dream과 Caqti 조합은 Lwt 기반이라 직접 호환 안 됨.
-Kirin에서는 Eio 기반 DB 라이브러리 사용:
+Kirin도 Caqti를 쓰지만 Lwt 대신 Eio로 실행합니다. 요청(request) 정의는 그대로 쓰고,
+연결은 `Kirin.Db`가 관리합니다. [API 문서의 Database 장](./API.md#database)에 자세한 설명이 있습니다.
 
 ```ocaml
-(* Kirin은 직접 DB 모듈 제공하지 않음 *)
-(* eio-postgres 또는 직접 구현 필요 *)
+(* Dream *)
+Dream.run @@ Dream.sql_pool "postgresql://app@db.internal/shop" @@ fun req ->
+  let%lwt name = Dream.sql req (fun (module C) -> C.find_opt user_name 1) in
+  ...
+
+(* Kirin *)
+match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+| Error error -> failwith (Kirin.Db.error_to_string error)
+| Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/" (show_user db) ])
+
+let show_user db _req =
+  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name 1) with
+  ...
 ```
 
 ## 마이그레이션 체크리스트

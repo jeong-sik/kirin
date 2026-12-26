@@ -26,11 +26,13 @@
   kirin_mcp
   ocaml-webrtc
   hmap
+  mtime
   caqti
   caqti-eio
   caqti-eio.unix
   unix
   kirin_secure_random
+  kirin_sql_script
   threads
   str
   dune-build-info

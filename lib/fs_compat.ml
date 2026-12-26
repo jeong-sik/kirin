@@ -70,7 +70,8 @@ let save ?(append=false) path content =
   match !global_fs with
   | Some fs ->
     let p = Eio.Path.(fs / path) in
-    let create = `Or_truncate 0o644 in
+    (* Eio truncates first and appends then, if it is told to do both. *)
+    let create = if append then `If_missing 0o644 else `Or_truncate 0o644 in
     Eio.Path.save ~append ~create p content
   | None ->
     let flags = if append then [Open_append; Open_creat] else [Open_wronly; Open_creat; Open_trunc] in

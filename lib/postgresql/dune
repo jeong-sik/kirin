@@ -1,0 +1,6 @@
+(library
+ (name kirin_postgresql)
+ (public_name kirin.postgresql)
+ (optional)  ; Only build when the driver is installed
+ (libraries kirin caqti caqti-driver-postgresql)
+ (instrumentation (backend bisect_ppx)))

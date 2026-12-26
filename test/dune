@@ -5,7 +5,7 @@
           test_etag_suite test_compress_suite
           test_ratelimit_suite
           test_template_suite test_tls_suite test_grpc_suite
-          test_graphql_suite test_pool_suite test_backpressure_suite
+          test_graphql_suite test_backpressure_suite
           test_cache_suite test_jobs_suite test_parallel_suite
           test_health_suite test_metrics_suite test_shutdown_suite
           test_webrtc_suite test_query_suite test_secure_random_suite)
@@ -149,7 +149,7 @@
 
 (test
  (name test_fs_compat)
- (libraries kirin alcotest unix))
+ (libraries kirin alcotest eio eio_main))
 
 (test
  (name test_trace)
@@ -164,9 +164,27 @@
  (name test_cache)
  (libraries kirin alcotest eio eio_main))
 
+; The databases of these tests are described in db_support.ml.
+
+(tests
+ (names test_db test_db_cluster test_db_connect test_db_examples test_migrate)
+ (modules test_db test_db_cluster test_db_connect test_db_examples test_migrate
+  db_support)
+ (deps
+  (env_var KIRIN_TEST_POSTGRES)
+  (env_var KIRIN_TEST_PGBOUNCER))
+ (libraries kirin kirin.postgresql alcotest caqti caqti-eio caqti-driver-sqlite3
+  caqti-driver-postgresql cstruct postgresql eio eio.mock eio_main mtime unix
+  uri))
+
+(test
+ (name test_sql_script)
+ (modules test_sql_script)
+ (libraries kirin_sql_script alcotest fmt qcheck-core qcheck-alcotest))
+
 (test
  (name test_pool)
- (libraries kirin alcotest eio_main unix))
+ (libraries kirin alcotest eio eio.mock eio_main mtime str unix))
 
 (test
  (name test_websocket)
@@ -206,7 +224,7 @@
 
 (test
  (name test_pool_qcheck)
- (libraries kirin alcotest qcheck-core qcheck-alcotest eio_main unix))
+ (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test
  (name test_server)
