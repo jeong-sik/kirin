@@ -277,6 +277,28 @@ the log why when it is not. For development the program can make its own. It is 
 an authority that is made for it, and whose key is thrown away: a client that trusts it
 trusts this one server, and nobody can sign anything else with it.
 
+### A server with TLS
+
+1. **The core does not know the library for TLS.** A server takes a value with two
+   functions: one makes a secure connection of a plain one and says which protocol was
+   agreed on, the other looks after the certificate as long as the server runs. `kirin.tls`
+   makes that value.
+2. **A server has one address.** A program that serves HTTPS and sends visitors without it
+   to the right place runs two, and one signal stops both. With several addresses in one
+   server, each of its settings would raise the question whether it holds for one of them or
+   for all.
+3. **What a client speaks is settled before its first request**, in one place. Behind it
+   the same code answers, and a handler sees a difference only when it asks.
+4. **Who has TLS says so.** A request that came over TLS has the scheme `https`. When it
+   came from a proxy that the program has named, only what the proxy says counts: that the
+   proxy itself uses TLS to talk to the server says nothing about the client.
+5. **A handshake that fails is told to somebody**: a line in the log with the reason, and a
+   metric that tells a client without TLS from one that has left. A certificate that
+   nobody has renewed is an error in the log, not only a surprise for visitors.
+
+Left out: several certificates for several names, certificates of clients, and tickets
+with which a client continues an earlier session. A site that needs them has a proxy.
+
 ## 5. Time and size limits
 
 Every wait for a client has an end. All of these are settings.
@@ -285,6 +307,7 @@ Every wait for a client has an end. All of these are settings.
 |---|---|---|
 | Idle connection | 75 s | nginx 75 s, Node 5 s and 65 s from version 27 |
 | Request head: time | 10 s | nginx 60 s, Apache 20 to 40 s |
+| TLS handshake | 10 s, 256 KiB | nginx 60 s |
 | Request head: size | 64 KiB, 100 fields | nginx 32 KiB, Node 16 KiB, Go 1 MiB |
 | Request body: time | 20 s, and 1 s more for every 500 bytes | Apache: the same |
 | Request body: size | 10 MiB | |
@@ -524,7 +547,7 @@ send to it.
 | Does a slow or leaving client get what section 4 says? | a scripted connection on a mock clock; the test fails at once when the server waits for something that never comes |
 | Does it hold on a real socket? | loopback tests on Linux and macOS, OCaml 5.2 and 5.4 |
 | Would a test notice the bug it is for? | the bug is put in and the test has to fail |
-| Do others read it the same way? | with every pull request: Autobahn, the conformance suite of MCP, and three pages in a browser that call each other; later Http11Probe and h2spec |
+| Do others read it the same way? | with every pull request: Autobahn, h2spec, the conformance suite of MCP, Node and curl with HTTP/2, and three pages in a browser that call each other; later Http11Probe |
 | Is a case forgotten, or an example out of date? | one job compiles the whole repository with warnings as errors |
 
 A bug is fixed together with a test that failed before.
@@ -549,7 +572,7 @@ A bug is fixed together with a test that failed before.
 | 6 | TLS connections, certificates | [#177](https://github.com/jeong-sik/kirin/pull/177) |
 | | HTTP/2: frames, compression, windows | [#180](https://github.com/jeong-sik/kirin/pull/180) |
 | | HTTP/2 connections | [#182](https://github.com/jeong-sik/kirin/pull/182) |
-| | A server with both | |
+| | A server with both | [#183](https://github.com/jeong-sik/kirin/pull/183) |
 | 7 | Test client on an in-memory connection | |
 
 Other parts do not depend on the engine and are built next to it: cookies and
