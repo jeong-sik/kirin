@@ -86,9 +86,11 @@ let time_of text (c : C.t) =
 
 (* -- how answers arrive ----------------------------------------------------- *)
 
+(* A tool may take longer than the handlers of the same application. *)
 let as_json () =
   let ended = ref None in
-  with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
+  let limits = { Kirin.Limits.default with handler = 5. } in
+  with_clients ~limits (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->
   let c = send connect (call "wait" (seconds 10.)) in
   c.sleep 9.;
   Alcotest.(check string) "nothing before it is there" "" (C.received c);
@@ -97,7 +99,6 @@ let as_json () =
   Alcotest.(check bool) "as JSON" true (String.starts_with ~prefix:"application/json" (Option.get (content_type c)));
   Alcotest.(check bool) "the connection can be used again" false (C.is_closed c)
 
-(* Longer than a handler may take. *)
 let as_a_stream () =
   let ended = ref None in
   with_clients (fun ~sleep -> serve [ wait ~sleep ended ]) @@ fun connect ->

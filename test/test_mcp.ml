@@ -193,7 +193,15 @@ let progress () =
     | _ -> 0
   in
   Alcotest.(check (list int)) "only numbers are sent" [ 1; 0; 0; 0 ]
-    (List.map reports [ [ -5. ]; [ nan ]; [ infinity ]; [ neg_infinity ] ])
+    (List.map reports [ [ -5. ]; [ nan ]; [ infinity ]; [ neg_infinity ] ]);
+  let tool =
+    Mcp.tool "work" ~description:"" (Schema.return ()) (fun call () ->
+      Mcp.progress call 1. ~total:nan;
+      Ok [])
+  in
+  let response = ask (on [ tool ]) ~token:(`Int 7) "tools/call" (M.call "work" []) in
+  check_json "an end that is no number is left out" {|{ "progressToken": 7, "progress": 1.0 }|}
+    (at "params" (List.hd (M.events (Response.body_to_string response))))
 
 (* -- resources -------------------------------------------------------------- *)
 
@@ -358,6 +366,9 @@ let completion () =
   check "any text" (prompt "review") ("text", "s") {|{ "values": [], "total": 0, "hasMore": false }|};
   check "a variable" (template "c://{colour}") ("colour", "r")
     {|{ "values": [ "red", "rose" ], "total": 2, "hasMore": false }|};
+  let hundred = result "a hundred" (ask (prompt "many") ("n", "n0")) in
+  check_json "exactly a hundred" "100" (at "completion.total" hundred);
+  check_json "that is all of them" "false" (at "completion.hasMore" hundred);
   let result = result "many" (ask (prompt "many") ("n", "n")) in
   Alcotest.(check int) "a hundred at once" 100
     (match at "completion.values" result with `List values -> List.length values | _ -> 0);
