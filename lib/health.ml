@@ -150,7 +150,7 @@ let handler t req =
   answer http_status
     (List.concat
        [ [ ("status", word overall) ];
-         (if build = [] then [] else []);
+         (if build = [] then [] else [ ("build", `Assoc build) ]);
          [ ("uptime", `Float (Time_compat.now () -. t.started));
            ("details", `Assoc (List.map details results)) ] ])
 

@@ -10,6 +10,7 @@ let cut ~at text =
    lines and paragraphs, and what turns around the text that follows. *)
 let is_order = function
   | code when code < 0x20 -> true
+  | code when 0x7F <= code && code < 0xA0 -> true
   | code when 0x2028 <= code && code <= 0x202E -> true
   | code -> 0x2066 <= code && code <= 0x2069
 

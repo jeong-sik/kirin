@@ -8,7 +8,7 @@ let whole_path (head : Head.t) =
   | Resource target -> target.path
   | Whole_server -> "*"
 
-let path head = whole_path head
+let path head = cut (whole_path head)
 let line meth path = cut (Http.Method.to_string meth ^ " " ^ path)
 
 let line_of_head = function

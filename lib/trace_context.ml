@@ -25,7 +25,7 @@ let is_id length text = is_hex length text && String.exists (fun c -> c <> '0') 
 let parse_parent text =
   match String.split_on_char '-' text with
   | version :: trace_id :: span_id :: flags :: later
-    when is_hex 2 version && is_id 32 trace_id && is_id 16 span_id
+    when is_hex 2 version && version <> "ff" && is_id 32 trace_id && is_id 16 span_id
          && is_hex 2 flags
          && (later = [] || version <> "00") ->
     Some (trace_id, span_id, int_of_string ("0x" ^ flags))

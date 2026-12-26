@@ -71,7 +71,7 @@ let for_request t ~clock ~respond ~on_failure ~peer serve =
   traced t ~clock @@ fun span ->
   let exchange = Exchange.make (Ip.of_peer peer) in
   let amend (response : Kirin_http.Response.t) =
-    { response with headers = Http.Header.add response.headers id_field exchange.id }
+    { response with headers = Http.Header.replace response.headers id_field exchange.id }
   in
   let on_finished head ({ status; sent; seconds; ending } : Connection.finished) =
     let { Exchange.id; client; route; refused } = exchange in

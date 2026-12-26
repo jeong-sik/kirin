@@ -108,7 +108,7 @@ let export tracer =
   let count = List.length spans in
   try
     (* Without a place: a span about this one would have to be exported too. *)
-    if count > 0 then tracer.export spans;
+    if count > 0 then Eio.Fiber.without_binding key (fun () -> tracer.export spans);
     count
   with exn ->
     let backtrace = Printexc.get_raw_backtrace () in
@@ -143,7 +143,7 @@ let new_trace tracer =
 let begin_span ~now ~began tracer (parent : Trace_context.t option) =
   let context =
     match parent with
-    | Some parent -> { parent with span_id = Random_id.short (); is_sampled = true }
+    | Some parent -> { parent with span_id = Random_id.short () }
     | None -> new_trace tracer
   in
   let parent_id = Option.map (fun (parent : Trace_context.t) -> parent.span_id) parent in
