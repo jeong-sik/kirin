@@ -53,6 +53,14 @@ let test_template_html_escape () =
   check string "attribute" {|<a title="&quot;x&quot; &amp; y">|}
     (render [("t", `String {|"x" & y|})] {|<a title="{{t}}">|})
 
+(* The adapters for Solid and Svelte write titles and error pages with it, too. *)
+let test_html_escape_function () =
+  check string "the characters of HTML"
+    "&lt;a title=&quot;x&quot; id=&#x27;y&#x27;&gt;R&amp;D&lt;/a&gt;"
+    (Kirin.html_escape {|<a title="x" id='y'>R&D</a>|});
+  check string "text that is escaped already" "&amp;lt;" (Kirin.html_escape "&lt;");
+  check string "all others stay" "이름 = `a/b`\n" (Kirin.html_escape "이름 = `a/b`\n")
+
 let test_template_raw_var () =
   check string "raw" "<b>bold</b>" (render [("html", `String "<b>bold</b>")] "{{{html}}}")
 
@@ -181,6 +189,12 @@ let test_template_spaces_in_tags () =
   check string "values" "<b>&lt;b&gt;" (render [("x", `String "<b>")] "{{{ x }}}{{\tx\n}}");
   check string "comment" "ab" (hidden "a{{ ! nothing }}b")
 
+(* Files from Windows. *)
+let test_template_crlf () =
+  check string "inside of a tag" "a\r\nb"
+    (render [("admin", yes); ("x", `String "a")] "{{#if\r\n  admin\r\n}}{{\r\nx\r\n}}\r\nb{{/if\r\n}}");
+  check_refused "a\r\nb\r\n c{{name}" 3 3 Unterminated_tag
+
 let test_template_comments () =
   List.iter
     (fun text -> check string text "ab" (render [("name", `String "SECRET")] text))
@@ -236,6 +250,21 @@ let test_template_else_in_every_section () =
   check string "each over an object" "none" (render [("xs", `Assoc [("a", yes)])] each)
 
 (* {1 Names and values} *)
+
+let test_template_names () =
+  List.iter
+    (fun name ->
+      check string name "x x" (render [(name, `String "x")] (Printf.sprintf "{{%s}} {{{%s}}}" name name));
+      check string ("a field " ^ name) "x"
+        (render [("a", `Assoc [(name, `String "x")])] (Printf.sprintf "{{a.%s}}" name)))
+    [ "user-name"; "user_name"; "og:title"; "$price"; "new?"; "이름"; "é"; "h1"; "404" ]
+
+let test_template_nested_values () =
+  check string "an object and a list" "[object] [array] [array]"
+    (render [("o", `Assoc [("a", yes)]); ("xs", strings ["a"]); ("none", `List [])] "{{o}} {{xs}} {{{none}}}");
+  check string "the place of an item outside of each" "[] no no"
+    (render []
+       "[{{@index}}] {{#if @first}}yes{{else}}no{{/if}} {{#if @last}}yes{{else}}no{{/if}}")
 
 let test_template_outer_names () =
   let items = `List [ `Assoc [("id", `Int 7)]; `Assoc [("id", `Int 8); ("base", `String "/sale")] ] in
@@ -367,6 +396,55 @@ let test_template_partial_fan_out_cycle_is_bounded () =
   let out = with_timeout (fun () -> render ~partials [] "{{> a}}") in
   check string "one x per budgeted expansion" (String.make Template.max_partial_expansions 'x') out
 
+(* The lines that [f] logs, as JSON. No logger domain runs in these tests, so every line is
+   in the file when [f] returns. *)
+let log_of f =
+  let path = Filename.temp_file "kirin-template" ".log" in
+  let channel = open_out path in
+  Kirin.Logger.configure ~output:channel ();
+  Fun.protect f ~finally:(fun () ->
+    Kirin.Logger.configure ~output:stderr ();
+    close_out channel);
+  let lines = In_channel.with_open_bin path In_channel.input_lines in
+  Sys.remove path;
+  lines
+
+let test_template_limits_are_logged () =
+  let partials = partials_of [("a", "x{{> a}}{{> a}}"); ("loop", "{{> loop}}"); ("b", "b")] in
+  let lines text = log_of (fun () -> ignore (with_timeout (fun () -> render ~partials [] text))) in
+  let check_lines name parts text =
+    let lines = lines text in
+    check int (name ^ ": number of lines") (List.length parts) (List.length lines);
+    List.iter
+      (fun part ->
+        if not (List.exists (fun line -> string_contains line part) lines) then
+          failf "%s: no line with %S in %s" name part (String.concat "\n" lines))
+      parts
+  in
+  check_lines "within the limits" [] "{{> b}}{{> b}}";
+  check_lines "depth" [ {|partial \"loop\" nested deeper than 32|} ] "{{> loop}}{{> loop}}";
+  check_lines "depth and number" [ {|partial \"a\" nested deeper than 32|}; "more than 100000 partial expansions" ]
+    "{{> a}}{{> loop}}"
+
+(* {1 Domains} *)
+
+let test_template_domains () =
+  let page = parse "{{name}}{{> meeting}}{{#each xs}}{{this}}{{name}}{{/each}}" in
+  let dash = parse "-" in
+  let here = Array.init 2 (fun _ -> Semaphore.Binary.make false) in
+  let render_in domain name =
+    (* Goes on when the other page is written as far as this one. *)
+    let partials _ =
+      Semaphore.Binary.release here.(domain);
+      Semaphore.Binary.acquire here.(1 - domain);
+      Some dash
+    in
+    Template.render ~partials (Template.context_of [("name", `String name); ("xs", strings ["1"; "2"])]) page
+  in
+  let other = Domain.spawn (fun () -> render_in 1 "b") in
+  let mine = render_in 0 "a" in
+  check (pair string string) "each has its own page" ("a-1a2a", "b-1b2b") (mine, Domain.join other)
+
 let test_template_partial_budget_is_per_render () =
   (* The budget resets for every render call, so a render after one
      that ran out still expands its partials. *)
@@ -402,6 +480,7 @@ let test_template_interpolate_text () =
 let tests = [
   test_case "simple variable" `Quick test_template_simple_var;
   test_case "html escape" `Quick test_template_html_escape;
+  test_case "html_escape" `Quick test_html_escape_function;
   test_case "raw variable" `Quick test_template_raw_var;
   test_case "if true" `Quick test_template_if_true;
   test_case "if false" `Quick test_template_if_false;
@@ -421,13 +500,16 @@ let tests = [
   test_case "parse_exn raises Invalid_argument" `Quick test_template_parse_exn;
   test_case "end tag without the name" `Quick test_template_end_without_name;
   test_case "spaces inside the braces" `Quick test_template_spaces_in_tags;
+  test_case "line breaks of Windows" `Quick test_template_crlf;
   test_case "comments" `Quick test_template_comments;
   test_case "byte order mark" `Quick test_template_byte_order_mark;
   test_case "text with braces" `Quick test_template_text_with_braces;
   test_case "nested sections" `Quick test_template_nested_sections;
   test_case "else in every section" `Quick test_template_else_in_every_section;
+  test_case "characters of names" `Quick test_template_names;
   test_case "names from outside of each" `Quick test_template_outer_names;
   test_case "this" `Quick test_template_this;
+  test_case "objects, lists and places" `Quick test_template_nested_values;
   test_case "numbers" `Quick test_template_numbers;
   test_case "context is Yojson.Safe.t" `Quick test_template_context_type;
   test_case "false values" `Quick test_template_false_values;
@@ -438,6 +520,8 @@ let tests = [
   test_case "mutual cycle terminates" `Quick test_template_partial_mutual_cycle_terminates;
   test_case "fan-out cycle is bounded" `Quick test_template_partial_fan_out_cycle_is_bounded;
   test_case "partial budget is per render" `Quick test_template_partial_budget_is_per_render;
+  test_case "limits are logged once" `Quick test_template_limits_are_logged;
+  test_case "two domains render one template" `Quick test_template_domains;
   test_case "interpolate" `Quick test_template_interpolate;
   test_case "interpolate never reads a value" `Quick test_template_interpolate_once;
   test_case "interpolate keeps the rest" `Quick test_template_interpolate_text;

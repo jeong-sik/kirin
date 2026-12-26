@@ -320,6 +320,19 @@ let plural_tests = [
     Alcotest.(check string) "many is missing" "5 файла" (I18n.translate i18n ~locale:"ru" ~count:5 "items")
   );
 
+  "a form that the language does not use", `Quick, (fun () ->
+    let texts locale =
+      let i18n =
+        I18n.create ()
+        |> I18n.add_plural locale ~key:"n" ~zero:"z" ~one:"o" ~two:"t" ~few:"f" ~many:"m" ~other:"x"
+      in
+      List.map (fun count -> I18n.translate i18n ~locale ~count "n") [0; 1; 2; 3; 5]
+    in
+    Alcotest.(check (list string)) "Korean has one form" ["x"; "x"; "x"; "x"; "x"] (texts "ko");
+    Alcotest.(check (list string)) "English has two" ["x"; "o"; "x"; "x"; "x"] (texts "en");
+    Alcotest.(check (list string)) "Russian has no zero" ["m"; "o"; "f"; "f"; "m"] (texts "ru")
+  );
+
   "refuses a language without a rule", `Quick, (fun () ->
     Alcotest.check_raises "Klingon"
       (Invalid_argument "I18n.add_plural: no plural rule for the language of \"tlh\"")
@@ -567,6 +580,19 @@ let translator_tests = [
     Alcotest.(check string) "unknown locale" "Hello" (I18n.translator i18n ~locale:"xx" "greeting" ());
     Alcotest.(check string) "a locale that is no language tag" "Hello"
       (I18n.translator i18n ~locale:"../ko" "greeting" ())
+  );
+
+  "domains do not share a text", `Quick, (fun () ->
+    let i18n = I18n.create () |> I18n.add_translations "en" [("hi", "{{name}}, {{name}} and {{name}}!")] in
+    (* Nothing can hold a translation half way, so this needs many of them. *)
+    let repetitions = 20_000 in
+    let translate_as name () =
+      let expected = Printf.sprintf "%s, %s and %s!" name name name in
+      let is_right _ = I18n.translate i18n ~locale:"en" ~args:[("name", name)] "hi" = expected in
+      Seq.for_all is_right (Seq.init repetitions Fun.id)
+    in
+    let domains = List.map (fun name -> Domain.spawn (translate_as name)) ["a"; "bb"; "ccc"] in
+    Alcotest.(check (list bool)) "each has its own texts" [true; true; true] (List.map Domain.join domains)
   );
 
   "requests do not share a language", `Quick, (fun () ->
