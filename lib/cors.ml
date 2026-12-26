@@ -59,29 +59,30 @@ let allow ?(credentials = false) ?(expose = []) ?(max_age = two_hours) (origins 
   let with_credentials =
     if credentials then [ ("access-control-allow-credentials", "true") ] else []
   in
-  let on_question =
+  let to_question =
     ("access-control-max-age", Printf.sprintf "%.0f" max_age) :: with_credentials
-  and on_response =
+  and to_request =
     if expose = [] then with_credentials
     else ("access-control-expose-headers", String.concat ", " expose) :: with_credentials
   in
+  let set_all fields response =
+    List.fold_left
+      (fun response (name, value) -> Response.set_header name value response)
+      response fields
+  in
   fun handler req ->
-    let response =
-      match permission req with
-      | None ->
-        let response = handler req in
-        log_if_kept_from_page req response;
-        response
-      | Some origin ->
-        let response, fields =
-          match asked_for req with
-          | Some permissions -> (Response.empty `No_content, permissions @ on_question)
-          | None -> (handler req, on_response)
-        in
-        List.fold_left
-          (fun response (name, value) -> Response.set_header name value response)
-          response
-          ((allow_origin, origin) :: fields)
+    let respond, change =
+      match permission req, asked_for req with
+      | None, (Some _ | None) ->
+        (handler, fun response -> log_if_kept_from_page req response; response)
+      | Some origin, None -> (handler, set_all ((allow_origin, origin) :: to_request))
+      | Some origin, Some permissions ->
+        ( (fun _ -> Response.empty `No_content),
+          set_all ((allow_origin, origin) :: permissions @ to_question) )
     in
-    (* On all of them, for the same reason. *)
-    if Option.is_some allowed then Response.add_header "vary" "Origin" response else response
+    let change _ response =
+      let response = change response in
+      (* On all of them, for the same reason. *)
+      if Option.is_some allowed then Response.add_header "vary" "Origin" response else response
+    in
+    Middleware.on_response change respond req

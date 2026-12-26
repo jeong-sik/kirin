@@ -63,7 +63,7 @@ let routes =
     Kirin.get "/broken" (fun _ -> failwith "a secret") ]
 
 let app ?credentials ?expose ?max_age origins =
-  Kirin.cors ?credentials ?expose ?max_age origins (Kirin.router routes)
+  Kirin.Server.answer (Kirin.cors ?credentials ?expose ?max_age origins (Kirin.router routes))
 
 (* -- Tests ------------------------------------------------------------------ *)
 

@@ -24,17 +24,16 @@ let add ?(frames = `Same_origin) ?csp ?https_for =
     https_for;
   let policies = List.filter_map Fun.id [ ancestors frames; csp ] in
   let https_only = Option.map (Printf.sprintf "max-age=%.0f") https_for in
-  fun handler req ->
-    let response = handler req in
-    let add_missing field values response =
-      if Http.Header.mem (Response.headers response) field then response
-      else List.fold_left (fun response value -> Response.add_header field value response) response values
-    in
+  let add_missing field values response =
+    if Http.Header.mem (Response.headers response) field then response
+    else List.fold_left (fun response value -> Response.add_header field value response) response values
+  in
+  Middleware.on_response (fun req response ->
     let https_only = if Request.scheme req = Some `Http then None else https_only in
     response
     |> add_missing "x-content-type-options" [ "nosniff" ]
     |> add_missing policy policies
-    |> add_missing "strict-transport-security" (Option.to_list https_only)
+    |> add_missing "strict-transport-security" (Option.to_list https_only))
 
 let script_hash script =
   let hash = Digestif.SHA256.(to_raw_string (digest_string script)) in

@@ -26,7 +26,7 @@ let without_settings () =
   check "a response" [ nosniff; own_frames ] (sent (add hello));
   check "an error" [ nosniff; own_frames ] (sent (add (Kirin.router [])));
   check "a handler that raises" [ nosniff; own_frames ]
-    (sent (add (Kirin.router [ Kirin.get "/" (fun _ -> failwith "broken") ])))
+    (sent (Kirin.Server.answer (add (fun _ -> failwith "broken"))))
 
 let frames () =
   let sent frames = sent (Kirin.security_headers ~frames hello) in

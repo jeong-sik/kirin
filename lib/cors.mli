@@ -55,6 +55,4 @@ val allow :
   ?expose:string list ->
   ?max_age:float ->
   origins ->
-  (Request.t -> Response.t) ->
-  Request.t ->
-  Response.t
+  Middleware.t

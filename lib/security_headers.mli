@@ -37,9 +37,7 @@ val add :
   ?frames:frames ->
   ?csp:string ->
   ?https_for:float ->
-  (Request.t -> Response.t) ->
-  Request.t ->
-  Response.t
+  Middleware.t
 
 (** [script_hash script] is how a [csp] allows one script inside of a page: that with
     exactly the text [script] between [<script>] and [</script>].
