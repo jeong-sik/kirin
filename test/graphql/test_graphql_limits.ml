@@ -1,7 +1,6 @@
-(* What a GraphQL document may ask of the server. The numbers are those that
-   lib/graphql_document.mli promises. *)
+(* How much a client may ask for in one request. *)
 
-module G = Kirin_graphql
+open Graphql_support
 
 (* A user is a friend of himself, so a document can go on as long as it likes. A query has
    the same fields as a user. *)
@@ -11,60 +10,56 @@ let schema =
     [ G.field "id" ~typ:(G.non_null G.int) ~args:G.Arg.[] ~resolve:(fun _ () -> 1);
       G.field "friend" ~typ:(G.non_null user) ~args:G.Arg.[] ~resolve:(fun _ () -> ());
       G.field "take" ~typ:(G.non_null G.int)
-        ~args:G.Arg.[ arg "value" ~typ:(non_null any) ]
-        ~resolve:(fun _ () () -> 1) ]
+        ~args:G.Arg.[ arg "value" ~typ:any ]
+        ~resolve:(fun _ () _ -> 1) ]
   in
-  G.schema (fields (G.fix (fun { G.Schema.obj; _ } -> obj "User" ~fields)))
+  G.schema (fields (G.fix (fun recursive -> recursive.obj "User" ~fields)))
 
-(* -- documents ------------------------------------------------------------------- *)
+(* -- documents ----------------------------------------------------------------------------- *)
 
-let repeat n text = String.concat "" (List.init n (fun _ -> text))
 let list n f = String.concat " " (List.init n f)
 let query fields = "{ " ^ fields ^ " }"
 
 (* [n] fields next to each other, each with another name. *)
-let names ?(prefix = "n") n = list n (Printf.sprintf "%s%d: id" prefix)
+let names n = list n (Printf.sprintf "n%d: id")
 let friend fields = "friend { " ^ fields ^ " }"
 let in_fragments n fields = repeat n "... { " ^ fields ^ repeat n " }"
 let in_friends n fields = repeat n "friend { " ^ fields ^ repeat n " }"
 let in_lists n = repeat n "[" ^ "1" ^ repeat n "]"
 let take value = "take(value: " ^ value ^ ")"
 
-(* -- what happens to them ------------------------------------------------------------ *)
+(* -- what happens to them ------------------------------------------------------------------ *)
 
 let runs = "it runs"
-let too_many = "The operation has more than 5000 fields and fragments, with its fragments written out"
+
+let too_many =
+  "The operation has more than 5000 fields and fragments, with its fragments written out"
+
 let too_deep = "The operation has more than 200 fields and fragments inside each other"
 let too_deep_value = "A value is nested deeper than 64 levels"
 
-let too_much =
-  "The operation is too much work: it has too many fields next to each other or in nested \
-   fragments, or too large arguments"
+let too_many_values =
+  "The arguments have more than 1000000 values, and a variable counts each time that it is used"
 
-let execute ?variables document = G.execute schema ~ctx:() ~query:document ?variables ()
+let outcome schema ?limits ?variables document =
+  match G.execute schema ~ctx:() document ?limits ?variables with
+  | `Assoc [ ("data", _) ] -> runs
+  | `Assoc [ ("errors", `List [ `Assoc (("message", `String message) :: _) ]) ] -> message
+  | other -> Alcotest.failf "another answer: %s" (to_text other)
 
-let outcome ?variables document =
-  match execute ?variables document with
-  | Ok _ -> runs
-  | Error (`Assoc [ ("errors", `List [ `Assoc [ ("message", `String message) ] ]) ]) -> message
-  | Error other -> Alcotest.failf "another error: %s" (Yojson.Basic.to_string other)
+let check_of schema ?limits ?variables name expected document =
+  Alcotest.(check string) name expected (outcome schema ?limits ?variables document)
 
-let check ?variables name expected document =
-  Alcotest.(check string) name expected (outcome ?variables document)
+let check = check_of schema
 
-(* [document n] runs, and [document (n + 1)] is too much work. *)
-let at_most ?variables n name document =
-  check ?variables (Printf.sprintf "%s, %d" name n) runs (document n);
-  check ?variables (Printf.sprintf "%s, %d" name (n + 1)) too_much (document (n + 1))
-
-(* -- the number of fields --------------------------------------------------------------- *)
+(* -- the number of fields ------------------------------------------------------------------ *)
 
 (* Each fragment has the next one twice, and the last one has a field. With the spreads
    that are 2, 5, 11, 23 and so on: 3,071 for ten steps, 6,143 for eleven. *)
 let doubling steps =
   let fragment k =
-    if k = 0 then "fragment f0 on query { id }"
-    else Printf.sprintf "fragment f%d on query { ...f%d ...f%d }" k (k - 1) (k - 1)
+    if k = 0 then "fragment f0 on Query { id }"
+    else Printf.sprintf "fragment f%d on Query { ...f%d ...f%d }" k (k - 1) (k - 1)
   in
   Printf.sprintf "{ ...f%d } %s" steps (list (steps + 1) fragment)
 
@@ -76,56 +71,57 @@ let number () =
   (* 2^150 fields. Nobody lives to see them counted. *)
   check "many times" too_many (doubling 150)
 
-(* -- the work with them ------------------------------------------------------------------- *)
+(* -- the work with them -------------------------------------------------------------------- *)
 
-(* The library compares each name with all others next to it, again for every fragment
-   around them, and again for each object of a list. *)
-let names_next_to_each_other () =
-  at_most 980 "below a field" (fun n -> query (friend (names n)));
-  at_most 495 "in three fragments" (fun n -> query (friend (in_fragments 3 (names n))));
-  at_most 405 "in five fragments" (fun n -> query (friend (in_fragments 5 (names n))));
-  check "3,000 of the operation, in three fragments" runs (query (in_fragments 3 (names 3_000)));
-  check "in 150 fragments" too_much (query (in_fragments 150 (names 3_000)));
-  at_most 291 "names of 640 bytes" (fun n ->
-      let name = Printf.sprintf "a%04d%s: id" in
-      query (friend (list n (fun i -> name i (String.make 635 'a')))))
-
-(* Two fields with one name are one, with all that is selected below them. *)
-let sets_that_become_one () =
-  at_most 13 "sets of 70 fields" (fun n ->
-      let set i = friend (names 70 ~prefix:(Printf.sprintf "a%db" i)) in
-      query (friend (list n set)));
-  at_most 9 "a fragment in one place" (fun n ->
-      query (friend (list n (fun _ -> "...f"))) ^ " fragment f on User { " ^ names 100 ^ " }")
-
-let one_fragment_in_many_places () =
-  at_most 38 "fields" (fun n ->
-      query (friend (list n (Printf.sprintf "a%d: friend { ...f }")))
-      ^ " fragment f on User { " ^ names 100 ^ " }")
-
-(* The error of a field names all fields around it. *)
-let below_a_long_name () =
-  at_most 49 "fields" (fun n -> query (String.make 64_000 'a' ^ ": " ^ friend (names n)))
+(* An error of a field has the names of all fields around it. *)
+let long_names () =
+  let document n = query (String.make 64_000 'a' ^ ": " ^ friend (names n)) in
+  check "999 fields below a name of 64 KB" runs (document 999);
+  check "one more"
+    "The names of the fields are too long: an error of a field has those of all fields around it"
+    (document 1_000)
 
 let large_values () =
-  let text = String.make 1_000_000 'a' and numbers n = `List (List.init n (fun _ -> `Int 1)) in
-  let use n = "query($v: Any) " ^ query (list n (fun i -> Printf.sprintf "a%d: " i ^ take "$v")) in
-  let variable value = `Assoc [ ("v", value) ] in
-  at_most 127 "a text in a variable" ~variables:(variable (`String text)) use;
-  check "a list of 900,000 numbers" runs (use 1) ~variables:(variable (numbers 900_000));
-  check "twice" too_much (use 2) ~variables:(variable (numbers 900_000));
-  check "a directive goes through it too" too_much
-    ("query($v: Any) " ^ query (list 100 (Printf.sprintf "a%d: id @include(if: $v)")))
-    ~variables:(variable (numbers 10_000));
-  (* A default is a part of the document, so it is shorter. *)
-  let with_default =
-    Printf.sprintf "query($v: Any = \"%s\") " (String.make 900_000 'a')
-    ^ query (list 150 (fun i -> Printf.sprintf "a%d: " i ^ take "$v"))
+  let document n =
+    "query ($v: Any) " ^ query (list n (fun i -> Printf.sprintf "a%d: " i ^ take "$v"))
   in
-  check "a default" too_much with_default;
-  check "a value in its place" runs with_default ~variables:(variable (`Int 1))
+  let text = [ ("v", `String (String.make 1_000_000 'a')) ] in
+  let numbers = [ ("v", `List (List.init 900_000 (fun _ -> `Int 1))) ] in
+  check "a text of a megabyte for 63 fields" runs (document 63) ~variables:text;
+  check "for one more" too_many_values (document 64) ~variables:text;
+  check "900,000 numbers" runs (document 1) ~variables:numbers;
+  check "twice" too_many_values (document 2) ~variables:numbers;
+  (* The document is within its limit, and each field has the fragment. *)
+  let in_a_fragment n =
+    query (list n (Printf.sprintf "a%d: friend { ...f }"))
+    ^ " fragment f on User { " ^ take ("[" ^ repeat 9_999 "1 " ^ "]") ^ " }"
+  in
+  check "10,000 values, a hundred times" runs (in_a_fragment 100);
+  check "once more" too_many_values (in_a_fragment 101)
 
-(* -- levels ----------------------------------------------------------------------------------- *)
+(* What is asked of a person has to fit to what is asked of a user, on each level. So 4,094
+   fields are more than a million pairs. *)
+let pairs () =
+  let schema =
+    let person : (_, [ `Person ]) G.abstract_typ =
+      G.interface "Person" ~fields:(fun person ->
+        [ G.abstract_field "friend" ~typ:person ~args:G.Arg.[] ])
+    in
+    let friend = G.field "friend" ~typ:person ~args:G.Arg.[] ~resolve:(fun _ () -> None) in
+    let _user_as_person = G.add_type person (G.obj "User" ~fields:[ friend ]) in
+    G.schema [ friend ]
+  in
+  let rec both level =
+    if level = 0 then "__typename"
+    else
+      let friend = friend (both (level - 1)) in
+      friend ^ " ... on User { " ^ friend ^ " }"
+  in
+  check_of schema "2,046 fields" runs (query (friend (both 9)));
+  check_of schema "4,094 fields" "Too many fields have the same names in the answer"
+    (query (friend (both 10)))
+
+(* -- levels -------------------------------------------------------------------------------- *)
 
 let levels () =
   check "fields" runs (query (in_friends 199 "id"));
@@ -136,7 +132,14 @@ let levels () =
   check "one more list" too_deep_value (query (take (in_lists 65)));
   check "objects" too_deep_value (query (take (repeat 65 "{ a: " ^ "1" ^ repeat 65 " }")));
   check "in a directive" too_deep_value (query ("id @include(if: " ^ in_lists 65 ^ ")"));
-  check "a default" too_deep_value ("query($v: Any = " ^ in_lists 65 ^ ") " ^ query (take "$v"))
+  let document = "query ($v: Any) " ^ query (take "$v") in
+  let json n = [ ("v", Yojson.Safe.from_string (in_lists n)) ] in
+  check "a variable" runs document ~variables:(json 64);
+  check "one more in a variable" too_deep_value document ~variables:(json 65);
+  check "a default" too_deep_value
+    ("query ($v: Any = " ^ in_lists 65 ^ ") " ^ query (take "$v"));
+  check "a type" too_deep_value
+    ("query ($v: " ^ repeat 65 "[" ^ "Int" ^ repeat 65 "]" ^ ") " ^ query (take "$v"))
 
 (* The stack of a connection grows with the calls that are inside of each other, and never
    gets smaller. So it has to be enough for them that it is small. *)
@@ -145,35 +148,99 @@ let stack () =
   let settings = Gc.get () in
   Fun.protect ~finally:(fun () -> Gc.set settings) @@ fun () ->
   Gc.set { settings with Gc.stack_limit = words };
-  Eio_main.run @@ fun _ ->
-  (match execute (query (in_friends 199 (take (in_lists 64)))) with
-   | Ok (`Response data) ->
-     Alcotest.(check string) "the deepest document that runs"
-       (repeat 199 {|{"friend":|} ^ {|{"take":1}|} ^ repeat 199 "}")
-       Yojson.Basic.(to_string (Util.member "data" data))
-   | Ok (`Stream _) | Error _ -> Alcotest.fail "it does not run");
+  Eio_mock.Backend.run @@ fun () ->
+  check_answer schema "the deepest document that runs"
+    (query (in_friends 199 (take (in_lists 64))))
+    (data (repeat 199 {|{"friend":|} ^ {|{"take":1}|} ^ repeat 199 "}"));
   check "fragments" runs (query (in_fragments 199 "id"));
   check "300,000 fields" too_deep (repeat 300_000 "{a" ^ repeat 300_000 "}");
-  check "150,000 fragments" too_deep ("{" ^ repeat 150_000 "...{" ^ "a" ^ repeat 150_000 "}" ^ "}");
+  check "150,000 fragments" too_deep
+    ("{" ^ repeat 150_000 "...{" ^ "a" ^ repeat 150_000 "}" ^ "}");
   check "400,000 lists" too_deep_value (query (take (in_lists 400_000)))
 
-(* -- texts that are no document ------------------------------------------------------------------ *)
+(* -- texts that are no document ------------------------------------------------------------ *)
 
 let unreadable () =
-  let check name = check name "Parse error: a number or a text in it cannot be read" in
-  check "a number that is too large" (query (take "99999999999999999999"));
-  check "a text that does not end" (query (take {|"a|}));
-  check "an unknown escape sequence" (query (take {|"\q"|}))
+  let cannot = "A number or a text in the document cannot be read" in
+  check "a number that is too large" cannot (query (take "99999999999999999999"));
+  check "a text that does not end" cannot (query (take {|"a|}));
+  check "an unknown escape sequence" cannot (query (take {|"\q"|}));
+  (* GraphQL has these three. *)
+  check "a character by its number" cannot (query (take {|"\u0041"|}));
+  check "three quotes between three quotes" cannot (query (take {|"""a \""" b"""|}));
+  check "a byte order mark" {|Line 1 col 2: Unexpected char: \239|} "\xef\xbb\xbf{ id }";
+  check "bytes that are no character" "The document is not valid UTF-8" "{ id } # \xff";
+  let with_comment bytes = "{ id } #" ^ String.make (bytes - 8) 'a' in
+  check "a megabyte" runs (with_comment 1_000_000);
+  check "one byte more" "The document has more than 1000000 bytes" (with_comment 1_000_001)
+
+(* -- other limits -------------------------------------------------------------------------- *)
+
+let of_the_application () =
+  let check = check ~limits:{ G.default_limits with bytes = 40; fields = 3; nesting = 2 } in
+  check "at the limits" runs "{ friend { id take } }";
+  check "too long" "The document has more than 40 bytes" ("{ id } #" ^ String.make 40 'a');
+  check "too many"
+    "The operation has more than 3 fields and fragments, with its fragments written out"
+    "{ id a: id b: id c: id }";
+  check "too deep" "The operation has more than 2 fields and fragments inside each other"
+    "{ friend { friend { id } } }"
+
+(* -- arrays of requests -------------------------------------------------------------------- *)
+
+let arrays () =
+  let contexts = ref 0 and sum = ref 0 in
+  let add =
+    G.field "add" ~typ:(G.non_null G.int)
+      ~args:G.Arg.[ arg "n" ~typ:(non_null int) ]
+      ~resolve:(fun _ () n ->
+        sum := !sum + n;
+        !sum)
+  in
+  let ticks = G.subscription_field "ticks" ~typ:G.int ~args:G.Arg.[] ~resolve:(fun _ _ -> Ok ()) in
+  let schema = G.schema [ add ] ~mutations:[ add ] ~subscriptions:[ ticks ] in
+  let ask batch body =
+    G.handler schema ~limits:{ G.default_limits with batch } ~context:(fun _ -> incr contexts)
+      (Kirin.Request.make `POST "/" ~headers:[ ("Content-Type", "application/json") ] ~body)
+  in
+  let check name status expected response =
+    Alcotest.(check int) name status (Kirin.Response.status_code response);
+    Alcotest.(check string) name (compact expected) (Kirin.Response.body_to_string response)
+  in
+  let one = {|{"query": "mutation { add(n: 1) }"}|} in
+  let array items = "[" ^ String.concat "," items ^ "]" in
+  let refused name batch items why =
+    check name 422 (refusal "BAD_REQUEST" why) (ask batch (array items))
+  in
+  refused "nobody said that arrays are fine" 0 [ one ]
+    "This server takes one request at a time, and no array";
+  refused "none" 2 [] "The array has no request";
+  refused "too many" 2 [ one; one; one ] "An array can have at most 2 requests";
+  Alcotest.(check (pair int int)) "nothing ran" (0, 0) (!contexts, !sum);
+  let response =
+    ask 5
+      (array
+         [ one; {|{"query": "{ nonsense }"}|}; "1";
+           {|{"query": "mutation ($n: Int!) { add(n: $n) }", "variables": {"n": 5}}|};
+           {|{"query": "subscription { ticks }"}|} ])
+  in
+  check "each answer is in its place" 200
+    (array
+       [ data {|{"add": 1}|};
+         invalid "Query has no field nonsense";
+         refusal "BAD_REQUEST" "A request has to be an object, with the document as query";
+         data {|{"add": 6}|};
+         refusal "BAD_REQUEST" "A subscription has many answers, and here is room for only one" ])
+    response;
+  Alcotest.(check (option string)) "as JSON" (Some "application/json; charset=utf-8")
+    (Kirin.Response.header "content-type" response);
+  Alcotest.(check int) "one context for all of them" 1 !contexts
 
 let () =
-  let case name f = Alcotest.test_case name `Quick f in
-  Alcotest.run "GraphQL limits"
+  Alcotest.run "GraphQL, limits"
     [ ("fields", [ case "number" number ]);
       ( "work",
-        [ case "names next to each other" names_next_to_each_other;
-          case "sets that become one" sets_that_become_one;
-          case "one fragment in many places" one_fragment_in_many_places;
-          case "below a long name" below_a_long_name;
-          case "large values" large_values ] );
+        [ case "long names" long_names; case "large values" large_values; case "pairs" pairs ] );
       ("depth", [ case "levels" levels; case "stack" stack ]);
-      ("parser", [ case "unreadable" unreadable ]) ]
+      ("documents", [ case "unreadable" unreadable ]);
+      ("the application", [ case "its own limits" of_the_application; case "arrays" arrays ]) ]

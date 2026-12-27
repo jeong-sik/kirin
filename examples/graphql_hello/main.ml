@@ -1,135 +1,85 @@
-(** Kirin GraphQL Hello World Example
-
-    This example shows how to create a simple GraphQL API with Kirin.
+(** Messages for everybody: a GraphQL server with a query, a mutation and a subscription.
 
     Run: dune exec examples/graphql_hello/main.exe
-    Open: http://localhost:8000/graphql (GraphQL Playground)
+    Open: http://localhost:8000
 
-    Example queries:
-    {[
-      # Get greeting
-      query {
-        hello(name: "World")
-      }
+    Or listen in one terminal, and say something in another one:
+    {v
+curl -N -G localhost:8000/graphql \
+  --data-urlencode 'query=subscription { messageAdded { id text } }'
 
-      # Get user
-      query {
-        user(id: "1") {
-          id
-          name
-          email
-        }
-      }
-
-      # List users
-      query {
-        users {
-          id
-          name
-        }
-      }
-
-      # Create user
-      mutation {
-        createUser(name: "Alice", email: "alice@example.com") {
-          id
-          name
-          email
-        }
-      }
-    ]}
-*)
+curl localhost:8000/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "mutation { say(text: \"Hello\") { id author } }"}'
+    v} *)
 
 open Kirin_graphql
 
-(* In-memory data store *)
-type user = {
-  id : string;
-  name : string;
-  email : string option;
-}
+(* -- What the server knows ------------------------------------------------------------- *)
 
-let users : user list ref = ref [
-  { id = "1"; name = "Bob"; email = Some "bob@example.com" };
-  { id = "2"; name = "Carol"; email = Some "carol@example.com" };
-]
+type message = { id : int; author : string; text : string }
 
-let next_id = ref 3
+(* With several domains two requests can say something at the very same time. *)
+let lock = Mutex.create ()
+let messages = ref [] (* the newest first *)
+let news : message Kirin.Hub.t = Kirin.Hub.create ()
 
-(* GraphQL Types *)
-let user_type = obj "User" ~fields:[
-  field "id" ~typ:(non_null string)
-    ~args:Arg.[]
-    ~resolve:(fun _info user -> user.id);
-  field "name" ~typ:(non_null string)
-    ~args:Arg.[]
-    ~resolve:(fun _info user -> user.name);
-  field "email" ~typ:string
-    ~args:Arg.[]
-    ~resolve:(fun _info user -> user.email);
-]
+let newest n = Mutex.protect lock (fun () -> List.filteri (fun i _ -> i < n) !messages)
 
-(* GraphQL Schema *)
-let schema = schema
-  ~mutations:[
-    field "createUser" ~typ:user_type
-      ~args:Arg.[
-        arg "name" ~typ:(non_null Arg.string);
-        arg "email" ~typ:Arg.string;
-      ]
-      ~resolve:(fun _info () name email ->
-        let id = string_of_int !next_id in
-        incr next_id;
-        let user = { id; name; email } in
-        users := user :: !users;
-        Some user);
-  ]
-  [
-    (* Query: hello *)
-    field "hello" ~typ:(non_null string)
-      ~args:Arg.[arg "name" ~typ:Arg.string]
-      ~resolve:(fun _info () name_opt ->
-        let name = Option.value ~default:"World" name_opt in
-        "Hello, " ^ name ^ "!");
+(* The hub does not wait for anybody, so it gets the messages in the order of their ids. *)
+let say author text =
+  Mutex.protect lock (fun () ->
+    let message = { id = List.length !messages + 1; author; text } in
+    messages := message :: !messages;
+    Kirin.Hub.publish news message;
+    message)
 
-    (* Query: user *)
-    field "user" ~typ:user_type
-      ~args:Arg.[arg "id" ~typ:(non_null Arg.string)]
-      ~resolve:(fun _info () id ->
-        List.find_opt (fun u -> u.id = id) !users);
+(* -- What clients can ask ---------------------------------------------------------------- *)
 
-    (* Query: users *)
-    field "users" ~typ:(non_null (list (non_null user_type)))
-      ~args:Arg.[]
-      ~resolve:(fun _info () ->
-        !users);
-  ]
+let message =
+  obj "Message"
+    ~fields:
+      [ field "id" ~typ:(non_null id) ~args:Arg.[]
+          ~resolve:(fun _ message -> string_of_int message.id);
+        field "author" ~typ:(non_null string) ~args:Arg.[]
+          ~resolve:(fun _ message -> message.author);
+        field "text" ~typ:(non_null string) ~args:Arg.[]
+          ~resolve:(fun _ message -> message.text) ]
 
-(* HTTP routes *)
-let routes = Kirin.router [
-  (* Root page *)
-  Kirin.get "/" (fun _ ->
-    Kirin.html {|
-      <h1>Kirin GraphQL Server</h1>
-      <p>Go to <a href="/graphql">/graphql</a> for GraphQL Playground</p>
-    |});
+let query =
+  [ field "messages" ~doc:"The newest one comes first."
+      ~typ:(non_null (list (non_null message)))
+      ~args:Arg.[ arg' "last" ~typ:int ~default:(`Int 10) ]
+      ~resolve:(fun _ () last -> newest last) ]
 
-  (* GraphQL endpoint (POST) *)
-  Kirin.post "/graphql" (Kirin_graphql.handler schema ~context:ignore);
+let mutations =
+  [ io_field "say" ~typ:(non_null message)
+      ~args:
+        Arg.
+          [ arg "text" ~typ:(non_null string);
+            arg' "author" ~typ:string ~default:(`String "Somebody") ]
+      ~resolve:(fun _ () text author ->
+        if String.trim text = "" then Error (error ~code:"EMPTY" "A message needs a text")
+        else Ok (say author text)) ]
 
-  (* GraphQL Playground (GET) *)
-  Kirin.get "/graphql" (Kirin_graphql.playground_handler);
-]
+let subscriptions =
+  [ subscription_field "messageAdded" ~typ:(non_null message) ~args:Arg.[]
+      ~resolve:(fun _ send ->
+        let added = Kirin.Hub.subscribe news in
+        let rec go_on () =
+          match Kirin.Hub.next added with
+          | Message message ->
+            send message;
+            go_on ()
+          | Missed _ -> Error (error ~code:"MISSED_MESSAGES" "Ask for the messages again")
+          | Closed -> Ok ()
+        in
+        go_on ()) ]
 
-let () =
-  Printf.printf "=== Kirin GraphQL Example ===\n";
-  Printf.printf "Server: http://localhost:8000\n";
-  Printf.printf "Playground: http://localhost:8000/graphql\n";
-  Printf.printf "\n";
-  Printf.printf "Example queries:\n";
-  Printf.printf "  { hello(name: \"World\") }\n";
-  Printf.printf "  { user(id: \"1\") { id name email } }\n";
-  Printf.printf "  { users { id name } }\n";
-  Printf.printf "\n";
-  Kirin.start ~port:8000
-  @@ routes
+(* -- The server ---------------------------------------------------------------------------- *)
+
+let app =
+  Kirin.router
+    (Kirin.get "/" (fun _ -> Kirin.html Graphiql.page)
+     :: routes "/graphql" (schema query ~mutations ~subscriptions) ~context:ignore)
+
+let () = Kirin.start ~port:8000 app

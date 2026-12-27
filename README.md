@@ -91,7 +91,7 @@ opam install kirin kirin-tls kirin-postgresql
 | `kirin-oauth` | Logins at other sites, JSON Web Tokens |
 | `kirin-db` | PostgreSQL and SQLite, migrations, sessions in a table |
 | `kirin-postgresql` | The driver for PostgreSQL, with `kirin-db` |
-| `kirin-graphql` | GraphQL, Relay |
+| `kirin-graphql` | GraphQL over HTTP, subscriptions, Relay |
 | `kirin-grpc` | gRPC |
 | `kirin-webrtc` | An end of a WebRTC connection, for experiments |
 | `kirin-browser` | Pages written in OCaml, with js_of_ocaml |

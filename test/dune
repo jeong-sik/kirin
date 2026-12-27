@@ -492,6 +492,12 @@
  (libraries kirin kirin.http alcotest http test_responses yojson))
 
 (test
+ (name test_preferred)
+ (package kirin)
+ (modules test_preferred)
+ (libraries kirin alcotest))
+
+(test
  (name test_middleware)
  (package kirin)
  (modules test_middleware)

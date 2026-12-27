@@ -2,5 +2,5 @@
 (library
  (name kirin_graphql)
  (public_name kirin-graphql)
- (libraries kirin base64 graphql graphql_parser http yojson)
+ (libraries kirin base64 eio graphql_parser http yojson)
  (instrumentation (backend bisect_ppx)))
