@@ -25,7 +25,8 @@ val gzip : coding
       (* Compressed again for each response *)
       let smaller = Compress.middleware ~codings:[ zstd 3; Compress.gzip ]
     ]}
-    Keep {!gzip} in the list, for the clients that take nothing else.
+    Keep {!gzip} in the list: browsers take the other two with HTTPS only, and some clients
+    do not know them.
 
     Several domains and threads can call [encode] at the same time. It must not use Eio,
     and nothing ends it early.

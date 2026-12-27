@@ -33,12 +33,8 @@
 
     Put it around everything else, but inside of {!Proxies.trust} when that reads the
     host from a field. Some clients ask for the address of the machine, such as the
-    health check of a load balancer. What they ask for belongs outside of it:
-    {[
-      let app =
-        Kirin.router
-          (Kirin.Health.routes health @ Kirin.through [ Kirin.hosts [ "example.com" ] ] routes)
-    ]}
+    health check of a load balancer. What they ask for belongs outside of it, see
+    {!Health.routes}.
 
     @raise Invalid_argument if [names] is empty, or one of them is not a host name, an
     IPv4 address or an IPv6 address in brackets: ["https://example.com"],

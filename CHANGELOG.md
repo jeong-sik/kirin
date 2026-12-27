@@ -125,7 +125,7 @@ Source-incompatible changes and their migrations are listed in
 - **Server**: SIGTERM and SIGINT stop a server in steps: running requests get their responses, WebSockets and the streams of `Sse.follow` end, `run` returns, and the program cleans up. Each step has a limit. Before, the signal ended the process in the middle of its work. (#166)
 - **Server**: `config.host` is the address that the server listens on, and may be a name or an IPv6 address. Before, it listened on every IPv4 address whatever `host` said. (#166)
 - **Server**: a port that is taken is an error, `Cannot_listen`, whose text has the address and the reason. Before, a second server started on the same port, and each got some of the clients. (#166)
-- **Server**: `run` starts the log writer and gives `Fs_compat` the file system, as `start` does. Before, writing a log line or reading a file under `run` held up every other request. (#166)
+- **Server**: `run` starts the log writer, as `start` does. Before, writing a log line under `run` held up every other request. (#166)
 - **Server**: when the server is cancelled in the middle of a response to an HTTP/1.0 client, the connection is reset. Before, the part looked like a whole response. (#166)
 - **Router**: the most specific route is taken, whatever the order of the list, and two routes for the same requests are an error when the router is made. Before, the first route that fitted was taken: `/users/:id` before `/users/new` got `new` as an id. (#169)
 - **Router**: patterns are compared with the decoded path, and `param` is decoded. Before, `/users/%ED%95%9C` had the parameter `%ED%95%9C`. (#169)
@@ -160,6 +160,7 @@ Source-incompatible changes and their migrations are listed in
 - **Cache**: every call but `remove_if` takes constant time. Before, a full cache looked at all of its entries for each new key. (#170)
 - **Cache**: the function given to `remove_if` may use the cache. Before, a function given to `iter` or `fold` that did so blocked the cache for good. (#170)
 - **Cache**: the age of an entry does not depend on the time of day, and a cache works before the server starts. (#170)
+- **Fs_compat**: reading and writing a file holds up nobody, wherever an event loop runs. Before, a program without a server, and one that serves with `Server.serve`, held up all of its fibers unless it called `set_fs`. On macOS a slow disk held up a server too. (#190)
 - **Fs_compat**: a file that cannot be read raises `Sys_error` with the path and the reason, in a server as in a test. Before, a server raised `Eio.Io`, which callers did not expect: a page without its Vite manifest was a 500 in the server only. (#170)
 - **Fs_compat**: `save` puts a whole new file in the place of the old one. Before, it emptied the old one first: who read it at that moment got a part, and when the disk was full or the request ended, the old text was gone. Without Eio there was not even an error. (#170)
 - **Fs_compat**: `load` in a server reads files that have no size, such as the ones in `/proc`. Before, they were empty. (#170)
@@ -194,6 +195,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Compress**, **Static**: `~codings:[ zstd 19; Compress.gzip ]` compresses with other codings than gzip too. `Compress.coding` makes one of its name and a function, so an application can use the library that it has. A client gets the one that it likes best, and each form has a tag of its own. `Compress.accepted` and `Compress.encode` do the same for a text that an application keeps. (#190)
 - **Metrics**: `kirin_unsent_response_bytes` says how much waits for clients, and `kirin_requests_refused_total` how many requests got a 503 because the server had too much to do. (#188)
 - **Rate limit**: `Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.` allows so many a day, and all of them come back at that time. (#187)
 - **Settings**: `Settings.from_environment` reads the settings of a program with a `Schema`, and ends it with a list of all that is missing or wrong. (#187)
@@ -288,6 +290,7 @@ Source-incompatible changes and their migrations are listed in
 - **Removed**: `Sse.Broadcaster`, `Sse.handler`, `Sse.response` and `Sse.response_legacy`, in favour of `Hub`, `Sse.follow` and `Sse.stream`; `Sse.middleware`, which did nothing; `Kirin.sse` and `Kirin.sse_*`, which are functions of `Kirin.Sse`. (#161)
 - **MCP**: `kirin.mcp` is a library on top of `kirin`, and `Kirin.Mcp` is gone. (#167)
 - **Removed**: the MCP client, which never sent a request over HTTP and lost messages over stdio; the tasks, the governance and the log messages of the MCP server, which changed nothing. (#167)
+- **Removed**: `Fs_compat.set_fs`, which nobody needs any more: the functions work in a thread by themselves. (#190)
 - **Removed**: `Db_events`. Its listener never connected to a database: it made up a notification every five seconds. (#165)
 - **Removed**: `Kirin_auth.Csrf` and `Kirin_auth.Middleware`, in favour of `Cross_origin` and `Auth`; the parts of `Session`, `Jwt` and `Oauth2` that an application had to put together itself. (#168)
 - **Dependencies**: `mirage-crypto-pk` and `mirage-crypto-ec` check RS256 and ES256. The TLS library installs both already. (#168)

@@ -233,6 +233,23 @@ let test_left_alone () =
 
 (* -- With codings of an application -------------------------------------------------- *)
 
+(* As in the package zstd 0.4 *)
+module Zstd : sig
+  val compress : level:int -> ?dict:string -> string -> string
+end = struct
+  let compress ~level ?dict:_ text = in_coding (string_of_int level) text
+end
+
+(* As in API.md, "Other Codings" *)
+let test_zstd () =
+  let zstd level = Kirin.Compress.coding "zstd" (fun text -> Zstd.compress ~level text) in
+  let compress = Kirin.Compress.middleware ~codings:[ zstd 3; Kirin.Compress.gzip ] in
+  let answer =
+    compress (fun _ -> Kirin.text page) (request [ "Accept-Encoding", "gzip, deflate, br, zstd" ])
+  in
+  check (option string) "coding" (Some "zstd") (header "content-encoding" answer);
+  same_text "the function" (in_coding "3" page) (body answer)
+
 let test_codings_of_an_application () =
   let response = Kirin.text page |> Kirin.with_etag (Etag.strong "v1") in
   let gets accept coding tag =
@@ -598,6 +615,7 @@ let () =
       ( "responses",
         [
           case "a page" test_page;
+          case "zstd" test_zstd;
           case "codings of an application" test_codings_of_an_application;
           case "a function that fails" test_function_that_fails;
           case "a function that fails when nobody waits"

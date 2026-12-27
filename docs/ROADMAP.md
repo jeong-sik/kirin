@@ -24,7 +24,7 @@ lib/
 │   ├── etag.ml        - ETags
 │   ├── conditional.ml - 304, 412 and 206
 │   ├── cache_control.ml - Policies for caches
-│   ├── compress.ml    - gzip
+│   ├── compress.ml    - gzip, and the codings of an application
 │   ├── ratelimit.ml   - Rate limiting
 │   └── template.ml    - HTML template engine
 │
