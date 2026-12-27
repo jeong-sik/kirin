@@ -8,9 +8,14 @@ let writer ?(await_turn = ignore) response =
     let stopping, _ = Eio.Promise.create () in
     fun send -> write { send; await_turn; stopping; timers = None }
 
-(* The blocks of a body that is somewhere else until it is sent: each has to wait for its
-   turn. *)
 let blocks response =
+  let sent = ref [] in
+  writer response (fun block -> sent := block :: !sent);
+  List.rev !sent
+
+(* The same of a body that is somewhere else until it is sent, such as a file. Each block has
+   to wait for its turn. *)
+let blocks_in_turns response =
   let sent = ref [] and is_its_turn = ref false in
   writer response
     ~await_turn:(fun () -> is_its_turn := true)
