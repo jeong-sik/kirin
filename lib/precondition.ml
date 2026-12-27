@@ -16,7 +16,7 @@ let is_known headers =
 
 let date headers name =
   match Http.Header.get_multi headers name with
-  | [ value ] -> Http_date.parse (String.trim value)
+  | [ value ] -> Kirin_http.Date.parse (String.trim value)
   | [] | _ :: _ :: _ -> None
 
 let check ?etag ?last_modified (meth : Http.Method.t) headers =

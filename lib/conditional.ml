@@ -69,7 +69,9 @@ let middleware handler (req : Request.t) =
   | (`GET | `HEAD), `OK -> (
       let response = with_tag response in
       let version field read = Option.bind (Response.header field response) read in
-      match version etag_field Etag.parse, version last_modified_field Http_date.parse with
+      match
+        version etag_field Etag.parse, version last_modified_field Kirin_http.Date.parse
+      with
       | None, None -> response
       | etag, last_modified ->
         Representation.answer req
