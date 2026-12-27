@@ -57,15 +57,19 @@ let env t =
     method domain_mgr = Eio_mock.Domain_manager.create ()
   end
 
-let serve_socket ?address:text t origin ~grace run =
-  Hosts.serve t (Origin.of_string origin) ~address:(Option.map address text) ~grace run
+let serve_socket ?address:text t origin ~notice ~grace run =
+  let address = Option.map address text in
+  Hosts.serve t (Origin.of_string origin) ~address ~notice ~grace run
 
 let serve ?(config : Kirin.Server.config = default_config) ?address t origin handler =
-  serve_socket ?address t origin ~grace:config.grace (fun ~tls ~stop socket ->
-    Kirin.Server.serve ~config:{ config with tls } ~stop ~env:(env t) ~socket handler)
+  Kirin.Server.check config;
+  let run ~tls ~leaving ~stop socket =
+    Kirin.Server.serve ~config:{ config with tls } ~leaving ~stop ~env:(env t) ~socket handler
+  in
+  serve_socket ?address t origin ~notice:config.notice ~grace:config.grace run
 
 let serve_by_hand ?address t origin play =
-  serve_socket ?address t origin ~grace:0. (fun ~tls ~stop:_ socket ->
+  serve_socket ?address t origin ~notice:0. ~grace:0. (fun ~tls ~leaving:_ ~stop:_ socket ->
     let play =
       match tls with
       | None -> play
@@ -83,7 +87,8 @@ let serve_by_hand ?address t origin play =
 
 let stop t origin =
   if not (Hosts.stop t (Origin.of_string origin)) then
-    invalid_arg (Printf.sprintf "Kirin_testing.stop: nobody is at %S" origin)
+    invalid_arg
+      (Printf.sprintf "Kirin_testing.stop: nobody is at %S, or it was told to stop already" origin)
 
 let from text t = Hosts.seen_from (address text) t
 let switch = Hosts.switch

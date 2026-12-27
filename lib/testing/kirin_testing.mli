@@ -122,10 +122,14 @@ val wait_until : ?within:float -> t -> (unit -> bool) -> unit
     With [https] the server does TLS, with a certificate that the clients of [t] trust.
 
     @param config as for {!Kirin.Server.serve} (default: {!Kirin.Server.default_config}
-    without the line in the log about each request). [origin] decides about its [tls].
+    without the line in the log about each request). [origin] decides about its [host], its
+    [port] and its [tls]. There is no operating system here for [backlog], [reuse_port] and
+    [cleanup], and one domain runs everything, whatever [domains] says.
     @param address of the host, for a test of what a client is allowed to reach. The
-    default is 127.0.0.1 for [localhost], and something public for the others.
-    @raise Invalid_argument if [origin] is none, or somebody is there already. *)
+    default is 127.0.0.1 for [localhost], and something public for the others. A host has one
+    address: when it had another one before, it has moved.
+    @raise Invalid_argument if [origin] is none, if somebody is there already, or for a
+    [config] with which {!Kirin.run} would not start. *)
 val serve :
   ?config:Kirin.Server.config ->
   ?address:string ->
@@ -156,12 +160,14 @@ val serve :
 val serve_by_hand :
   ?address:string -> t -> string -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> unit
 
-(** [stop t origin] stops the server there as a signal does it: it takes no new client,
-    event streams and WebSockets end, the requests that are running have the [grace] of the
-    config, and what is left then is cancelled. With {!serve_by_hand} that is everything, at
-    once. When [stop] returns nothing of it runs any more, so a test can look at what it did
-    last. After that [origin] can be served again, as when a program is started anew.
-    @raise Invalid_argument if nobody is there. *)
+(** [stop t origin] stops the server there as a signal does it. For the [notice] of its
+    config it serves as before, while {!Kirin.Health} says that it is not ready. Then it takes
+    no new client, event streams and WebSockets end, the requests that are running have the
+    [grace] of the config, and what is left after that is cancelled. With {!serve_by_hand}
+    that is everything, at once. When [stop] returns nothing of it runs any more, so a test
+    can look at what it did last. After that [origin] can be served again, as when a program
+    is started anew.
+    @raise Invalid_argument if nobody is there, or if it was told to stop already. *)
 val stop : t -> string -> unit
 
 (** {1 Clients} *)

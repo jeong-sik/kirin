@@ -98,8 +98,9 @@ let wrong_calls () =
     [ ""; "localhost"; "http://localhost/path"; "http://localhost?a"; "ws://localhost" ];
   refused "an address of an address" "Kirin_testing: ~address is for a name" (fun () ->
     T.serve t "http://10.0.0.1" ~address:"10.0.0.2" hello);
-  refused "to stop nobody" "Kirin_testing.stop: nobody is at \"http://b.example\"" (fun () ->
-    T.stop t "http://b.example")
+  refused "to stop nobody"
+    "Kirin_testing.stop: nobody is at \"http://b.example\", or it was told to stop already"
+    (fun () -> T.stop t "http://b.example")
 
 (* An application that asks other servers, and itself. *)
 let applications_ask () =
@@ -137,7 +138,15 @@ let addresses () =
     [ home; "http://app.localhost"; "http://intranet.example"; "http://printer.example" ];
   T.stop t "http://intranet.example";
   T.serve t "http://intranet.example" ~address:"50.1.2.3" hello;
-  check_page "the last address counts" (200, "hello") (get client "http://intranet.example")
+  check_page "the last address counts" (200, "hello") (get client "http://intranet.example");
+  T.serve t "http://intranet.example:81" ~address:"50.1.2.4" hello;
+  (* One that has no connection yet. *)
+  let client = T.client t in
+  (match error (Client.get client "http://intranet.example") with
+   | Cannot_connect _ -> ()
+   | reason -> Alcotest.fail (Client.Error.to_string { reason; sent = false }));
+  check_page "the first server has only its address" (200, "hello")
+    (get client "http://50.1.2.3")
 
 let senders () =
   T.run @@ fun t ->
@@ -223,10 +232,30 @@ let configs () =
     check_page "a body that fits" (200, "abc") (post "abc");
     Alcotest.(check int) "and one that does not" 413 (fst (page (post "abcd")));
     T.sleep t 0.;
-    Alcotest.(check int) "both were counted" 2 !finished);
-  match T.run (fun t -> T.serve t home hello ~config:{ config with max_connections = -1 }) with
-  | () -> Alcotest.fail "no server can have -1 connections"
-  | exception Invalid_argument _ -> ()
+    Alcotest.(check int) "both were counted" 2 !finished)
+
+(* With these, [Kirin.run] does not start. *)
+let impossible_configs () =
+  let default = Kirin.Server.default_config in
+  T.run @@ fun t ->
+  List.iter
+    (fun (name, config) ->
+      match T.serve t home hello ~config with
+      | () -> Alcotest.failf "a server with %s" name
+      | exception Invalid_argument _ -> ())
+    [
+      "-1 connections", { default with max_connections = -1 };
+      "no requests", { default with max_requests = 0 };
+      "no room for responses", { default with max_unsent = 0 };
+      "no domain", { default with domains = 0 };
+      "a port that is none", { default with port = 65_536 };
+      "no room for new clients", { default with backlog = 0 };
+      "less notice than none", { default with notice = -1. };
+      "a grace that is no number", { default with grace = nan };
+      "no time to clean up", { default with cleanup = 0. };
+    ];
+  T.serve t home hello;
+  check_page "and the place is still free" (200, "hello") (get (T.client t) home)
 
 exception Broken
 
@@ -258,5 +287,6 @@ let tests =
     "https", `Quick, https;
     "HTTP/2", `Quick, http2;
     "configurations", `Quick, configs;
+    "impossible configurations", `Quick, impossible_configs;
     "the log", `Quick, the_log;
   ]
