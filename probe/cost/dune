@@ -1,0 +1,3 @@
+(executable
+ (name cost)
+ (libraries kirin eio_main unix))

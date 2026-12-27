@@ -1,0 +1,23 @@
+name: Where the time of a request goes
+on:
+  push:
+    branches: [ probe/coverage ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.5'
+    - run: opam install ./kirin.opam --deps-only -y
+    - run: opam exec -- dune build --release ./probe/cost/cost.exe
+    - run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q wrk strace linux-tools-common "linux-tools-$(uname -r)"
+        sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+        perf --version
+        bash probe/cost/profile.sh ./_build/default/probe/cost/cost.exe
