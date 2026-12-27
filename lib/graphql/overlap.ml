@@ -53,9 +53,11 @@ let rec add t (parent : Shape.composite) set (selection : Document.selection) =
     let parent = Option.fold on ~none:parent ~some:(type_of_fragment t) in
     List.fold_left (add t parent) set below
   | Field { key; name; arguments; below; _ } ->
-    let arguments = in_order (`Assoc arguments) in
+    let size =
+      List.fold_left (fun sum (_, value) -> sum + Budget.size Invalid value) 0 arguments
+    in
     let part =
-      { field = name; arguments; size = Budget.size Invalid arguments; below = Names.empty }
+      { field = name; arguments = in_order (`Assoc arguments); size; below = Names.empty }
     in
     let add_to known =
       Option.iter (fun known -> check_same t key known part) known;

@@ -100,7 +100,7 @@ let large_values () =
   check "once more" too_many_values (in_a_fragment 101)
 
 (* What is asked of a person has to fit to what is asked of a user, on each level. So 4,094
-   fields are more than two million pairs. *)
+   fields are more than a million pairs. *)
 let pairs () =
   let schema =
     let person : (_, [ `Person ]) G.abstract_typ =
