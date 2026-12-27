@@ -54,7 +54,8 @@ lib/
 │   └── query.ml       - Type-safe query builder
 │
 ├── API Documentation (Phase 14)
-│   └── openapi.ml     - OpenAPI 3.0 spec builder
+│   ├── api.ml         - Routes that say what they read and answer
+│   └── openapi.ml     - The OpenAPI 3.1 document of such routes
 │
 ├── Internationalization (Phase 15)
 │   └── i18n.ml        - Multi-language support
@@ -337,18 +338,17 @@ lib/
 
 ---
 
-### Phase 14: OpenAPI/Swagger ✅ Complete
-**Goal**: API 문서 자동 생성
+### Phase 14: OpenAPI ✅ Complete
+**Goal**: 라우트 선언 하나로 요청을 읽고 API 문서도 만들기
 
-- [x] OpenAPI 3.0 specification builder
-- [x] Schema helpers (string, integer, number, boolean, array, object)
-- [x] Path, operation, parameter, response builders
-- [x] Component schema registry ($ref support)
-- [x] Swagger UI HTML generation
-- [x] ReDoc HTML generation
-- [x] Server configuration
-- [x] Contact/License info
-- [x] 32 OpenAPI tests
+- [x] Routes that say what they read: path, query, headers, JSON, forms
+- [x] Answers with a status, a schema and a description
+- [x] Who may ask: `Auth.input`, and `security` in the document
+- [x] OpenAPI 3.1.1 document, made from the routes
+- [x] Schemas with a name under `components`
+- [x] `Api.differs`: a test compares answers with what was declared
+- [x] CI checks a document with the JSON Schema of OpenAPI
+- [x] 32 tests, among them random declarations with random requests
 
 ---
 

@@ -11,6 +11,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Typed Input](#typed-input)
 - [Response](#response)
 - [Router](#router)
+- [OpenAPI](#openapi)
 - [Middleware](#middleware)
 - [Static Files](#static-files)
 - [Cookies](#cookies)
@@ -846,6 +847,7 @@ A request that does not fit is answered without the handler. The answer is a
 | `any_of [ schema; ... ]` | what one of them accepts, the first one first | `'a` |
 | `map check schema` | what `check` returns `Ok` for | the checked value |
 | `recursive "Tree" (fun tree -> ...)` | a value that contains itself | `'a` |
+| `named "User" schema` | what `schema` accepts; a document says it once, with this name | `'a` |
 
 The formats of `string` are `` `Email ``, `` `Uuid ``, `` `Http_url ``, `` `Date ``
 and `` `Date_time ``, as in ``string ~format:`Email ()``. A `pattern` has the
@@ -938,8 +940,8 @@ let create_large_album req =
 `Kirin.Schema.json_schema schema` is the declaration as JSON Schema 2020-12, the
 dialect of OpenAPI 3.1. `field` and `optional_field` take a `~description` for
 those who read it: people, or the language model that calls a tool of
-[MCP](#model-context-protocol). `Kirin.Openapi` writes OpenAPI 3.0.3 documents and
-has schemas of its own.
+[MCP](#model-context-protocol). Routes that are made with [`Kirin.Api`](#openapi) have
+their schemas in an OpenAPI document.
 
 ---
 
@@ -1358,6 +1360,169 @@ let app = Kirin.router (Kirin.get "/" home :: admin)
 A middleware around the router sees it when the handler has returned or raised. It
 is the name to count requests by: the number of paths has no limit, the number of
 patterns has.
+
+---
+
+## OpenAPI
+
+`Kirin.Api` makes routes that say what they read and what they answer. One declaration
+reads the request, gives its values to the handler, and becomes a part of an OpenAPI 3.1
+document. So the document asks for what the server accepts.
+
+```ocaml
+module Api = Kirin.Api
+module Schema = Kirin.Schema
+
+type user = { id : int; name : string }
+
+let user =
+  Schema.(
+    named "User"
+      (obj
+         (let+ id = field "id" (int ())
+          and+ name = field "name" (string ()) in
+          { id; name })))
+
+let rename =
+  Api.put "/users/:id" ~summary:"Gives a user another name"
+    Api.(
+      let+ id = path Schema.(field "id" (int ~minimum:1 ()))
+      and+ name = json Schema.(obj (field "name" (string ~max_length:100 ()))) in
+      (id, name))
+    ~answers:[ Api.answer `OK user; Api.problem `Not_found ]
+    (fun (id, name) _req ->
+      match Users.rename id name with
+      | Some { id; name } -> Kirin.json (`Assoc [ ("id", `Int id); ("name", `String name) ])
+      | None -> Kirin.not_found ())
+
+let routes = [ rename; Kirin.get "/" home ]
+
+let app =
+  Kirin.router
+    (Kirin.get "/openapi.json" (Api.document ~title:"Users" ~version:"1" routes) :: routes)
+```
+
+- `rename` is a route like all others. It goes into `router`, `scope` and `through`, next to
+  routes that say nothing. Those are not in the document.
+- `Api.document` needs the list that the router gets. So it knows the prefixes of scopes.
+- A declaration that cannot be right stops the program when it starts
+  (`Invalid_argument`), and the text names the route. Examples are a parameter of the
+  pattern that nothing reads, a GET with a body, and two routes with the same id.
+- Programs that make a client out of the document name its functions by the ids. The one
+  above is `put_users_by_id`, unless the route has an `~id`.
+
+`examples/api` is a whole program.
+
+### What a Route Reads
+
+| Input | Gives |
+|---|---|
+| `Api.path fields` | the parameters of the pattern: all of them, and no others |
+| `Api.query fields` | the query string |
+| `Api.header fields` | header fields |
+| `Api.json schema` | the body as JSON |
+| `Api.form fields` | the body as a form, also with files |
+| `Auth.input check` | who sends the request, see [Access](#access) |
+| `Api.custom rule` | what `rule` finds, such as the shop that a host name belongs to |
+| `Api.nothing` | `()` |
+
+`let+` and `and+` make one input of several. They are read in the order in which they are
+written, so ask first who it is. The first one that does not fit answers, and the handler
+does not run. The answer has everything that is wrong with this input, as in
+[Typed Input](#typed-input). This is so for an id that cannot be one as well: it gets a 400,
+not a 404.
+
+The document does not know what the middlewares around a route ask for, nor what a
+`Schema.map` checks. When it should say that a route is only for some people, use
+`Auth.input` instead of a middleware.
+
+### What a Route Answers
+
+| Answer | |
+|---|---|
+| ``Api.answer `OK schema`` | JSON |
+| ``Api.empty `No_content`` | no body |
+| ``Api.data `OK ~content_type:"text/csv"`` | anything else |
+| ``Api.problem `Conflict`` | an [error](#error-responses) that a reader should know about. The document says for each route that there can be others |
+
+The server does not compare what a handler returns with this list. Tests do. With such a
+function around the router, every request of a test checks the document:
+
+```ocaml
+let as_declared handler req =
+  let response = handler req in
+  Option.iter failwith (Api.differs routes req response);
+  response
+
+let app = as_declared (Kirin.router routes)
+```
+
+### A Page for People
+
+Swagger UI, Redoc, Scalar and others show an OpenAPI document. Kirin brings none of them:
+it would be a large program of somebody else on your site, in a version that you have not
+chosen. This is a route with Swagger UI:
+
+```ocaml
+let viewer = "https://unpkg.com/swagger-ui-dist@5.36.0"
+let start_viewer = {|SwaggerUIBundle({ url: "/openapi.json", dom_id: "#api" })|}
+
+let page =
+  Printf.sprintf
+    {|<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Users</title>
+<link rel="stylesheet" href="%s/swagger-ui.css" crossorigin
+  integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc">
+<div id="api"></div>
+<script src="%s/swagger-ui-bundle.js" crossorigin
+  integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+"></script>
+<script>%s</script>|}
+    viewer viewer start_viewer
+
+let policy =
+  String.concat "; "
+    [
+      "default-src 'none'";
+      Printf.sprintf "script-src %s/ %s" viewer (Kirin.Security_headers.script_hash start_viewer);
+      Printf.sprintf "style-src %s/" viewer;
+      "img-src 'self' data:";
+      "connect-src 'self'";
+      "frame-ancestors 'none'";
+    ]
+
+let show_api _req = Kirin.html page |> Kirin.set_header "content-security-policy" policy
+
+let app =
+  Kirin.router
+    (Kirin.get "/api" show_api
+     :: Kirin.get "/openapi.json" (Api.document ~title:"Users" ~version:"1" routes)
+     :: routes)
+```
+
+A browser takes the two files only when they have the hashes in `integrity`. Another
+version has others:
+
+```sh
+curl -s https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css |
+  openssl dgst -sha384 -binary | openssl base64 -A
+```
+
+What the policy allows:
+
+| | |
+|---|---|
+| `script-src` | the script of the viewer, and the line that starts it, by its hash |
+| `style-src` | the style sheet of the viewer |
+| `img-src` | the icon of your site, and small pictures that are in the style sheet itself |
+| `connect-src 'self'` | the document, and the requests that a reader tries out |
+| `frame-ancestors 'none'` | no frame in another page. `Kirin.security_headers` leaves this to a page with a policy of its own |
+
+A viewer on another origin can read the document only when there is a
+[`Kirin.cors`](#cors) around its route that lets it, and try out only the routes that do
+the same.
 
 ---
 
@@ -2205,6 +2370,9 @@ let routes =
   with `private`, `no-store` or `no-cache`. So no shared cache keeps the page of one user.
 - `Auth.run check req` is what the check says, as a `result`. It is for code that writes
   its own answers, such as a function that tells an MCP server who is calling.
+- `Auth.input check` is for a route of [`Kirin.Api`](#openapi). The handler gets the
+  principal together with what the route reads, and the document says what a client has to
+  send. For a check from `Auth.make`, `~credentials` says it.
 
 To make sure that every route names its rule, make the routes with functions that ask for
 it. A route without a rule then does not compile:

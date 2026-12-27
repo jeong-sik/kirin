@@ -30,6 +30,7 @@ let () = Kirin.start ~port:8000
 - **Routing** - The most specific pattern wins, in whatever order the routes are; HEAD, OPTIONS, 405 and `Allow` are answered by the router
 - **Errors in one place** - A handler returns a problem (RFC 9457), and one function decides how all of them look
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
+- **OpenAPI** - The declaration of a route checks its requests, and makes the document of the API
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
 - **Limits** - For each client, and for all of them together: who reads nothing has to go before anybody is refused
@@ -201,6 +202,32 @@ let create_from_form = Kirin.validated_form user (fun user _req ->
 `Kirin.validated_query` reads the query string, and `Kirin.Schema.json_schema`
 writes the declaration as JSON Schema. `Kirin.validated` answers 415 unless the
 `Content-Type` says that the body is JSON, so a form on another site cannot use it.
+
+A route can say in the same way what it reads and what it answers. Then it is in an
+OpenAPI 3.1 document, together with the others that do so:
+
+```ocaml
+module Api = Kirin.Api
+
+let rename =
+  Api.put "/users/:id"
+    Api.(
+      let+ id = path Kirin.Schema.(field "id" (int ()))
+      and+ name = json Kirin.Schema.(obj (field "name" (string ~max_length:100 ()))) in
+      (id, name))
+    ~answers:[ Api.empty `No_content; Api.problem `Not_found ]
+    (fun (id, name) _req ->
+      if Users.rename id name then Kirin.empty `No_content else Kirin.not_found ())
+
+let routes = [ rename; Kirin.get "/" home ]
+
+let () = Kirin.start
+  @@ Kirin.router
+       (Kirin.get "/openapi.json" (Api.document ~title:"Users" ~version:"1" routes) :: routes)
+```
+
+[OpenAPI](docs/API.md#openapi) in the reference has the rest, also a page that shows the
+document to people. `examples/api` is a whole program.
 
 ## Response Helpers
 
