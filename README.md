@@ -65,6 +65,9 @@ let () = Kirin.start ~port:8000
 opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 ```
 
+Some libraries that Kirin needs are not in opam-repository. opam names them and asks whether to
+pin them too: say yes.
+
 ### Dependencies
 
 - OCaml 5.2+

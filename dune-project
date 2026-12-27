@@ -39,6 +39,7 @@ Features:
  (depends
   (ocaml (>= "5.2"))
   (dune (>= "3.16"))
+  dune-build-info
   (eio (>= "1.0"))
   (eio_main (>= "1.0"))
   (http (>= "6.0"))
@@ -51,6 +52,7 @@ Features:
   (cstruct (>= "6.0"))
   (base64 (>= "3.0"))
   (digestif (>= "1.0"))
+  (eqaf (>= "0.9"))
   (decompress (>= "1.5"))
   (bigstringaf (>= "0.9"))
   (logs (>= "0.7"))
@@ -58,8 +60,6 @@ Features:
   (mtime (>= "2.0"))
   (caqti (and (>= "2.2.4") (< "3.0")))
   (caqti-eio (and (>= "2.2.4") (< "3.0")))
-  (ppx_deriving (>= "5.0"))
-  (ppx_deriving_yojson (>= "3.0"))
   (grpc-direct (>= "0.1.0"))
   (grpc-direct-core (>= "0.1.0"))
   (ocaml-webrtc (>= "0.2.3"))
@@ -75,6 +75,7 @@ Features:
   (ca-certs (>= "1.0.0"))
   (bisect_ppx (and (>= 2.8) :with-dev-setup))
   (alcotest (and (>= "1.7.0") :with-test))
+  (fmt :with-test)
   (qcheck-core (and (>= "0.21") :with-test))
   (qcheck-alcotest (and (>= "0.21") :with-test))
   (caqti-driver-postgresql :with-test)

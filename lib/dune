@@ -9,8 +9,6 @@
   kirin_http
   yojson
   uri
-  mirage-crypto
-  mirage-crypto-rng
   cstruct
   base64
   digestif
@@ -37,6 +35,4 @@
   threads
   str
   dune-build-info)
- (preprocess
-  (pps ppx_deriving.show ppx_deriving_yojson))
  (instrumentation (backend bisect_ppx)))
