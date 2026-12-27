@@ -90,9 +90,12 @@ exception Gone
       taken it. Leave files outside. With HTTP/2 only a few responses at a time get their next
       piece, and a file that has to wait for the owner would keep the others waiting.
     - {!Request.background} and {!Request.fork} begin their function there. They do not wait
-      for the other domain, and neither does {!Request.set_time_limit}: also around one of
-      these a few lines need no lock. When the request or the server turns out to be over, the
-      function has begun already, and is cancelled.
+      for the other domain, and neither do {!Request.set_time_limit} and a middleware that is
+      made with {!Middleware.on_response}: around them too, a few lines need no lock. When
+      the request or the server turns out to be over, the function has begun already, and is
+      cancelled.
+    - An exception that a router outside gets with its [on_exception] is dealt with outside:
+      in the domain of the connection, and with the request of there.
     - A response that takes over the connection, such as a {!Websocket}, raises
       [Invalid_argument]: its messages are read and written in the domain of the connection.
       Keep its route out of here, and call {!run} for what it needs. *)

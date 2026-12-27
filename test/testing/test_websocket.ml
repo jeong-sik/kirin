@@ -74,27 +74,23 @@ let goodbye () =
   Alcotest.(check (float 0.3)) "close waits for the server" 1. (T.now t -. before)
 
 (* A server that is not the one of kirin. *)
-let strange_servers () =
+let strange_server ?(answer = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") ?(headers = []) run _req =
+  let headers = ("Sec-WebSocket-Accept", answer) :: headers in
+  Kirin.Response.upgrade ~protocol:"websocket" ~headers run
+
+let strange_ends () =
   let ends name expected bytes =
     T.run @@ fun t ->
     let run ({ output; _ } : Kirin.Response.upgraded) =
       Kirin_http.Output.send output [ bytes ]
     in
-    let headers = [ "Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" ] in
-    T.serve t origin (fun _ -> Kirin.Response.upgrade ~protocol:"websocket" ~headers run);
+    T.serve t origin (strange_server run);
     let ws = W.connect t url in
     check_end name expected (W.closed ws)
   in
   ends "no goodbye" (1006, "") "";
   ends "a goodbye without a code" (1005, "") "\x88\x00";
-  ends "in the middle of a message" (1006, "") "\x81\x05Hel";
-  T.run @@ fun t ->
-  let headers = [ "Sec-WebSocket-Accept", "the answer to another key" ] in
-  T.serve t origin (fun _ -> Kirin.Response.upgrade ~protocol:"websocket" ~headers ignore);
-  match W.connect t url with
-  | _ -> Alcotest.fail "this server has not read the key"
-  | exception W.Refused { status; _ } ->
-    Alcotest.(check int) "it says yes" 101 (Http.Status.to_int status)
+  ends "in the middle of a message" (1006, "") "\x81\x05Hel"
 
 (* What the server gets to know of the page. *)
 let the_request () =
@@ -117,24 +113,88 @@ let the_request () =
   ignore (T.ok (Client.get ann "http://localhost:8000/login"));
   ignore (W.connect t url ~visitor:ann ~headers:[ "X-Page", "1" ]);
   check "of a visitor" [ "http://localhost:8000"; "id=ann"; "1"; "localhost:8000" ];
-  match W.connect t url ~headers:T.from_another_site with
+  let stranger = "https://another-site.example" in
+  match W.connect t url ~visitor:ann ~headers:[ "Origin", stranger ] with
   | _ -> Alcotest.fail "the server lets another site in"
   | exception W.Refused { status; body; _ } ->
-    check "of another site" [ "https://another-site.example"; "-"; "-"; "localhost:8000" ];
+    check "of another site" [ stranger; "id=ann"; "-"; "localhost:8000" ];
     Alcotest.(check int) "it is refused" 403 (Http.Status.to_int status);
     Alcotest.(check bool) "with a reason" true (body <> "")
 
+(* The cookies of the answer count, whatever it says. *)
+let cookies () =
+  T.run @@ fun t ->
+  let handler req =
+    let answer =
+      match Kirin.Request.path req with
+      | "/chat" -> Kirin.Websocket.upgrade req ignore
+      | _ -> Kirin.with_status `Forbidden (Kirin.text "no")
+    in
+    Kirin.add_header "Set-Cookie" ("seen=" ^ Kirin.Request.path req) answer
+  in
+  T.serve t origin handler;
+  let ann = T.visitor t in
+  let check name expected =
+    let cookies = Client.cookies ann (Result.get_ok (Client.Url.of_string origin)) in
+    Alcotest.(check (list (pair string string))) name expected cookies
+  in
+  ignore (W.connect t url ~visitor:ann);
+  check "of a page that is let in" [ "seen", "/chat" ];
+  (match W.connect t "ws://localhost/private" ~visitor:ann with
+   | _ -> Alcotest.fail "nobody is let in"
+   | exception W.Refused _ -> ());
+  check "and of one that is not" [ "seen", "/private" ]
+
+let protocol = "Sec-WebSocket-Protocol"
+
 let protocols () =
-  let chosen protocols =
+  let chosen ?protocols ?headers () =
     T.run @@ fun t ->
     let upgrade req = Kirin.Websocket.upgrade req ignore ~protocols:[ "v2"; "v1" ] in
     T.serve t origin upgrade;
-    W.protocol (W.connect t url ?protocols)
+    W.protocol (W.connect t url ?protocols ?headers)
   in
   let check = Alcotest.(check (option string)) in
-  check "the one that the server likes best" (Some "v2") (chosen (Some [ "v1"; "v2" ]));
-  check "the one that both speak" (Some "v1") (chosen (Some [ "v0"; "v1" ]));
-  check "none" None (chosen None)
+  check "the one that the server likes best" (Some "v2") (chosen () ~protocols:[ "v1"; "v2" ]);
+  check "the one that both speak" (Some "v1") (chosen () ~protocols:[ "v0"; "v1" ]);
+  check "none" None (chosen ());
+  check "an offer that the test writes itself" (Some "v1")
+    (chosen () ~headers:[ String.lowercase_ascii protocol, "v0, v1" ])
+
+(* A server that says 101, and a browser that goes away nevertheless. *)
+let no_agreement () =
+  let refused name ?protocols ?headers handler =
+    T.run @@ fun t ->
+    T.serve t origin handler;
+    match W.connect t url ?protocols ?headers with
+    | _ -> Alcotest.failf "%s: a browser opens nothing" name
+    | exception W.Refused { status; body; _ } ->
+      Alcotest.(check int) name 101 (Http.Status.to_int status);
+      Alcotest.(check bool) (name ^ ": " ^ body) true
+        (String.starts_with ~prefix:"A browser goes away: " body)
+  in
+  let speaks protocols req = Kirin.Websocket.upgrade req ignore ~protocols in
+  let says names = strange_server ignore ~headers:(List.map (fun name -> protocol, name) names) in
+  refused "the server speaks no subprotocol" (speaks []) ~protocols:[ "v1" ];
+  refused "it speaks others" (speaks [ "v2"; "v3" ]) ~protocols:[ "v0"; "v1" ];
+  refused "the offer is in the headers" (speaks []) ~headers:[ protocol, "v1" ];
+  refused "nobody has asked for one" (says [ "v1" ]);
+  refused "it chooses another one" (says [ "v2" ]) ~protocols:[ "v1" ];
+  refused "it chooses two" (says [ "v1"; "v2" ]) ~protocols:[ "v1"; "v2" ];
+  refused "in one field" (says [ "v1, v2" ]) ~protocols:[ "v1"; "v2" ];
+  refused "it has not read the key" (strange_server ignore ~answer:"the answer to another key");
+  T.run @@ fun t ->
+  let has_ended = ref false in
+  let run ws =
+    Kirin.Websocket.iter ignore ws;
+    has_ended := true
+  in
+  T.serve t origin (fun req -> Kirin.Websocket.upgrade req run);
+  (match W.connect t url ~protocols:[ "v1" ] with
+   | _ -> Alcotest.fail "a browser opens nothing"
+   | exception W.Refused _ -> ());
+  T.sleep t 0.;
+  Alcotest.(check bool) "the server notices that it has gone" true !has_ended
 
 let nobody () =
   T.run @@ fun t ->
@@ -178,9 +238,11 @@ let tests =
     "messages", `Quick, messages;
     "the end", `Quick, the_end;
     "goodbye", `Quick, goodbye;
-    "strange servers", `Quick, strange_servers;
+    "strange ends", `Quick, strange_ends;
     "the request", `Quick, the_request;
+    "cookies", `Quick, cookies;
     "subprotocols", `Quick, protocols;
+    "no agreement", `Quick, no_agreement;
     "nobody is there", `Quick, nobody;
     "a page that has vanished", `Quick, vanished;
     "TLS", `Quick, with_tls;

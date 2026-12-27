@@ -1,3 +1,6 @@
+(* with
+   module Users : sig val rename : int -> string -> 'user option end
+   module Shops : sig val find : string -> 'shop option end *)
 (** Routes that say what they read and what they answer, and the OpenAPI document that is
     made from them.
 

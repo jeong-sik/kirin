@@ -160,7 +160,7 @@ let in_a_minute fn =
    raise; if they return, the addresses of [names] are the result, and the connection is
    there. The client gets [client_end] of its end. [today] is the time of the day. *)
 let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ -> ())
-    ?(client_end = Fun.id) ?limits ?trust ?allow ?(today = 0.) script fn =
+    ?(client_end = Fun.id) ?limits ?trust ?allow ?random ?(today = 0.) script fn =
   in_a_minute @@ fun () ->
   Kirin_testing.run ~now:today @@ fun net ->
   let sw = Kirin_testing.switch net and env = Kirin_testing.env net in
@@ -176,7 +176,7 @@ let run ?(names = default_names) ?(look_up = fun _ _ -> ()) ?(reach = fun _ _ ->
       new_client =
         (fun ~sw ->
           let network = { Client.Network.look_up = addresses; connect } in
-          Client.create ~sw ~env ?limits ?trust ?allow ~network ());
+          Client.create ~sw ~env ?limits ?trust ?allow ?random ~network ());
     }
   and addresses name =
     t.lookups <- t.lookups @ [ name ];

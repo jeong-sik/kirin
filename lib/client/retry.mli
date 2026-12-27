@@ -9,11 +9,14 @@ val is_for_now : Http.Status.t -> bool
     was complete. A certificate that is not right stays so. *)
 val may_pass : Error.reason -> bool
 
-(** [pause ~tries] is how long to wait after so many tries, in seconds: half a second
-    after the first one, then twice as long each time, up to 30. A part of it is
-    chance, up to a half: when a server comes back, not all clients ask in the same
-    moment. *)
-val pause : tries:int -> float
+(** [by_chance limit] is a number between 0 and [limit] that nobody knows before. *)
+val by_chance : float -> float
+
+(** [pause ~random ~tries] is how long to wait after so many tries, in seconds: half a
+    second after the first one, then twice as long each time, up to 30. Up to a half of it
+    is left to [random], such as {!by_chance}: when a server comes back, not all clients ask
+    in the same moment. *)
+val pause : random:(float -> float) -> tries:int -> float
 
 (** [asked_for headers ~now] is how long the server wants a client to wait: the field
     [Retry-After], in seconds or as a date. [now] is the time of the day. *)

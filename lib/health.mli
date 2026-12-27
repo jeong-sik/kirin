@@ -1,3 +1,4 @@
+(* with val routes : Kirin.Router.route list *)
 (** Answers for whoever asks how the server is: a load balancer, Kubernetes or a
     person.
 

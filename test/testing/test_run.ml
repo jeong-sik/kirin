@@ -29,6 +29,20 @@ let the_time () =
     Alcotest.(check bool) "nobody wakes up too early" true (T.now t >= a_third));
   Alcotest.(check bool) "no clock is left" false (Kirin.Time_compat.has_clock ())
 
+(* As when a test asks something that has a [run] of its own. *)
+let inside_of_another () =
+  T.run ~now:1e9 @@ fun t ->
+  let kirin_is_back name = check_time name (T.now t) (Kirin.Time_compat.now ()) in
+  let inside =
+    T.run ~now:0. (fun inner ->
+      T.sleep inner 5.;
+      Kirin.Time_compat.now ())
+  in
+  check_time "it has a time of its own" 5. inside;
+  kirin_is_back "the time from outside";
+  Alcotest.check_raises "an exception" Exit (fun () -> T.run (fun _ -> raise Exit));
+  kirin_is_back "after an exception"
+
 (* What others had to do comes first, however many turns they need for it. *)
 let sleep_is_last () =
   T.run @@ fun t ->
@@ -125,6 +139,30 @@ let of_others () =
   with
   | Eio.Exn.Multiple all -> Alcotest.(check int) "both" 2 (List.length all)
   | exn -> Alcotest.failf "only %s" (Printexc.to_string exn)
+
+(* Eio does not cancel what a switch does at its end. *)
+let not_to_be_cancelled () =
+  let hold t =
+    let never, _ = Eio.Promise.create () in
+    Eio.Switch.on_release (T.switch t) (fun () -> Eio.Promise.await never)
+  in
+  (match T.run hold with
+   | () -> Alcotest.fail "something still waits"
+   | exception Failure why ->
+     let expected = "The test is over, but something in it waits for ever" in
+     Alcotest.(check bool) why true (String.starts_with ~prefix:expected why));
+  let first = Mine 6 in
+  let check name fn = Alcotest.check mine name first (exception_of name fn) in
+  check "what the test says comes first" (fun t ->
+    hold t;
+    raise first);
+  check "or what somebody else has said" (fun t ->
+    hold t;
+    Eio.Fiber.fork ~sw:(T.switch t) (fun () -> raise first));
+  ends "or the week" (fun t ->
+    hold t;
+    Eio.Fiber.await_cancel ());
+  Alcotest.(check bool) "no clock is left" false (Kirin.Time_compat.has_clock ())
 
 let nothing_is_left () =
   let ended = ref [] in
@@ -245,11 +283,13 @@ let tests =
   [
     "the result", `Quick, result;
     "the time", `Quick, the_time;
+    "a run inside of another one", `Quick, inside_of_another;
     "sleep comes last", `Quick, sleep_is_last;
     "for ever", `Quick, for_ever;
     "patience", `Quick, patience;
     "an exception of the test", `Quick, of_the_test;
     "exceptions of others", `Quick, of_others;
+    "what cannot be cancelled", `Quick, not_to_be_cancelled;
     "nothing is left", `Quick, nothing_is_left;
     "the clock is silent", `Quick, silence;
     "other domains", `Quick, other_domains;

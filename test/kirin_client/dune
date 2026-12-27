@@ -5,7 +5,7 @@
  (package kirin-testing)
  (modules test_kirin_client scripted_server certificates test_url test_address test_requests
   test_responses test_errors test_dial test_connections test_cancellation test_time test_retry
-  test_redirect test_cookies test_events test_https test_sockets test_authorities
-  test_documents)
+  test_redirect test_cookies test_cookie_dates test_same_site test_events test_https
+  test_sockets test_authorities test_documents)
  (libraries kirin kirin-client kirin.http kirin-oauth kirin-testing kirin-tls alcotest cstruct
   eio eio.mock eio.unix eio_main fmt http ipaddr mtime ptime tls unix uri x509 yojson))
