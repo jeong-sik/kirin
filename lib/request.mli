@@ -1,3 +1,4 @@
+(* with module Mailer : sig val welcome : 'a end *)
 (** Request module - Incoming HTTP request representation and accessors.
 
     @since 1.0.0

@@ -2,7 +2,12 @@
 
     [Kirin.start], [Kirin.run] and {!Server.serve} set the clock. A program
     without a server sets it itself:
-    {[ Eio_main.run @@ fun env -> Time_compat.set_clock (Eio.Stdenv.clock env); ... ]}
+    {[
+      let () =
+        Eio_main.run @@ fun env ->
+        Time_compat.set_clock (Eio.Stdenv.clock env);
+        send_all_reminders ()
+    ]}
 
     There is one clock for the whole process. Every domain can use it. *)
 

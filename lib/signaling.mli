@@ -1,3 +1,4 @@
+(* with type user = { name : string } *)
 (** Lets the browsers in a room find each other for WebRTC.
 
     Two browsers can talk directly once each knows how to reach the other. They
@@ -23,7 +24,7 @@
     {2 What a browser sees}
 
     All messages are JSON texts. The first one is
-    {[
+    {@json[
       {"type": "welcome", "id": "…",
        "peers": [{"id": "…", "about": …}],
        "iceServers": […]}

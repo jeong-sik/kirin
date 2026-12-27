@@ -1,3 +1,4 @@
+(* with module Client = Kirin_client *)
 (** An HTTP client: HTTP/1.1, and TLS for [https] URLs.
 
     {[

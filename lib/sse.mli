@@ -1,3 +1,6 @@
+(* with
+   module Score : sig type t val to_json : t -> string val list_to_json : t list -> string end
+   module Store : sig val scores : unit -> Score.t list end *)
 (** Server-sent events (HTML standard, section 9.2): a response that stays open,
     and a browser that reads events from it as they come.
 

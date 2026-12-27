@@ -1,3 +1,6 @@
+(* with
+   type user = { id : int }
+   module My_logger : sig val write : 'a end *)
 (** The log: what the application and Kirin tell the one who runs them.
 
     {[

@@ -1,0 +1,43 @@
+; The examples in the documents have to compile. "dune build @check" looks at them, and says
+; which line of which document is wrong. examples_of.ml has the rules for a writer.
+
+(executable
+ (name examples_of)
+ (modules examples_of)
+ (libraries compiler-libs.common str))
+
+(rule
+ (with-stdout-to readme.ml
+  (run ./examples_of.exe %{dep:../../README.md})))
+
+(rule
+ (with-stdout-to reference.ml
+  (run ./examples_of.exe %{dep:../../docs/API.md})))
+
+(rule
+ (with-stdout-to from_dream.ml
+  (run ./examples_of.exe %{dep:../../docs/MIGRATION-FROM-DREAM.md})))
+
+(rule
+ (with-stdout-to breaking_changes.ml
+  (run ./examples_of.exe --first-section %{dep:../../BREAKING-CHANGES.md})))
+
+; What the comments of the interfaces show is the documentation of the packages.
+(rule
+ (deps
+  (glob_files_rec ../../lib/*.mli))
+ (action
+  (with-stdout-to interfaces.ml
+   (run ./examples_of.exe %{deps}))))
+
+; An example may define something that nobody uses, so there are no warnings. No example has
+; a module with the name of this library: dune would take it for this one.
+(library
+ (name examples_in_documents)
+ (modules readme reference from_dream breaking_changes interfaces)
+ (flags (:standard -w -a))
+ (libraries kirin kirin.angular kirin.auth kirin.htmx kirin.http kirin.mcp kirin.react
+  kirin.solid kirin.tanstack kirin.trpc
+  kirin-browser kirin-client kirin-db kirin-graphql kirin-grpc kirin-oauth
+  kirin-postgresql kirin-testing kirin-tls kirin-webrtc eio eio.unix eio_main
+  js_of_ocaml))

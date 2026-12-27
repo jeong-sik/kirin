@@ -219,9 +219,10 @@ val page : t -> string -> Request.t -> Response.t
 (** [file path] is a handler for one file. It looks for the file at each request, and
     answers 404 when it is not there. The rest is as for {!live}.
     {[
-      Kirin.get "/favicon.ico" (Kirin.file "public/favicon.ico");
-      Kirin.get "/report" (fun req ->
-        Kirin.file "/srv/report.pdf" req |> Kirin.attachment "보고서.pdf")
+      let routes =
+        [ Kirin.get "/favicon.ico" (Kirin.file "public/favicon.ico");
+          Kirin.get "/report" (fun req ->
+            Kirin.file "/srv/report.pdf" req |> Kirin.attachment "보고서.pdf") ]
     ]}
     The program chooses the path. For names that come from a client, there is
     {!live}. Who may keep the file is up to {!Cache_control.middleware}.
