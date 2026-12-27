@@ -101,9 +101,9 @@ let prepare ~coded ~keep item =
     in
     Option.map of_text (Hashes.find_opt hash forms)
   in
-  let file =
-    { plain = form (Etag.of_sha256 hash) content; coded = List.filter_map in_coding coded }
-  in
+  (* What one file gets does not depend on another one that has the same bytes. *)
+  let coded = if item.is_text then List.filter_map in_coding coded else [] in
+  let file = { plain = form (Etag.of_sha256 hash) content; coded } in
   hash, if List.is_empty file.coded then file else map (with_field "vary" "Accept-Encoding") file
 
 type loaded = { name : string; hash : Digestif.SHA256.t; file : t }

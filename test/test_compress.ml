@@ -135,6 +135,8 @@ let test_accepts () =
     [
       []; [ "" ]; [ "br" ]; [ "identity" ]; [ "gzip;q=0" ]; [ "gzip;Q=0" ]; [ "gzip;q=0, *" ];
       [ "x-gzip;q=0, br" ]; [ "*;q=0" ]; [ "gzip;q=0.5, identity" ]; [ "gzipped" ];
+      (* The star is about the body as it is too. *)
+      [ "gzip;q=0.5, *" ];
     ]
 
 (* RFC 9110, 12.5.3: what the client likes best comes first. When it likes several the same, the
@@ -152,6 +154,7 @@ let test_best_one () =
   are [ "br"; "zstd"; "gzip" ] [ "gzip;q=0.5, zstd;q=0.5, br;q=0.501" ];
   are [ "gzip"; "zstd"; "br" ] [ "gzip, *;q=0.5" ];
   are [ "zstd"; "gzip" ] [ "br;q=0, *" ];
+  are [ "zstd"; "br" ] [ "gzip;q=0.5, *" ];
   are [ "br" ] [ "gzip;q=0.5, br, identity;q=0.6" ];
   are [ "br"; "gzip" ] [ "gzip;q=0.5, br, identity;q=0" ];
   are [] [ "identity, *;q=0.5" ];
