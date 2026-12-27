@@ -64,6 +64,38 @@ let texts_of (response : Client.Body.t Client.response) =
     (Client.Events.of_body response.body);
   !texts
 
+(* A load balancer has the time to look for another server. *)
+let with_a_notice () =
+  T.run @@ fun t ->
+  let config = { Kirin.Server.default_config with notice = 5.; on_finished = ignore } in
+  let hello _req = Kirin.text "hello" in
+  let health = Kirin.Health.routes (Kirin.Health.create []) in
+  T.serve t home ~config (Kirin.router (Kirin.get "/" hello :: health));
+  (* Each time it is a new client. *)
+  let status path =
+    match Client.get (T.client t) (home ^ path) with
+    | Ok { status; _ } -> Http.Status.to_int status
+    | Error { reason = Cannot_connect _; _ } -> 0
+    | Error error -> Alcotest.fail (Client.Error.to_string error)
+  in
+  let check_status name expected path = Alcotest.(check int) name expected (status path) in
+  check_status "it is ready" 200 "/ready";
+  let seconds = meanwhile t (fun () -> seconds_to_stop t home) in
+  T.sleep t 4.9;
+  check_status "it is not ready" 503 "/ready";
+  check_status "but goes on" 200 "/";
+  (match T.stop t home with
+   | () -> Alcotest.fail "it was told already"
+   | exception Invalid_argument _ -> ());
+  (match T.serve t home hello with
+   | () -> Alcotest.fail "its place is taken"
+   | exception Invalid_argument _ -> ());
+  T.sleep t 0.2;
+  check_status "it is gone" 0 "/";
+  check_seconds "and has stopped" 5. (Eio.Promise.await_exn seconds);
+  T.serve t home hello;
+  check_status "there is room for a new one" 200 "/"
+
 (* They would go on for ever. *)
 let streams_end () =
   T.run @@ fun t ->
@@ -149,6 +181,7 @@ let tests =
   [
     "requests are finished", `Quick, requests_are_finished;
     "but not for ever", `Quick, not_for_ever;
+    "a notice", `Quick, with_a_notice;
     "streams end", `Quick, streams_end;
     "a new server", `Quick, again;
     "who has waited", `Quick, nobody_waits;

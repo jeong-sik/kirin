@@ -7,6 +7,8 @@ type t = {
   url : Url.t;
   headers : (string * string) list;
   content : content option;
+  from_another_site : bool;
+  for_a_page : bool;
 }
 
 let content_type = "Content-Type"
@@ -33,6 +35,18 @@ let is_method (meth : Http.Method.t) =
   | `Other name -> Field.is_token name && Http.Method.of_string name = meth
   | `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE -> true
 
+(* What a browser writes about a request: that a page of another site has caused it, and
+   whether it is for something else than a whole page. *)
+
+let says_cross_site (name, value) =
+  String.lowercase_ascii name = "sec-fetch-site" && value = "cross-site"
+
+let says_no_page (name, value) =
+  match String.lowercase_ascii name with
+  | "sec-fetch-mode" -> value <> "navigate"
+  | "sec-fetch-dest" -> value <> "document"
+  | _ -> false
+
 let make meth url ~headers content =
   let fields_of_content =
     match content with
@@ -44,7 +58,23 @@ let make meth url ~headers content =
   match List.find_opt (fun field -> not (is_allowed field)) (headers @ fields_of_content) with
   | Some (name, _) -> Error (Error.Bad_header name)
   | None when not (is_method meth) -> Error Error.Bad_method
-  | None -> Ok { meth; url; headers = headers @ fields_of_content @ own; content }
+  | None ->
+    Ok
+      {
+        meth;
+        url;
+        headers = headers @ fields_of_content @ own;
+        content;
+        from_another_site = List.exists says_cross_site headers;
+        for_a_page = not (List.exists says_no_page headers);
+      }
+
+let from t : Cookies.from =
+  match t.meth with
+  | _ when not t.from_another_site -> Same_site
+  | (`GET | `HEAD | `OPTIONS | `TRACE) when t.for_a_page -> Link
+  | `GET | `HEAD | `OPTIONS | `TRACE | `POST | `PUT | `PATCH | `DELETE | `CONNECT | `Other _ ->
+    Cross_site
 
 let with_cookies cookies t =
   if cookies = [] || has cookie t.headers then t
@@ -65,7 +95,10 @@ let as_get t =
   { t with meth = `GET; headers; content = None }
 
 let moved t url = { t with url }
-let moved_away t url = { t with url; headers = filter for_every_server t.headers }
+
+let moved_away t url =
+  let from_another_site = t.from_another_site || not (Cookies.same_site t.url url) in
+  { t with url; headers = filter for_every_server t.headers; from_another_site }
 
 (* A server may wait for the length of a POST without a body. For the other methods
    without a body the field would say nothing (RFC 9110 §8.6). *)

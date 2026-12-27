@@ -5,7 +5,8 @@ type address = Eio.Net.Ipaddr.v4v6
 type server = {
   (* Who has come and was not accepted yet. *)
   arrivals : (Wire.socket * Eio.Net.Sockaddr.stream) Eio.Stream.t;
-  stopping : unit Eio.Promise.t;
+  leaving : unit Eio.Promise.t;  (* it was told to stop *)
+  stopping : unit Eio.Promise.t;  (* it takes nobody any more *)
   stop : unit -> unit;
 }
 
@@ -17,7 +18,13 @@ type t = {
   servers : (address * int, server) Hashtbl.t;
   clients : int ref;  (* how many connections there were *)
   here : address;  (* of the clients *)
+  portion : Wire.portion;  (* of what comes over their connections *)
+  mutex : Mutex.t;  (* for [chance] *)
+  chance : Random.State.t;
 }
+
+(* Any number, as long as it is the same in every run. *)
+let seed = 1
 
 let create ~sw time =
   {
@@ -28,11 +35,17 @@ let create ~sw time =
     servers = Hashtbl.create 8;
     clients = ref 0;
     here = Eio.Net.Ipaddr.V4.loopback;
+    portion = One_write;
+    mutex = Mutex.create ();
+    chance = Random.State.make [| seed |];
   }
 
 let switch t = t.sw
 let time t = t.time
 let seen_from here t = { t with here }
+let in_pieces size t = { t with portion = Bytes size }
+let portion t = t.portion
+let random t limit = Mutex.protect t.mutex (fun () -> Random.State.float t.chance limit)
 let authority t = Authority.certificate (Lazy.force t.authority)
 
 (* Names and addresses *)
@@ -65,9 +78,7 @@ let find t (url : Url.t) =
     | Address address -> Some address
     | Name name -> Hashtbl.find_opt t.addresses name
   in
-  Option.bind address (fun address ->
-    let place = address, url.port in
-    Option.map (fun server -> place, server) (Hashtbl.find_opt t.servers place))
+  Option.bind address (fun address -> Hashtbl.find_opt t.servers (address, url.port))
 
 (* Connections *)
 
@@ -88,7 +99,7 @@ let knock t server socket =
 let arrive t url socket =
   match find t url with
   | None -> false
-  | Some (_, server) ->
+  | Some server ->
     knock t server socket;
     true
 
@@ -96,7 +107,7 @@ let connect t ~sw address port =
   match Hashtbl.find_opt t.servers (address, port) with
   | None -> raise (Eio.Net.err (Connection_failure (Refused Eio_mock.Simulated_failure)))
   | Some server ->
-    let client, socket = Wire.pair () in
+    let client, socket = Wire.pair ~portion:t.portion in
     Eio.Switch.on_release sw (fun () -> Eio.Resource.close client);
     knock t server socket;
     (client :> Kirin_client.Network.flow)
@@ -140,27 +151,43 @@ let rec hang_up arrivals =
     Eio.Resource.close socket;
     hang_up arrivals
 
-let start t ~grace run =
+let start t place ~notice ~grace run =
   let arrivals = Eio.Stream.create max_int in
+  let leaving, leave = Eio.Promise.create () in
   let stopping, set_stopping = Eio.Promise.create () in
   let ended, set_ended = Eio.Promise.create () in
+  let sleep = Eio.Time.Mono.sleep t.time.mono_clock in
   let end_of_grace () =
     Eio.Promise.await stopping;
-    if grace < infinity then Eio.Time.Mono.sleep t.time.mono_clock grace
-    else Eio.Fiber.await_cancel ()
+    if grace < infinity then sleep grace else Eio.Fiber.await_cancel ()
   in
-  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-    Eio.Fiber.first (fun () -> run ~stop:stopping (listening_socket arrivals)) end_of_grace;
+  let serve_and_end () =
+    Eio.Fiber.first
+      (fun () -> run ~leaving ~stop:stopping (listening_socket arrivals))
+      end_of_grace;
     Eio.Promise.resolve set_ended ();
-    `Stop_daemon);
-  let stop () =
+    `Stop_daemon
+  in
+  let close () =
+    Hashtbl.remove t.servers place;
     Eio.Promise.resolve set_stopping ();
-    hang_up arrivals;
+    hang_up arrivals
+  in
+  let close_after_the_notice () =
+    sleep notice;
+    close ();
+    `Stop_daemon
+  in
+  let stop () =
+    Eio.Promise.resolve leave ();
+    (* As after a signal: it goes on when nobody waits for it any more. *)
+    if notice > 0. then Eio.Fiber.fork_daemon ~sw:t.sw close_after_the_notice else close ();
     Eio.Promise.await ended
   in
-  { arrivals; stopping; stop }
+  Eio.Fiber.fork_daemon ~sw:t.sw serve_and_end;
+  { arrivals; leaving; stopping; stop }
 
-let serve t (url : Url.t) ~address ~grace run =
+let serve t (url : Url.t) ~address ~notice ~grace run =
   let address =
     match url.host, address with
     | Address address, None | Name _, Some address -> address
@@ -182,12 +209,11 @@ let serve t (url : Url.t) ~address ~grace run =
     | `Http -> None
     | `Https -> Some (Authority.server (Lazy.force t.authority) host)
   in
-  Hashtbl.add t.servers place (start t ~grace (run ~tls))
+  Hashtbl.add t.servers place (start t place ~notice ~grace (run ~tls))
 
 let stop t url =
   match find t url with
-  | None -> false
-  | Some (place, server) ->
-    Hashtbl.remove t.servers place;
+  | Some server when not (Eio.Promise.is_resolved server.leaving) ->
     server.stop ();
     true
+  | Some _ | None -> false

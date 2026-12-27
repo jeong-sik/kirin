@@ -41,8 +41,9 @@ type t
 
     {b Time} begins at [now] (default: 2000-01-01 00:00 UTC), and goes on when everybody
     waits. So a test of a limit takes no time, however long the limit is.
-    {!Kirin.Time_compat} has this time as well while [fn] runs. It is one for the whole
-    program, so two [run] at the same time, in two domains, would disturb each other.
+    {!Kirin.Time_compat} has this time as well while [fn] runs, and then again the one that
+    it had before. It is one for the whole program, so two [run] at the same time, in two
+    domains, would disturb each other.
 
     {b The end.} When [fn] returns, what still runs is cancelled: the servers, and all that
     was started in {!switch}. When [fn] raises, [run] raises the same. When something in
@@ -52,7 +53,8 @@ type t
 
     {b A test that would never end fails.} When somebody waits for something that does not
     come, the clock goes on. When it has gone on for a week, and the test itself was not in
-    {!sleep}, [run] raises [Failure].
+    {!sleep}, [run] raises [Failure]. It does so as well when the test is over and something
+    waits for ever that cannot be cancelled.
 
     {b Nothing comes from outside.} Eio has no files, sockets, processes and threads here.
     There are none in {!env}, and [Eio_unix.sleep] and [Eio_unix.run_in_systhread] raise
@@ -91,8 +93,24 @@ val create :
 val now : t -> float
 
 (** [sleep t seconds] waits. In {!run}, everything that was due until then has happened
-    when it returns: [sleep t 0.] is enough to see what a server does after its response. *)
+    when it returns, on both clocks of {!env}: [sleep t 0.] is enough to see what a server
+    does after its response. With {!create} it does nothing but wait. *)
 val sleep : t -> float -> unit
+
+(** [wait_until t condition] returns when [condition ()] is [true], such as when a job of the
+    application is done. It works with {!create} too.
+
+    Take it instead of a loop. A loop with {!sleep} never ends when nothing comes, because a
+    test may sleep as long as it wants to. In one with [Eio.Fiber.yield] the clock of {!run}
+    stands still.
+
+    It looks at once, then when everything is done that needs no time, and then again after
+    every ten-thousandth of [within], but not more often than every thousandth of a second.
+    So the clock can have gone on for as much longer than it had to.
+
+    @param within how many seconds this may take (default: 60).
+    @raise Failure if [condition ()] is still [false] then. *)
+val wait_until : ?within:float -> t -> (unit -> bool) -> unit
 
 (** {1 Servers} *)
 
@@ -104,10 +122,14 @@ val sleep : t -> float -> unit
     With [https] the server does TLS, with a certificate that the clients of [t] trust.
 
     @param config as for {!Kirin.Server.serve} (default: {!Kirin.Server.default_config}
-    without the line in the log about each request). [origin] decides about its [tls].
+    without the line in the log about each request). [origin] decides about its [host], its
+    [port] and its [tls]. There is no operating system here for [backlog], [reuse_port] and
+    [cleanup], and one domain runs everything, whatever [domains] says.
     @param address of the host, for a test of what a client is allowed to reach. The
-    default is 127.0.0.1 for [localhost], and something public for the others.
-    @raise Invalid_argument if [origin] is none, or somebody is there already. *)
+    default is 127.0.0.1 for [localhost], and something public for the others. A host has one
+    address: when it had another one before, it has moved.
+    @raise Invalid_argument if [origin] is none, if somebody is there already, or for a
+    [config] with which {!Kirin.run} would not start. *)
 val serve :
   ?config:Kirin.Server.config ->
   ?address:string ->
@@ -138,12 +160,14 @@ val serve :
 val serve_by_hand :
   ?address:string -> t -> string -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> unit
 
-(** [stop t origin] stops the server there as a signal does it: it takes no new client,
-    event streams and WebSockets end, the requests that are running have the [grace] of the
-    config, and what is left then is cancelled. With {!serve_by_hand} that is everything, at
-    once. When [stop] returns nothing of it runs any more, so a test can look at what it did
-    last. After that [origin] can be served again, as when a program is started anew.
-    @raise Invalid_argument if nobody is there. *)
+(** [stop t origin] stops the server there as a signal does it. For the [notice] of its
+    config it serves as before, while {!Kirin.Health} says that it is not ready. Then it takes
+    no new client, event streams and WebSockets end, the requests that are running have the
+    [grace] of the config, and what is left after that is cancelled. With {!serve_by_hand}
+    that is everything, at once. When [stop] returns nothing of it runs any more, so a test
+    can look at what it did last. After that [origin] can be served again, as when a program
+    is started anew.
+    @raise Invalid_argument if nobody is there, or if it was told to stop already. *)
 val stop : t -> string -> unit
 
 (** {1 Clients} *)
@@ -151,7 +175,13 @@ val stop : t -> string -> unit
 (** [client t] is a new client on this network. *)
 val client : t -> Kirin_client.t
 
-(** [visitor t] is a new client that keeps cookies, as a browser does. *)
+(** [visitor t] is a new client that keeps cookies as a browser does, see
+    {!Kirin_client.with_cookies}: also the ones that it does not send after a redirect of
+    another site, because they are [SameSite=Strict].
+
+    In everything else it is a program. It sends no [Origin] and no [Sec-Fetch-Site] of its
+    own (see {!from_the_site_itself}), asks for no compression, speaks HTTP/1.1 and has no
+    cache. *)
 val visitor : t -> Kirin_client.t
 
 (** [from address t] is [t] for clients at another address than 127.0.0.1:
@@ -160,21 +190,42 @@ val visitor : t -> Kirin_client.t
     @raise Invalid_argument if [address] is not an IP address. *)
 val from : string -> t -> t
 
+(** [in_pieces n t] is [t] for clients whose connections cut what is written, and join it:
+    [client (in_pieces 1 t)]. A real network does so where it likes. In [t] itself a read
+    gets what one write has left there, so a program looks right that takes this for a rule.
+    Here a read gets [n] bytes, or all that have arrived when these are fewer, on both sides:
+    with [1] each byte comes alone, and with [max_int] everything comes at once. With [https]
+    who reads still gets whole records of TLS.
+    @raise Invalid_argument if [n] is less than 1. *)
+val in_pieces : int -> t -> t
+
 (** [ok result] is what is in the [Ok].
     @raise Failure for an [Error], with its text. *)
 val ok : ('a, Kirin_client.Error.t) result -> 'a
 
-(** What a browser adds to a form that a page of another site has sent, to see whether an
-    application protects itself, for example with {!Kirin.Cross_origin}:
+(** [from_another_site visitor url] is what a browser adds to a form that a page of another
+    site has sent to [url], to see whether an application protects itself, for example with
+    {!Kirin.Cross_origin}:
 
     {[
-      let forged = Client.post ann url ~body ~headers:T.from_another_site in
-      assert ((T.ok forged).status = `Forbidden)
+      let headers = T.from_another_site ann url in
+      let forged = T.ok (Client.post ann url ~headers ~body) in
+      assert (forged.status = `Forbidden)
     ]}
 
-    The cookies of [ann] go with it. A browser would leave out those that are [SameSite],
-    so this shows what protects apart from them. *)
-val from_another_site : (string * string) list
+    All cookies that [visitor] has for [url] are among them, in a [Cookie] field. A browser
+    leaves out the ones that are [SameSite=Strict] or [SameSite=Lax]. Without them the
+    application would not know the visitor, and refuse the request for that reason alone. So
+    this shows what else protects: [SameSite] does not help against a page on another host of
+    the same site, for example.
+    @raise Invalid_argument if [url] is none. *)
+val from_another_site : Kirin_client.t -> string -> (string * string) list
+
+(** [from_the_site_itself url] is what a browser adds to a form that the site of [url] has
+    sent to itself, for a test that such a form still arrives. This is how it does it for
+    [https] and for [localhost]; other sites without TLS get the [Origin] only.
+    @raise Invalid_argument if [url] is none. *)
+val from_the_site_itself : string -> (string * string) list
 
 (** {1 For the application} *)
 
@@ -194,11 +245,16 @@ val env :
   ; net : Eio_mock.Net.t
   ; domain_mgr : Eio.Domain_manager.ty Eio.Resource.t >
 
-(** With these two an application makes its own client:
-    [Kirin_client.create ~sw ~env ~network:(network t) ~trust:(trust t) ()]. *)
+(** With these three an application makes its own client:
+    [Kirin_client.create ~sw ~env ~network:(network t) ~trust:(trust t) ~random:(random t) ()]. *)
 val network : t -> Kirin_client.Network.t
 
 val trust : t -> Kirin_client.Trust.t
+
+(** [random t limit] is a number between 0 and [limit]. The first call gets the same one in
+    every run of the program, and so does the second. So a test that waits by chance, as a
+    client does before another try, takes the same time in every run. *)
+val random : t -> float -> float
 
 (** {1 WebSockets} *)
 
@@ -211,15 +267,19 @@ module Websocket : sig
     | Text of string
     | Binary of string
 
-  (** The server has answered something else, such as a 403. *)
+  (** The server has answered something else, such as a 403. Or its answer is a 101 with
+      which a browser would not open the WebSocket; then [body] says why, because a 101 has
+      none of its own. *)
   exception Refused of string Kirin_client.response
 
   (** [connect t url] opens a WebSocket at [url], such as ["ws://localhost/chat"].
 
-      @param visitor whose cookies go with the request.
+      @param visitor whose cookies go with the request, and who keeps those of the answer.
       @param headers are sent too. A browser always sends the [Origin] of the page: it is
-      the one of [url], unless there is another one here.
-      @param protocols the subprotocols that the client speaks.
+      the one of [url], unless there is another one here. Then this is a page of another
+      site, and still all cookies of [visitor] go along, as with {!from_another_site}.
+      @param protocols the subprotocols that the page speaks. The server has to choose one of
+      them, and may name none when there are none.
       @raise Refused if the server does not agree.
       @raise Failure if there is no server. *)
   val connect :
@@ -236,10 +296,13 @@ module Websocket : sig
   (** @raise Failure if the connection has ended. *)
   val send : t -> message -> unit
 
-  (** [receive ws] waits for the next message. [None] is the end of the connection. *)
+  (** [receive ws] waits for the next message. [None] is the end of the connection. What the
+      server has sent before that is still there after {!close}, when a browser gives its
+      page nothing any more. *)
   val receive : t -> message option
 
-  (** [close ws] says goodbye, and waits until the server has done so too. *)
+  (** [close ws] says goodbye, and waits for the end of the connection. {!closed} says
+      whether the server has said goodbye too. *)
   val close : ?code:int -> ?reason:string -> t -> unit
 
   (** [closed ws] waits for the end of the connection. It is the code and the reason that a
@@ -276,13 +339,15 @@ module Connection : sig
 
   (** [flow c] is the end of the client for a library that reads and writes by itself, to
       speak another protocol with the server for example. The functions below go on
-      telling what has happened. *)
+      telling what has happened. [Eio.Resource.close (flow c)] is a client that closes its
+      socket: the server can read the rest, and not write any more. *)
   val flow : t -> [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
   (** {2 What the client does} *)
 
   (** [send c bytes]: the server reads [bytes] at once, and not together with those of
-      another [send]. When it has closed the connection they are lost.
+      another [send], unless {!in_pieces} says otherwise. When it has closed the connection
+      they are lost.
       @raise Failure after {!leave}. *)
   val send : t -> string -> unit
 
@@ -290,7 +355,8 @@ module Connection : sig
       writes arrives. *)
   val leave : t -> unit
 
-  (** The connection breaks: for the server, reading and writing fail from now on. *)
+  (** The connection breaks: for the server, writing fails from now on, and reading when it
+      has read what was sent before. *)
   val reset : t -> unit
 
   (** [take_only c n]: the client takes [n] more bytes, and then no more, until the next
