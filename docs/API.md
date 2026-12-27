@@ -5536,7 +5536,8 @@ let accounts_that_fail () =
 ```
 
 For this the application takes its client as an argument, as `My_app.routes` does.
-[`examples/http_client`](../examples/http_client/test.ml) is a program with such tests.
+[`examples/http_client`](../examples/http_client/test.ml) is a program with such tests, and
+[`examples/board`](../examples/board/test.ml) one with a database.
 
 A handler always speaks HTTP. With `serve_by_hand` the test writes the bytes itself, so an
 answer can also be cut, be nonsense, or never come:
