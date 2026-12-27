@@ -60,7 +60,7 @@ let now look =
   in
   from ~look_again:true
 
-let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
+let read_part ~may_grow { path; stats } (part : Byte_range.part) ~await_turn take =
   let fd = reading path (fun () -> Unix.openfile path [ O_RDONLY; O_CLOEXEC ] 0) in
   (* Without a thread, because a fiber that is cancelled gets none. *)
   Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
@@ -69,11 +69,14 @@ let read_part ~may_grow { path; stats } (part : Byte_range.part) take =
     ignore (Unix.lseek fd part.first SEEK_SET));
   let rec from left =
     if left > 0 then begin
+      await_turn ();
       let block = Bytes.create (min left block_size) in
       match reading path (fun () -> Unix.read fd block 0 (Bytes.length block)) with
       | 0 -> has_changed path
       | n ->
-        take (Bytes.sub_string block 0 n);
+        let read = if n = Bytes.length block then block else Bytes.sub block 0 n in
+        (* Nobody writes to it any more, so it needs no copy. *)
+        take (Bytes.unsafe_to_string read);
         from (left - n)
     end
   in
@@ -84,10 +87,10 @@ let content ~may_grow file =
     Response.Stream
       {
         length = Some part.length;
-        write = (fun body -> read_part ~may_grow file part body.send);
+        write = (fun { send; await_turn; _ } -> read_part ~may_grow file part ~await_turn send);
       }
   in
   Representation.Anywhere { length = file.stats.st_size; part }
 
 let read file take =
-  read_part ~may_grow:false file { first = 0; length = file.stats.st_size } take
+  read_part ~may_grow:false file { first = 0; length = file.stats.st_size } ~await_turn:ignore take

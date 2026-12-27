@@ -32,6 +32,7 @@ let write_there t write (streamed : Response.streamed) =
     {
       streamed with
       send = (fun text -> Calls.run back (fun () -> streamed.send text));
+      await_turn = (fun () -> Calls.run back streamed.await_turn);
       timers = timers t streamed.timers;
     }
 

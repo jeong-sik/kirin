@@ -329,7 +329,7 @@
 
 (test
  (name test_owner)
- (modules test_owner)
+ (modules test_owner stream_body)
  (libraries kirin kirin_http alcotest eio eio.unix eio_main test_responses test_served
   unix))
 

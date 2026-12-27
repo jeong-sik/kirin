@@ -237,10 +237,11 @@ let any_load () = Load.create ~requests:max_int ~unsent:max_int
 
 (* When a server is gone, it has nothing to do any more, however its connections ended. *)
 let check_nothing_is_left load =
-  if Load.requests load <> 0 || Load.unsent load <> 0 then
+  if Load.requests load <> 0 || Load.waiting load <> 0 || Load.unsent load <> 0 then
     failwith
-      (Printf.sprintf "after the server, it still counts %d requests, and %d bytes that wait"
-         (Load.requests load) (Load.unsent load))
+      (Printf.sprintf
+         "after the server, it still counts %d requests, and %d responses with %d bytes that wait"
+         (Load.requests load) (Load.waiting load) (Load.unsent load))
 
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for

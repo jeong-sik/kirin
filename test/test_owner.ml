@@ -492,6 +492,25 @@ let a_stream () =
   Eio.Promise.resolve set_has_first ();
   await_text connection "at the owner"
 
+(* What is somewhere else until it is sent, such as a file, waits until the connection can use
+   it. *)
+let a_body_in_turns () =
+  with_owner @@ fun ~env owner ->
+  let write { Response.await_turn; send; _ } = await_turn (); send "text" in
+  let handler _ : Response.t =
+    { (Kirin.text "") with body = Stream { length = None; write } }
+  in
+  elsewhere env @@ fun () ->
+  let caller = Domain.self () and seen = ref [] in
+  let note what = seen := (what, Domain.self ()) :: !seen in
+  let response = Owner.handler owner handler (Request.make `GET "/") in
+  Stream_body.writer response ~await_turn:(fun () -> note "a turn") note;
+  check
+    Alcotest.(list (pair string domain))
+    "the connection hears of both in its own domain"
+    [ ("a turn", caller); ("text", caller) ]
+    (List.rev !seen)
+
 (* It needs a clock in the domain of the owner. *)
 let a_heartbeat () =
   let has_come, set_has_come = Eio.Promise.create () in
@@ -626,6 +645,7 @@ let () =
       ( "a stream",
         [
           case "piece by piece" a_stream;
+          case "in turns" a_body_in_turns;
           case "a heartbeat" a_heartbeat;
           case "a client that leaves" a_client_that_leaves;
         ] );
