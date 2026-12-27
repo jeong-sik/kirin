@@ -344,7 +344,7 @@ let context_that_raises () =
     | Not_logged_in -> Kirin.Response.problem `Unauthorized
     | _ -> Kirin.Response.problem `Internal_server_error
   in
-  let ask = Kirin.router ~on_exception routes in
+  let ask = Kirin.Server.answer (Kirin.router ~on_exception routes) in
   Alcotest.(check int) "a mutation" 401 (Kirin.Response.status_code (ask (post mutation)));
   Alcotest.(check int) "nothing ran" 0 !runs;
   check "what does not run needs no context" (422, graphql, invalid "Query has no field you")
