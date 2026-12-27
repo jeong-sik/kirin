@@ -7,13 +7,15 @@
 
 type t
 
-(** The authorities that the operating system trusts. They are read once, for the first
-    connection that needs them.
+(** The authorities that the operating system trusts. They are read for the first
+    connection that needs them, and kept until the client ends. When they cannot be read,
+    the next connection tries it again.
 
     To find them this runs the program [uname], and on macOS [security] as well. In a
     container that does not have [uname], or that has no authorities where Linux
     distributions keep them, the environment variable [SSL_CERT_FILE] says which file to
-    read. *)
+    read. Nothing can stop the reading: a request waits for it no longer than its limits
+    say, but the end of the client waits until it is over. *)
 val system : t
 
 (** [only pem] trusts the authorities in [pem], and no others. [pem] is what is in the
@@ -30,5 +32,5 @@ val system_and : string -> (t, string) result
 
 (** {1 For the connection} *)
 
-(** [authorities t] are their certificates. *)
+(** [authorities t] are their certificates. It can take long, and cannot be cancelled. *)
 val authorities : t -> (X509.Certificate.t list, string) result

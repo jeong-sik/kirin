@@ -75,18 +75,28 @@ let silence () =
     check_outcome "silent" (failed (Timed_out Silence)) (read client);
     check_limit "silent" 70. (server.now ()))
 
+let takes_a_part c = take_only c 1000
+let post ?limits ?(url = url) ~length client =
+  Client.post client url ?limits ~body:{ content_type = "a/b"; bytes = String.make length 'x' }
+
 (* The server has taken a part of the request, and reads no more. *)
 let request_is_not_taken () =
-  let script c = take_only c 1000 in
-  let body = { Client.content_type = "a/b"; bytes = String.make 100_000 'x' } in
-  let post limits client = Client.post client url ~body ~limits in
-  run script (fun client server ->
-    check_outcome "the whole ends first" (failed (Timed_out Whole)) (post limits client);
+  run takes_a_part (fun client server ->
+    check_outcome "the whole ends first" (failed (Timed_out Whole)) (post client ~length:100_000);
     check_limit "the whole ends first" 20. (server.now ()));
-  run script (fun client server ->
-    check_outcome "silence" (failed (Timed_out Silence))
-      (post { limits with whole = infinity } client);
-    check_limit "silence" 60. (server.now ()))
+  let limits = { limits with whole = infinity } in
+  run takes_a_part (fun client server ->
+    check_outcome "silence" (failed (Timed_out Silence)) (post client ~length:100_000 ~limits);
+    check_limit "silence" 60. (server.now ()));
+  (* TLS encrypts all of this at once, and keeps what it could not pass on. *)
+  let with_tls c =
+    takes_a_part c;
+    Test_https.with_tls ignore c
+  in
+  Test_https.run with_tls (fun client server ->
+    check_outcome "silence with TLS" (failed (Timed_out Silence))
+      (post client ~url:Test_https.url ~length:30_000 ~limits);
+    check_limit "silence with TLS" 60. (server.now ()))
 
 let ten_mebibytes () =
   let limit = 10 * 1024 * 1024 in
@@ -116,6 +126,14 @@ let client_ends () =
   check_int "nothing is left open" 0 (count_open server);
   check_outcome "a request after that" (failed ~sent:false Client_closed) (Client.get client url)
 
+(* The connection breaks in the same moment. *)
+let client_ends_while_it_sends () =
+  run ~client_end:breaking takes_a_part @@ fun _ server ->
+  check_outcome "the request" (failed Client_closed)
+    (when_the_client_ends server ~after:1. (fun client -> post client ~length:100_000));
+  check_seconds "nobody waits" 1. (server.now ());
+  check_int "nothing is left open" 0 (count_open server)
+
 let client_ends_while_idle () =
   run (always hello) @@ fun _ server ->
   Eio.Switch.run (fun sw ->
@@ -134,5 +152,6 @@ let tests =
     Alcotest.test_case "a request that nobody takes" `Quick request_is_not_taken;
     Alcotest.test_case "ten mebibytes" `Quick ten_mebibytes;
     Alcotest.test_case "the client ends" `Quick client_ends;
+    Alcotest.test_case "the client ends while it sends" `Quick client_ends_while_it_sends;
     Alcotest.test_case "the client ends while it is idle" `Quick client_ends_while_idle;
   ]

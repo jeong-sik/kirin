@@ -2,9 +2,9 @@
 
 type t
 
-(** [create trust ~clock]: whether a certificate is valid today is a question for
+(** [create fibers trust ~clock]: whether a certificate is valid today is a question for
     [clock]. *)
-val create : Trust.t -> clock:_ Eio.Time.clock -> t
+val create : Fibers.t -> Trust.t -> clock:_ Eio.Time.clock -> t
 
 (** [start t host transport] agrees with the server on TLS 1.3 or 1.2, and checks that
     its certificate is for [host]. It waits for the server: whoever calls it sets the
