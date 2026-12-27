@@ -1,3 +1,4 @@
+(* with module Hx = Kirin_htmx *)
 (** What a response can tell htmx, in header fields. The functions on a response leave the
     rest of it as it is:
 

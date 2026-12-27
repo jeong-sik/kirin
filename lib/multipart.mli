@@ -10,7 +10,7 @@
         | Ok { fields; files } ->
           let title = List.assoc_opt "title" fields in
           let document = List.assoc_opt "document" files in
-          ...
+          save title document
     ]}
 
     {!iter} hands over each part while it arrives, so that a file need not fit

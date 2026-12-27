@@ -1,3 +1,4 @@
+(* with module Calendar : sig val to_ics : 'a end *)
 (** Response module - HTTP response construction.
 
     @since 1.0.0

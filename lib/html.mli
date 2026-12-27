@@ -1,3 +1,6 @@
+(* with
+   open Kirin.Html
+   type seat = { id : string; name : string; free : bool; taken : bool } *)
 (** HTML that functions put together.
 
     {[

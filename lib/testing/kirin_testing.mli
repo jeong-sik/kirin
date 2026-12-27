@@ -1,3 +1,7 @@
+(* with
+   module Client = Kirin_client
+   module T = Kirin_testing
+   module My_app : sig val create_tables : 'a val routes : 'a end *)
 (** Tests of applications: a network in memory, whose servers are handlers.
 
     {[

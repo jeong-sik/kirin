@@ -1,6 +1,7 @@
 # Breaking Changes
 
-This document lists breaking changes and how to migrate.
+This document lists breaking changes and how to migrate. When the compiler does not know a
+name any more, look for it here, or for its module.
 
 ## Unreleased
 
@@ -319,6 +320,10 @@ is encoded already stays as it is.
 small page for a browser, JSON for all others (RFC 9457), by the `Accept` header
 (#169). The errors of Kirin itself go the same way.
 
+<!-- with
+module Layout : sig
+  val error : Kirin.Request.t -> title:string -> Kirin.Problem.t -> Kirin.Response.t
+end -->
 ```ocaml
 (* Before *)
 Kirin.not_found ~body:"No such user" ()
@@ -575,11 +580,11 @@ did not answer kept a probe waiting until it gave up.
 
 ```ocaml
 (* Before *)
-let health = Kirin.Health.create () in
-Kirin.Health.register health "database" (Kirin.Db.health_check db);
+let health = Kirin.Health.create ()
+let () = Kirin.Health.register health "database" (Kirin.Db.health_check db)
 
 (* After *)
-let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
+let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ]
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
@@ -654,7 +659,7 @@ match Kirin.form_body req with
 | Ok form ->
   let comment = List.assoc_opt "comment" form in
   let tags = List.filter_map (fun (name, value) -> if name = "tag" then Some value else None) form in
-  ...
+  Kirin.html (page comment tags)
 ```
 
 ### `query_all` returns a list of every value
@@ -695,6 +700,7 @@ forms and query strings, and writes itself down as JSON Schema (#163).
 
 #### Migration
 
+<!-- with type user = { name : string; age : int option } -->
 ```ocaml
 (* Before *)
 let user_of_json json = (* a decoder by hand, or by ppx *)
@@ -711,9 +717,9 @@ let user =
     and+ age = optional_field "age" (int ~minimum:0 ()) in
     { name; age })
 
-let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> ...)
-let search = Kirin.validated_query paging (fun paging req -> ...)
-let submit = Kirin.validated_form user (fun user _req -> ...)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> save user)
+let submit = Kirin.validated_form user (fun user _req -> save user)
+let search = Kirin.validated_query paging (fun paging _req -> show (find_users paging))
 ```
 
 | `Validation` | `Schema` |
@@ -867,6 +873,7 @@ always had.
 
 #### Migration
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 let i18n = I18n.create ()
@@ -918,6 +925,7 @@ A form that a text does not have falls back to `other`, so a Polish text without
 
 #### Migration
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 let form = match I18n.plural_category "ru" n with
@@ -953,6 +961,7 @@ with a `{{` that is not closed, or with such a space.
 
 #### Migration
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 let i18n = I18n.create () |> I18n.load_directory ~path:"locales"
@@ -985,6 +994,7 @@ Browsers send the language after the region (`en-US,en;q=0.9`), but other
 clients may send the region alone. If there is one translation per language,
 name it after the language alone:
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before: "ko-US" found this one *)
 I18n.add_translations "ko-KR" texts
@@ -1024,6 +1034,7 @@ format of a language with the same first two letters, or the English one.
 
 The space between an amount and its symbol is a no-break space:
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99 â‚¬")
@@ -1037,11 +1048,13 @@ assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99\u{a0}â‚
 `Response.body` was `String | Stream of string option Eio.Stream.t |
 Producer of (string option Eio.Stream.t -> unit)`. It is now (#155):
 
+<!-- interface of Kirin.Response -->
 ```ocaml
 type body =
   | String of string
   | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
+  | Problem of Problem.t
 ```
 
 `write` gets a record with `send`, calls it for every chunk, and returns when the
@@ -1272,6 +1285,7 @@ whoever follows it.
 
 #### Migration
 
+<!-- with open Kirin_auth type user = { id : string } -->
 ```ocaml
 (* Before *)
 let store = Session.create_memory_store ()
@@ -1376,6 +1390,7 @@ read a request in any way.
 
 #### Migration
 
+<!-- with open Kirin_auth module Jwt = Kirin_oauth.Jwt -->
 ```ocaml
 (* Before *)
 let me req = Kirin.text (Option.get (Middleware.get_user_id req))
@@ -1440,6 +1455,7 @@ functions for base64url are gone.
 
 #### Migration
 
+<!-- with module Jwt = Kirin_oauth.Jwt type user = { id : string } -->
 ```ocaml
 (* Before *)
 let token user =
@@ -1486,6 +1502,10 @@ during the update ends with `Not_started`.
 
 #### Migration
 
+<!-- with
+open Kirin_auth
+module Oauth2 = Kirin_oauth.Oauth2
+type login = { user_id : string } -->
 ```ocaml
 (* Before *)
 let google =
@@ -1549,6 +1569,7 @@ serves with `Kirin.run`, which serves from one domain.
 `Kirin.start` does. `Kirin.run` listens on port 8000; another port goes into
 `~config`:
 
+<!-- with module Password = Kirin_auth.Password type user = { password_hash : string } -->
 ```ocaml
 (* Before *)
 let () = Kirin.start ~port:3000 routes
@@ -1818,6 +1839,14 @@ nothing read; `config` and `default_config`; `size`, `idle_count`,
 
 #### Migration
 
+<!-- with
+module Client : sig
+  type t
+  val connect : string -> t
+  val close : t -> unit
+  val is_alive : t -> bool
+  val fetch_status : t -> string
+end -->
 ```ocaml
 (* Before *)
 let pool =
@@ -2265,6 +2294,11 @@ What clients see:
 
 #### Migration
 
+<!-- with
+module Documents : sig
+  type t = { version : string }
+  val find : 'db -> string -> t
+end -->
 ```ocaml
 (* Before *)
 let update db req =
@@ -2346,7 +2380,7 @@ match Kirin.Multipart.from_request req with
 | Some form ->
   let title = Kirin.Multipart.field "title" form in
   let document = Kirin.Multipart.file "document" form in
-  ...
+  save title document
 | None -> Kirin.bad_request ()
 
 (* After *)
@@ -2354,7 +2388,7 @@ match Kirin.Multipart.read req with
 | Ok { fields; files } ->
   let title = List.assoc_opt "title" fields in
   let document = List.assoc_opt "document" files in
-  ...
+  save title document
 | Error error ->
   Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
@@ -2528,6 +2562,7 @@ more of them. The names that start with a dot and the links out of the directory
 and so are paths with `..` that a program has decoded by itself. The same holds for the
 pages that were made before.
 
+<!-- with module Handler = Kirin_angular.Handler -->
 ```ocaml
 (* Before *)
 Handler.serve_static config request.path
@@ -2542,6 +2577,7 @@ Handler.serve_static config request
 makes. The engine gets the cookies of the request, so a page can be for one user, and
 the default is `private, no-cache` now (#170).
 
+<!-- with module Handler = Kirin_angular.Handler -->
 ```ocaml
 (* As before, when the pages are the same for everybody *)
 let config =
@@ -2709,6 +2745,7 @@ many edges.
 Resolve the connection field with `io_field`, so that the error reaches
 the client in the `errors` array:
 
+<!-- with open Kirin_graphql -->
 ```ocaml
 (* Before *)
 field "users" ~typ:(non_null user_connection)
@@ -2814,6 +2851,7 @@ time or another server.
 
 #### Migration
 
+<!-- with module My_app : sig val routes : client:Kirin_client.t -> Kirin.handler end -->
 ```ocaml
 (* Before *)
 open Kirin.Testing
@@ -2874,9 +2912,10 @@ match Graphql.execute schema ~ctx ~query () with
 | Ok _ -> ...
 
 (* After: every Error is a response object; send it, or read its errors *)
-match Graphql.execute schema ~ctx ~query () with
-| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
-| Ok _ -> ...
+match Kirin_graphql.execute schema ~ctx ~query () with
+| Ok (`Response answer) -> Kirin.json (Kirin_graphql.basic_to_safe answer)
+| Error answer -> Kirin.json ~status:`Bad_request (Kirin_graphql.basic_to_safe answer)
+| Ok (`Stream _) -> Kirin.problem `Bad_request ~detail:"Subscriptions are not for this page."
 ```
 
 ## v1.x to v2.0.0
