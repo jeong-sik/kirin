@@ -2225,8 +2225,8 @@ What clients see:
 - A page whose handler gives it no Content-Type is not compressed any more.
 - A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
   and DELETE never get one.
-- A compressed page has no `Content-Digest` and no `Repr-Digest`: the handler made them
-  for other bytes.
+- A compressed page has no `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5`: the
+  handler made them for other bytes.
 
 #### Migration
 

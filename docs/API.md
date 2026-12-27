@@ -427,7 +427,7 @@ may be `infinity`.
 | `body` | 20 | Waiting for the body of a request, all waits together |
 | `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
 | `body_size` | 10485760 | A longer body is answered with 413 |
-| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504 |
+| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504. A file that is read while it is sent has the rest of this time for its first 64 KiB. |
 | `write` | 60 | Until the client has taken the next 64 KiB of a response; less when [many bytes wait](#too-much-to-do) |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |
@@ -508,11 +508,15 @@ macOS a program cannot wait for more than 10,240 descriptors, whatever `ulimit -
 
 ### A Disk That Hangs
 
-A disk in the network can stop answering. kirin reads and writes files in threads, so pages
-that need no file go on. At most 64 calls have a thread at the same time, because the system
-does not give endless ones. While all of them hang, a request that needs a file waits in line,
-and gets a 504 when the [time of its handler](#limits) is over. A download that has begun
+A disk in the network can stop answering. kirin reads, writes and closes files in threads, so
+pages that need no file go on. At most 64 calls have a thread at the same time, because the
+system does not give endless ones. While all of them hang, a request that needs a file waits in
+line, and gets a 504 when the [time of its handler](#limits) is over. A download that has begun
 stands still. The requests of those 64 have to wait for the disk: nothing can end such a call.
+
+When a client leaves, its file is closed, which can take as long. There are 64 more threads for
+that, and nobody waits in line for them: while they all hang, a request ends, and its file is
+closed later. A server that [stops](#stopping) goes on without what still hangs after a second.
 
 ### What happens when something fails
 
@@ -1803,6 +1807,10 @@ release into the new directory under the names that they had in their URLs, such
 `sha256sum app.css`. A page that names the files changes with them, so
 `Static.version` belongs into its tag: see [Conditional Requests](#conditional-requests).
 
+Do not copy a release over the files of a program that still runs. What it reads from the disk
+has other content then than its URL promises, so those requests fail, and a response that has
+begun is cut. Content of the same size and with the same time is not even noticed.
+
 ### Files for Some Users
 
 ```ocaml
@@ -1861,6 +1869,10 @@ val Static.live :
 `live` looks at the disk for each request: in development, and for files that users
 upload. When that disk [hangs](#a-disk-that-hangs), pages without files go on. `url` returns
 the name without a hash, so the same pages work with both.
+
+A program that changes such a file should put a new one into its place, as `Fs_compat.save` and
+`mv` do. When it writes into the old one, a client that is just getting it can have a part of
+both.
 
 A page or an SVG that a user uploads can run scripts, and they may do what every page
 of its host may do. So show uploads on a host of their own, or as downloads:
@@ -3995,11 +4007,12 @@ Content-Encoding, and responses with `Cache-Control: no-transform`.
 The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
 does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
 `etag`. The files of `Kirin.static` have their compressed forms already, so they stay
-outside.
+outside. There are parts of the plain page only. A client that has the beginning of a
+compressed one gets all of it again.
 
 `Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
-Without a pool it does so in steps, and other requests go on in between.
-`Compress.(encode gzip)` compresses a string.
+Without a pool it does so in steps, and other requests go on in between. When the client
+leaves, both leave out the rest. `Compress.(encode gzip)` compresses a string.
 
 A page that shows a secret, such as a key, and also text from the request should not be
 compressed. It gets shorter when that text is the beginning of the secret, so its length
@@ -4034,8 +4047,8 @@ in another of these forms already gets a 304 for that one.
   so that a browser refuses it: it would need more than 8 MB to read it (RFC 9659).
 - A body of more than 64 KiB is compressed in a thread, or on another domain with `~pool`.
   Other requests go on when the function lets go of the lock of OCaml meanwhile, as this one
-  does. The threads are those for files, so without `~pool` such a body waits too while a
-  [disk hangs](#a-disk-that-hangs).
+  does. As many of these threads work at the same time as the machine has cores, and the next
+  body waits in line. The function goes on to its end, also when the client has left.
 - When the function raises, the client gets the page as it is, and the log has the exception.
   `Static.load_exn` raises it, so the program does not start.
 - For brotli opam has `conf-brotli` only, which looks for the C library. A function of your
