@@ -38,5 +38,9 @@ val find : t -> now:float -> from:from -> Url.t -> (string * string) list
 
 (** [same_site a b] is [true] when the last two labels of both hosts are equal, or the whole
     hosts if one is an address or has a single label. A browser knows that everybody can have
-    a name below ["co.uk"], and has two sites where this has one, never the other way round. *)
+    a name below ["co.uk"], and has two sites where this has one, never the other way round.
+
+    The scheme does not count, although a site has one in the HTML standard. When somebody
+    types an address with [http] and is led to [https], Chromium and the released Firefox
+    send all cookies there, and a redirect in here is like that. *)
 val same_site : Url.t -> Url.t -> bool
