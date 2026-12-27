@@ -37,6 +37,7 @@ and wake =
 type t = {
   fibers : Fibers.t;
   network : Network.t;
+  names : Names.t;
   allow : Eio.Net.Ipaddr.v4v6 -> bool;
   clock : Eio.Time.Mono.ty Eio.Resource.t;
   mutex : Mutex.t;
@@ -52,6 +53,7 @@ let create fibers ~clock ~allow network =
   {
     fibers;
     network;
+    names = Names.create fibers network;
     allow;
     clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
     mutex = Mutex.create ();
@@ -168,11 +170,13 @@ let open_connection t url (over, set_over) =
     let socket = { transport = Transport.create flow; orders = Eio.Stream.create max_int } in
     if Eio.Promise.try_resolve set_over (Opened socket) then hold t socket
   in
-  match Dial.connect t.network ~clock:t.clock ~allow:t.allow ~over url offer with
+  match Dial.connect t.network ~names:t.names ~clock:t.clock ~allow:t.allow ~over url offer with
   | Ok () -> ()
   | Error reason -> finish (Refused reason)
-  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
-  | exception exn -> finish (Raised (exn, Printexc.get_raw_backtrace ()))
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    Eio.Fiber.check ();
+    finish (Raised (exn, backtrace))
 
 let connect t url =
   let ((over, set_over) as opening) = Eio.Promise.create () in

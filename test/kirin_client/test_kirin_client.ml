@@ -7,6 +7,7 @@ let () =
       "Responses", Test_responses.tests;
       "Errors", Test_errors.tests;
       "Dial", Test_dial.tests;
+      "Names", Test_names.tests;
       "Connections", Test_connections.tests;
       "Cancellation", Test_cancellation.tests;
       "Time", Test_time.tests;
