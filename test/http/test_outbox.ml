@@ -118,8 +118,9 @@ let leaves_together =
             sends ~sw stream (xs size))
           sizes
       in
-      settle ();
-      List.for_all (fun state -> !state = "done") states && List.length client.writes = 1)
+      Client.settle client;
+      List.for_all (fun state -> !state = "done") states
+      && List.length (Client.writes client) = 1)
 
 let turns () =
   with_outbox @@ fun ~sw client outbox ->
