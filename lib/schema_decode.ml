@@ -249,20 +249,12 @@ let only_known mode names members =
       end)
     true members
 
-(* Whether [null] is a value of the schema. *)
-let rec has_null : type a. a t -> bool = function
-  | Nullable _ -> true
-  | Map (_, schema) -> has_null schema
-  | Any_of { schemas; _ } -> List.exists has_null schemas
-  | Recursive node -> has_null (body_of node)
-  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
-
 (* What was sent for a field that may be missing. A browser sends an empty text
    for an input that nobody filled in. That is the [null] of a schema that has
    one, and nothing for any other. *)
 let filled_in name schema found =
   match Names.find_opt name found with
-  | Some (Entries [ Text "" ]) when not (has_null schema) -> None
+  | Some (Entries [ Text "" ]) when not (Schema_parts.has_null schema) -> None
   | sent -> sent
 
 let rec read : type a. mode -> a t -> input -> a option =

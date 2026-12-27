@@ -13,3 +13,13 @@ let decode_pairs ?(max_errors = default_max_errors) ?(files = []) fields pairs =
   Schema_decode.pairs ~max_errors ~files fields pairs
 
 let json_schema = Schema_json.json_schema
+
+module Private = struct
+  include Schema_parts
+
+  type definitions = Schema_json.definitions
+
+  let definitions = Schema_json.definitions
+  let describe = Schema_json.describe
+  let defined = Schema_json.defined
+end

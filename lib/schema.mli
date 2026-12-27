@@ -161,6 +161,12 @@ val map : ('a -> ('b, string) result) -> 'a t -> 'b t
     ]} *)
 val recursive : string -> ('a t -> 'a t) -> 'a t
 
+(** [named name schema] is [schema], and accepts the same. The name is for documents, as in
+    {!recursive}: {!json_schema} writes the schema once, and refers to it everywhere else.
+    In a document of {!Api} it is what people read, and what the type is called in a client
+    that a program makes. *)
+val named : string -> 'a t -> 'a t
+
 (** {1 Fields} *)
 
 (** A field that has to be there, or that is [default] when it is missing. The
@@ -297,7 +303,57 @@ val decode_pairs :
     [https]. A {!file} is written as OpenAPI 3.1 has it for raw bytes: with a
     [contentMediaType] and without a [type].
 
-    A {!recursive} schema is written once under ["$defs"], and used by
-    references that start at the top of the value. Raises [Invalid_argument]
-    when two recursive schemas in it have the same name. *)
+    A schema with a name, which is a {!recursive} or a {!named} one, is written once
+    under ["$defs"], and used by references that start at the top of the value. Raises
+    [Invalid_argument] when two schemas in it have the same name. *)
 val json_schema : 'a t -> Yojson.Safe.t
+
+(** {1 For {!Api}}
+
+    No application needs these. *)
+
+module Private : sig
+  (** A schema whose values do not matter where it is used. *)
+  type any = Any : 'a t -> any
+
+  type field = {
+    name : string;
+    schema : any;
+    is_required : bool;
+    description : string option;
+  }
+
+  (** In the order of the declaration. *)
+  val fields : 'a fields -> field list
+
+  (** What {!decode_pairs} takes for a value: the text itself, a text that is JSON, or a
+      file. *)
+  type single = Plain | Json_text | Upload
+
+  (** One of them, or one for each item of a list. *)
+  type carried = One of single | Each of single
+
+  (** Why nothing can be said for all values of a schema. *)
+  type obstacle =
+    | Null  (** [null] is one of them. In a form, an empty text stands for it. *)
+    | Mixed  (** Some are carried in one way, and some in another one. *)
+
+  val carried : 'a t -> (carried, obstacle) result
+
+  (** Whether a {!file} can be somewhere in a value. *)
+  val has_file : 'a t -> bool
+
+  (** The schemas with a name in one document. *)
+  type definitions
+
+  (** [definitions place] is empty. A reference to one of them is [place] and its name. *)
+  val definitions : string -> definitions
+
+  (** [describe definitions schema] is the keywords of [schema]. What has a name in it goes
+      into [definitions].
+      @raise Invalid_argument if another schema is there under the same name. *)
+  val describe : definitions -> 'a t -> (string * Yojson.Safe.t) list
+
+  (** All that have come in so far, by their names. *)
+  val defined : definitions -> (string * Yojson.Safe.t) list
+end
