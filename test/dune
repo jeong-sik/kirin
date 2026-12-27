@@ -2,7 +2,7 @@
  (name test_kirin)
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
-          test_template_suite test_tls_suite test_grpc_suite
+          test_template_suite test_grpc_suite
           test_graphql_suite test_webrtc_suite test_query_suite test_secure_random_suite)
  (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str test_served unix))
 
@@ -22,8 +22,8 @@
  (names test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin)
  (modules test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin
           auth_support cookie_jar jwt_tokens)
- (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock fmt
-  http qcheck-core qcheck-alcotest yojson))
+ (libraries kirin kirin.auth test_responses test_served alcotest base64 digestif eio eio.mock
+  fmt http qcheck-core qcheck-alcotest yojson))
 
 (test
  (name test_login)
@@ -323,6 +323,23 @@
  (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
+ (name test_server_load)
+ (modules test_server_load)
+ (libraries kirin kirin_client alcotest eio eio_main fmt http test_client test_responses
+  test_served))
+
+(test
+ (name test_server_tls)
+ (modules test_server_tls)
+ (libraries kirin kirin_http alcotest eio test_client test_responses test_served yojson))
+
+(test
+ (name test_https)
+ (modules test_https)
+ (libraries kirin kirin_client kirin_tls alcotest domain-name eio eio_main fmt http ptime
+  ptime.clock.os test_frames test_responses test_served tls uri x509))
+
+(test
  (name test_provide)
  (modules test_provide)
  (libraries kirin alcotest eio test_client test_served))
@@ -346,6 +363,21 @@
  (name test_heavy_work)
  (modules test_heavy_work)
  (libraries kirin alcotest eio eio.unix eio_main unix))
+
+(test
+ (name test_hosts)
+ (modules test_hosts)
+ (libraries kirin alcotest test_responses test_served))
+
+(test
+ (name test_settings)
+ (modules test_settings)
+ (libraries kirin alcotest unix))
+
+(test
+ (name test_xml)
+ (modules test_xml)
+ (libraries kirin alcotest qcheck-core qcheck-alcotest))
 
 (test
  (name test_ratelimit)

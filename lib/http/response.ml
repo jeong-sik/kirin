@@ -20,7 +20,10 @@ type body =
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 
-type framing = No_content | Sized of int | Chunked | Until_close
+type content =
+  | Nothing
+  | Bytes of string
+  | Pieces of { length : int option; write : streamed -> unit }
 
 (* RFC 9110 §6.4.1: the method of the request and the status decide whether a
    response has content, not the handler. *)
@@ -34,15 +37,23 @@ let is_head : Http.Method.t -> bool = function
   | `HEAD -> true
   | `GET | `POST | `PUT | `DELETE | `PATCH | `OPTIONS | `TRACE | `CONNECT | `Other _ -> false
 
-let framing ~meth ~(version : Head.version) t =
-  if is_head meth || not (status_has_content t.status) then No_content
+let content ~meth t =
+  if is_head meth || not (status_has_content t.status) then Nothing
   else
-    match t.body, version with
-    | String s, (`HTTP_1_0 | `HTTP_1_1) -> Sized (String.length s)
-    | Stream { length = Some n; write = _ }, (`HTTP_1_0 | `HTTP_1_1) -> Sized n
-    | Stream { length = None; write = _ }, `HTTP_1_1 -> Chunked
-    | Stream { length = None; write = _ }, `HTTP_1_0 -> Until_close
-    | Upgrade _, (`HTTP_1_0 | `HTTP_1_1) -> No_content
+    match t.body with
+    | String s -> Bytes s
+    | Stream { length; write } -> Pieces { length; write }
+    | Upgrade _ -> Nothing
+
+type framing = No_content | Sized of int | Chunked | Until_close
+
+let framing (version : Head_text.version) content =
+  match content, version with
+  | Nothing, (`HTTP_1_0 | `HTTP_1_1) -> No_content
+  | Bytes s, (`HTTP_1_0 | `HTTP_1_1) -> Sized (String.length s)
+  | Pieces { length = Some n; write = _ }, (`HTTP_1_0 | `HTTP_1_1) -> Sized n
+  | Pieces { length = None; write = _ }, `HTTP_1_1 -> Chunked
+  | Pieces { length = None; write = _ }, `HTTP_1_0 -> Until_close
 
 let content_length = "content-length"
 let transfer_encoding = "transfer-encoding"
@@ -82,20 +93,33 @@ let length_for_head t =
   | Stream { length; write = _ } -> Option.map string_of_int length
   | Upgrade _ -> None
 
-let framing_field ~meth framing t =
-  match framing with
-  | Sized n -> Some (content_length, string_of_int n)
-  | Chunked -> Some (transfer_encoding, "chunked")
-  | Until_close -> None
-  | No_content ->
-    if is_head meth && status_has_content t.status then
-      Option.map (fun length -> content_length, length) (length_for_head t)
-    else None
+let length_field ~meth t =
+  let length =
+    match content ~meth t with
+    | Bytes s -> Some (string_of_int (String.length s))
+    | Pieces { length; write = _ } -> Option.map string_of_int length
+    | Nothing when is_head meth && status_has_content t.status -> length_for_head t
+    | Nothing -> None
+  in
+  Option.map (fun length -> content_length, length) length
+
+(* The fields that a handler has set, except those that say where the response ends, and
+   what becomes of the connection. [ours] says that. *)
+let with_ours t ~date ours =
+  let is_ours (name, _) =
+    let name = String.lowercase_ascii name in
+    name = content_length || name = transfer_encoding || name = connection
+  in
+  List.filter (fun field -> not (is_ours field)) (Http.Header.to_list t.headers)
+  @ ours
+  @ if Http.Header.mem t.headers date_field then [] else [ date_field, date ]
+
+let fields ~meth ~date t = with_ours t ~date (Option.to_list (length_field ~meth t))
 
 (* HTTP/1.1 connections stay open unless told otherwise; an HTTP/1.0 client
    that asked for keep-alive has to be told (RFC 9112 §9.3). Other options, such
    as [upgrade], are the handler's. *)
-let connection_field ~(version : Head.version) ~closes t =
+let connection_field ~(version : Head_text.version) ~closes t =
   let whether_it_stays =
     match closes, version with
     | true, (`HTTP_1_0 | `HTTP_1_1) -> [ close ]
@@ -112,10 +136,12 @@ let connection_field ~(version : Head.version) ~closes t =
   | options -> Some (connection, String.concat ", " options)
 
 let head ~meth ~version ~closes ~date framing t =
-  let is_ours name =
-    let name = String.lowercase_ascii name in
-    name = content_length || name = transfer_encoding || name = connection
+  let framing_field =
+    match framing with
+    | Chunked -> Some (transfer_encoding, "chunked")
+    | No_content | Sized _ | Until_close -> length_field ~meth t
   in
+  let ours = Option.to_list framing_field @ Option.to_list (connection_field ~version ~closes t) in
   let head = Buffer.create 256 in
   let field (name, value) =
     Buffer.add_string head name;
@@ -128,11 +154,6 @@ let head ~meth ~version ~closes ~date framing t =
   Buffer.add_char head ' ';
   Buffer.add_string head (Option.value (Reason_phrase.of_status t.status) ~default:"");
   Buffer.add_string head "\r\n";
-  List.iter
-    (fun (name, value) -> if not (is_ours name) then field (name, value))
-    (Http.Header.to_list t.headers);
-  Option.iter field (framing_field ~meth framing t);
-  Option.iter field (connection_field ~version ~closes t);
-  if not (Http.Header.mem t.headers date_field) then field (date_field, date);
+  List.iter field (with_ours t ~date ours);
   Buffer.add_string head "\r\n";
   Buffer.contents head

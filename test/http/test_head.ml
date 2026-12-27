@@ -25,15 +25,20 @@ let plain (h : Head.t) =
     headers = Http.Header.to_list h.headers;
   }
 
+let version_to_string : Head.version -> string = function
+  | `HTTP_1_0 -> "HTTP/1.0"
+  | `HTTP_1_1 -> "HTTP/1.1"
+  | `HTTP_2 -> "HTTP/2"
+
 let pp_plain ppf p =
   Fmt.pf ppf "%s %S %a %s %a" p.meth p.path
-    Fmt.(option ~none:(any "-") Dump.string) p.authority
-    (Http.Version.to_string (p.version :> Http.Version.t))
+    Fmt.(option ~none:(any "-") Dump.string) p.authority (version_to_string p.version)
     Fmt.Dump.(list (pair string string)) p.headers
 
 let head = Alcotest.testable pp_plain ( = )
 
-let read ?(cuts = []) s = Head.read (Wire.reader (Wire.split cuts s))
+let read_next r = Result.map snd (Head.read r)
+let read ?(cuts = []) s = read_next (Wire.reader (Wire.split cuts s))
 let read_plain ?cuts s = Result.map plain (read ?cuts s)
 
 let check s expected =
@@ -66,7 +71,7 @@ let pieces () =
   let wire = example_wire ^ body in
   let read_and_rest pieces =
     let r = Wire.reader pieces in
-    let h = Head.read r in
+    let h = read_next r in
     Result.map plain h, Wire.rest r
   in
   for cut = 1 to String.length wire - 1 do
@@ -80,7 +85,7 @@ let pieces () =
 
 let one_after_another () =
   let r = Wire.reader [ example_wire ^ "\r\n" ^ example_wire ] in
-  let next () = Result.map plain (Head.read r) in
+  let next () = Result.map plain (read_next r) in
   Alcotest.(check (result head error)) "first" (Ok example) (next ());
   Alcotest.(check (result head error)) "second, after an empty line" (Ok example) (next ());
   Alcotest.check_raises "then the connection ends" End_of_file (fun () -> ignore (next ()))
@@ -180,13 +185,15 @@ let asks_for name question answers =
   Alcotest.test_case name `Quick (fun () ->
     List.iter
       (fun (l, expected) ->
-        match read (lines l) with
-        | Ok h -> Alcotest.(check bool) (String.concat " | " l) expected (question h)
+        match Head.read (Wire.reader [ lines l ]) with
+        | Ok (version, h) ->
+          Alcotest.(check bool) (String.concat " | " l) expected (question version h)
         | Error e -> Alcotest.failf "%a" Head.pp_error e)
       answers)
 
 let connection_kept =
-  asks_for "whether the connection is kept" Head.wants_connection_kept
+  asks_for "whether the connection is kept" (fun version (h : Head.t) ->
+    Kirin_http.Head_text.keeps_connection version h.headers)
     [
       ([ "GET / HTTP/1.1"; "Host: a" ], true);
       ([ "GET / HTTP/1.1"; "Host: a"; "Connection: close" ], false);
@@ -200,13 +207,52 @@ let connection_kept =
     ]
 
 let continue_expected =
-  asks_for "whether the client waits for 100 Continue" Head.expects_continue
+  asks_for "whether the client waits for 100 Continue" (fun _ h -> Head.expects_continue h)
     [
       ([ "POST / HTTP/1.1"; "Host: a"; "Expect: 100-Continue" ], true);
       ([ "POST / HTTP/1.1"; "Host: a" ], false);
       ([ "POST / HTTP/1.1"; "Host: a"; "Expect: 200-ok" ], false);
       ([ "POST / HTTP/1.0"; "Expect: 100-continue" ], false);
     ]
+
+(* HTTP/2 *)
+let made_of_fields () =
+  let check name fields expected =
+    Alcotest.(check (result head error)) name expected
+      (Result.map plain (Head.of_fields fields))
+  in
+  let request ?(meth = "GET") path =
+    [ ":method", meth; ":scheme", "https"; ":path", path; ":authority", "example.com" ]
+  in
+  let host = "host", "example.com" in
+  check "a request" (request "/a?b" @ [ "accept", "*/*" ])
+    (Ok { example with version = `HTTP_2; headers = [ host; "accept", "*/*" ] });
+  check "for the whole server" (request ~meth:"OPTIONS" "*")
+    (Ok { example with meth = "OPTIONS"; path = "*"; version = `HTTP_2; headers = [ host ] });
+  let with_authority authority =
+    [ ":method", "GET"; ":scheme", "https"; ":path", "/" ] @ authority
+  in
+  check "no host" (with_authority []) (Error Bad_host);
+  check "a host that is none" (with_authority [ ":authority", "a/b" ]) (Error Bad_host);
+  check "a host with a user" (with_authority [ ":authority", "me@a" ]) (Error Bad_host);
+  check "Host alone" (with_authority [ "host", "a" ])
+    (Ok
+       {
+         meth = "GET"; path = "/"; authority = Some "a"; version = `HTTP_2;
+         headers = [ "host", "a" ];
+       });
+  check "a path without a slash" (request "a") (Error (Bad_target Unknown_form));
+  check "a path with a host" (request "http://example.com/a") (Error (Bad_target Unknown_form));
+  check "a path that climbs" (request "/../a") (Error (Bad_target Dot_segment));
+  check "CONNECT" [ ":method", "CONNECT"; ":authority", "a:1" ] (Error Unsupported_method);
+  check "malformed" (request "/" @ [ "Accept", "*/*" ])
+    (Error (Malformed "Accept has capital letters"));
+  let many n = List.init n (fun i -> Fmt.str "x-%d" i, "1") in
+  let is_ok fields = Result.is_ok (Head.of_fields (request "/" @ fields)) in
+  Alcotest.(check bool) "as many fields as there may be" true (is_ok (many (Head.max_fields - 1)));
+  check "one more" (request "/" @ many Head.max_fields) (Error Too_many_fields);
+  Alcotest.(check bool) "cookies are one field" true
+    (is_ok (List.init 200 (fun i -> "cookie", Fmt.str "a%d=1" i)))
 
 let error_statuses () =
   List.iter
@@ -217,6 +263,7 @@ let error_statuses () =
       (Head.Bad_line_end, 400); (Bad_request_line, 400); (Bad_target Dot_segment, 400);
       (Bad_field, 400); (Bad_host, 400); (Too_many_fields, 431); (Target_too_long, 414);
       (Fields_too_long, 431); (Unsupported_method, 501); (Unsupported_version, 505);
+      (Malformed "why", 400);
     ]
 
 (* The grammar of RFC 9112 §3 and §5 a second time, as regular expressions,
@@ -293,7 +340,7 @@ let agrees_with_the_grammar =
     QCheck2.Gen.(pair gen_head (list_size (int_range 0 4) (int_range 0 80)))
     (fun (s, cuts) ->
       let r = Wire.reader (Wire.split cuts s) in
-      match Head.read r with
+      match read_next r with
       | exception End_of_file ->
         (* No complete head: no empty line before a bare line feed. *)
         true
@@ -311,6 +358,7 @@ let agrees_with_the_grammar =
                 && fields = h.headers)
           | Error (Head.Bad_target _ | Bad_host | Unsupported_version | Too_many_fields
                   | Unsupported_method | Target_too_long | Fields_too_long) -> true
+          | Error (Malformed _) -> QCheck2.Test.fail_report "an error of HTTP/2"
           | Error (Bad_line_end | Bad_request_line | Bad_field) -> (
               (* Then the grammar refuses the head up to its first empty line. *)
               let skipped = if String.starts_with ~prefix:"\r\n" s then 2 else 0 in
@@ -336,6 +384,7 @@ let tests =
     Alcotest.test_case "limits" `Quick limits;
     connection_kept;
     continue_expected;
+    Alcotest.test_case "made of fields" `Quick made_of_fields;
     Alcotest.test_case "statuses of the errors" `Quick error_statuses;
     QCheck_alcotest.to_alcotest agrees_with_the_grammar;
   ]

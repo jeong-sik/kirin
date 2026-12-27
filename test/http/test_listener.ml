@@ -1,5 +1,6 @@
 module C = Test_client
 module T = Test_responses
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Listener = Kirin_http.Listener
@@ -32,14 +33,14 @@ let watch () =
     match event with
     | Opened -> incr opened
     | Closed -> incr closed
-    | Full _ | Cannot_accept _ | Not_opened _ | Failed _ ->
+    | Full _ | Cannot_accept _ | Not_opened _ | Not_secured _ | Failed _ ->
       events := Fmt.str "%a" Listener.pp_event event :: !events
   in
   (on_event, (fun () -> List.rev !events), fun () -> (!opened, !closed))
 
 (* [arrivals client] makes the script; [client ()] is a new client. *)
 let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_trouble)
-    ?peer ?descriptor ~arrivals respond fn =
+    ?peer ?descriptor ?secure ~arrivals respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -54,8 +55,9 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
   let slots = Listener.slots slots in
   let share sw =
     let application = { (C.application (respond ~sleep)) with report } in
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve application)
+    Connection.share ~sw ~limits ~load:(C.any_load ()) ~leaving ~clock ~mono_clock ?secure
+      ~http2:false
+      (fun ~peer:_ serve -> serve application)
   in
   let context = ref None in
   let ended =
@@ -126,6 +128,16 @@ let connections_that_fail_before () =
       EOPNOTSUPP; ENETUNREACH; EUNKNOWNERR 64; EUNKNOWNERR 71;
     ]
 
+let not_secured () =
+  let secure = C.secure (fun _ -> Error (Kirin_http.Secure.Refused "no protocol")) in
+  let three client = List.init 3 (fun _ -> Client (client ())) in
+  (* A place that is lost would be missing for the last one. *)
+  with_listener ~slots:2 ~secure ok ~arrivals:three (fun t ->
+    t.sleep 1.;
+    check_events "each is told"
+      (List.init 3 (fun _ -> "no TLS with tcp:127.0.0.1:4000: no protocol")) t;
+    Alcotest.(check (pair int int)) "and it is over" (3, 3) (t.connections ()))
+
 let no_resources () =
   List.iter
     (fun error ->
@@ -194,7 +206,7 @@ let full_again () =
 let defects () =
   let check name raised =
     let first = ref None and second = ref None in
-    let respond ~sleep:_ (r : Connection.request) =
+    let respond ~sleep:_ (r : Application.request) =
       if r.target.path = "/bad" then C.stream (fun send -> send "a"; failwith "cut")
       else C.text "ok"
     in
@@ -336,8 +348,9 @@ let with_server ?(limits = Limits.default) respond fn =
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
   let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve (C.application respond))
+    Connection.share ~sw ~limits ~load:(C.any_load ()) ~leaving:stop ~clock ~mono_clock
+      ~http2:false
+      (fun ~peer:_ serve -> serve (C.application respond))
   in
   let on_event, events, _ = watch () in
   Eio.Fiber.both
@@ -350,7 +363,7 @@ let with_server ?(limits = Limits.default) respond fn =
   Alcotest.(check (list string)) "nothing to report" [] (events ())
 
 let many_clients () =
-  let respond (r : Connection.request) =
+  let respond (r : Application.request) =
     C.text (r.target.path ^ Kirin_http.Body.to_string r.body)
   in
   with_server respond @@ fun ~net address ->
@@ -376,7 +389,7 @@ let many_clients () =
 (* The client is still sending when the server refuses its request. *)
 let refused_uploads () =
   let limits = { Limits.default with body_size = 1000 } in
-  let respond (r : Connection.request) = C.text (Kirin_http.Body.to_string r.body) in
+  let respond (r : Application.request) = C.text (Kirin_http.Body.to_string r.body) in
   with_server ~limits respond @@ fun ~net address ->
   for _ = 1 to 20 do
     Eio.Switch.run @@ fun sw ->
@@ -393,7 +406,7 @@ let refused_uploads () =
 
 (* An HTTP/1.0 client knows the end of a body by the end of the connection. *)
 let cut_until_close () =
-  let respond (r : Connection.request) =
+  let respond (r : Application.request) =
     C.stream (fun send -> send "partial"; if r.target.path = "/cut" then failwith "cut")
   in
   with_server respond @@ fun ~net address ->
@@ -411,6 +424,7 @@ let cut_until_close () =
 let tests =
   [
     Alcotest.test_case "connections that fail before" `Quick connections_that_fail_before;
+    Alcotest.test_case "no TLS" `Quick not_secured;
     Alcotest.test_case "no resources" `Quick no_resources;
     Alcotest.test_case "a socket that is broken" `Quick broken_socket;
     Alcotest.test_case "the limit of connections" `Quick limited_connections;

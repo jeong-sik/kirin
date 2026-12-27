@@ -131,6 +131,20 @@ jobs:
         opam exec -- dune build ./examples/webrtc_chat/main.exe
         node test/browser/webrtc_chat.mjs
 
+    - name: Check HTTP/2 and TLS with h2spec, Node, curl and OpenSSL
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      timeout-minutes: 10
+      env:
+        H2SPEC: ${{ runner.temp }}/h2spec
+        RELEASE: https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz
+        CHECKSUM: 157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318
+      run: |
+        curl -sSfL --retry 3 -o "$H2SPEC.tar.gz" "$RELEASE"
+        echo "$CHECKSUM  $H2SPEC.tar.gz" | sha256sum --check
+        tar -xzf "$H2SPEC.tar.gz" -C "$RUNNER_TEMP" h2spec
+        opam exec -- dune build ./test/http2/server.exe
+        node test/http2/check.mjs
+
     - name: Keep the report of the test suite
       if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       uses: actions/upload-artifact@v4

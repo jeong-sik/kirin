@@ -1,0 +1,184 @@
+(* A server that has too much to do: what its clients hear of that, and what the one who
+   runs it. How the limits work is tested in test/http. *)
+
+module C = Test_client
+module Client = Kirin_client
+module Metrics = Kirin.Metrics
+module S = Test_served
+module T = Test_responses
+
+let check = Alcotest.check
+let page = String.make 100_000 'x'
+
+let routes ~sleep =
+  Kirin.router
+    [
+      Kirin.get "/" (fun _ -> Kirin.text "ok");
+      Kirin.get "/page" (fun _ -> Kirin.text page);
+      Kirin.get "/slow" (fun _ -> sleep 10.; Kirin.text "done");
+    ]
+
+let check_number metrics ?labels name expected =
+  check Alcotest.(option (float 0.)) name (Some expected) (S.number ?labels metrics name)
+
+let check_refusals metrics ~requests ~unsent =
+  List.iter
+    (fun (reason, expected) ->
+      check_number metrics "kirin_requests_refused_total" expected ~labels:[ ("reason", reason) ])
+    [ ("requests", requests); ("unsent", unsent) ]
+
+let last target = C.request ~headers:C.close target
+
+(* The only response that [c] gets. *)
+let response c =
+  ignore (C.await_closed c : float);
+  match T.responses (C.received c) with
+  | [ response ] -> response
+  | responses -> Alcotest.failf "%d responses" (List.length responses)
+
+let config metrics =
+  { Kirin.default_config with
+    max_requests = 2;
+    max_unsent = String.length page;
+    metrics = Some metrics }
+
+let too_many_requests () =
+  let metrics = Metrics.create () in
+  let finished = ref [] in
+  let on_finished (request : Kirin.Finished.t) = finished := request :: !finished in
+  let log =
+    S.entries_of (fun () ->
+      S.with_server ~config:{ (config metrics) with on_finished } routes
+        (fun { connect; sleep; _ } ->
+          check_refusals metrics ~requests:0. ~unsent:0.;
+          check_number metrics "kirin_requests_limit" 2.;
+          for _ = 1 to 2 do C.send (connect ()) (C.request "/slow") done;
+          sleep 1.;
+          let c = connect () in
+          C.send c (last "/");
+          let refused = response c in
+          check Alcotest.int "the status" 503 refused.status;
+          check Alcotest.(option string) "when to come again" (Some "5")
+            (T.header "retry-after" refused);
+          check Alcotest.string "what the client is told"
+            {|{"title":"Service Unavailable","status":503,"detail":"The server has too much to do at the moment. Try again in a few seconds."}|}
+            (T.body refused);
+          check_refusals metrics ~requests:1. ~unsent:0.;
+          sleep 10.;
+          let c = connect () in
+          C.send c (last "/");
+          check Alcotest.int "when the others are done" 200 (response c).status))
+  in
+  let why =
+    List.rev_map
+      (fun { Kirin.Finished.status; refused; _ } ->
+        (Option.map Http.Status.to_int status, refused))
+      !finished
+  in
+  check
+    Alcotest.(list (pair (option int) (option string)))
+    "what is known of each request"
+    [
+      (Some 503, Some "more than 2 requests at the same time"); (Some 200, None); (Some 200, None);
+      (Some 200, None);
+    ]
+    why;
+  check Alcotest.(list string) "nothing is wrong with the program" []
+    (List.map (fun { Kirin.Logger.message; _ } -> message) log)
+
+let too_much_waits () =
+  let metrics = Metrics.create () in
+  let length = float (String.length page) in
+  let config = { (config metrics) with on_finished = ignore } in
+  S.with_server ~config routes (fun { connect; sleep; _ } ->
+    check_number metrics "kirin_unsent_response_limit_bytes" length;
+    check_number metrics "kirin_unsent_response_bytes" 0.;
+    let greedy = connect () in
+    C.take_only greedy 0;
+    C.send greedy (C.request "/page");
+    sleep 1.;
+    check_number metrics "kirin_unsent_response_bytes" length;
+    let ask () =
+      let c = connect () in
+      C.send c (last "/");
+      (response c).status
+    in
+    check Alcotest.int "there is no room" 503 (ask ());
+    check_refusals metrics ~requests:0. ~unsent:1.;
+    ignore (C.await_closed greedy : float);
+    check_number metrics "kirin_unsent_response_bytes" 0.;
+    check Alcotest.int "who took nothing is gone" 200 (ask ()));
+  List.iter
+    (fun name -> check_number metrics name 0.)
+    [ "kirin_requests_limit"; "kirin_unsent_response_limit_bytes"; "kirin_unsent_response_bytes" ]
+
+let two_servers () =
+  let metrics = Metrics.create () in
+  let config = { (config metrics) with on_finished = ignore } in
+  let with_a_greedy_client fn =
+    S.with_server ~config routes (fun { connect; sleep; _ } ->
+      let greedy = connect () in
+      C.take_only greedy 0;
+      C.send greedy (C.request "/page");
+      sleep 0.5;
+      fn ())
+  in
+  let length = float (String.length page) in
+  let check_all times =
+    check_number metrics "kirin_requests_limit" (times *. 2.);
+    check_number metrics "kirin_unsent_response_limit_bytes" (times *. length);
+    check_number metrics "kirin_unsent_response_bytes" (times *. length)
+  in
+  with_a_greedy_client (fun () ->
+    check_all 1.;
+    with_a_greedy_client (fun () -> check_all 2.);
+    check_all 1.);
+  check_all 0.
+
+(* Real connections, which go to whatever domain is free. The handlers go on when all others
+   have been refused. With a number for each domain more of them would run, and nobody would
+   ever tell them to. *)
+let several_domains () =
+  let clients = 50 and at_once = 5 in
+  Eio_main.run @@ fun env ->
+  Eio.Time.with_timeout_exn env#clock 30. @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  let go_on, set_go_on = Eio.Promise.create () in
+  let stopped, set_stopped = Eio.Promise.create () in
+  let address, set_address = Eio.Promise.create () in
+  let config =
+    { Kirin.default_config with port = 0; domains = 3; max_requests = at_once; on_finished = ignore }
+  in
+  Eio.Fiber.fork ~sw (fun () ->
+    Kirin.run ~config ~stop:stopped ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env (fun _ ->
+      Eio.Promise.await go_on;
+      Kirin.text "ok"));
+  let url =
+    match Eio.Promise.await address with
+    | `Tcp (_, port) -> Fmt.str "http://127.0.0.1:%d/" port
+    | `Unix _ -> failwith "this is no port"
+  in
+  let client = Client.create ~sw ~env () in
+  let refused = ref 0 in
+  let ask () =
+    match Client.get client url with
+    | Ok { status = `OK; _ } -> ()
+    | Ok { status = `Service_unavailable; _ } ->
+      incr refused;
+      if !refused = clients - at_once then Eio.Promise.resolve set_go_on ()
+    | Ok { status; _ } -> Alcotest.failf "status %d" (Http.Status.to_int status)
+    | Error error -> Alcotest.fail (Client.Error.to_string error)
+  in
+  Eio.Fiber.all (List.init clients (fun _ -> ask));
+  check Alcotest.bool "the first ones were served" true (!refused < clients);
+  Eio.Promise.resolve set_stopped ()
+
+let () =
+  let case name fn = Alcotest.test_case name `Quick fn in
+  Alcotest.run "server load"
+    [
+      ( "what is told",
+        [ case "too many requests" too_many_requests; case "too much waits" too_much_waits;
+          case "two servers" two_servers ] );
+      ("real clients", [ case "several domains" several_domains ]);
+    ]

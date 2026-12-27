@@ -35,6 +35,8 @@ There are limits where there were none: 75 seconds for a connection between two
 requests, 10 seconds and 64 KiB for the head of a request, 20 seconds and one
 more for every 500 bytes for its body, 1,000 open connections
 (`config.max_connections`). A client that uploads slower than that gets a 408.
+With 10,000 requests at the same time (`config.max_requests`), or 256 MiB of responses
+that wait for their clients (`config.max_unsent`), the next request gets a 503.
 Behind a load balancer, `limits.idle` has to be longer than the time the
 balancer keeps its connections.
 
@@ -144,6 +146,25 @@ signals alone.
 did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
 them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
 other processes before that, or with `Eio.Process`.
+
+### `Kirin.Tls_config` is gone
+
+`Kirin.tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string` read a
+certificate, and no function of Kirin took what they returned. A server takes `~tls` now,
+which the library `kirin.tls` makes:
+
+```ocaml
+(* Before *)
+let tls = Kirin.tls_config ~cert_file:"cert.pem" ~key_file:"key.pem" ()
+
+(* After *)
+match Kirin_tls.Certificate.load ~chain:"cert.pem" ~key:"key.pem" with
+| Ok certificate ->
+  Kirin.start ~host:"0.0.0.0" ~port:443 ~tls:(Kirin_tls.server certificate) routes
+| Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
+```
+
+`Kirin_tls.Certificate.generate [ "localhost" ]` takes the place of `tls_dev`.
 
 ### The most specific route is taken, and the router answers for methods
 

@@ -70,6 +70,8 @@ let time_limit = Middleware.time_limit
 let provide = Middleware.provide
 let behind_proxies = Proxies.trust
 let canonical = Proxies.canonical
+let moved_to = Proxies.moved_to
+let hosts = Hosts.only
 let cors = Cors.allow
 let security_headers = Security_headers.add
 let pipeline = Middleware.pipeline
@@ -120,14 +122,6 @@ let cache_control = Cache_control.middleware
 
 let stream = Response.stream
 
-(** {1 TLS Shortcuts} *)
-
-let tls_config = Tls_config.make
-let tls_from_pem = Tls_config.from_pem
-let tls_dev = Tls_config.dev_config
-let tls_validate = Tls_config.validate
-let tls_error_string = Tls_config.error_to_string
-
 (** {1 Validation} *)
 
 let on_valid read schema handler req =
@@ -166,10 +160,10 @@ module Ratelimit = Ratelimit
 module Ip = Ip
 module Origin = Origin
 module Proxies = Proxies
+module Hosts = Hosts
 module Cors = Cors
 module Security_headers = Security_headers
 module Template = Template
-module Tls_config = Tls_config
 module Trace = Trace
 module Pool = Pool
 module Cache = Cache
@@ -193,4 +187,6 @@ module WebRTC = Webrtc_adapter
 module Secure_random = Secure_random
 module I18n = I18n
 module Schema = Schema
+module Settings = Settings
+module Xml = Xml
 module Input = Input

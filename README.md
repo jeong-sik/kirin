@@ -32,10 +32,12 @@ let () = Kirin.start ~port:8000
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
+- **Limits** - For each client, and for all of them together: who reads nothing has to go before anybody is refused
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
+- **HTTPS and HTTP/2** - Certificates are renewed while the server runs; clients that can speak HTTP/2 do
 - **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
 - **MCP** - Tools, resources and prompts for programs that work with language models
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
@@ -44,7 +46,7 @@ let () = Kirin.start ~port:8000
 - **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
 - **File uploads** - Multipart form-data parsing
 - **Static files** - URLs with the hash of the file, gzip, ranges
-- **Rate limiting** - So many requests in so many seconds for each client
+- **Rate limiting** - So many requests in so many seconds for each client, or so many a day
 - **Behind a proxy** - Who asks, for which host and whether over HTTPS, from the proxies that you name
 - **Compression** - gzip for the clients that take it
 - **Conditional requests** - 304 for what a client has already, 412 for a lost update
@@ -258,8 +260,13 @@ let () =
 
 - A server listens on 127.0.0.1, which only the same machine reaches. In a
   container it needs `~host:"0.0.0.0"`.
+- `Kirin.Settings.from_environment` reads `PORT` and the like with a
+  [schema](#typed-input), and ends the program with a list of all that is missing or
+  wrong.
 - One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
   more. Handlers then run at the very same time, and what they share needs a lock.
+- `~tls:(Kirin_tls.server certificate)` is HTTPS, and HTTP/2 for clients that can:
+  [API.md](./docs/API.md#https).
 - SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
   the streams of `Kirin.Sse.follow` end, and `Kirin.run` returns. What belongs to
   `sw`, such as the database, is closed after that.
@@ -386,6 +393,7 @@ let () = Kirin.start ~port:8000
 Each address may send 300 requests at once, 5 of them to log in. After that they come
 back one by one: another login every 12 seconds, and all 5 after a minute. A request that
 comes too early gets a 429, with the seconds until the next one may come.
+`Kirin.Ratelimit.daily` is for so many a day, which come back all at once.
 
 ### Behind a Proxy
 
@@ -403,6 +411,17 @@ let () = Kirin.start ~port:8000
 Then `Kirin.Request.client`, `scheme` and `host` are what the proxy has seen, and a
 limit counts for each client. `canonical` sends everybody to one address, also from
 `http://` to `https://`.
+
+### A Tool on Your Own Machine
+
+```ocaml
+let () = Kirin.start ~port:8000 @@ Kirin.hosts [ "localhost" ] @@ Kirin.router routes
+```
+
+A server on `127.0.0.1` is not out of reach: a page of anybody can send your browser
+there, and may read the answers if the name of the page leads to `127.0.0.1` a moment
+later. `hosts` answers only when `Host` has one of these names. [API.md](./docs/API.md#host-names)
+says which other servers need it.
 
 ## Static Files
 

@@ -23,10 +23,12 @@ let chunked = "chunked"
 
 let is_number s = s <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) s
 
-let of_lengths = function
+let length headers =
+  match Http.Header.get_multi headers content_length with
+  | [] -> Ok None
   | [ s ] when is_number s -> (
       match int_of_string_opt s with
-      | Some n -> Ok (Length n)
+      | Some n -> Ok (Some n)
       | None -> Error Length_too_large)
   | _ -> Error Bad_length
 
@@ -38,13 +40,12 @@ let of_codings codings =
   | _ -> Error Bad_coding
 
 let announced ~(version : Head_text.version) headers =
-  let lengths = Http.Header.get_multi headers content_length in
   match Http.Header.mem headers transfer_encoding, version with
   | false, (`HTTP_1_0 | `HTTP_1_1) ->
-    if lengths = [] then Ok None else Result.map Option.some (of_lengths lengths)
-  | true, `HTTP_1_1 when lengths = [] ->
+    Result.map (Option.map (fun n -> Length n)) (length headers)
+  | true, `HTTP_1_1 when not (Http.Header.mem headers content_length) ->
     Result.map Option.some (of_codings (Field.members headers transfer_encoding))
   | true, (`HTTP_1_0 | `HTTP_1_1) -> Error Bad_coding
 
-let of_head (head : Head.t) =
-  announced ~version:head.version head.headers |> Result.map (Option.value ~default:(Length 0))
+let of_request version headers =
+  announced ~version headers |> Result.map (Option.value ~default:(Length 0))

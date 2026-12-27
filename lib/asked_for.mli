@@ -7,6 +7,9 @@
 val meth : Http.Method.t -> string
 val path : Kirin_http.Head.t -> string
 
+(** The version of HTTP: ["1.0"], ["1.1"] or ["2"]. *)
+val version : Kirin_http.Head.t -> string
+
 (** ["GET /users/42"]. *)
 val line : Http.Method.t -> string -> string
 

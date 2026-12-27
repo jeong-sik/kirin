@@ -5,10 +5,13 @@
    for the server takes no time, and one in which the server waits for
    something that never comes fails at once. *)
 
+module Application = Kirin_http.Application
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
+module Load = Kirin_http.Load
 module Response = Kirin_http.Response
 module Body = Kirin_http.Body
+module Secure = Kirin_http.Secure
 module Raw = Kirin_testing.Connection
 
 type t = {
@@ -16,10 +19,12 @@ type t = {
   flow : [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t;  (* and of the server *)
   now : unit -> float;
   sleep : float -> unit;
+  mutable known : int;  (* how much {!news} has returned *)
   mutable was_reset : bool;
+  mutable not_secured : Secure.failure option;
   mutable failures : string list;  (* reported by the server, the last one first *)
   mutable troubles : string list;
-  mutable finished : (Kirin_http.Head.t option * Connection.finished) list;
+  mutable finished : (Kirin_http.Head.t option * Application.finished) list;
   server_leaves : unit -> unit;  (* says that it will stop *)
   finish : unit -> unit;  (* stops the server *)
   cancel : unit -> unit;  (* cancels it, so that it finishes nothing *)
@@ -33,7 +38,9 @@ let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) net =
     flow;
     now = (fun () -> Kirin_testing.now net);
     sleep = Eio.Time.Mono.sleep (Kirin_testing.env net)#mono_clock;
+    known = 0;
     was_reset = false;
+    not_secured = None;
     failures = [];
     troubles = [];
     finished = [];
@@ -100,6 +107,14 @@ let leave t = Raw.leave t.raw
 let break t = Raw.reset t.raw
 let take_only t n = Raw.take_only t.raw n
 let received t = Raw.received t.raw
+
+(* What it has received since the last time that somebody asked. *)
+let news t =
+  let all = received t in
+  let news = String.sub all t.known (String.length all - t.known) in
+  t.known <- String.length all;
+  news
+
 let writes t = Raw.writes t.raw
 let bytes_read t = Raw.bytes_read t.raw
 let ended_at t = Raw.ended_at t.raw
@@ -107,6 +122,10 @@ let is_closed t = Raw.is_closed t.raw
 
 (* Waits until the server is done with the connection; the time of that. *)
 let await_closed t = Raw.await_closed t.raw
+
+(* Waits until everybody waits for something that only the test can do, or for a later time.
+   The clock moves only then, here by a nanosecond. *)
+let settle t = t.sleep 1e-9
 
 (* When the server has written something for the first time, and for the last time. *)
 let first_write t = fst (List.hd (writes t))
@@ -120,10 +139,10 @@ let stream ?length ?(headers = []) write : Response.t =
   { status = `OK; headers = Http.Header.of_list headers; body = Stream { length; write } }
 
 let on_failure _ failure =
-  text (Fmt.str "%a" Connection.pp_failure failure) ~status:(Connection.failure_status failure)
+  text (Fmt.str "%a" Application.pp_failure failure) ~status:(Application.failure_status failure)
 
 (* An application that has nothing to say about itself. *)
-let application ?(on_failure = on_failure) respond : Connection.application =
+let application ?(on_failure = on_failure) respond : Application.t =
   {
     respond;
     on_failure;
@@ -132,10 +151,44 @@ let application ?(on_failure = on_failure) respond : Connection.application =
     on_finished = (fun _ _ -> ());
   }
 
+(* TLS where the handshake is [agree]. *)
+let secure agree : Secure.t =
+  { agree = (fun ~protocols:_ flow -> agree flow); watch = (fun ~clock:_ ~on_problem:_ -> ()) }
+
+(* Both sides have agreed on [protocol] at once, and nothing is encrypted. *)
+let agreed protocol = secure (fun flow -> Ok { flow; protocol })
+
+(* The same for a client that hears no goodbye. [shutdown] is what happens instead. *)
+let deaf shutdown =
+  let module Flow = struct
+    type t = Eio.Flow.two_way_ty Eio.Resource.t
+
+    let read_methods = []
+    let single_read = Eio.Flow.single_read
+    let single_write = Eio.Flow.single_write
+    let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+    let shutdown _ _ = shutdown ()
+  end
+  in
+  let ops = Eio.Flow.Pi.two_way (module Flow) in
+  secure (fun flow -> Ok { flow = Eio.Resource.T (flow, ops); protocol = None })
+
+(* For a server that takes on whatever comes. *)
+let any_load () = Load.create ~requests:max_int ~unsent:max_int
+
+(* When a server is gone, it has nothing to do any more, however its connections ended. *)
+let check_nothing_is_left load =
+  if Load.requests load <> 0 || Load.unsent load <> 0 then
+    failwith
+      (Printf.sprintf "after the server, it still counts %d requests, and %d bytes that wait"
+         (Load.requests load) (Load.unsent load))
+
 (* [with_clients respond fn] is [fn connect], and each [connect ()] is one more
    client of the same server. [respond] gets the switch of the whole test, for
-   fibers that outlive their request. *)
-let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respond fn =
+   fibers that outlive their request. [before] runs before the work on each
+   request, and may wait. *)
+let serve_clients ?(limits = Limits.default) ~load ?on_failure ?(amend = Fun.id)
+    ?(before = ignore) ?secure ?(http2 = false) respond fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
@@ -151,16 +204,18 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
       application with
       on_failure =
         (fun head failure ->
-          note failures Connection.pp_failure failure;
+          note failures Application.pp_failure failure;
           application.on_failure head failure);
       amend;
-      report = (fun _ trouble -> note troubles Connection.pp_trouble trouble);
+      report = (fun _ trouble -> note troubles Application.pp_trouble trouble);
       on_finished = (fun head one -> finished := (head, one) :: !finished);
     }
   in
   let shared =
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock (fun ~peer:_ serve ->
-      serve application)
+    Connection.share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure ~http2
+      (fun ~peer:_ serve ->
+        before ();
+        serve application)
   in
   let cancelled, cancel = Eio.Promise.create () in
   let connect () =
@@ -173,7 +228,9 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
     Eio.Fiber.fork_daemon ~sw (fun () ->
       Eio.Fiber.first
         (fun () ->
-          Connection.serve shared ~peer ~reset:(fun () -> t.was_reset <- true) t.flow)
+          match Connection.serve shared ~peer ~reset:(fun () -> t.was_reset <- true) t.flow with
+          | Ok () -> ()
+          | Error failure -> t.not_secured <- Some failure)
         (fun () -> Eio.Promise.await cancelled);
       t.failures <- !failures;
       t.troubles <- !troubles;
@@ -184,15 +241,25 @@ let with_clients ?(limits = Limits.default) ?on_failure ?(amend = Fun.id) respon
   in
   fn connect
 
-let with_client_and_switch ?limits ?on_failure ?amend respond fn =
-  with_clients ?limits ?on_failure ?amend respond (fun connect -> fn (connect ()))
+let with_clients ?limits ?(load = any_load ()) ?on_failure ?amend ?before ?secure ?http2 respond
+    fn =
+  let result =
+    serve_clients ?limits ~load ?on_failure ?amend ?before ?secure ?http2 respond fn
+  in
+  check_nothing_is_left load;
+  result
 
-let with_client ?limits ?on_failure ?amend respond fn =
-  with_client_and_switch ?limits ?on_failure ?amend (fun ~sw:_ -> respond) fn
+let with_client_and_switch ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_clients ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond (fun connect ->
+    fn (connect ()))
+
+let with_client ?limits ?load ?on_failure ?amend ?before ?secure ?http2 respond fn =
+  with_client_and_switch ?limits ?load ?on_failure ?amend ?before ?secure ?http2
+    (fun ~sw:_ -> respond) fn
 
 (* How each request ended, in their order: ["GET / 200 whole"]. *)
 let endings t =
-  let describe (head, { Connection.status; ending; _ }) =
+  let describe (head, { Application.status; ending; _ }) =
     let request =
       match head with
       | Some { Kirin_http.Head.meth; target = Resource { path; _ }; _ } ->

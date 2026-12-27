@@ -9,6 +9,10 @@ let whole_path (head : Head.t) =
   | Whole_server -> "*"
 
 let path head = cut (whole_path head)
+
+let version (head : Head.t) =
+  match head.version with `HTTP_1_0 -> "1.0" | `HTTP_1_1 -> "1.1" | `HTTP_2 -> "2"
+
 let line meth path = cut (Http.Method.to_string meth ^ " " ^ path)
 
 let line_of_head = function

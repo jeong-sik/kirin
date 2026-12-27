@@ -23,6 +23,9 @@ _opam/
 .DS_Store
 Thumbs.db
 
+# What examples/https makes
+.certificate/
+
 # Logs
 *.log
 _coverage/

@@ -31,7 +31,7 @@ type t = private {
   scheme : scheme option;
   host : string option;
   server : server;
-  time : Kirin_http.Connection.time;
+  time : Kirin_http.Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
   params : params;
@@ -58,7 +58,7 @@ val make :
 
 (** The request that a connection has read, for the server. [exchange] is what the
     server has written down about it. *)
-val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Connection.request -> t
+val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -90,9 +90,10 @@ val header : string -> t -> string option
     a Unix socket. *)
 val client : t -> Ip.t option
 
-(** [scheme req] is what the client used, and [None] when nobody has said it: the
-    server knows only that the connection to itself is not encrypted, but there may
-    be a proxy in front of it that ends TLS. *)
+(** [scheme req] is what the client used, and [None] when nobody has said it. Without
+    TLS a server knows only that the connection to itself is not encrypted: there may be
+    a proxy in front of it that ends TLS, see {!Proxies.trust}. For a proxy that is named
+    there, only what it says counts, and not how it is connected to the server. *)
 val scheme : t -> scheme option
 
 (** [host req] is the host that the client asked for, with the port when it is not
@@ -169,9 +170,9 @@ val background : t -> (unit -> unit) -> unit
     It is cancelled when the response has been sent, and when the client leaves.
     What [fn] raises is in the promise, and nowhere else.
 
-    The next request on the connection has to wait until [fn] has ended. So [fn] has
-    to end soon after it is cancelled. Work that has to be finished belongs into
-    {!background}.
+    With HTTP/1.1 the next request on the connection has to wait until [fn] has ended,
+    and with HTTP/2 there is room for one request less. So [fn] has to end soon after it
+    is cancelled. Work that has to be finished belongs into {!background}.
 
     For a request of {!make} there is no connection to go on with: [fn] has run
     when [fork] returns. *)
@@ -289,6 +290,10 @@ val is_json : t -> bool
     No application needs these. *)
 
 module Private : sig
+  (** [passed_on req] is [req] when a proxy has opened the connection. So that has TLS or
+      not, and it says nothing about who has asked the proxy. *)
+  val passed_on : t -> t
+
   (** [within_its_time fn req] is [Ok (fn req)], or [Error `Timeout] when [fn] was
       not done in the time that was left and was cancelled. *)
   val within_its_time : (t -> 'a) -> t -> ('a, [ `Timeout ]) result

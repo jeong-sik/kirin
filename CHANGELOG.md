@@ -11,6 +11,9 @@ Source-incompatible changes and their migrations are listed in
 [BREAKING-CHANGES.md](./BREAKING-CHANGES.md#unreleased).
 
 ### Security
+- **Server**: clients that ask for much and read nothing do not fill the memory any more. When 64 MiB wait for clients, they begin to have less time for the next 64 KiB, and with 128 MiB it is 2 seconds instead of 60. A request gets a 503 before its handler runs when 256 MiB wait (`max_unsent`), or when there are more than 10,000 requests at the same time (`max_requests`). (#188)
+- **Host names**: `Kirin.hosts [ "localhost" ]` lets a server answer to its own names alone, and everybody else gets a 421. It stops the page of somebody else whose host name leads to the server a moment later (DNS rebinding): for a browser that page is from this site, so `cors`, `Cross_origin.protect` and the origins of a WebSocket let it pass. (#187)
+- **Rate limit**: when more than 100,000 clients have come, those who have been away for the longest time are forgotten. Before, whoever could make up keys could fill the memory until their time was over. (#187)
 - **MCP**: a request is checked before anything runs: which web page it comes from, who is calling, its media type and its revision of the protocol. Before, tools ran for anybody, and any web site could call the server on the computer of a visitor. What a tool raises goes to the log, and the client gets a fixed text. (#94, #167)
 - **MCP**: only the one who has started a call can cancel it, in the same session. Before, all clients of a process shared one session. (#167)
 - **Qwik, Astro**: a worker response that fails to decode returns the fixed message `"Worker response parse error"` (Qwik batches: `"Worker batch response parse error"`). The exception is logged server-side. (#95)
@@ -59,6 +62,7 @@ Source-incompatible changes and their migrations are listed in
 - **Request id**: `Request.id` comes from a random source, or from the field that `behind_proxies ~id` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
 
 ### Fixed
+- **Server**: a stop that comes while the server looks up its address ends `run` as usual. Before, `run` raised `Invalid_argument`. (#183)
 - **Redirects**: an address with spaces or with characters such as `가` is percent-encoded. Before, `redirect_local` sent the decoded path of a query as it was. (#184)
 - **Solid**, **Svelte**: a page that redirects with 303, 307 or 308 does so. Before, the response had the status 200, and the browser stayed where it was. (#184)
 - **Server**: the line with the address of the server goes to the log. Before, it went to standard output, where a program that talks MCP with the one that has started it may write nothing else. (#176)
@@ -190,6 +194,12 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Metrics**: `kirin_unsent_response_bytes` says how much waits for clients, and `kirin_requests_refused_total` how many requests got a 503 because the server had too much to do. (#188)
+- **Rate limit**: `Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.` allows so many a day, and all of them come back at that time. (#187)
+- **Settings**: `Settings.from_environment` reads the settings of a program with a `Schema`, and ends it with a list of all that is missing or wrong. (#187)
+- **XML**: `Kirin.Xml` writes a map of the site or a feed. Whatever is in a title, the document can be read. (#187)
+- **HTTPS**: `Kirin.start` and `Kirin.run` take `~tls`, which `Kirin_tls.server` makes of a certificate. A certificate that was renewed needs no restart, and one that is over is an error in the log. `Kirin.moved_to` sends who comes without HTTPS to the right place. (#183)
+- **HTTP/2**: a server with TLS speaks HTTP/2 with clients that can, and with ``http2 = `Always`` also without TLS, for a proxy. The log and the traces have the protocol of each request. (#183)
 - **Responses**: `Kirin.data ~content_type bytes` for pictures, XML, calendars and everything else without a function of its own. (#184)
 - **Server**: writes one line about each request when it is over: what was asked for, the status, the time, the size, who has asked, and how it ended. Requests that no handler has seen, streams and WebSockets have one too. `config.on_finished` gets the same as a value, `Kirin.Finished.t`. (#179)
 - **Request id**: every response has an `X-Request-Id`, and every line that is written while the request is served has it as well: in a view, in the function of a stream, in the background. (#179)
@@ -250,6 +260,7 @@ Source-incompatible changes and their migrations are listed in
 - **Response**: `redirect_local` leads to an address from the request only if it is a path of this site. `Urlencoded.encode` writes a query. (#168)
 
 ### Changed
+- **Removed**: `Kirin.Tls_config`, `tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string`. No server took what they returned. (#183)
 - **Responses**: `set_header` puts a header in the place of the one before, and `add_header` adds one more. `with_header` did the second and read like the first, so a page could have two `Content-Type`s. It is gone, like the other second names in `Kirin`. (#184)
 - **Redirects**: `redirect` sends 303 instead of 302, so a browser gets the next page with GET also after a PUT or a DELETE. It takes the five statuses of a redirect only. (#184)
 - **Logger**: a terminal gets text; everything else gets JSON, as before. `Fatal`, `emit`, `shutdown`, `config` and `~trace_id` are gone. (#179)

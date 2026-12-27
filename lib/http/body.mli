@@ -2,7 +2,10 @@
 
     The bytes of a body can be taken off the connection only once. So there is
     one [t] for a request, shared by every copy of it: when a middleware has
-    read the body with {!to_string}, the handler gets the same string. *)
+    read the body with {!to_string}, the handler gets the same string.
+
+    Only the domain of the connection can read from it. In another one, {!to_string} and
+    {!source} raise [Invalid_argument] as long as {!to_string} has not read all of it. *)
 
 type t
 
@@ -57,6 +60,18 @@ val of_string : string -> t
     so that the connection can add a time limit to the wait. *)
 val of_connection :
   Input.t -> Framing.t -> ensure:(int -> unit) -> limit:int -> t
+
+(** What has arrived of a body, seen in the buffer where it is. *)
+type decoder = {
+  view : limit:int -> Cstruct.t;
+      (** Waits until there is something, and is empty at the end of the body. It raises
+          [Failed], also when the body is longer than [limit]. *)
+  consume : int -> unit;  (** Takes that many bytes of the last view. *)
+}
+
+(** [read_by decoder ~length ~limit] is a body of which the client has announced
+    [length]. *)
+val read_by : decoder -> length:int option -> limit:int -> t
 
 (** [until_end r ~ensure ~limit] is the body that starts at the next byte of [r] and
     goes on until the connection ends: until [ensure 1] raises [End_of_file]. When

@@ -1,16 +1,19 @@
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 
 let line_of_request req = Asked_for.line (Request.meth req) (Request.path req)
 
-let explain (failure : Connection.failure) =
+let explain (failure : Application.failure) =
   match failure with
   | Raised (exn, backtrace) -> (Printexc.to_string exn, Some backtrace)
-  | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Bad_response _ ->
-    (Format.asprintf "%a" Connection.pp_failure failure, None)
+  | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Full _ | Bad_response _ ->
+    (Format.asprintf "%a" Application.pp_failure failure, None)
 
-let response ~line (failure : Connection.failure) =
+(* By then those are cut that keep the memory full and read nothing. *)
+let seconds_until_again = 5
+
+let response ~line (failure : Application.failure) =
   let why, backtrace = explain failure in
-  let status = Connection.failure_status failure in
+  let status = Application.failure_status failure in
   match failure with
   | Raised _ | Bad_response _ ->
     Logger.error ?backtrace "Failed: %s: %s" line why;
@@ -18,6 +21,11 @@ let response ~line (failure : Connection.failure) =
   | Slow_handler ->
     Logger.warn "Too slow: %s: %s" line why;
     Response.problem status
+  | Full _ ->
+    Exchange.refused (Exchange.current ()) why;
+    Response.problem status
+      ~detail:"The server has too much to do at the moment. Try again in a few seconds."
+    |> Response.set_header "retry-after" (string_of_int seconds_until_again)
   | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ ->
     Exchange.refused (Exchange.current ()) why;
     Response.problem status ~detail:why

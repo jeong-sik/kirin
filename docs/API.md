@@ -64,7 +64,7 @@ Start Eio, and serve until a signal stops the server.
 
 ```ocaml
 val start :
-  ?config:config -> ?host:string -> ?port:int ->
+  ?config:config -> ?host:string -> ?port:int -> ?tls:Kirin_http.Secure.t ->
   ?on_ready:(Eio.Net.Sockaddr.stream -> unit) -> handler -> unit
 ```
 
@@ -72,8 +72,9 @@ val start :
 let () = Kirin.start ~port:3000 @@ Kirin.router [...]
 ```
 
-`host` and `port` replace those of `config`. `on_ready` gets the address when
-clients can connect. By default a line in the log has the URL.
+`host`, `port` and `tls` replace those of `config`. `on_ready` gets the address when
+clients can connect. By default a line in the log has the URL. `tls` is for
+[HTTPS](#https).
 
 ### `Kirin.run`
 
@@ -106,10 +107,14 @@ listening on already.
 type config = {
   host : string;          (* "127.0.0.1" *)
   port : int;             (* 8000 *)
+  tls : Kirin_http.Secure.t option;             (* None *)
+  http2 : [ `Never | `With_tls | `Always ];     (* `With_tls *)
   backlog : int;          (* 128 *)
   reuse_port : bool;      (* false *)
   domains : int;          (* 1 *)
   max_connections : int;  (* 1000 *)
+  max_requests : int;     (* 10000 *)
+  max_unsent : int;       (* 268435456 *)
   limits : Limits.t;
   notice : float;         (* 0 *)
   grace : float;          (* 8 *)
@@ -126,6 +131,7 @@ val default_config : config
   IPv4 address of the machine, and `"::"` every address. A server in a container
   needs one of these.
 - `port`: 0 takes a free one, which `on_ready` gets.
+- `tls` and `http2`: see [HTTPS](#https) and [HTTP/2](#http2).
 - `reuse_port`: several processes may listen on the port, see
   [Several Processes](#several-processes). Without it a port that is taken is an
   error, `Kirin.Server.Cannot_listen`.
@@ -133,9 +139,119 @@ val default_config : config
   at the very same time, and what they share needs a lock, every `ref` and
   `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
 - `max_connections`: at the limit new clients wait.
+- `max_requests` and `max_unsent`: see [Too Much to Do](#too-much-to-do).
 - `notice`, `grace` and `cleanup`: see [Stopping](#stopping).
 - `on_finished`, `metrics` and `tracer`: see [Logs, Metrics and
   Traces](#logs-metrics-and-traces).
+
+### Settings
+
+A program reads its settings from the environment with a [schema](#schemas), when it
+starts:
+
+```ocaml
+type settings = { port : int; database : string; debug : bool }
+
+let settings =
+  Kirin.Settings.from_environment
+    Kirin.Schema.(
+      let+ port = field "PORT" ~default:8000 (int ~minimum:1 ~maximum:65535 ())
+      and+ database = field "DATABASE_URL" (string ~min_length:1 ())
+      and+ debug = field "DEBUG" ~default:false bool in
+      { port; database; debug })
+```
+
+A mistake ends the program at once, with a list of everything that is missing or wrong.
+What the settings are does not stand there, since one of them may be a password:
+
+```
+Fatal error: exception Settings in the environment are missing or wrong:
+  PORT must be a whole number
+  DATABASE_URL is required
+```
+
+### HTTPS
+
+The library `kirin.tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
+
+```ocaml
+(* (libraries kirin kirin.tls) *)
+let () =
+  match
+    Kirin_tls.Certificate.load ~chain:"/etc/ssl/example.com/fullchain.pem"
+      ~key:"/etc/ssl/example.com/privkey.pem"
+  with
+  | Ok certificate ->
+    Kirin.start ~host:"0.0.0.0" ~port:443 ~tls:(Kirin_tls.server certificate) routes
+  | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
+```
+
+`chain` begins with the certificate of the server. Those of who has signed it follow.
+Once a minute the server looks at both files, so a certificate that was renewed needs no
+restart: connections that begin later get the new one. When the new files cannot be used,
+or when nobody has renewed the certificate in time, there is an error in the log that
+begins with `TLS:`.
+
+A server has one port. Who comes without HTTPS, because a link says `http://`, is sent to
+the right place by a second one:
+
+```ocaml
+let serve certificate =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let host = "0.0.0.0" and tls = Kirin_tls.server certificate in
+  Eio.Fiber.both
+    (fun () -> Kirin.run ~sw ~env ~host ~port:443 ~tls routes)
+    (fun () -> Kirin.run ~sw ~env ~host ~port:80 (Kirin.moved_to "https://example.com"))
+```
+
+One signal stops both. With [`~https_for`](#security-headers) browsers do not even try
+without HTTPS the next time.
+
+On the machine of a developer the program can make a certificate for itself:
+
+```ocaml
+let () =
+  match
+    Kirin_tls.Certificate.generate ~directory:".certificate" [ "localhost"; "127.0.0.1" ]
+  with
+  | Ok certificate -> Kirin.start ~port:8443 ~tls:(Kirin_tls.server certificate) routes
+  | Error error -> Format.eprintf "%a@." Kirin_tls.Certificate.pp_error error; exit 1
+```
+
+Nobody trusts it, except for who is told to: `curl --cacert
+.certificate/kirin-authority.pem https://localhost:8443/`. The directory also has the key,
+so it does not belong into a repository.
+
+- A client that does not speak TLS gets a 400 that says so. The log has a line about each
+  connection without an agreement, and `kirin_tls_failures_total` counts them.
+- The handshake has to be over within `limits.head`.
+- `Request.scheme` is `` Some `Https ``.
+- Keys are made from random numbers of the operating system. A program that chooses
+  another generator of `mirage-crypto-rng` itself must not take Fortuna when `domains` is
+  more than 1: it has no lock, so two connections could get the same numbers.
+- There are no certificates of clients, and there is one certificate for all names: a
+  server that needs more of TLS stands behind a proxy that has it.
+
+### HTTP/2
+
+With HTTP/2 a client asks for many things at the same time over one connection. With
+HTTP/1.1 a browser opens six, and on each of them the next request waits for the response
+to the one before. Handlers do not notice the difference. The log and the traces have the
+protocol of each request.
+
+| `http2` | |
+|---|---|
+| `` `With_tls `` | A client that can do both gets HTTP/2. That is what browsers do, and they speak it with TLS only. |
+| `` `Always `` | Also without TLS, for a proxy that was told to: it begins with HTTP/2 at once, and does not ask before. Who begins with HTTP/1.1 gets that. |
+| `` `Never `` | HTTP/1.1 only |
+
+A browser opens a WebSocket on a connection of its own, with HTTP/1.1. Trailers after a
+response, such as gRPC needs them, are not there: `Kirin.Grpc` has its own server.
+
+A client that opens streams and gives them up at once makes work for nothing. So do some
+other orders. Each connection may give 100 of them in a second, and 1,000 at once. A
+connection that gives more is closed.
 
 ### Stopping
 
@@ -272,9 +388,11 @@ may be `infinity`.
 | `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
 | `body_size` | 10485760 | A longer body is answered with 413 |
 | `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504 |
-| `write` | 60 | Until the client has taken the next 64 KiB of a response |
+| `write` | 60 | Until the client has taken the next 64 KiB of a response; less when [many bytes wait](#too-much-to-do) |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |
+| `streams` | 100 | HTTP/2: requests at the same time on one connection |
+| `window` | 262144 | HTTP/2: what a client may send of a body before the handler has read it |
 
 ```ocaml
 let limits = { Kirin.Limits.default with body_size = 1_000_000 }
@@ -291,19 +409,53 @@ let video = Kirin.through [ Kirin.time_limit 600. ] [ Kirin.post "/video" save_v
 `Kirin.Request.set_time_limit seconds req` gives the handler that is running
 `seconds` from now.
 
+### Too Much to Do
+
+`limits` are for one client. Two numbers of the configuration are for all of them together,
+in all `domains`:
+
+| Field | Default | |
+|---|---|---|
+| `max_requests` | 10000 | Requests that are not over |
+| `max_unsent` | 268435456 | Bytes of responses that wait for their clients |
+
+When one of them is reached, a request gets a 503 with `Retry-After`, and its handler does not
+run. The line about the request in the log says which one it was, and the
+[metrics](#metrics) count them. The question of a load balancer whether the server is ready is
+a request like any other.
+
+With HTTP/1.1 there are never more requests than connections. With HTTP/2 there can be a
+hundred on each. WebSockets and event streams count too, so a server with many of them needs a
+higher `max_requests`, and a higher `max_connections`.
+
+A client that asks for much and reads nothing keeps a lot in the memory, and a few of them
+would fill it. So such clients have to go before anybody gets a 503. Up to a quarter of
+`max_unsent` a client has `limits.write` seconds for the next 64 KiB. From there on the time
+goes down, and from a half on it is `limits.close`: 2 seconds instead of 60.
+
+- A text counts once for each domain, however many clients it is on its way to: a page from a
+  cache, or a message to everybody in a room. One under 4 KiB does not count.
+- Files that are read from the disk while they are sent do not count, nor does what the
+  function of a [stream](#streams-and-downloads) has not made yet.
+- One text that is longer than `max_unsent` is sent like any other, but until its client has
+  taken it, everybody else gets a 503. A program that returns such texts needs a higher
+  number, or better a stream.
+- 256 MiB fit a program that has a gigabyte or more. With less memory, choose less.
+
 ### What happens when something fails
 
 - A handler that raises is answered with 500, and one that takes too long with
   504. The exception goes to the log. [Error Responses](#error-responses) says what
   the middlewares around the handler see.
-- When the client closes the connection, its handler is cancelled, usually within
-  a second. Work that must go on belongs in `Kirin.Request.background`.
+- When the client closes the connection, or gives up a request with HTTP/2, the
+  handler is cancelled, usually within a second. Work that must go on belongs in
+  `Kirin.Request.background`.
 - Work of `Request.fork` goes on when the handler has returned, and is cancelled
   when the response has been sent or the client has left. What it raises is in its
-  promise. The next request on the connection waits until it has ended, so it
-  should end soon after that.
-- When a streamed body fails after its first bytes, the connection is cut, so
-  that the client sees a failed transfer.
+  promise. With HTTP/1.1 the next request on the connection waits until it has ended,
+  so it should end soon after that.
+- When a streamed body fails after its first bytes, the connection is cut, or with
+  HTTP/2 the stream, so that the client sees a failed transfer.
 
 ---
 
@@ -323,7 +475,7 @@ text, and everything else JSON:
 ```
 
 ```json
-{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"GET /users/42 200 3.2ms 512B 203.0.113.7","context":{"method":"GET","path":"/users/42","route":"/users/:id","status":200,"seconds":0.0032,"sent":512,"client":"203.0.113.7","ending":"whole"},"request_id":"0b2f5c1d9e4a47c08f6d3b7a1c5e9f24"}
+{"timestamp":"2026-12-26T09:30:00.123Z","level":"INFO","message":"GET /users/42 200 3.2ms 512B 203.0.113.7","context":{"method":"GET","path":"/users/42","protocol":"HTTP/2","route":"/users/:id","status":200,"seconds":0.0032,"sent":512,"client":"203.0.113.7","ending":"whole"},"request_id":"0b2f5c1d9e4a47c08f6d3b7a1c5e9f24"}
 ```
 
 The time goes from the first byte of the request to the last one of the response, and the
@@ -424,10 +576,13 @@ With `metrics` in its configuration, a server has these:
 | Name | |
 |---|---|
 | `http_server_request_duration_seconds` | A histogram of the requests that are over, by `http_request_method`, `http_route`, `http_response_status_code` and `error_type`. A stream is in here with all of its time. |
-| `http_server_active_requests` | Requests that are not over |
+| `http_server_active_requests`, `kirin_requests_limit` | Requests that are not over, and `max_requests` |
+| `kirin_unsent_response_bytes`, `kirin_unsent_response_limit_bytes` | Responses that wait for their clients, and `max_unsent` |
+| `kirin_requests_refused_total` | Requests that got a 503 because one of these two limits was reached, by `reason`: `requests` or `unsent` |
 | `kirin_active_connections`, `kirin_connections_total` | Connections that are open, and all so far |
 | `kirin_connections_limit`, `kirin_connections_limit_reached_total` | `max_connections`, and how often so many were open |
 | `kirin_accept_errors_total` | Connections that could not be accepted, by `error_type` |
+| `kirin_tls_failures_total` | Connections that ended before there was TLS, by `error_type` |
 | `kirin_upgraded_connections`, `kirin_event_streams`, `kirin_background_tasks` | What is going on for longer |
 | `kirin_log_lines_lost_total`, `kirin_spans_lost_total` | Lines of the log, and spans of traces, that nobody has taken in time |
 | `process_*`, `ocaml_gc_*` | Memory, CPU time and descriptors of the program |
@@ -825,6 +980,9 @@ val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 (** JSON response from string *)
 val json_string : ?status:Http.Status.t -> string -> Response.t
 
+(** Everything else: a picture, a calendar, XML *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 (** Empty response with status *)
 val empty : Http.Status.t -> Response.t
 ```
@@ -836,8 +994,50 @@ Kirin.html "<h1>Welcome</h1>"
 Kirin.html ~doctype:true "<html>...</html>"
 Kirin.json (`Assoc [("status", `String "ok")])
 Kirin.json_string {|{"ready": true}|}
+Kirin.data ~content_type:"image/svg+xml" logo
 Kirin.empty `No_content
 ```
+
+### XML
+
+`Kirin.Xml` writes documents for search engines and feed readers. These give up at the
+first mistake, so whatever is in a title, the document can be read: `&` and `<` are
+escaped, and what XML cannot contain, such as a control character, becomes `U+FFFD`.
+
+```ocaml
+open Kirin.Xml
+
+(* https://www.sitemaps.org/protocol.html *)
+let sitemap pages =
+  let page (address, day) =
+    el "url" [] [ el "loc" [] [ text address ]; el "lastmod" [] [ text day ] ]
+  in
+  document "urlset" [ "xmlns", "http://www.sitemaps.org/schemas/sitemap/0.9" ]
+    (List.map page pages)
+
+(* https://www.rssboard.org/rss-specification *)
+let feed articles =
+  let is name value = el name [] [ text value ] in
+  (* [published] is like "Sun, 06 Nov 1994 08:49:37 GMT" *)
+  let item article =
+    el "item" []
+      [ is "title" article.title; is "link" article.url; is "guid" article.url;
+        is "pubDate" article.published; is "description" article.summary ]
+  in
+  document "rss" [ "version", "2.0" ]
+    [ el "channel" []
+        (is "title" "The News" :: is "link" "https://example.com/" :: is "description" "What is new"
+         :: List.map item articles) ]
+
+let routes =
+  [ Kirin.get "/sitemap.xml" (fun _ ->
+      Kirin.data ~content_type:"application/xml" (sitemap (load_pages ())));
+    Kirin.get "/feed.xml" (fun _ ->
+      Kirin.data ~content_type:"application/rss+xml" (feed (load_articles ()))) ]
+```
+
+A sitemap has at most 50,000 addresses. A site with more of them has several, and an
+index with the element `sitemapindex`.
 
 ### Streams and Downloads
 
@@ -938,6 +1138,7 @@ all of them:
 | 412, 416 | The client has another version than the one that is there, or wants a part behind the end |
 | 401, 403 | [`Auth.require`](#access) refuses somebody |
 | 403 | [`Cross_origin.protect`](#requests-from-other-sites) refuses a request |
+| 421 | [`hosts`](#host-names): the request is for another server |
 | 429 | `rate_limit` |
 | 503 | The store of the [sessions](#sessions) cannot answer |
 | 400, 403, 426 | A WebSocket handshake that is refused |
@@ -1174,6 +1375,9 @@ val behind_proxies :
 (** One address for a site, see Behind a Proxy *)
 val canonical : ?from:string list -> string -> middleware
 
+(** The host names that the server answers to, see Host Names *)
+val hosts : string list -> middleware
+
 (** Pages of other sites that may read responses, see CORS *)
 val cors :
   ?credentials:bool -> ?expose:string list -> ?max_age:float ->
@@ -1238,7 +1442,7 @@ Put it around everything that asks for one of these:
 | | Without `behind_proxies` | Behind a proxy that is named |
 |---|---|---|
 | `Request.client` | the address of the connection | the address that the last proxy in the list has seen |
-| `Request.scheme` | `None`: the server cannot know | `` Some `Https `` or `` Some `Http `` |
+| `Request.scheme` | `` Some `Https `` when the server has TLS itself, or else `None`: it cannot know | `` Some `Https `` or `` Some `Http `` |
 | `Request.host` | the `Host` of the request | the same, or the field given as `~host` |
 | `Request.id` | random | the same, or the field given as `~id` |
 
@@ -1293,6 +1497,34 @@ Who asks for `http://example.com/a?b`, or for `www.example.com/a?b`, is sent to
 `https://example.com/a?b`. A browser asks again each time, so nobody is left with an
 answer of yesterday. Requests for a host that is not named here are answered as they are,
 because a health check asks for the address of the machine.
+
+### Host Names
+
+A client says in `Host` which server it means, and it can say anything. `hosts` lets the
+server answer to its own names alone:
+
+```ocaml
+(* A tool for the machine that it runs on *)
+let () = Kirin.start @@ Kirin.hosts [ "localhost" ] @@ Kirin.router routes
+
+(* A site. The health check of its load balancer asks for the address of the machine *)
+let app =
+  Kirin.router
+    (Kirin.Health.routes health
+     @ Kirin.through [ Kirin.hosts [ "example.com"; "www.example.com" ] ] routes)
+```
+
+`"localhost"` also stands for `127.0.0.1` and `[::1]`. The port does not count. A request
+for another host gets a 421, and its line in the log has the host. Behind a proxy that
+writes the host into a field of its own, `hosts` belongs inside of `behind_proxies`.
+
+A server that asks nobody who they are needs this, also when it listens on `127.0.0.1`
+only. A page of somebody else can reach it through the browser of whoever looks at that
+page: its host name leads to `127.0.0.1` a moment after the page was loaded ([DNS
+rebinding](https://en.wikipedia.org/wiki/DNS_rebinding)). For the browser the server is
+then the site of the page, so neither [`cors`](#cors) nor
+[`Cross_origin.protect`](#requests-from-other-sites) nor the origins of a
+[WebSocket](#websocket) stop it.
 
 ### Values for Views
 
@@ -2674,7 +2906,7 @@ A connection belongs to the domain that serves it. In another one, `send`,
 | Messages that wait for `receive` | about `max_message` bytes, then the server stops reading |
 | A client that sends nothing | gone after one to two times `ping_every` |
 | A client that takes nothing | `limits.write` seconds for 64 KiB |
-| Open connections | count in `max_connections` |
+| Open connections | count in `max_connections` and in `max_requests` |
 
 ---
 
@@ -2780,7 +3012,7 @@ A quiet stream sends a line that browsers ignore every `heartbeat` seconds.
 Proxies close connections that are quiet, and without a try nobody finds out that
 a client is gone.
 
-Every open stream counts in `max_connections`.
+Every open stream counts in `max_connections` and in `max_requests`.
 
 ---
 
@@ -3227,7 +3459,7 @@ by default.
 | Web pages | from `localhost` only, unless `~origins` says otherwise; others get a 403 |
 | Other methods | 405 |
 | The answer | JSON; an event stream after 15 seconds, or when there is progress to report |
-| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead |
+| Several processes | any one can take any request; only a message that cancels a call has to reach the one where it is running, and clients of `2026-07-28` close the connection instead, or with HTTP/2 the stream |
 | When the server [stops](#stopping) | calls that are running have its `grace` to end; then they are cancelled, and the client sees the end of the connection without an answer |
 
 `~path` is the whole path. With `~oauth` the routes also serve an address that
@@ -3767,6 +3999,40 @@ let log_in req =
   | Ok _remaining -> check_password user_name password
   | Error seconds -> Kirin.Ratelimit.too_many ~retry_after:seconds
 ```
+
+### So Many a Day
+
+`Ratelimit.daily` gives everybody the whole limit back when a new day begins, and nothing
+before that. So people can be told about it:
+
+```ocaml
+(* Until midnight in Seoul *)
+let guesses = Kirin.Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.
+
+let routes =
+  Kirin.through [ Kirin.Ratelimit.middleware guesses ] [ Kirin.post "/guess" guess ]
+```
+
+What costs money for each request, such as a language model, should count in a database.
+The count here begins anew with the program, and each process has its own.
+
+### Not Again so Soon
+
+A limit of one keeps work apart that several visitors ask for at the same time:
+
+```ocaml
+let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
+
+let team req =
+  let id = Kirin.param "id" req in
+  (match Kirin.Ratelimit.take refreshes id with
+   | Ok _ -> Kirin.Request.background req (fun () -> read_scores id)
+   | Error _ -> ());
+  show_team id
+```
+
+The scores of a team are read ten minutes after the last time at the earliest, and only
+when somebody looks at them.
 
 ---
 

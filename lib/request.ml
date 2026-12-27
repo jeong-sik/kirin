@@ -2,7 +2,7 @@
 
 module Body = Kirin_http.Body
 module Target = Kirin_http.Target
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 
 type params = (string * string) list
 
@@ -30,7 +30,7 @@ type t = {
   scheme : scheme option;
   host : string option;
   server : server;
-  time : Connection.time;
+  time : Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
   params : params;
@@ -61,7 +61,7 @@ let no_server =
 let run_now fn =
   Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
 
-let create ~server ~time ~exchange ~peer ~headers ~body meth target =
+let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
   {
     meth;
     target;
@@ -69,7 +69,7 @@ let create ~server ~time ~exchange ~peer ~headers ~body meth target =
     body;
     peer;
     client = exchange.Exchange.client;
-    scheme = None;
+    scheme;
     host = Http.Header.get headers "host";
     server;
     time;
@@ -81,13 +81,14 @@ let create ~server ~time ~exchange ~peer ~headers ~body meth target =
     routing = not_yet_routed exchange;
   }
 
-let of_connection ?(server = no_server) ?exchange (r : Connection.request) =
+let of_connection ?(server = no_server) ?exchange (r : Application.request) =
   let exchange =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
+  let scheme = if r.is_secure then Some `Https else None in
   let request =
-    create ~server ~time:r.time ~exchange ~peer:r.peer ~headers:r.head.headers ~body:r.body
-      r.head.meth r.target
+    create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
+      ~body:r.body r.head.meth r.target
   in
   { request with fork = (fun fn -> r.fork fn); timers = r.timers }
 
@@ -97,8 +98,8 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
   match Target.parse target with
   | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
   | Ok (_, target) ->
-    create ~server ~time:Connection.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
-      ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
+    create ~server ~time:Application.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
+      ~scheme:None ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
 
 let meth t = t.meth
 let target t = t.target
@@ -177,6 +178,8 @@ let param name t =
   | None -> raise (No_parameter { name; route = route t })
 
 module Private = struct
+  let passed_on t = { t with scheme = None }
+
   let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
   let on_route ~pattern ~params ~rest t =

@@ -26,8 +26,7 @@ lib/
 │   ├── cache_control.ml - Policies for caches
 │   ├── compress.ml    - gzip
 │   ├── ratelimit.ml   - Rate limiting
-│   ├── template.ml    - HTML template engine
-│   └── tls_config.ml  - TLS/HTTPS configuration
+│   └── template.ml    - HTML template engine
 │
 ├── Real-time
 │   ├── websocket.ml   - WebSocket (RFC 6455)

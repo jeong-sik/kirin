@@ -116,13 +116,22 @@ let test_not_an_origin () =
 
 (* Whoever runs the site has to see why a form does not work. *)
 let test_refusal () =
-  let headers = [ "host", "example.com"; "origin", "https://other.example" ] in
-  let request = Kirin.Request.make `POST "/pay?card=1234" ~headers in
-  let log = logged (fun () -> ignore (protected request)) in
-  List.iter
-    (fun text -> check bool text true (contains log text))
-    [ "POST /pay"; "https://other.example"; "example.com" ];
-  check bool "the query is not in the log" false (contains log "1234")
+  let finished = ref [] in
+  let on_finished request = finished := request :: !finished in
+  let config = { Kirin.default_config with on_finished } in
+  let received =
+    Test_served.exchange ~config (fun ~sleep:_ -> protected)
+      "POST /pay?card=1234 HTTP/1.1\r\nHost: app:8000\r\nOrigin: https://example.com\r\n\
+       Content-Length: 0\r\nConnection: close\r\n\r\n"
+  in
+  check bool "a problem" true (contains received "A page of another site sent this request");
+  match !finished with
+  | [ request ] ->
+    check (option string) "why"
+      (Some "A page of another site sent this request (origin: https://example.com, host: app:8000)")
+      request.Kirin.Finished.refused;
+    check bool "the query is not in the log" false (contains (Kirin.Finished.to_string request) "1234")
+  | requests -> failf "%d requests" (List.length requests)
 
 let test_own_errors () =
   let refused = with_own_errors protected (Kirin.Request.make `POST "/" ~headers:(site "cross-site")) in

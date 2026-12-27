@@ -10,7 +10,7 @@
     @since 3.0.0
     @status stable *)
 
-type ending = Kirin_http.Connection.ending =
+type ending = Kirin_http.Application.ending =
   | Whole  (** The whole response was sent. For a WebSocket: its function has returned. *)
   | Cut  (** The application failed in the middle of the response. The log has the error. *)
   | Stalled  (** The client has not taken the response in time. *)
@@ -28,8 +28,9 @@ type t = {
   route : string option;  (** The {!Request.route}. *)
   status : Http.Status.t option;  (** [None] when there was no time for a response. *)
   refused : string option;
-      (** What the client has done wrong, if Kirin has found it: ["the body is longer than
-          64 bytes"]. An error that the application returns says nothing here. *)
+      (** Why Kirin has refused the request: what the client has done wrong, such as ["the
+          body is longer than 64 bytes"], or that the server had too much to do. An error
+          that the application returns says nothing here. *)
   sent : int;
       (** Bytes: the response with its head, and what a WebSocket has sent. *)
   seconds : float;
@@ -43,6 +44,6 @@ type t = {
     than 512 bytes the beginning is. *)
 val to_string : t -> string
 
-(** The same as values: [method], [path], [route], [status], [seconds], [sent], [client],
-    [ending] and [refused], as far as they are known. *)
+(** The same as values: [method], [path], [protocol] (["HTTP/2"]), [route], [status],
+    [seconds], [sent], [client], [ending] and [refused], as far as they are known. *)
 val fields : t -> (string * Yojson.Safe.t) list

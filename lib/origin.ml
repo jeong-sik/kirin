@@ -40,15 +40,17 @@ let equal a b =
     String.equal a.scheme b.scheme && String.equal a.authority b.authority
   | Null, Origin _ | Origin _, Null -> false
 
-let loopback_hosts = [ "localhost"; "127.0.0.1"; "[::1]" ]
+let host_name authority =
+  match String.rindex_opt authority ':' with
+  | Some colon when not (String.ends_with ~suffix:"]" authority) ->
+    String.sub authority 0 colon
+  | Some _ | None -> authority
+
+let loopback_names = [ "localhost"; "127.0.0.1"; "[::1]" ]
 
 let is_loopback = function
   | Null -> false
-  | Origin { authority; scheme = _ } ->
-    let is_at host =
-      String.equal authority host || String.starts_with ~prefix:(host ^ ":") authority
-    in
-    List.exists is_at loopback_hosts
+  | Origin { authority; scheme = _ } -> List.mem (host_name authority) loopback_names
 
 let names_host origin host =
   match origin with

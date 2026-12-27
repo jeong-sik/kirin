@@ -397,7 +397,8 @@ type 'p finished = {
     Nothing is kept from one request to the next. So clients do not notice when the
     program starts again, or when there are several processes. Only a message that
     cancels a call has to reach the process where the call is running. Clients of
-    the older revisions send one; since 2026-07-28 a client closes the connection.
+    the older revisions send one; since 2026-07-28 a client closes the connection, or
+    with HTTP/2 the stream.
 
     [on_finished] gets to know what has become of each call, also of one for a tool
     that does not exist. Several can run at the same time, in several domains. The

@@ -1,4 +1,4 @@
-module Connection = Kirin_http.Connection
+module Application = Kirin_http.Application
 module Listener = Kirin_http.Listener
 
 type t = {
@@ -18,13 +18,13 @@ let counted { metrics; _ } during fn =
   | Some metrics -> during metrics fn
   | None -> fn ()
 
-let while_open t ~max_connections fn =
-  counted t (fun metrics -> Server_metrics.while_open metrics ~max_connections) fn
+let while_open t ~max_connections ~load fn =
+  counted t (fun metrics -> Server_metrics.while_open metrics ~max_connections ~load) fn
 
 let during_background t fn = counted t Server_metrics.during_background fn
 
 (* What the client cannot be told, so nobody but the log learns of it. *)
-let report head (trouble : Connection.trouble) =
+let report head (trouble : Application.trouble) =
   let log what failure =
     let why, backtrace = Failures.explain failure in
     Logger.error ?backtrace "%s: %s: %s" what (Asked_for.line_of_head head) why
@@ -73,26 +73,37 @@ let for_request t ~clock ~respond ~on_failure ~peer serve =
   let amend (response : Kirin_http.Response.t) =
     { response with headers = Http.Header.replace response.headers id_field exchange.id }
   in
-  let on_finished head ({ status; sent; seconds; ending } : Connection.finished) =
+  let on_finished head ({ status; sent; seconds; ending } : Application.finished) =
     let { Exchange.id; client; route; refused } = exchange in
     let request = { Finished.id; client; head; route; status; refused; sent; seconds; ending } in
     Option.iter (fun metrics -> Server_metrics.finished metrics request) t.metrics;
     tell t.on_finished request;
     Option.iter (fun span -> end_span span request) span
   in
-  let respond (request : Connection.request) =
+  let on_failure head (failure : Application.failure) =
+    (match failure with
+     | Full why -> Option.iter (fun metrics -> Server_metrics.refused metrics why) t.metrics
+     | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Raised _
+     | Bad_response _ -> ());
+    on_failure head failure
+  in
+  let respond (request : Application.request) =
     Option.iter (fun span -> Span.asked span request.head.headers) span;
     count_body t (respond exchange request)
   in
   counted t Server_metrics.during_request @@ fun () ->
   Exchange.inside exchange @@ fun () ->
-  serve { Connection.respond; on_failure; amend; report; on_finished }
+  serve { Application.respond; on_failure; amend; report; on_finished }
 
 let on_event t (event : Listener.event) =
   Option.iter (fun metrics -> Server_metrics.on_event metrics event) t.metrics;
   match event with
   | Opened | Closed | Not_opened _ -> ()
   | Full n -> Logger.warn "%d connections are open, new ones have to wait" n
+  | Not_secured (peer, failure) ->
+    Logger.info "No TLS with %s: %s"
+      (Option.fold (Ip.of_peer peer) ~none:"a Unix socket" ~some:Ip.to_string)
+      (Format.asprintf "%a" Kirin_http.Secure.pp_failure failure)
   | Cannot_accept exn ->
     Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
       (Printexc.to_string exn)
