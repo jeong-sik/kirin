@@ -838,7 +838,7 @@ dune exec examples/background_work/main.exe
 | 14 | OpenAPI | 32 |
 | 15 | i18n | 36 |
 | 16 | Typed input | 25 |
-| 17 | Testing | 70 |
+| 17 | Testing | 71 |
 | 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
@@ -848,7 +848,7 @@ dune exec examples/background_work/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1085** |
+| **Total** | | **1086** |
 
 ---
 

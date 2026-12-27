@@ -3,5 +3,5 @@
  (name test_kirin_testing)
  (modules test_kirin_testing test_run test_network test_by_hand test_stop test_visitor
   test_websocket test_connection test_create test_documents)
- (libraries kirin kirin_auth kirin_client kirin_http kirin_testing test_served alcotest
-  caqti-driver-sqlite3 cstruct eio eio.unix eio_main fmt http unix))
+ (libraries kirin kirin_auth kirin_client kirin_http kirin_testing kirin_tls test_served
+  alcotest caqti-driver-sqlite3 cstruct eio eio.unix eio_main fmt http tls unix))

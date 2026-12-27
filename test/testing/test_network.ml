@@ -2,6 +2,7 @@
 
 module T = Kirin_testing
 module Client = Kirin_client
+module Tls_flow = Kirin_tls.Flow
 
 let home = "http://localhost"
 let hello _req = Kirin.text "hello"
@@ -184,6 +185,24 @@ let https () =
     (String.starts_with ~prefix:"HTTP/1.1 400 " (T.Connection.received c));
   check_page "and the server goes on" (200, "https") (get client bank)
 
+(* The clients of the network speak HTTP/1.1. This one can only do HTTP/2, whose server
+   begins with SETTINGS (RFC 9113 §3.4). *)
+let http2 () =
+  T.run @@ fun t ->
+  T.serve t "https://bank.example" hello;
+  let trust_everybody ?ip:_ ~host:_ _ = Ok None in
+  let config =
+    Result.get_ok
+      (Tls.Config.client ~authenticator:trust_everybody ~alpn_protocols:[ "h2" ] ())
+  in
+  match Tls_flow.client config T.Connection.(flow (connect t "https://bank.example")) with
+  | Error error -> Alcotest.failf "%a" Tls_flow.pp_error error
+  | Ok tls ->
+    Alcotest.(check (option string)) "both agree" (Some "h2") (Tls_flow.protocol tls);
+    let header = Cstruct.create Kirin_http.Frame.header_size in
+    Eio.Flow.read_exact (Tls_flow.flow tls) header;
+    Alcotest.(check int) "SETTINGS" 4 (Cstruct.get_uint8 header 3)
+
 (* {1 The server's side} *)
 
 let configs () =
@@ -237,6 +256,7 @@ let tests =
     "addresses of servers", `Quick, addresses;
     "addresses of clients", `Quick, senders;
     "https", `Quick, https;
+    "HTTP/2", `Quick, http2;
     "configurations", `Quick, configs;
     "the log", `Quick, the_log;
   ]
