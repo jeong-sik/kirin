@@ -19,9 +19,10 @@
   (run ./examples_of.exe %{dep:../../docs/MIGRATION-FROM-DREAM.md}
    docs/MIGRATION-FROM-DREAM.md)))
 
-; An example may define something that nobody uses, so there are no warnings.
+; An example may define something that nobody uses, so there are no warnings. No example has
+; a module with the name of this library: dune would take it for this one.
 (library
- (name documents)
+ (name examples_in_documents)
  (modules readme reference from_dream)
  (flags (:standard -w -a))
  (libraries kirin kirin.auth kirin.htmx kirin.http kirin.mcp kirin.react kirin.trpc
