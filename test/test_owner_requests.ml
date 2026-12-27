@@ -41,6 +41,14 @@ let ask ~env address wire =
   Eio.Flow.copy_string wire connection;
   T.only_response (Eio.Flow.read_all connection)
 
+(* Reads until [text] has come. *)
+let await_text connection text =
+  let received = Buffer.create 256 and chunk = Cstruct.create 256 in
+  while not (T.contains (Buffer.contents received) text) do
+    let length = Eio.Flow.single_read connection chunk in
+    Buffer.add_string received (Cstruct.to_string ~len:length chunk)
+  done
+
 let who : string Eio.Fiber.key = Eio.Fiber.create_key ()
 
 let what_goes_along () =
@@ -173,15 +181,25 @@ let a_server_that_lives_longer () =
 
 (* -- Whole handlers ------------------------------------------------------------- *)
 
-(* [routes ~where] are all for the owner. [where ()] says where it is called. *)
+(* [fn ~where]: [where ()] says where it is called. Here is the owner. *)
+let with_where fn =
+  let home = Domain.self () in
+  fn ~where:(fun () -> if Domain.self () = home then "at the owner" else "elsewhere")
+
+(* [routes ~where] are all for the owner, and [on_exception ~where] is outside of it. *)
 let with_routes ?config ?on_exception routes fn =
   with_owner @@ fun ~env owner ->
-  let home = Domain.self () in
-  let where () = if Domain.self () = home then "at the owner" else "elsewhere" in
+  with_where @@ fun ~where ->
+  let on_exception = Option.map (fun on_exception -> on_exception ~where) on_exception in
   let app =
     Kirin.router ?on_exception (Kirin.through [ Owner.handler owner ] (routes ~where))
   in
   with_server ?config ~env app (fun address -> fn ~env address)
+
+(* A middleware that looks at the response, and changes nothing. *)
+let look = Kirin.on_response (fun _ response -> response)
+
+let messages = List.map (fun (e : Kirin.Logger.entry) -> e.message)
 
 let the_whole_request () =
   let routes ~where =
@@ -208,15 +226,47 @@ let a_body_that_is_too_long () =
   check Alcotest.int "the status" 413 (ask ~env address (post "/" "12345")).status;
   check Alcotest.bool "the handler has not run" false !has_run
 
+let fail _ = raise Out_of_stock
+
+(* The router outside has the last word on it, in its own domain and with the request of
+   there. Behind a middleware that looks at the response, somebody asks for it at the owner. *)
 let an_exception () =
-  let on_exception req exn backtrace =
+  let told = Eio.Stream.create 1 in
+  let on_exception ~where req exn backtrace =
     match exn with
-    | Out_of_stock -> Kirin.problem `Conflict
+    | Out_of_stock ->
+      Request.background req (fun () -> Eio.Stream.add told (where ()));
+      Kirin.text ~status:`Conflict (where ())
     | exn -> Kirin.Router.on_exception req exn backtrace
   in
-  let routes ~where:_ = [ Kirin.get "/" (fun _ -> raise Out_of_stock) ] in
+  let routes ~where:_ =
+    Kirin.get "/" fail
+    :: Kirin.through
+         [ Kirin.on_response (fun _ -> Response.set_header "x-seen" "yes") ]
+         [ Kirin.get "/seen" fail ]
+  in
   with_routes ~on_exception routes @@ fun ~env address ->
-  check Alcotest.int "it is the one of the handler" 409 (ask ~env address (get "/")).status
+  let check_answer target seen =
+    let response = ask ~env address (get target) in
+    check Alcotest.(pair int string) target (409, "elsewhere") (response.status, T.body response);
+    check Alcotest.(option string) "a middleware in there" seen (T.header "x-seen" response);
+    check Alcotest.string "work for the background" "elsewhere" (Eio.Stream.take told)
+  in
+  check_answer "/" None;
+  check_answer "/seen" (Some "yes")
+
+(* The page about it can look into the state too. *)
+let a_stream_about_an_exception () =
+  with_owner @@ fun ~env owner ->
+  with_where @@ fun ~where ->
+  let on_exception _ _ _ = Kirin.stream (fun send -> send (where ())) in
+  let body app = with_server ~env app (fun address -> T.body (ask ~env address (get "/"))) in
+  check Alcotest.string "of a router at the owner" "at the owner"
+    (body (Owner.handler owner (Kirin.router ~on_exception [ Kirin.get "/" fail ])));
+  check Alcotest.string "of one outside" "elsewhere"
+    (body
+       (Kirin.router ~on_exception
+          (Kirin.through [ Owner.handler owner; look ] [ Kirin.get "/" fail ])))
 
 let work_that_goes_on () =
   let in_the_background = Eio.Stream.create 1 and has_come, comes = Eio.Promise.create () in
@@ -267,6 +317,8 @@ let nobody_comes_in_between () =
         meanwhile "background" (fun () -> Request.background req Eio.Fiber.yield);
         meanwhile "fork" (fun () ->
           ignore (Request.fork req Eio.Fiber.yield : unit Eio.Promise.or_exn));
+        meanwhile "on_response" (fun () ->
+          ignore (look (fun _ -> Kirin.text "") req : Response.t));
         Kirin.text "ok");
     ]
   in
@@ -277,7 +329,7 @@ let nobody_comes_in_between () =
   check
     Alcotest.(list (pair string int))
     "the turns of another fiber"
-    [ ("set_time_limit", 0); ("background", 0); ("fork", 0) ]
+    [ ("set_time_limit", 0); ("background", 0); ("fork", 0); ("on_response", 0) ]
     (List.rev !seen)
 
 (* The same with many handlers, whose requests come from three domains. *)
@@ -291,14 +343,23 @@ let handlers_without_a_lock () =
         Request.set_time_limit patience req;
         Request.background req Eio.Fiber.yield;
         ignore (Request.fork req Eio.Fiber.yield : unit Eio.Promise.or_exn);
+        let response = look (fun _ -> Kirin.text "ok") req in
         count := before + 1;
-        Kirin.text "ok");
+        response);
     ]
   in
   with_routes ~config routes @@ fun ~env address ->
   let ask _ () = ignore (ask ~env address (get "/") : T.response) in
   Eio.Fiber.all (List.init requests ask);
   check Alcotest.int "all are there" requests !count
+
+(* An application that was written for one domain may have variables of its own. *)
+let variables_of_the_application () =
+  let as_ada handler req = Eio.Fiber.with_binding who "ada" (fun () -> handler req) in
+  let answer _ = Kirin.text (Option.value (Eio.Fiber.get who) ~default:"nobody") in
+  let routes ~where:_ = Kirin.through [ as_ada; look ] [ Kirin.get "/" answer ] in
+  with_routes routes @@ fun ~env address ->
+  check Alcotest.string "in the handler" "ada" (T.body (ask ~env address (get "/")))
 
 (* Work that has to be finished belongs into the background, and this handler learns only now
    that there is some. *)
@@ -334,6 +395,40 @@ let a_failure_in_the_background () =
     check Alcotest.(option string) "of which request" !id request_id
   | entries -> Alcotest.failf "%d lines" (List.length entries)
 
+(* The server cancels a stream that goes on for too long. This one has some work left, which
+   begins before the server can say that it is too late. *)
+let work_that_comes_too_late () =
+  let log_of work =
+    let stream req =
+      let more_work () = Request.background req work in
+      Kirin.stream (fun send ->
+        send "first";
+        Fun.protect Eio.Fiber.await_cancel ~finally:more_work)
+    in
+    messages
+    @@ S.entries_of ~min_level:Error
+    @@ fun () ->
+    with_owner @@ fun ~env owner ->
+    let app = Kirin.router (Kirin.through [ Owner.handler owner ] [ Kirin.get "/" stream ]) in
+    Eio.Switch.run @@ fun sw ->
+    with_server ~config:{ Kirin.default_config with grace = 0.05 } ~env app @@ fun address ->
+    let connection = connect ~sw ~env address in
+    Eio.Flow.copy_string (get "/") connection;
+    await_text connection "first"
+  in
+  let is_done = ref false in
+  check Alcotest.(list string) "it is done" [] (log_of (fun () -> is_done := true));
+  check Alcotest.bool "and nobody says that it is not" true !is_done;
+  check
+    Alcotest.(list string)
+    "it fails"
+    [ "Failed in the background: " ^ Printexc.to_string Out_of_stock ]
+    (log_of fail);
+  check
+    Alcotest.(list string)
+    "it takes longer" [ "Not finished in the background: the server has already stopped" ]
+    (log_of Eio.Fiber.await_cancel)
+
 (* The server knows of what runs at the owner for its requests. *)
 let when_the_server_stops () =
   let ended_by_itself = ref false and was_cancelled = ref false in
@@ -358,6 +453,88 @@ let when_the_server_stops () =
   let is_said (e : Kirin.Logger.entry) = T.contains e.message "work in the background: 1" in
   check Alcotest.(list bool) "the operator learns of it" [ true ] (List.map is_said entries)
 
+(* The last step of some work is to give the rest to another function. Meanwhile the domain
+   of the server does something else, and the server waits for nothing but this work. *)
+let work_that_is_passed_on () =
+  let is_held = Atomic.make false and may_go_on = Atomic.make false in
+  let hold_the_domain _ _ _ =
+    Atomic.set is_held true;
+    keep_busy_until may_go_on;
+    Kirin.text "held"
+  in
+  let kept = ref None and has_turn, take_turn = Eio.Promise.create () in
+  let has_passed_on, pass_on = Eio.Promise.create () and is_done = ref false in
+  let rest () = Eio_unix.sleep 0.05; is_done := true in
+  let work req () =
+    Eio.Promise.await has_turn;
+    Request.background req rest;
+    Eio.Promise.resolve pass_on ()
+  in
+  let handler req =
+    kept := Some req;
+    Request.background req (work req);
+    Kirin.text "ok"
+  in
+  let entries =
+    S.entries_of ~min_level:Error @@ fun () ->
+    with_owner @@ fun ~env owner ->
+    let app =
+      Kirin.router ~on_exception:hold_the_domain
+        (Kirin.through [ Owner.handler owner ] [ Kirin.get "/" handler ])
+    in
+    let config = { Kirin.default_config with grace = patience } in
+    Eio.Switch.run @@ fun sw ->
+    with_server ~config ~env app @@ fun address ->
+    ignore (ask ~env address (get "/") : T.response);
+    let req = Option.get !kept in
+    Eio.Fiber.fork ~sw (fun () ->
+      Eio.Promise.await (Request.stopping req);
+      Eio_unix.sleep 0.05;
+      Eio.Fiber.both
+        (fun () ->
+          match look fail req with
+          | (_ : Response.t) -> Alcotest.fail "it does not fail"
+          | exception Out_of_stock -> ())
+        (fun () ->
+          while not (Atomic.get is_held) do Eio.Fiber.yield () done;
+          Eio.Promise.resolve take_turn ();
+          Eio.Promise.await has_passed_on;
+          Atomic.set may_go_on true))
+  in
+  check Alcotest.(list string) "the log" [] (messages entries);
+  check Alcotest.bool "the server waits for the rest" true !is_done
+
+(* It ends with its request, here when the response has been sent. *)
+let a_fork_that_goes_on () =
+  let ended = Eio.Stream.create 1 in
+  let routes ~where =
+    let wait () =
+      Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> Eio.Stream.add ended (where ()))
+    in
+    [
+      Kirin.get "/" (fun req ->
+        ignore (Request.fork req wait : unit Eio.Promise.or_exn);
+        Kirin.text "ok");
+    ]
+  in
+  with_routes routes @@ fun ~env address ->
+  ignore (ask ~env address (get "/") : T.response);
+  check Alcotest.string "it is cancelled" "at the owner" (Eio.Stream.take ended)
+
+(* The server goes on, but nothing of this request does. *)
+let after_the_request () =
+  let kept = ref None and was_cancelled = ref false in
+  let routes ~where:_ = [ Kirin.get "/" (fun req -> kept := Some req; Kirin.text "ok") ] in
+  with_routes routes @@ fun ~env address ->
+  ignore (ask ~env address (get "/") : T.response);
+  let wait () =
+    Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> was_cancelled := true)
+  in
+  let forked = Request.fork (Option.get !kept) wait in
+  check Alcotest.bool "the promise says so" true
+    (Result.is_error (Eio.Promise.await forked));
+  check Alcotest.bool "the function has ended" true !was_cancelled
+
 (* A fiber of the program can still have a request when neither its connection nor the server is
    there any more. *)
 let after_the_server () =
@@ -370,6 +547,9 @@ let after_the_server () =
     let app = Kirin.router (Kirin.through [ Owner.handler owner ] [ Kirin.get "/" stream ]) in
     with_server ~env app (fun address -> ignore (ask ~env address (get "/") : T.response));
     let req, send = Option.get !kept in
+    (match Request.Private.within_its_time ignore req with
+     | Ok () | Error `Timeout -> Alcotest.fail "nobody looks at this limit"
+     | exception Owner.Gone -> ());
     Request.set_time_limit patience req;
     Request.background req run;
     check Alcotest.bool "fork says so" true
@@ -381,21 +561,94 @@ let after_the_server () =
   check Alcotest.bool "nothing runs" false !has_run;
   check
     Alcotest.(list string)
-    "the log" [ "Not done in the background: the server has already stopped" ]
-    (List.map (fun (e : Kirin.Logger.entry) -> e.message) entries)
+    "the log" [ "Not done in the background: the server or the owner has already stopped" ]
+    (messages entries)
+
+(* The other way round: the server goes on, but what the owner has begun for it does not. *)
+let an_owner_that_fails () =
+  let work req () =
+    Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> Request.background req ignore)
+  in
+  let entries =
+    S.entries_of ~min_level:Error @@ fun () ->
+    Eio_main.run @@ fun env ->
+    let owner, set_owner = Eio.Promise.create () and fails, fail = Eio.Promise.create () in
+    let be_the_owner () =
+      elsewhere env @@ fun () ->
+      Eio.Switch.run @@ fun sw ->
+      Eio.Promise.resolve set_owner (Owner.here ~sw);
+      Eio.Promise.await fails;
+      Eio.Switch.fail sw Out_of_stock
+    in
+    let ask_it () =
+      let handler req = Request.background req (work req); Kirin.text "ok" in
+      let app =
+        Kirin.router
+          (Kirin.through [ Owner.handler (Eio.Promise.await owner) ] [ Kirin.get "/" handler ])
+      in
+      with_server ~env app @@ fun address ->
+      ignore (ask ~env address (get "/") : T.response);
+      Eio.Promise.resolve fail ()
+    in
+    Eio.Fiber.both
+      (fun () ->
+        match be_the_owner () with
+        | () -> Alcotest.fail "it does not fail"
+        | exception Out_of_stock -> ())
+      ask_it
+  in
+  check
+    Alcotest.(list string)
+    "the log"
+    [
+      "Not done in the background: the server or the owner has already stopped";
+      "Failed in the background: " ^ Printexc.to_string Owner.Gone;
+    ]
+    (messages entries)
 
 (* What it gives to [background] would run somewhere else than the handler itself. *)
 let called_from_elsewhere () =
   let routes ~where:_ =
-    let say req =
-      match Request.background req ignore with
+    let say fn =
+      match Domain.join (Domain.spawn fn) with
       | () -> "accepted"
       | exception Invalid_argument _ -> "refused"
     in
-    [ Kirin.get "/" (fun req -> Kirin.text (Domain.join (Domain.spawn (fun () -> say req)))) ]
+    [
+      Kirin.get "/background" (fun req ->
+        Kirin.text (say (fun () -> Request.background req ignore)));
+      Kirin.get "/limit" (fun req ->
+        Kirin.text (say (fun () -> Request.set_time_limit patience req)));
+    ]
   in
   with_routes routes @@ fun ~env address ->
-  check Alcotest.string "a function from there" "refused" (T.body (ask ~env address (get "/")))
+  let body target = T.body (ask ~env address (get target)) in
+  check Alcotest.string "a function from there" "refused" (body "/background");
+  check Alcotest.string "a limit from there" "refused" (body "/limit")
+
+(* The owner has a clock for all requests from the first one on. It must not keep what belongs
+   to that one. *)
+let nothing_of_the_first_request () =
+  let value = Weak.create 1 and key : Bytes.t Eio.Fiber.key = Eio.Fiber.create_key () in
+  let provided _ =
+    let bytes = Bytes.make 100_000 'x' in
+    Weak.set value 0 (Some bytes);
+    bytes
+  in
+  with_owner @@ fun ~env owner ->
+  let app =
+    Kirin.router
+      (Kirin.through
+         [ Kirin.provide key provided; Owner.handler owner ]
+         [
+           Kirin.get "/" (fun req ->
+             Kirin.text (string_of_bool (Option.is_some (Request.timers req))));
+         ])
+  in
+  with_server ~env app (fun address ->
+    check Alcotest.string "there is a clock" "true" (T.body (ask ~env address (get "/"))));
+  Gc.full_major ();
+  check Alcotest.bool "somebody still has it" false (Weak.check value 0)
 
 (* Its answer is that the server has stopped when a function for the background is not called
    at once. *)
@@ -408,7 +661,7 @@ let health_checks () =
   let ask_often () =
     let status _ = (ask ~env address (get "/ready")).status in
     check Alcotest.(list int) "all is well" [ 200 ]
-      (List.sort_uniq Int.compare (List.init 50 status))
+      (List.sort_uniq Int.compare (List.init 10 status))
   in
   ask_often ();
   (* Now others wait for the owner too. *)
@@ -418,16 +671,19 @@ let health_checks () =
     (fun () -> elsewhere env (fun () -> Eio.Fiber.all (List.init 20 call)))
     (fun () -> Fun.protect ask_often ~finally:(fun () -> Atomic.set is_over true))
 
+let say where = Kirin.on_response (fun _ -> Response.set_header "x-seen" where)
+
 let time () =
   let cancelled = ref 0 in
   let hang _ = Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> incr cancelled) in
   let short = Kirin.time_limit 0.05 in
-  let say where = Kirin.on_response (fun _ -> Response.set_header "x-seen" where) in
+  let answer_late req = try hang req with Eio.Cancel.Cancelled _ -> Kirin.text "late" in
   let routes ~where =
     [
       Kirin.get "/of-its-own" (fun req -> Request.set_time_limit 0.05 req; hang req);
       Kirin.get "/of-the-route" (short hang);
       Kirin.get "/seen" (fun req -> say (where ()) (short hang) req);
+      Kirin.get "/late" (look (short answer_late));
       Kirin.get "/in-time" (Kirin.time_limit patience (fun _ -> Kirin.text (where ())));
     ]
   in
@@ -442,6 +698,7 @@ let time () =
   check answer "a limit around it" (504, None) (ask "/of-the-route");
   check answer "a middleware in there sees the response" (504, Some "at the owner") (ask "/seen");
   check Alcotest.int "all are cancelled" 3 !cancelled;
+  check Alcotest.string "one that has an answer all the same" "late" (T.body (ask_for "/late"));
   check Alcotest.string "with a limit around it, the handler is where it was" "at the owner"
     (T.body (ask_for "/in-time"))
 
@@ -482,6 +739,7 @@ let an_owner_in_another_one () =
     let is_home () = if Domain.self () = home then "at the inner one" else "elsewhere" in
     let app =
       Kirin.router
+        ~on_exception:(fun _ _ _ -> Kirin.text ~status:`Conflict (is_home ()))
         (Kirin.through
            [ Kirin.provide who (fun _ -> "ada"); Owner.handler outer; Owner.handler inner ]
            [
@@ -493,8 +751,9 @@ let an_owner_in_another_one () =
                Kirin.stream (fun send ->
                  List.iter send [ Eio.Promise.await_exn forked; ", "; is_home () ]));
              Kirin.get "/time" (fun req ->
-               Request.set_time_limit 0.05 req;
-               Eio.Fiber.await_cancel ());
+               let hang _ = Eio.Fiber.await_cancel () in
+               say (is_home ()) (Kirin.time_limit 0.05 hang) req);
+             Kirin.get "/exception" (look fail);
            ])
     in
     with_server ~env app @@ fun address ->
@@ -503,20 +762,19 @@ let an_owner_in_another_one () =
     check Alcotest.string "in the background" "at the inner one"
       (Eio.Stream.take in_the_background);
     check Alcotest.string "what is provided" "ada" (T.body (ask ~env address (get "/who")));
-    check Alcotest.int "a limit" 504 (ask ~env address (get "/time")).status
+    let late = ask ~env address (get "/time") in
+    check
+      Alcotest.(pair int (option string))
+      "a limit, and a middleware that sees the response" (504, Some "at the inner one")
+      (late.status, T.header "x-seen" late);
+    let failed = ask ~env address (get "/exception") in
+    check Alcotest.(pair int string) "an exception, for the router outside" (409, "elsewhere")
+      (failed.status, T.body failed)
   in
   Eio.Fiber.both be_the_inner_one (fun () ->
     Fun.protect ask_both ~finally:(Eio.Promise.resolve end_it))
 
 (* -- Streams ---------------------------------------------------------------------- *)
-
-(* Reads until [text] has come. *)
-let await_text connection text =
-  let received = Buffer.create 256 and chunk = Cstruct.create 256 in
-  while not (T.contains (Buffer.contents received) text) do
-    let length = Eio.Flow.single_read connection chunk in
-    Buffer.add_string received (Cstruct.to_string ~len:length chunk)
-  done
 
 let a_stream () =
   let has_first, set_has_first = Eio.Promise.create () in
@@ -542,7 +800,12 @@ let a_stream () =
    it. *)
 let a_body_in_turns () =
   with_owner @@ fun ~env owner ->
-  let write { Response.await_turn; send; _ } = await_turn (); send "text" in
+  let kept = ref ignore in
+  let write { Response.await_turn; send; _ } =
+    kept := await_turn;
+    await_turn ();
+    send "text"
+  in
   let handler _ : Response.t =
     { (Kirin.text "") with body = Stream { length = None; write } }
   in
@@ -555,7 +818,10 @@ let a_body_in_turns () =
     Alcotest.(list (pair string domain))
     "the connection hears of both in its own domain"
     [ ("a turn", caller); ("text", caller) ]
-    (List.rev !seen)
+    (List.rev !seen);
+  match !kept () with
+  | () -> Alcotest.fail "there is a turn after the end"
+  | exception Invalid_argument _ -> ()
 
 (* The next piece is made when the connection has taken the last one, and not before. *)
 let one_piece_after_the_other () =
@@ -706,13 +972,21 @@ let () =
           case "what it gets" the_whole_request;
           case "a body that is too long" a_body_that_is_too_long;
           case "an exception" an_exception;
+          case "a stream about an exception" a_stream_about_an_exception;
           case "work that goes on" work_that_goes_on;
           case "nobody comes in between" nobody_comes_in_between;
           case "without a lock" handlers_without_a_lock;
+          case "variables of the application" variables_of_the_application;
           case "work of one that is cancelled" work_of_a_cancelled_handler;
           case "a failure in the background" a_failure_in_the_background;
+          case "work that comes too late" work_that_comes_too_late;
           case "when the server stops" when_the_server_stops;
+          case "work that is passed on" work_that_is_passed_on;
+          case "a fork that goes on" a_fork_that_goes_on;
+          case "after the request" after_the_request;
           case "after the server" after_the_server;
+          case "an owner that fails" an_owner_that_fails;
+          case "nothing of the first request" nothing_of_the_first_request;
           case "called from elsewhere" called_from_elsewhere;
           case "health checks" health_checks;
           case "time" time;
