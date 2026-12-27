@@ -20,6 +20,15 @@
 
      <!-- interface of Kirin.Schema -->
 
+   A document about changes shows how something was written before. The lines from a comment
+   that begins with [Before] to one that begins with [After] are left out:
+
+     (* Before *)
+     Kirin.query_opt "page" req
+
+     (* After *)
+     Kirin.query "page" req
+
    And there is <!-- not checked: WHY -->. *)
 
 type note =
@@ -63,8 +72,16 @@ let rec until ends taken = function
 
 let text_of lines = String.concat "\n" lines
 
-let blocks_of file text =
-  let lines = List.mapi (fun index line -> (index + 1, line)) (String.split_on_char '\n' text) in
+let numbered_lines text =
+  List.mapi (fun index line -> (index + 1, line)) (String.split_on_char '\n' text)
+
+(* The first section, up to the next heading of its level: in a document with a section for each
+   version, what is true now. *)
+let first_section lines =
+  let goes_on (_, line) = not (String.starts_with ~prefix:"## " line) in
+  List.to_seq lines |> Seq.drop_while goes_on |> Seq.drop 1 |> Seq.take_while goes_on |> List.of_seq
+
+let blocks_of file lines =
   let where number = Printf.sprintf "%s:%d" file number in
   (* A comment is for the block right after it, with nothing but empty lines between them. *)
   let rec read note found = function
@@ -90,6 +107,17 @@ let blocks_of file text =
   read None [] lines
 
 (* {1 An example} *)
+
+(* The lines keep their numbers. *)
+let without_the_past code =
+  let look is_past line =
+    let is_past =
+      String.starts_with ~prefix:"(* Before" line
+      || (is_past && not (String.starts_with ~prefix:"(* After" line))
+    in
+    (is_past, if is_past then "" else line)
+  in
+  String.split_on_char '\n' code |> List.fold_left_map look false |> snd |> String.concat "\n"
 
 (* What cannot begin anything, so it belongs to the lines above it. *)
 let goes_on : Parser.token -> bool = function
@@ -208,7 +236,7 @@ let anything = "module type Anything = sig val any : 'a end\n"
 let at file line text = Printf.sprintf "\n# %d %S\n%s\n" line file text
 
 let example file ~line ~declared:(declared_at, declarations) code =
-  let code = one_below_the_other code in
+  let code = one_below_the_other (without_the_past code) in
   let unknown = List.map (Printf.sprintf "let %s = Hole.any") (names_in (parsed Parse.implementation code)) in
   String.concat " "
     ([ "module _ (Hole : Anything) (Given : sig"; at file declared_at declarations; "end) = struct" ]
@@ -233,12 +261,15 @@ let checked file { line; note; code } =
   | None when describes_an_interface code -> Some (interface file ~line ~of_:"Kirin" code)
   | None -> Some (example file ~line ~declared:(line, "") code)
 
+let write path name ~part =
+  let lines = numbered_lines (In_channel.with_open_bin path In_channel.input_all) in
+  print_string anything;
+  List.iter (fun block -> Option.iter print_string (checked name block)) (blocks_of name (part lines))
+
 let () =
   match Sys.argv with
-  | [| _; path; name |] ->
-    let text = In_channel.with_open_bin path In_channel.input_all in
-    print_string anything;
-    List.iter (fun block -> Option.iter print_string (checked name block)) (blocks_of name text)
+  | [| _; path; name |] -> write path name ~part:Fun.id
+  | [| _; path; name; "--first-section" |] -> write path name ~part:first_section
   | _ ->
-    prerr_endline "usage: examples_of PATH NAME_OF_THE_DOCUMENT";
+    prerr_endline "usage: examples_of PATH NAME_OF_THE_DOCUMENT [--first-section]";
     exit 2
