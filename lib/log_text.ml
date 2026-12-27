@@ -14,10 +14,21 @@ let is_order = function
   | code when 0x2028 <= code && code <= 0x202E -> true
   | code -> 0x2066 <= code && code <= 0x2069
 
+(* These stay as they are. Most texts have no others, so they are copied together. *)
+let is_plain ~in_quotes = function
+  | '"' | '\\' -> not in_quotes
+  | char -> ' ' <= char && char <= '~'
+
 let escape buffer ~in_quotes text =
   let text = cut ~at:max_length text in
-  let rec from i =
-    if i < String.length text then begin
+  let length = String.length text in
+  let rec end_of_plain i =
+    if i < length && is_plain ~in_quotes text.[i] then end_of_plain (i + 1) else i
+  in
+  let rec from start =
+    let i = end_of_plain start in
+    Buffer.add_substring buffer text start (i - start);
+    if i < length then begin
       let decoded = String.get_utf_8_uchar text i in
       (* U+FFFD for what is not UTF-8. *)
       let char = Uchar.utf_decode_uchar decoded in
@@ -25,8 +36,8 @@ let escape buffer ~in_quotes text =
        | 0x09 -> Buffer.add_string buffer "\\t"
        | 0x0A -> Buffer.add_string buffer "\\n"
        | 0x0D -> Buffer.add_string buffer "\\r"
-       | 0x22 when in_quotes -> Buffer.add_string buffer "\\\""
-       | 0x5C when in_quotes -> Buffer.add_string buffer "\\\\"
+       | 0x22 -> Buffer.add_string buffer "\\\""
+       | 0x5C -> Buffer.add_string buffer "\\\\"
        | code when is_order code -> Printf.bprintf buffer "\\u%04x" code
        | _ -> Buffer.add_utf_8_uchar buffer char);
       from (i + Uchar.utf_decode_length decoded)

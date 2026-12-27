@@ -19,6 +19,12 @@ let patience = 100
    of them, a thread is left for the other one. *)
 let threads = 2
 
+(* So long rests a thread that has written, and finds all lines that have come meanwhile.
+   To wake it for every line takes more time than to make the line: it shares its domain
+   with the event loop, and one of them has to stop for the other. A line that comes after a
+   quiet time does not wait. *)
+let rest = 0.005
+
 type missing = { lines : int; say : int -> string }
 
 (* Lines on their way out. An exception can come from outside in the middle of that, such
@@ -276,6 +282,7 @@ let rec work t is_over =
   | None -> ()
   | Some queue ->
     write_all t queue Waiting;
+    Thread.delay rest;
     work t is_over
 
 (* A thread begins with the mask of the one that makes it. If it changed its own, a

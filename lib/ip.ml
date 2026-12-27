@@ -2,8 +2,16 @@ module Ipaddr = Eio.Net.Ipaddr
 
 type t = Ipaddr.v4v6
 
-let to_string ip = Format.asprintf "%a" Ipaddr.pp ip
 let raw (ip : t) = (ip :> string)
+
+(* Each line of the log has one, and most are of the first kind. A formatter takes much
+   longer. *)
+let to_string ip =
+  Ipaddr.fold ip
+    ~v4:(fun ip ->
+      let byte i = string_of_int (Char.code (raw ip).[i]) in
+      String.concat "." [ byte 0; byte 1; byte 2; byte 3 ])
+    ~v6:(fun ip -> Format.asprintf "%a" Ipaddr.pp ip)
 
 (* RFC 4291, section 2.5.5.2: the last four bytes are those of an IPv4 address. *)
 let v4_in_v6 = String.make 10 '\000' ^ "\255\255"

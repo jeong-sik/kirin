@@ -60,7 +60,7 @@ let write output n () = Output.write output [ Cstruct.create n ]
 
 (* The two ways to send something that belongs together. *)
 let pieces output = send output [ "head"; String.make 5000 'x' ]
-let a_slice output () = Output.send_slice output (fun _ -> 5000); 5000
+let a_slice output () = Output.send_slice output ~room:5000 (fun _ -> 5000); 5000
 
 let check_left name output expected =
   Alcotest.(check (option string)) (name ^ ": what is left behind") expected

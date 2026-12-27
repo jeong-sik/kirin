@@ -11,6 +11,7 @@ let () =
       ("field section", Test_field_section.tests);
       ("body", Test_body.tests);
       ("timers", Test_timers.tests);
+      ("slices", Test_slices.tests);
       ("output", Test_output.tests);
       ("date", Test_date.tests);
       ("inbox", Test_inbox.tests);
