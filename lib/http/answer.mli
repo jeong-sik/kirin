@@ -49,7 +49,8 @@ val asks_for_go_ahead : t -> bool
     {!Limits.t.body} and {!Limits.t.body_rate} let them. *)
 val await_body : t -> arrived:int -> go_ahead:(unit -> unit) -> (unit -> unit) -> unit
 
-(** [respond t ~sw ~body head] is the response of the handler. *)
+(** [respond t ~sw ~body head] is the response of the handler. The handler is not called
+    when the server had no room for the request, see {!Load.during_request}. *)
 val respond :
   t ->
   sw:Eio.Switch.t ->
@@ -68,11 +69,16 @@ val begins : t -> Http.Status.t -> unit
     no part of the request and of its time. *)
 val ends : t -> unit
 
-(** [write_body t ~length write send] runs the writer of a streamed body, with [send] for its
-    pieces. When [length] was announced, it raises for a body that is longer, before it sends
-    too much, and for one that is shorter. *)
+(** [write_body t ~length ~await_turn write send] runs the writer of a streamed body, with
+    [send] for its pieces. When [length] was announced, it raises for a body that is longer,
+    before it sends too much, and for one that is shorter. *)
 val write_body :
-  t -> length:int option -> (Response.streamed -> unit) -> (string -> unit) -> unit
+  t ->
+  length:int option ->
+  await_turn:(unit -> unit) ->
+  (Response.streamed -> unit) ->
+  (string -> unit) ->
+  unit
 
 (** [deliver t ~problem ~send ~cut outcome] answers with the first of these that can be sent:
     the response of the handler, the one that [on_failure] has for its failure, the status

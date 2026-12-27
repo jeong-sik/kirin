@@ -24,7 +24,8 @@ type now =
 val now : (unit -> file option) -> now
 
 (** [content ~may_grow file] opens [file] when it is sent, and reads 64 KiB at a
-    time. The file has to be the one that was found. With [may_grow] it may be
+    time, each when the connection can use them (see {!Response.streamed}). The file has
+    to be the one that was found. With [may_grow] it may be
     longer by now, like a log that somebody writes to, and what was there before
     is sent. Without it the file has to have the same size and time as before.
     Otherwise the body raises {!Unreadable}.

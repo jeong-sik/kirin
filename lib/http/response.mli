@@ -12,6 +12,13 @@ type streamed = {
   send : string -> unit;
       (** Sends the next bytes of the body, and returns when the operating
           system has taken them. *)
+  await_turn : unit -> unit;
+      (** Returns when the connection can use the next bytes. With HTTP/2 a hundred
+          responses share one, and each of them would have its next bytes in the memory
+          while the others are sent. So a function that takes them from somewhere else,
+          such as a file, waits for its turn first, and gets and sends them at once then:
+          only a few have their turn at the same time. It fails as [send] does, when
+          the client does not want to go on. With HTTP/1.1 it is always its turn. *)
   stopping : unit Eio.Promise.t;
       (** Resolved when the server wants to stop. It waits until the function
           has returned: a body without an end has to end then. *)
