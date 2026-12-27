@@ -119,6 +119,22 @@ let paused () =
   check "a pause without a limit" 120. (fun limit ->
     Timers.set limit infinity;
     Timers.paused limit (fun () -> sleep 20.);
+    sleep 100.);
+  check "no limit any more, since a pause" 120. (fun limit ->
+    Timers.paused limit (fun () -> sleep 20.; Timers.set limit infinity);
+    sleep 100.);
+  let pause limit seconds () = Timers.paused limit (fun () -> sleep seconds) in
+  check "two pauses at the same time" 25. (fun limit ->
+    sleep 2.;
+    Eio.Fiber.both (pause limit 10.) (pause limit 20.);
+    sleep 100.);
+  check "one that began in the other, and goes on" 28. (fun limit ->
+    sleep 2.;
+    Eio.Fiber.both (pause limit 10.) (fun () -> sleep 3.; pause limit 20. ());
+    sleep 100.);
+  check "one that began before a set, and one after it" 35. (fun limit ->
+    let start_again () = sleep 1.; Timers.set limit 4.; sleep 1.; pause limit 30. () in
+    Eio.Fiber.both (pause limit 5.) start_again;
     sleep 100.)
 
 (* 5 seconds in all: two pass before the part begins, and [after] when it has
@@ -151,6 +167,34 @@ let inside () =
     (fun limit -> Timers.set limit 50.; sleep 40.);
   check "no limit" ~limit:infinity ~after:100. "the part is done" ~takes:202.
     (fun _ -> sleep 100.)
+
+(* The second part begins a second after the first one, and hangs. *)
+let parts_at_the_same_time () =
+  with_timers @@ fun ~now ~sleep t ->
+  let check name ~first ~after expected ~takes =
+    let said () =
+      let part limit before takes () =
+        sleep before;
+        match Timers.inside limit (fun _ -> sleep takes) with
+        | Ok () -> "done"
+        | Error `Timeout -> "too long"
+      in
+      match
+        Timers.within t 5. (fun limit ->
+          sleep 2.;
+          let one, other = Eio.Fiber.pair (part limit 0. first) (part limit 1. 100.) in
+          sleep after;
+          one ^ ", " ^ other)
+      with
+      | Ok said -> said
+      | Error `Timeout -> "all of it took too long"
+    in
+    Alcotest.(check string) name expected (timed ~now name takes said)
+  in
+  check "the second gets what the limit has left" ~first:2. ~after:2.5 "done, too long"
+    ~takes:8.5;
+  check "and so do both when they hang" ~first:100. ~after:2.5 "too long, too long" ~takes:8.5;
+  check "then the limit goes on" ~first:2. ~after:100. "all of it took too long" ~takes:9.
 
 let after () =
   with_timers @@ fun ~now ~sleep t ->
@@ -242,6 +286,7 @@ let tests =
     Alcotest.test_case "set" `Quick set;
     Alcotest.test_case "paused" `Quick paused;
     Alcotest.test_case "inside" `Quick inside;
+    Alcotest.test_case "inside, at the same time" `Quick parts_at_the_same_time;
     Alcotest.test_case "after" `Quick after;
     Alcotest.test_case "shrinking" `Quick shrinking;
     Alcotest.test_case "rests without limits" `Quick rests;

@@ -8,7 +8,8 @@ type t = {
   mutable status : Http.Status.t option;
   mutable ended : (Application.ending * float) option;  (* how, and when *)
   mutable asks_for_go_ahead : bool;
-  mutable handler_time : Timers.limit option;
+  (* The limits of the handler: one inside of the other, or next to each other. *)
+  mutable handler_times : Timers.limit list;
   mutable waited : float;  (* seconds, for the body *)
 }
 
@@ -24,7 +25,7 @@ let run (transport : Transport.t) (application : Application.t) ~head ~start ~se
       status = None;
       ended = None;
       asks_for_go_ahead = Option.fold head ~none:false ~some:Head.expects_continue;
-      handler_time = None;
+      handler_times = [];
       waited = 0.;
     }
   in
@@ -90,9 +91,8 @@ let await_body t ~arrived ~go_ahead wait =
         | Ok () -> ()
         | Error `Timeout -> raise (Body.Failed Timed_out))
   in
-  match t.handler_time with
-  | Some limit -> Timers.paused limit wait_in_time
-  | None -> wait_in_time ()
+  (* Nobody knows here which part of the handler it is that waits. *)
+  List.fold_left (fun wait limit () -> Timers.paused limit wait) wait_in_time t.handler_times ()
 
 let failure_of exn backtrace : Application.failure =
   match exn with
@@ -109,14 +109,16 @@ let own_failure exn =
 
 let status_alone status = { Response.status; headers = Http.Header.init (); body = String "" }
 
-(* The time of [limit]. Waiting for the body stops only the limit that runs, so
-   [t] has to know which one that is. *)
+(* The time of [limit]. It stands still while the body is waited for, so [t] has to know
+   it. *)
 let rec time_of t limit : Application.time =
-  t.handler_time <- Some limit;
+  t.handler_times <- limit :: t.handler_times;
   let inside fn =
-    Fun.protect
-      (fun () -> Timers.inside limit (fun inner -> fn (time_of t inner)))
-      ~finally:(fun () -> t.handler_time <- Some limit)
+    Timers.inside limit (fun inner ->
+      Fun.protect
+        (fun () -> fn (time_of t inner))
+        ~finally:(fun () ->
+          t.handler_times <- List.filter (fun other -> other != inner) t.handler_times))
   in
   { set = Timers.set limit; inside }
 

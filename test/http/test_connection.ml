@@ -435,14 +435,16 @@ let slow_handlers () =
 (* A router gives a handler the time that is left, and answers for one that does
    not get through. The middlewares around it still have time for that. *)
 let time_for_a_part () =
-  let check name ?set ~takes expected at =
+  let check name ?set ?(beside = 0.) ~takes expected at =
     let respond ~sleep (r : Application.request) =
       sleep 10.;
       let part (time : Application.time) = Option.iter time.set set; sleep takes; C.text "ok" in
+      let another_part () = r.time.inside (fun _ -> sleep beside) in
       let response =
-        match r.time.inside part with
-        | Ok response -> response
-        | Error `Timeout -> C.text ~status:`Gateway_timeout "from the router"
+        match Eio.Fiber.pair another_part (fun () -> r.time.inside part) with
+        | Ok (), Ok response -> response
+        | Error `Timeout, Ok _ -> C.text "the other part was too slow"
+        | _, Error `Timeout -> C.text ~status:`Gateway_timeout "from the router"
       in
       sleep 15.;
       response
@@ -454,13 +456,14 @@ let time_for_a_part () =
   in
   check "in time" ~takes:19. (200, "ok") 44.;
   check "too slow" ~takes:100. (504, "from the router") 45.;
-  check "a longer limit" ~set:100. ~takes:90. (200, "ok") 115.
+  check "a longer limit" ~set:100. ~takes:90. (200, "ok") 115.;
+  check "too slow, next to one that is not" ~beside:5. ~takes:100. (504, "from the router") 45.
 
 (* While the client is slow the limit stands still that runs at the moment. *)
 let a_slow_body_for_a_part () =
   let check name respond =
     let limits = { Limits.default with body = 20.; handler = 30. } in
-    C.with_client ~limits (fun ~sleep r -> sleep 25.; respond r) @@ fun c ->
+    C.with_client ~limits (fun ~sleep r -> sleep 25.; respond ~sleep r) @@ fun c ->
     C.send c (announce ~headers:C.close 5);
     c.sleep 40.;
     C.send c "hello";
@@ -468,14 +471,20 @@ let a_slow_body_for_a_part () =
     check_answers name [ (200, "hello") ] c
   in
   let read (r : Application.request) = C.text (Body.to_string r.body) in
-  check "the part reads it" (fun r ->
+  let in_a_part (r : Application.request) =
     match r.time.inside (fun _ -> read r) with
     | Ok response -> response
-    | Error `Timeout -> C.text "too slow");
-  check "it is read after the part" (fun r ->
+    | Error `Timeout -> C.text "too slow"
+  in
+  check "the part reads it" (fun ~sleep:_ r -> in_a_part r);
+  check "it is read after the part" (fun ~sleep:_ r ->
     match r.time.inside ignore with
     | Ok () -> read r
-    | Error `Timeout -> C.text "too slow")
+    | Error `Timeout -> C.text "too slow");
+  check "one part reads it, and another one has ended" (fun ~sleep r ->
+    let another_part () = ignore (r.time.inside (fun _ -> sleep 1.) : (unit, _) result)
+    and part () = sleep 0.5; r.time.inside (fun _ -> sleep 1.; read r) in
+    snd (Eio.Fiber.pair another_part part) |> Result.value ~default:(C.text "too slow"))
 
 (* The client reads nothing, or stops half way. *)
 let stalled_clients () =

@@ -57,10 +57,12 @@ val expire : limit -> unit
 val cancel : limit -> unit
 
 (** [paused limit fn] is [fn ()]. The time it takes does not count, unless
-    {!set} was called meanwhile. *)
+    {!set} was called meanwhile. When several fibers do this at the same time,
+    [limit] goes on after the last of them. *)
 val paused : limit -> (unit -> 'a) -> 'a
 
 (** [inside limit fn] is {!within} for the time that [limit] has left. [limit]
     itself stands still meanwhile, as in {!paused}: whoever waits for [fn] can
-    still do something about a timeout. *)
+    still do something about a timeout. When it stands still already, [fn] gets
+    what it had left when that began. *)
 val inside : limit -> (limit -> 'a) -> ('a, [> `Timeout ]) result
