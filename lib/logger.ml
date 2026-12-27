@@ -224,5 +224,6 @@ let start sw =
   if Logs.reporter () == Logs.nop_reporter then Logs.set_reporter (reporter ());
   let stop = Log_writer.start () in
   Eio.Switch.on_release sw (fun () ->
-    (* In a thread, so that other fibers go on while this one waits for the reader. *)
-    Fun.protect ~finally:stop (fun () -> With_or_without_eio.in_thread Log_writer.flush))
+    (* In a thread, so that other fibers go on while this one waits for the reader. It does not
+       wait in line for one: a server also ends while calls hang that nobody can cancel. *)
+    Fun.protect ~finally:stop (fun () -> With_or_without_eio.in_extra_thread Log_writer.flush))

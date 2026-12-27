@@ -326,6 +326,93 @@ let test_after_a_cancellation () =
     Eio.Cancel.protect (fun () -> save "protected"));
   check (list string) "what is there" [ "protected" ] (Fs_compat.readdir (path ""))
 
+(* -- While a disk hangs -------------------------------------------------------------- *)
+
+let with_a_file f =
+  in_directory @@ fun path ->
+  Fs_compat.save (path "file") "content";
+  f (fun () -> Fs_compat.load (path "file"))
+
+(* The event loop of [Eio_mock] has no threads. *)
+let test_mock_loop () =
+  with_a_file @@ fun load ->
+  check string "it just reads" "content" (Eio_mock.Backend.run load)
+
+(* As many calls have a thread as ever, and no more. *)
+let check_places load =
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  check bool "one more waits in line" true (Hanging_disk.waits_in_line load)
+
+let test_line () =
+  with_a_file @@ fun load ->
+  Hanging_disk.while_it_hangs (fun answer ->
+    check bool "there is no thread for one more" true (Hanging_disk.waits_in_line load);
+    let in_turn _ () = check string "one after the other gets one" "content" (load ()) in
+    Eio.Fiber.both (fun () -> Eio.Fiber.all (List.init 100 in_turn)) answer);
+  check_places load
+
+let test_places_come_back () =
+  with_a_file @@ fun load ->
+  for _ = 1 to Hanging_disk.places do
+    match Fs_compat.load "/there/is/no/such/file" with
+    | (_ : string) -> fail "there is one"
+    | exception Sys_error _ -> ()
+  done;
+  check_places load;
+  Hanging_disk.while_it_hangs (fun _ ->
+    for _ = 1 to Hanging_disk.places do
+      check bool "it leaves the line" true (Hanging_disk.waits_in_line load)
+    done);
+  check_places load
+
+(* The client has left, but the thread of its request still waits for the disk. *)
+let test_cancelled_while_it_hangs () =
+  with_a_file @@ fun load ->
+  in_directory @@ fun path ->
+  Unix.mkfifo (path "pipe") 0o600;
+  let leave context () =
+    let other_end = Hanging_disk.other_end (path "pipe") in
+    Fun.protect ~finally:(fun () -> Unix.close other_end) @@ fun () ->
+    Eio.Cancel.cancel context Exit;
+    Eio.Cancel.protect (fun () ->
+      check bool "nobody gets its place" true (Hanging_disk.waits_in_line load))
+  in
+  Hanging_disk.while_it_hangs (fun answer ->
+    answer ();
+    match
+      Eio.Cancel.sub (fun context ->
+        Eio.Fiber.both (fun () -> ignore (Fs_compat.load (path "pipe") : string)) (leave context))
+    with
+    | () -> ()
+    | exception Eio.Cancel.Cancelled Exit -> ());
+  check_places load
+
+let test_another_domain () =
+  Eio_main.run @@ fun env ->
+  let elsewhere f = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) f in
+  with_a_file @@ fun load ->
+  Hanging_disk.while_it_hangs (fun answer ->
+    check bool "there is no thread there either" true
+      (elsewhere (fun () -> Hanging_disk.waits_in_line load));
+    let in_line, is_in_line = Eio.Promise.create () in
+    let text = ref "" in
+    Eio.Fiber.both
+      (fun () ->
+        elsewhere (fun () ->
+          Eio.Fiber.both (fun () -> text := load ()) (Eio.Promise.resolve is_in_line)))
+      (fun () ->
+        Eio.Promise.await in_line;
+        answer ());
+    check string "until a call of this one has ended" "content" !text);
+  check_places load
+
+(* Nobody can wait in line there. *)
+let test_another_domain_without_an_event_loop () =
+  with_a_file @@ fun load ->
+  Hanging_disk.while_it_hangs (fun _ ->
+    check string "it just reads" "content" (Domain.join (Domain.spawn load)));
+  check_places load
+
 let cases =
   [
     "save creates parent dirs", test_save_creates_parent_dirs;
@@ -356,6 +443,14 @@ let with_other_requests =
     "a request has ended before", test_after_a_cancellation;
   ]
 
+let while_a_disk_hangs =
+  [
+    "the next calls wait in line", test_line;
+    "places come back", test_places_come_back;
+    "a request ends while its call hangs", test_cancelled_while_it_hangs;
+    "a domain without an event loop", test_another_domain_without_an_event_loop;
+  ]
+
 let () =
   let group = List.map (fun (name, test) -> test_case name `Quick test) in
   let in_an_event_loop (name, test) = name, fun () -> Eio_main.run (fun _ -> test ()) in
@@ -366,4 +461,9 @@ let () =
       [
         "without an event loop", group (cases @ [ "a full disk", test_full_disk ]);
         "in an event loop", group (List.map in_an_event_loop (cases @ with_other_requests));
+        "in the event loop of a test", group [ "load", test_mock_loop ];
+        ( "while a disk hangs",
+          group
+            (List.map in_an_event_loop while_a_disk_hangs
+             @ [ "another domain", test_another_domain ]) );
       ]

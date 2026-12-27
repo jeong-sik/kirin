@@ -2272,7 +2272,9 @@ that return a `result`, such as the ones of `Db`, belong into the new
 
 `set_fs` and `get_fs` are gone (#170, #190). Wherever an event loop runs, each function
 works in a thread, and the other fibers go on. That was so only after a call of `set_fs`.
-A request that is cancelled meanwhile waits until the function has come to its end.
+At most 64 calls do so at the same time, and the next ones wait in line. A request that is
+cancelled there leaves the line at once. When its function has a thread already, the request
+waits until that has come to its end.
 
 In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
 Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too

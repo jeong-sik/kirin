@@ -506,6 +506,14 @@ So the number has to be higher than `max_connections`, with room for files, data
 requests to others: `LimitNOFILE=65536` for systemd, `--ulimit nofile=65536` for Docker. On
 macOS a program cannot wait for more than 10,240 descriptors, whatever `ulimit -n` says.
 
+### A Disk That Hangs
+
+A disk in the network can stop answering. kirin reads and writes files in threads, so pages
+that need no file go on. At most 64 calls have a thread at the same time, because the system
+does not give endless ones. While all of them hang, a request that needs a file waits in line,
+and gets a 504 when the [time of its handler](#limits) is over. A download that has begun
+stands still. The requests of those 64 have to wait for the disk: nothing can end such a call.
+
 ### What happens when something fails
 
 - A handler that raises is answered with 500, and one that takes too long with
@@ -1851,7 +1859,8 @@ val Static.live :
 ```
 
 `live` looks at the disk for each request: in development, and for files that users
-upload. `url` returns the name without a hash, so the same pages work with both.
+upload. When that disk [hangs](#a-disk-that-hangs), pages without files go on. `url` returns
+the name without a hash, so the same pages work with both.
 
 A page or an SVG that a user uploads can run scripts, and they may do what every page
 of its host may do. So show uploads on a host of their own, or as downloads:
@@ -4025,7 +4034,8 @@ in another of these forms already gets a 304 for that one.
   so that a browser refuses it: it would need more than 8 MB to read it (RFC 9659).
 - A body of more than 64 KiB is compressed in a thread, or on another domain with `~pool`.
   Other requests go on when the function lets go of the lock of OCaml meanwhile, as this one
-  does.
+  does. The threads are those for files, so without `~pool` such a body waits too while a
+  [disk hangs](#a-disk-that-hangs).
 - When the function raises, the client gets the page as it is, and the log has the exception.
   `Static.load_exn` raises it, so the program does not start.
 - For brotli opam has `conf-brotli` only, which looks for the C library. A function of your

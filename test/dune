@@ -189,8 +189,8 @@
 
 (test
  (name test_fs_compat)
- (modules test_fs_compat temp_files)
- (libraries kirin alcotest eio eio_main unix))
+ (modules test_fs_compat hanging_disk temp_files)
+ (libraries kirin alcotest eio eio.mock eio_main unix))
 
 ; Files, and what a request asks about a version of them.
 
@@ -216,7 +216,7 @@
 
 (test
  (name test_compress)
- (modules test_compress)
+ (modules test_compress hanging_disk temp_files)
  (libraries kirin alcotest eio eio.mock eio_main http test_responses test_served unix))
 
 (tests
@@ -432,7 +432,7 @@
 
 (test
  (name test_server)
- (modules test_server)
+ (modules test_server hanging_disk temp_files)
  (libraries kirin kirin_http alcotest cstruct eio eio_main test_socket unix uri yojson))
 
 (test
