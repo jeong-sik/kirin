@@ -55,8 +55,8 @@ kirin-webrtc and kirin-browser.")
   (bisect_ppx (and (>= "2.8") :with-dev-setup))
   (alcotest (and (>= "1.7.0") :with-test))
   (fmt :with-test)
-  (qcheck-core (and (>= "0.21") :with-test))
-  (qcheck-alcotest (and (>= "0.21") :with-test)))
+  (qcheck-core (and (>= "0.90") :with-test))
+  (qcheck-alcotest (and (>= "0.90") :with-test)))
  (tags
   (web eio http framework websocket sse templates)))
 
@@ -132,8 +132,8 @@ kirin-webrtc and kirin-browser.")
   (decompress :with-test)
   (http :with-test)
   (mtime :with-test)
-  (qcheck-core (and (>= "0.21") :with-test))
-  (qcheck-alcotest (and (>= "0.21") :with-test))))
+  (qcheck-core (and (>= "0.90") :with-test))
+  (qcheck-alcotest (and (>= "0.90") :with-test))))
 
 (package
  (name kirin-db)
@@ -159,8 +159,8 @@ kirin-webrtc and kirin-browser.")
   (eio_main :with-test)
   (http :with-test)
   (postgresql :with-test)
-  (qcheck-core (and (>= "0.21") :with-test))
-  (qcheck-alcotest (and (>= "0.21") :with-test))))
+  (qcheck-core (and (>= "0.90") :with-test))
+  (qcheck-alcotest (and (>= "0.90") :with-test))))
 
 (package
  (name kirin-postgresql)

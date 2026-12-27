@@ -27,8 +27,8 @@ depends: [
   "decompress" {with-test}
   "http" {with-test}
   "mtime" {with-test}
-  "qcheck-core" {>= "0.21" & with-test}
-  "qcheck-alcotest" {>= "0.21" & with-test}
+  "qcheck-core" {>= "0.90" & with-test}
+  "qcheck-alcotest" {>= "0.90" & with-test}
   "odoc" {with-doc}
 ]
 build: [
