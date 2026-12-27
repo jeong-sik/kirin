@@ -429,16 +429,45 @@ let hanging_handler () =
   ends app "SIGALRM";
   Unix.close socket
 
-(* As the first process of a container, which Linux protects from signals. *)
-let hanging_in_a_container () =
+(* As the first process of a container, which Linux protects from signals. [stop ()] sends
+   SIGTERM to that one. *)
+let in_a_container ?mode arguments fn =
   if Sys.getenv_opt "KIRIN_TEST_NAMESPACES" = None then Alcotest.skip ();
   let through = [ "unshare"; "--user"; "--pid"; "--fork"; "--kill-child" ] in
-  with_app ~through ~mode:"hang" [ "cleanup=0.5" ] @@ fun app ->
+  with_app ~through ?mode arguments @@ fun app ->
+  let stop () =
+    let children = Printf.sprintf "/proc/%d/task/%d/children" app.pid app.pid in
+    let first_process =
+      Scanf.sscanf (In_channel.with_open_bin children In_channel.input_all) "%d" Fun.id
+    in
+    Unix.kill first_process Sys.sigterm
+  in
+  fn app ~stop
+
+let hanging_in_a_container () =
+  in_a_container ~mode:"hang" [ "cleanup=0.5" ] @@ fun app ~stop ->
   ignore (port app : int);
-  let children = Printf.sprintf "/proc/%d/task/%d/children" app.pid app.pid in
-  let first_process = Scanf.sscanf (In_channel.with_open_bin children In_channel.input_all) "%d" Fun.id in
-  Unix.kill first_process Sys.sigterm;
+  stop ();
   ends app ~saying:[ "stopped"; "hanging" ] "exit 142"
+
+(* The server goes on without a thread that waits for a disk, but the switch of the program
+   does not. *)
+let ends_without_its_thread app ~stop how =
+  let socket = connect_exn (port app) in
+  ask socket "/hang-in-a-thread";
+  says app "hanging";
+  stop ();
+  ends app ~saying:[ "stopped" ] how;
+  Unix.close socket
+
+let little_time = [ "grace=0.1"; "cleanup=0.5" ]
+
+let hanging_thread () =
+  with_app little_time @@ fun app ->
+  ends_without_its_thread app ~stop:(fun () -> signal app Sys.sigterm) "SIGALRM"
+
+let hanging_thread_in_a_container () =
+  in_a_container little_time @@ fun app ~stop -> ends_without_its_thread app ~stop "exit 142"
 
 let two_servers () =
   with_app ~mode:"two" [] @@ fun app ->
@@ -617,6 +646,8 @@ let () =
           case "a switch that hangs" (hanging "hang-at-close");
           case "a handler that hangs" hanging_handler;
           case "a cleanup that hangs in a container" hanging_in_a_container;
+          case "a thread that hangs" hanging_thread;
+          case "a thread that hangs in a container" hanging_thread_in_a_container;
           case "two servers" two_servers;
           case "a hurried server and a patient one" hurried_and_patient;
           case "a schedule" schedule;

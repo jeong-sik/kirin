@@ -63,6 +63,8 @@ let routes =
            say "working";
            Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> say "cancelled"));
          Kirin.get "/hang" (fun _ -> hang ());
+         (* Like a disk that does not answer. The domain goes on. *)
+         Kirin.get "/hang-in-a-thread" (fun _ -> Eio_unix.run_in_systhread hang);
          Kirin.get "/meet" meet;
          (* Like a statement that a database has not answered yet. *)
          Kirin.get "/stuck" (fun _ ->
