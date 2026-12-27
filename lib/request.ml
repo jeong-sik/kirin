@@ -17,6 +17,7 @@ type scheme = [ `Http | `Https ]
 type home = {
   calls : Calls.t;
   hold_server : (unit -> unit) -> bool;
+  catch_up : unit -> unit;
 }
 
 (* What is found out about a request on its way, for all copies of it. *)
