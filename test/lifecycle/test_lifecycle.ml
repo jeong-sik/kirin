@@ -281,14 +281,14 @@ let running_request () =
   check_response "the whole response" ~closes:true (200, "done") (response socket);
   ends app ~saying:good_end "exit 0"
 
-let waiting_request () =
-  with_app [] @@ fun app ->
+let waiting_request ?mode () =
+  with_app ?mode [] @@ fun app ->
   let _, socket = stopped_at_work app "/until-the-end" in
   check_response "it hears of the end" ~closes:true (200, "nothing new") (response socket);
   ends app ~saying:good_end "exit 0"
 
-let too_slow () =
-  with_app [ "grace=0.3" ] @@ fun app ->
+let too_slow ?mode () =
+  with_app ?mode [ "grace=0.3" ] @@ fun app ->
   let _, socket = stopped_at_work app "/endless" in
   Alcotest.(check string) "no response" "" (everything socket);
   ends app ~saying:("cancelled" :: good_end) "exit 0";
@@ -337,12 +337,18 @@ let several_domains () =
   check_response "another domain works too" (200, "together") (response first);
   List.iter Unix.close (first :: others)
 
-let background () =
-  with_app [] @@ fun app ->
+let background ?mode () =
+  with_app ?mode [] @@ fun app ->
   let port = port app in
   check_response "at once" (200, "soon") (get port "/later");
   signal app Sys.sigterm;
   ends app ~saying:("sent the mail" :: good_end) "exit 0"
+
+(* The handlers run in another domain than the server. The program ends the same way. *)
+let with_an_owner () =
+  waiting_request ~mode:"owner" ();
+  background ~mode:"owner" ();
+  too_slow ~mode:"owner" ()
 
 (* A trace does not lose its end. *)
 let last_spans () =
@@ -602,11 +608,12 @@ let () =
         [
           case "idle" idle;
           case "a running request" running_request;
-          case "a request that waits" waiting_request;
-          case "a request that is too slow" too_slow;
+          case "a request that waits" (fun () -> waiting_request ());
+          case "a request that is too slow" (fun () -> too_slow ());
           case "a request that cannot be cancelled" stuck;
           case "event streams in several domains" streams;
-          case "background work" background;
+          case "background work" (fun () -> background ());
+          case "with an owner" with_an_owner;
           case "the last spans" last_spans;
           case "spans that nobody takes" spans_that_nobody_takes;
           case "spans that nobody reads" spans_that_nobody_reads;

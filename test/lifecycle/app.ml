@@ -96,6 +96,16 @@ let run ?(close = fun () -> say "closed the database") ?(after = ignore) () =
   say "stopped";
   after ()
 
+(* All handlers run in the first domain, and the server in another one. *)
+let with_an_owner () =
+  in_a_switch @@ fun ~sw ~env ->
+  Eio.Switch.on_release sw (fun () -> say "closed the database");
+  let owner = Kirin.Owner.here ~sw in
+  Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+    Eio.Switch.run (fun sw ->
+      Kirin.run ~config ~on_ready ~sw ~env (Kirin.Owner.handler owner routes)));
+  say "stopped"
+
 (* The exporter of API.md. *)
 let export ~env spans =
   let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
@@ -195,6 +205,7 @@ let () =
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
+  | "owner" -> with_an_owner ()
   | "hurried-and-patient" -> hurried_and_patient ()
   | "schedule" -> schedule_in_another_domain (fun () -> Eio_unix.sleep 0.5)
   | "server-and-schedule" -> server_and_schedule (fun () -> Eio_unix.sleep 0.5)
