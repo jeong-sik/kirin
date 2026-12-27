@@ -34,6 +34,14 @@ let a_request ?(meth = "GET") path =
 let request t ?ends ?meth ?(more = []) stream path =
   fields t ?ends stream (a_request ?meth path @ more)
 
+(* In one piece, so the server knows all of them before it answers the first one. *)
+let requests t list =
+  send t (fun out ->
+    List.iter
+      (fun (stream, path) ->
+        Frame.fields out ~stream ~ends_stream:true (encoded t (a_request path)))
+      list)
+
 let data_frame ~ends stream s =
   let length = String.length s in
   let frame = Cstruct.create (Frame.header_size + length) in
@@ -396,9 +404,7 @@ let forks () =
     else C.stream (fun send -> send "now"; send (Eio.Promise.await_exn result))
   in
   with_client ~limits:patient respond @@ fun t ->
-  request t 1 "/awaited";
-  request t 3 "/given-up";
-  request t 5 "/forgotten";
+  requests t [ 1, "/awaited"; 3, "/given-up"; 5, "/forgotten" ];
   check "what does not need it" t
     [
       "1: 200"; "3: 200"; "5: 200"; {|1: data "now"|}; {|3: data "now"|};
@@ -474,9 +480,7 @@ let windows () =
     C.text (if r.target.path = "/long" then "abcdef" else "ok")
   in
   with_client ~limits ~settings:[ Initial_window_size 3 ] respond @@ fun t ->
-  request t 1 "/long";
-  request t 3 "/";
-  request t 5 "/long";
+  requests t [ 1, "/long"; 3, "/"; 5, "/long" ];
   check "as much as it may" t
     [
       "1: 200"; "3: 200"; "5: 200"; {|1: data "abc"|}; {|3: data "ok", the end|};
