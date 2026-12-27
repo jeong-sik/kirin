@@ -51,23 +51,32 @@ not want to install:
 
 | Package | For | Needs |
 |---|---|---|
-| `kirin` | HTTP/1.1 and HTTP/2, handlers, pages, forms, events, files, sessions, logs, MCP | eio, yojson and a few small libraries |
+| `kirin` | HTTP/1.1 and HTTP/2, handlers, pages, forms, events, files, sessions, passwords, logs, MCP | eio, yojson and a few small libraries |
 | `kirin-tls` | HTTPS | tls, x509 |
 | `kirin-client` | requests to other servers | `kirin-tls`, the certificates of the system |
 | `kirin-testing` | an application in a test, without a socket | `kirin-client` |
-| `kirin-db` | PostgreSQL and SQLite, migrations | caqti |
+| `kirin-oauth` | logins at another site, signed tokens (JWT) | mirage-crypto-pk and -ec, and so GMP |
+| `kirin-db` | PostgreSQL and SQLite, migrations, sessions in a table | caqti |
+| `kirin-postgresql` | the driver, and the errors that only PostgreSQL has | `kirin-db`, libpq |
 | `kirin-graphql` | a schema of GraphQL as a route | graphql |
 | `kirin-grpc` | a server for gRPC | grpc-direct |
-| `kirin-webrtc` | connections from browser to browser | ocaml-webrtc |
+| `kirin-webrtc` | a program that is one end of a WebRTC connection | ocaml-webrtc |
 | `kirin-browser` | code for the browser in OCaml | js_of_ocaml |
 
-- What is needed is the only reason for a package. htmx and MCP need nothing that `kirin`
-  does not have, so they are libraries in there.
+- What is needed is the only reason for a package. htmx, MCP, sessions, and the server that
+  brings browsers together for a call need nothing that `kirin` does not have, so they are
+  in there.
+- The name of a package, of its library and of its module are the same: `kirin-db` is the
+  library `kirin-db` and the module `Kirin_db`. Nothing of a package appears in `Kirin`,
+  whether it is installed or not.
 - Two of these libraries, `grpc-direct` and `ocaml-webrtc`, are not in the public opam
-  repository. Today every application has to pin them, also one that has never heard of gRPC.
+  repository. Without packages every application has to pin them, also one that has never
+  heard of gRPC.
 - Optional dependencies of one package (`depopts`) are the other way, and were tried in
   [#70](https://github.com/jeong-sik/kirin/pull/70). Then an application cannot say that it
   needs a part, and `kirin` is built again whenever one of these libraries is installed.
+- A test belongs to the package that needs the most. So the tests of `kirin` need no other
+  package, and no two packages need each other.
 
 ## 3. The HTTP engine
 
