@@ -124,12 +124,18 @@ jobs:
       with:
         node-version: 22
 
-    - name: Check WebRTC signaling with pages in a browser
+    - name: Check pages of the examples in a browser
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
       timeout-minutes: 5
       run: |
-        opam exec -- dune build ./examples/webrtc_chat/main.exe
-        node test/browser/webrtc_chat.mjs
+        opam exec -- dune build ./examples/webrtc_chat/main.exe ./examples/api/main.exe
+        node test/browser/examples.mjs
+
+    - name: Check an OpenAPI document with the JSON Schema of the standard
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      run: |
+        opam exec -- dune exec ./test/openapi/print_document.exe > "$RUNNER_TEMP/openapi.json"
+        npx --yes --package @seriousme/openapi-schema-validator@2.12.0 validate-api "$RUNNER_TEMP/openapi.json"
 
     - name: Check HTTP/2 and TLS with h2spec, Node, curl and OpenSSL
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
