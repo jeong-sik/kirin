@@ -212,7 +212,7 @@ jobs:
     - name: Install kirin alone
       run: |
         opam install kirin -y
-        for package in caqti graphql grpc-direct js_of_ocaml ocaml-webrtc tls zarith; do
+        for package in caqti graphql_parser grpc-direct js_of_ocaml ocaml-webrtc tls zarith; do
           if opam list --check --installed "$package"; then
             echo "::error::kirin brings $package"
             exit 1
