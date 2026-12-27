@@ -1,0 +1,106 @@
+name: Probe
+on:
+  push:
+    branches: [ build/packages ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install kirin alone
+      run: |
+        opam install kirin -y
+        for package in caqti graphql grpc-direct js_of_ocaml ocaml-webrtc tls zarith; do
+          if opam list --check --installed "$package"; then
+            echo "::error::kirin brings $package"
+            exit 1
+          fi
+        done
+
+    - name: Build the examples that need no more
+      run: |
+        cp -r examples "$RUNNER_TEMP/programs"
+        echo '(lang dune 3.16)' > "$RUNNER_TEMP/programs/dune-project"
+        # The others name a package such as kirin-tls.
+        grep -rl 'kirin-' --include=dune "$RUNNER_TEMP/programs" | xargs rm
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+    - name: Ask one of them for a page
+      run: |
+        "$RUNNER_TEMP/programs/_build/default/hello_world/main.exe" &
+        curl -sSf --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:3000/
+        kill $!
+        wait $!
+
+    - name: Install the other packages
+      run: opam install . -y
+
+    - name: Build all examples
+      run: |
+        cp -r examples/. "$RUNNER_TEMP/programs"
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+  opam-files:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install dependencies
+      run: opam install . opam-dune-lint --deps-only --with-test -y
+
+    - name: Compare the libraries of dune with the opam files
+      run: |
+        opam install opam-dune-lint -y
+        opam exec -- opam-dune-lint
+
+  oldest-versions:
+    runs-on: ubuntu-latest
+    env:
+      OPAMCRITERIA: +removed,+count[version-lag,solution]
+      OPAMFIXUPCRITERIA: +removed,+count[version-lag,solution]
+      OPAMUPGRADECRITERIA: +removed,+count[version-lag,solution]
+      # Without kirin-grpc and kirin-webrtc: what they need does not say which versions of
+      # its own libraries are too old.
+      PACKAGES: kirin,kirin-tls,kirin-client,kirin-oauth,kirin-db,kirin-postgresql,kirin-graphql,kirin-browser
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.2'
+
+    - name: Install dependencies
+      run: |
+        opam install ./kirin{,-tls,-client,-oauth,-db,-postgresql,-graphql,-browser}.opam --deps-only --with-test -y
+        opam list --installed --columns=name,version
+
+    - name: Build
+      run: opam exec -- dune build -p "$PACKAGES" @install
+
+    - name: Start PostgreSQL for the tests
+      run: |
+        sudo systemctl start postgresql.service
+        sudo -u postgres createuser "$(whoami)"
+        sudo -u postgres createdb --owner="$(whoami)" kirin_test
+        echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
+
+    - name: Run tests
+      run: opam exec -- dune runtest -p "$PACKAGES"
+
