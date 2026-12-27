@@ -445,6 +445,44 @@ let show_user db _req =
   ...
 ```
 
+## GraphQL
+
+`kirin-graphql` 패키지의 `Kirin_graphql`이 맡습니다. 타입과 필드는 Dream에서 쓰던 모양 그대로 적습니다.
+[API 문서의 GraphQL 장](./API.md#graphql)에 자세한 설명이 있습니다.
+
+### Dream
+```ocaml
+let schema =
+  Graphql_lwt.Schema.(schema [
+    field "hello" ~typ:(non_null string) ~args:Arg.[]
+      ~resolve:(fun _ () -> "world") ])
+
+let () =
+  Dream.run
+  @@ Dream.router [
+    Dream.any "/graphql" (Dream.graphql Lwt.return schema);
+    Dream.get "/graphiql" (Dream.graphiql "/graphql");
+  ]
+```
+
+### Kirin
+```ocaml
+let schema =
+  Kirin_graphql.(schema [
+    field "hello" ~typ:(non_null string) ~args:Arg.[]
+      ~resolve:(fun _ () -> "world") ])
+
+let () =
+  Kirin.start
+  @@ Kirin.router (Kirin_graphql.routes "/graphql" schema ~context:Fun.id)
+```
+
+**차이점:**
+- `io_field`의 리졸버는 `result`를 바로 돌려줍니다. 실패는 문자열 대신 `error ~code:"NOT_FOUND" "..."`로 적습니다.
+- 요청이 스키마에 맞는지 실행하기 전에 모두 확인합니다. 뒤쪽 필드가 틀린 mutation은 앞쪽 필드도 실행하지 않습니다.
+- 구독(subscription)은 WebSocket이 아니라 Server-Sent Events로 보냅니다. 클라이언트에서는 `graphql-sse`를 씁니다.
+- `Dream.graphiql`에 해당하는 함수는 없습니다. 화면이 필요하면 [GraphiQL 절](./API.md#graphiql)의 경로를 앱에 넣습니다.
+
 ## 응답 뒤에 할 일과 되풀이하는 일
 
 ### Dream
@@ -516,6 +554,7 @@ match Kirin_client.get client url with
 - [ ] 폼의 `csrf_tag` 제거, `Kirin.Cross_origin.protect` 추가
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
+- [ ] `Dream.graphql` → `Kirin_graphql.routes`, 구독하는 클라이언트는 `graphql-sse`로
 - [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
 - [ ] `cohttp-lwt-unix` 클라이언트 → `kirin-client`
 

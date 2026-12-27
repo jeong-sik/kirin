@@ -249,10 +249,10 @@ lib/
 
 - [x] Graphql 어댑터 (Kirin_graphql 모듈)
 - [x] Schema-first development
-- [x] HTTP handler (POST /graphql)
-- [x] GraphQL Playground
-- [x] Batched queries
-- [x] 8 GraphQL tests
+- [x] Routes for GET and POST, as "GraphQL over HTTP" describes them
+- [x] Checks against the schema before anything runs
+- [x] Subscriptions over Server-Sent Events
+- [x] Several requests in one array
 
 ### Phase 7: Browser/WASM ✅ Complete
 **Goal**: 브라우저에서 실행
@@ -819,7 +819,7 @@ Key Qwik Concepts:
 # Run examples
 dune exec examples/hello_world/main.exe
 dune exec examples/blog/main.exe
-dune exec examples/graphql_api/main.exe
+dune exec examples/graphql_hello/main.exe
 dune exec examples/grpc_service/main.exe
 dune exec examples/background_work/main.exe
 ```

@@ -2634,47 +2634,123 @@ io_field "users" ~typ:(non_null user_connection)
   ~resolve:(fun _ () first after last before ->
     Relay.(
       connection_from_list users (get_args first after last before)
-      |> Result.map_error connection_error_message))
+      |> Result.map_error to_error))
 ```
 
-### GraphQL handlers take the context, and answer a GET
+### GraphQL: routes in the router, and checks before anything runs
 
-`Graphql.handler`, `middleware` and `batched_handler` have `~context` in place of
-`?make_ctx`. It returns what the resolvers of the schema see as `info.ctx`, of any
-type. For a schema without a context it is `ignore`.
+`Kirin_graphql` runs operations itself (#GRAPHQL_PR). Before, the library `graphql` did, and it
+finds a mistake only when the execution gets there. Types, fields and arguments are written as
+before. Around them this has changed:
 
-`Graphql.introspection_handler` is gone. `handler` answers a GET with `query`,
-`operationName` and `variables` in the query string, in the context of its request.
-Only a POST runs a mutation; any other method gets 405 for one (#174).
+| Before | Now |
+|---|---|
+| `Graphql.handler schema` for POST, `Graphql.introspection_handler schema` for GET | `routes "/graphql" schema ~context` is both |
+| `Graphql.middleware ~path schema`, in front of the router | `routes path schema ~context`, in it |
+| `Graphql.batched_handler ~max_batch:10 schema` | `routes` with `~limits:{ default_limits with batch = 10 }`. Without it an array gets 422 |
+| `?make_ctx` | `~context`. For a schema without one it is `ignore` |
+| `~enable_introspection:false`, which answers 403 | `~introspection:false`, which answers 422 |
+| `Graphql.playground_handler`, and the page of `middleware` | [a route of your own](docs/API.md#graphiql) with GraphiQL |
+| `Graphql.execute schema ~ctx ~query ()` with ``Ok (`Response json)`` or `Error json` | `execute schema ~ctx query` is the answer in both cases, as `Yojson.Safe.t` |
+| `execute ~variables`, a JSON value | a list of names and values |
+| `Graphql.Schema.typ`, `.field`, `.schema`, `.abstract_typ`, `.add_type` | `typ`, `field`, `schema`, `abstract_typ`, `add_type` |
+| `fun { Schema.ctx; _ } () ->` in a resolver | `fun info () ->`, with `info.ctx` |
+| `info.field` and `info.fragments` | `info.wants [ "author"; "name" ]` |
+| `Error "text"` from an `io_field` | `Error (error "text")`, with `~code` for programs |
+| `~deprecated:(Schema.Deprecated (Some "why"))` | `~deprecated:"why"` |
+| `scalar ~coerce` with a `Yojson.Basic.t` | with a `Yojson.Safe.t` |
+| `Graphql_relay.connection_error_message` | `Relay.to_error`, an error for the client |
+| `Graphql.graphql_request`, `parse_request`, `convert_variables`, `yojson_to_const_value`, `basic_to_safe` | gone. `routes` and `execute` read a request |
+| `Graphql.graphql_error`, `error_response`, `error_with_location`, `error_with_path` | gone. `error` is for resolvers, and the path is added |
 
 ```ocaml
 (* Before *)
-Kirin.router
-  [ Kirin.post "/graphql" (Kirin.Graphql.handler schema);
-    Kirin.get "/graphql" (Kirin.Graphql.introspection_handler schema) ]
+let app = Kirin.Graphql.middleware schema @@ Kirin.router [ Kirin.get "/" home ]
 
 (* After *)
-let answer = Kirin_graphql.handler schema ~context:ignore in
-Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
+let app =
+  Kirin.router (Kirin.get "/" home :: Kirin_graphql.routes "/graphql" schema ~context:ignore)
 ```
 
-`Graphql.execute` and the handlers refuse requests that were taken before:
+```ocaml
+(* Before *)
+let routes =
+  [ Kirin.post "/graphql" (Kirin.Graphql.batched_handler ~max_batch:5 schema);
+    Kirin.get "/graphql" Kirin.Graphql.playground_handler ]
 
-- two operations, or two fragments, with one name, and a fragment that is missing,
-- more than 5,000 fields and fragments, counted with the fragments written out, or more than
-  200 of them inside each other,
-- too many fields next to each other: 800 below a field are fine, and 300 inside of five
-  fragments,
-- more than 1,000,000 bytes. A long text belongs into a variable, and a large variable is used
-  once and not in every field,
-- `variables` that are neither an object nor `null`, and an `operationName` that is no text.
-  Before, they were ignored.
+(* After *)
+let routes =
+  let limits = { Kirin_graphql.default_limits with batch = 5 } in
+  Kirin.get "/graphiql" (fun _ -> Kirin.html page)
+  :: Kirin_graphql.routes "/graphql" schema ~limits ~context:ignore
+```
 
-A subscription gets its 400 before its resolver runs. `batched_handler` has
-`~enable_introspection` too.
+```ocaml
+(* Before *)
+let answer =
+  match Graphql.execute schema ~ctx ~query ~variables:(`Assoc [ ("id", `Int 1) ]) () with
+  | Ok (`Response json) | Error json -> Graphql.basic_to_safe json
+  | Ok (`Stream _) -> `Null
 
-A resolver that looks at `info.field.selection_set` finds inline fragments where the
-document has fragment spreads, and nothing in `info.fragments`.
+(* After *)
+let answer = Kirin_graphql.execute schema ~ctx query ~variables:[ ("id", `Int 1) ]
+```
+
+```ocaml
+(* Before *)
+io_field "post" ~typ:post
+  ~args:Arg.[ arg "id" ~typ:(non_null id) ]
+  ~resolve:(fun { Schema.ctx = pool; _ } () id ->
+    match Posts.with_id pool id with
+    | Some _ as post -> Ok post
+    | None -> Error "There is no such post")
+
+(* After *)
+io_field "post" ~typ:post
+  ~args:Arg.[ arg "id" ~typ:(non_null id) ]
+  ~resolve:(fun info () id ->
+    match Posts.with_id info.ctx id with
+    | Some _ as post -> Ok post
+    | None -> Error (error ~code:"NOT_FOUND" "There is no such post"))
+```
+
+The resolver of a `subscription_field` gets a function that sends one value, in place of
+returning a `Seq.t`. No client has ever got these values: a subscription was a 400.
+
+```ocaml
+(* Before *)
+subscription_field "tick" ~typ:(non_null int) ~args:Arg.[] ~resolve:(fun _ -> Ok ticks)
+
+(* After *)
+subscription_field "tick" ~typ:(non_null int) ~args:Arg.[]
+  ~resolve:(fun _ send ->
+    Seq.iter send ticks;
+    Ok ())
+```
+
+For clients this is different:
+
+- Mistakes in an operation are found before anything runs, also those that the library did not
+  look for: [What is checked](docs/API.md#what-is-checked).
+- An operation that does not fit has the status 422, and 400 is for a text that cannot be read.
+  Whatever is not a 2xx has the type `application/graphql-response+json`, and who asks for this
+  type gets 294 for data with errors: [all statuses](docs/API.md#http).
+- An operation has at most 5,000 fields and fragments, counted with its fragments written out,
+  200 of them inside each other, and 1,000,000 bytes (#174). `~limits` changes that:
+  [How large an operation may be](docs/API.md#how-large-an-operation-may-be).
+- Errors have a code in `extensions`. An exception of a resolver is an error of its field, and
+  no longer a 500 for the whole request.
+- After a field that failed and cannot be null, nothing more of a mutation runs.
+- A list with a failed item that can be null has `null` in its place, and is not `null` itself.
+- An `Int` of more than 32 bits is an error, as GraphQL says.
+- The types of the roots are called `Query`, `Mutation` and `Subscription`, with a capital. A file
+  with the schema that was made before, for the compiler of Relay for example, has the old names.
+- Two operations or two fragments with one name are refused, and so are `variables` that are
+  neither an object nor `null`, and an `operationName` that is no text (#174).
+- Only a POST runs a mutation; any other method gets 405 for one (#174).
+
+A schema is checked when it is made: one with an object that does not have the fields of its
+interface, or with two different types of one name, raises `Invalid_argument`.
 
 ### tRPC mutations need a POST
 
@@ -2716,30 +2792,6 @@ fetch('/users', {
 Tests that make their requests with `Kirin.Request.make` need the header too.
 `Kirin.Testing` sends it with `post_json`. `Kirin.json_body` takes a body of any type, as
 before.
-
-### `Graphql.execute` errors are GraphQL response objects
-
-`Graphql.execute` used to return `` Error (`String msg) `` for a query that
-does not parse and for variables nested deeper than 64 levels (#153). It
-now returns `` Error (`Assoc [("errors", `List [`Assoc [("message", `String msg)]])]) ``,
-the shape the graphql library already used for its own errors. The type
-is unchanged, so code that matches `` `String `` still compiles and falls
-through to its other branch.
-
-#### Migration
-
-```ocaml
-(* Before *)
-match Graphql.execute schema ~ctx ~query () with
-| Error (`String msg) -> log msg
-| Error json -> log (Yojson.Basic.to_string json)
-| Ok _ -> ...
-
-(* After: every Error is a response object; send it, or read its errors *)
-match Graphql.execute schema ~ctx ~query () with
-| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
-| Ok _ -> ...
-```
 
 ## v1.x to v2.0.0
 

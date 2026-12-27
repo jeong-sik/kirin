@@ -894,6 +894,22 @@ let auth = Kirin.header "Authorization" req
 let content_type = Kirin.header "Content-Type" req
 ```
 
+A page can have several forms. `Kirin.Request.preferred` looks at the header `Accept`: it is
+the media type of a list that the client wants most, or `None` when it can use none of them.
+
+```ocaml
+let user req =
+  let user = find_user req in
+  match Kirin.Request.preferred [ "text/html"; "text/vcard" ] req with
+  | Some "text/vcard" ->
+    Kirin.data ~content_type:"text/vcard; charset=utf-8" (vcard_of user)
+    |> Kirin.Response.add_header "vary" "accept"
+  | Some _ -> Kirin.html (page_of user) |> Kirin.Response.add_header "vary" "accept"
+  | None -> Kirin.problem `Not_acceptable
+```
+
+`Vary` tells caches that the response depends on this header.
+
 ### Body
 
 ```ocaml
@@ -3746,54 +3762,492 @@ the whole program.
 
 ## GraphQL
 
-`Kirin_graphql`, in the package `kirin-graphql`, serves a schema of the library
-[graphql](https://github.com/andreas/ocaml-graphql-server). `~context` finds out what
-the resolvers have to know about a request, such as its user:
+`Kirin_graphql`, in the package `kirin-graphql`, answers [GraphQL](https://spec.graphql.org/)
+over HTTP: queries, mutations and subscriptions. The interface file has the details.
+`examples/graphql_hello` is a whole program.
+
+### A Schema
+
+A schema is made of values. Each field has a function that finds its value, the resolver:
 
 ```ocaml
 open Kirin_graphql
 
-let schema =
-  schema
-    ~mutations:
-      [ field "rename" ~typ:(non_null string)
-          ~args:Arg.[ arg "name" ~typ:(non_null string) ]
-          ~resolve:(fun { Schema.ctx = user; _ } () name -> Users.rename user name) ]
-    [ field "me" ~typ:(non_null string)
-        ~args:Arg.[]
-        ~resolve:(fun { Schema.ctx = user; _ } () -> Users.name user) ]
+type user = { id : string; name : string }
 
-let answer = handler schema ~context:user_of_request
+let user =
+  obj "User"
+    ~fields:
+      [ field "id" ~typ:(non_null id) ~args:Arg.[] ~resolve:(fun _ user -> user.id);
+        field "name" ~typ:(non_null string) ~args:Arg.[] ~resolve:(fun _ user -> user.name) ]
 
-let routes = Kirin.router [ Kirin.get "/graphql" answer; Kirin.post "/graphql" answer ]
+let query =
+  [ field "user" ~typ:user
+      ~args:Arg.[ arg "id" ~typ:(non_null id) ]
+      ~resolve:(fun info () id -> Users.find info.ctx id) ]
+
+let mutations =
+  [ io_field "rename" ~typ:(non_null user)
+      ~args:Arg.[ arg "id" ~typ:(non_null id); arg "name" ~typ:(non_null string) ]
+      ~resolve:(fun info () id name ->
+        match Users.rename info.ctx id name with
+        | Some user -> Ok user
+        | None -> Error (error ~code:"NOT_FOUND" "There is no such user")) ]
+
+let app pool =
+  Kirin.router
+    (Kirin.get "/" home
+     :: routes "/graphql" (schema query ~mutations) ~context:(fun _ -> pool))
 ```
 
-A POST has `query`, `operationName` and `variables` as JSON in its body, a GET has them
-in its query string. Only a POST runs a mutation, and its `Content-Type` has to be
-`application/json`. Other sites can send a GET with the cookies of a user, by a link for
-example, and a form can send a text that is JSON, but not with this type. A GET for a
-mutation gets 405, a POST with another type or without one gets 415.
+`routes` is a list with a route for GET and one for POST. They are routes like all others, so
+they can stand in a [scope](#scoped-routes) or behind a middleware, for example one that asks
+for a [login](#access).
 
-What cannot be executed gets 400 and `{"errors":[{"message":"…"}]}`. That is also what
-happens to an operation that is too large:
+A resolver gets
 
-- The document has more than 1,000,000 bytes.
-- It has more than 5,000 fields and fragments, with the fragments written out, or more than
-  200 of them inside each other.
-- It keeps the library busy for too long. The library compares the name of each field with all
-  others next to it, again for every fragment around them and for each object of a list. Below
-  a field 800 fields next to each other are fine, and so are 300 inside of five fragments. A
-  variable counts each time that it is used, with its size.
+- `info`. `info.ctx` is what `~context` has made of the request: who asks, the pool of the
+  database. `~context` is called once for each request that is about to run. And
+  `info.wants [ "author"; "name" ]` is `true` when the client asks for `author { name }` below
+  this field. So a resolver that looks can load with one query what the resolvers below it
+  would load with one query each.
+- the object that the field belongs to. For the fields of `Query` and `Mutation` that is `()`.
+- the arguments, in the order of `~args`.
+
+The fields of an object are resolved one after the other, in the fiber of the request.
+
+| Type | In the schema | The resolver returns |
+|---|---|---|
+| `string` | `String` | `string option` |
+| `non_null string` | `String!` | `string` |
+| `list string` | `[String]` | `string option list option` |
+| `non_null (list (non_null string))` | `[String!]!` | `string list` |
+| `int` | `Int` | `int option`, of 32 bits: clients in other languages read no more. Larger numbers can be a `float`, an `id` or a scalar |
+| `float`, `bool`, `id` | `Float`, `Boolean`, `ID` | `float option`, `bool option`, `string option` |
+| `enum "Color" ~values` | `Color` | the value of one of the names, as an option |
+| `scalar "Date" ~coerce` | `Date` | what `coerce` writes as JSON, as an option |
+| `obj "User" ~fields` | `User` | what its fields get, as an option |
+
+```ocaml
+let color = enum "Color" ~values:[ enum_value "RED" ~value:Red; enum_value "GREEN" ~value:Green ]
+let date = scalar "Date" ~coerce:(fun day -> `String (Date.to_iso8601 day))
+```
+
+`schema` looks whether everything fits, and raises `Invalid_argument` with the place when it
+does not: an object without the fields of its interface, a default of another type, two
+different types with one name. So a mistake stops the program when it starts. A type for
+fields and one for arguments can have the same name when they are the same, such as an `enum`
+and an `Arg.enum` with the same names.
+
+A schema can be spread over several modules. When no resolver of a module looks at `info.ctx`,
+OCaml does not know its type there, and asks for it:
+`let user : (Pool.t, user option) typ = obj "User" …`.
+
+### Arguments
+
+The arguments are a list, and the resolver gets their values in the same order:
+
+```ocaml
+let posts =
+  field "posts"
+    ~typ:(non_null (list (non_null post)))
+    ~args:
+      Arg.[
+        arg "tag" ~typ:string;                    (* tag: String         string option *)
+        arg "author" ~typ:(non_null id);          (* author: ID!         string *)
+        arg' "first" ~typ:int ~default:(`Int 20)  (* first: Int! = 20    int *)
+      ]
+    ~resolve:(fun info () tag author first -> Posts.find info.ctx ~tag ~author ~first)
+```
+
+There are the same types as above, with `Arg.` before them, and objects:
+
+```ocaml
+let date =
+  Arg.scalar "Date" ~coerce:(function
+    | `String text -> Option.to_result (Date.of_iso8601 text) ~none:"there is no such day"
+    | _ -> Error "a date is a text, such as \"2026-12-24\"")
+
+let period =
+  Arg.(obj "Period"
+    ~fields:[ arg "from" ~typ:(non_null date); arg "until" ~typ:date ]
+    ~coerce:(fun from until -> { from; until }))
+```
+
+`coerce` is called several times for a value, and before it is certain that the operation
+runs. So it should only look at the value.
+
+### Objects That Lead to Others
+
+An object that leads to itself, or two that lead to each other, need `fix`. The functions get
+the types that are still being made:
+
+```ocaml
+let user, post =
+  fix (fun recursive ->
+    ( recursive.obj "User" ~fields:(fun (_, post) ->
+        [ field "posts" ~typ:(list (non_null post)) ~args:Arg.[] ~resolve:posts_of ]),
+      recursive.obj "Post" ~fields:(fun (user, _) ->
+        [ field "author" ~typ:(non_null user) ~args:Arg.[] ~resolve:author_of ]) ))
+```
+
+`Arg.fix` does the same for objects in arguments.
+
+When a field can have one of several objects, its type is an `interface` or a `union`:
+
+```ocaml
+let pet : (_, [ `Pet ]) abstract_typ =
+  interface "Pet" ~fields:(fun _ ->
+    [ abstract_field "name" ~typ:(non_null string) ~args:Arg.[] ])
+
+let cat_as_pet = add_type pet cat
+let dog_as_pet = add_type pet dog
+
+let pets =
+  field "pets"
+    ~typ:(non_null (list (non_null pet)))
+    ~args:Arg.[]
+    ~resolve:(fun _ () -> [ cat_as_pet tom; dog_as_pet rex ])
+```
+
+``[ `Pet ]`` is only a mark. With one of its own for each union and interface, the compiler
+finds a value that belongs to another one.
+
+### Errors
+
+A resolver that can fail is an `io_field`, and returns a `result`. `code` is for programs, and
+the message for people. The client finds both in `errors`, with the path of the field:
+
+```json
+{"errors": [{"message": "There is no such user", "path": ["rename"],
+             "extensions": {"code": "NOT_FOUND"}}],
+ "data": null}
+```
+
+| A resolver | The client gets | The log gets |
+|---|---|---|
+| returns `Error (error …)` | the message, `code` and `~extensions` | nothing |
+| raises an exception | `Internal server error`, with the code `INTERNAL_SERVER_ERROR` | the exception with its backtrace, and the name of the field |
+| returns what its type does not have, such as `nan`, an `Int` of 40 bits or a text that is not UTF-8 | the same | what is wrong, and the name of the field |
+
+The field is `null` then, and all others still have their values. When its type is `non_null`,
+the object around it becomes `null`, or the next one around that which can be. When there is
+none, `data` is `null`, and what comes later in the operation does not run any more.
+
+When the client leaves, the resolver is cancelled, as every handler is.
+
+### What Is Checked
+
+An operation is checked against the schema before anything runs. So
+`mutation { transfer(amount: 5) nonsense }` transfers nothing. The answer has one problem, the
+first that was found, with one of these codes. They are the ones of Apollo Server:
+
+| Code | |
+|---|---|
+| `GRAPHQL_PARSE_FAILED` | The document cannot be read |
+| `OPERATION_RESOLUTION_FAILURE` | It has no operation, or several, and `operationName` does not say which |
+| `GRAPHQL_VALIDATION_FAILED` | The operation does not fit the schema, or is too large |
+| `BAD_USER_INPUT` | A value in `variables` does not fit its type |
+
+These are the rules, with the sections of the
+[specification](https://spec.graphql.org/September2026/#sec-Validation):
+
+- Fields, arguments, directives, fragments, types and variables exist (5.2.1.1, 5.3.1, 5.4.1,
+  5.5.1.2, 5.5.2.1, 5.7.1, 5.8.3), and directives stand where they can (5.7.2).
+- Their names are there only once (5.2.2.1, 5.4.2, 5.5.1.1, 5.7.3, 5.8.1).
+- Every argument has a value of its type, also inside of objects and lists, and none is missing
+  that has to be there (5.4.3, 5.6). A variable fits where it is used (5.8.2, 5.8.5).
+- A field with an object says which of its fields it wants, and no other field does (5.3.3).
+- A fragment is for a type that can be there, and does not contain itself (5.5.1.3, 5.5.2.2,
+  5.5.2.3).
+- Two fields with one name in the answer are the same field with the same arguments (5.3.2).
+- A subscription is for one field (5.2.4.1).
+
+Not checked is that a fragment or a variable is used (5.5.1.4, 5.8.4), what is wrong in an
+operation of the document that does not run, and whether two different objects have values of
+the same type under one name (a part of 5.3.2), as in
+`... on Cat { x: lives } ... on Dog { x: name }`.
+
+What GraphQL has and this server does not: `\u` in the texts of a document (variables have
+it), integers of more than 63 bits outside of variables, directives of your own and those at
+the definition of a variable, `@specifiedBy`, `@oneOf`, and `locations` in errors.
+
+### How Large an Operation May Be
+
+```ocaml
+let limits = { default_limits with nesting = 20; batch = 10 }
+let api = routes "/graphql" schema ~limits ~context:(fun _ -> pool)
+```
+
+| Limit | Default | |
+|---|---|---|
+| `bytes` | 1,000,000 | Bytes of the document. What is long belongs into the variables |
+| `fields` | 5,000 | Fields and fragments of the operation. A fragment counts wherever it is used, so a document of 1 KB can have a billion of them |
+| `nesting` | 200 | Fields and fragments inside each other |
+| `batch` | 0 | Requests in one array, see [below](#http) |
+
+The arguments of an operation have at most 1,000,000 values, and a variable counts each time
+that it is used. The body of a request has the [limit of all bodies](#limits).
 
 What a field costs, only the schema knows. A client can ask for an expensive one 5,000 times,
 under different names. Lists inside of lists multiply: `friends { friends { friends { name } } }`
-with 50 friends each has 125,000 names. So a schema needs limits of its own, for the length of
-its lists and for how many of them can be inside each other. The description of the schema has
-such lists as well: `__schema { types { fields { type { fields { … } } } } }`.
+with 50 friends each has 125,000 names. So give each list a maximum, and allow fewer levels.
 
-`handler ~enable_introspection:false` answers questions about the schema with 403.
-`batched_handler` does the same, and also takes an array of requests. `middleware ~path`
-serves the GraphQL Playground to a GET without a `query`.
+Tools ask a server for its schema. With `~introspection:false` it does not answer that. It
+still says how a type is called, with `__typename`. Lists of types inside each other multiply
+as well, so there can be two of them, as in graphql-js.
+
+### HTTP
+
+The routes follow [GraphQL over HTTP](https://http-spec.graphql.org/). A POST has `query`,
+`operationName` and `variables` as JSON in its body. A GET has them in its query string, with
+`variables` as JSON:
+
+```sh
+curl localhost:8000/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "query ($id: ID!) { user(id: $id) { name } }", "variables": {"id": "1"}}'
+```
+
+The client says in `Accept` what it understands. Without this header it gets
+`application/json`. The other media type tells it that the errors in a response come from
+GraphQL, and not from a proxy on the way. Everything but a 2xx has this one.
+
+| | `application/json` | `application/graphql-response+json` |
+|---|---|---|
+| Every field has a value | 200 | 200 |
+| A field has an error | 200 | 294 |
+| The body is not JSON, or the document cannot be read | 400 | 400 |
+| No request for GraphQL: no `query`, or one twice, or not a text | 422 | 422 |
+| The operation or the variables do not fit the schema, or it is not clear which operation is meant | 422 | 422 |
+| A mutation with GET | 405, `Allow: POST` | 405, `Allow: POST` |
+| Another method than GET, HEAD, OPTIONS and POST | 405 with `Allow` | 405 with `Allow` |
+| `Accept` has none of the two, and no `text/event-stream` | 406 | 406 |
+| A POST with another `Content-Type` than `application/json` | 415 | 415 |
+| `coerce` of an argument raises an exception | 500 | 500 |
+
+What is wrong with the request itself, and not with its document, has the code `BAD_REQUEST`.
+
+Only a POST runs a mutation, and it needs its `Content-Type`. Other sites can send a GET with
+the cookies of a user, by a link for example, and a form can send a text that is JSON, but not
+with this type. For a page of another origin there is [CORS](#cors).
+
+Some clients put several requests into an array. No specification has this, so the server
+takes none until `batch` says how many. The answer is an array with each answer in its place,
+always `application/json` with 200. The requests run one after the other, and `~context` is
+called once for all.
+
+`handler` is what the two routes call. It is there for a schema that depends on the request:
+
+```ocaml
+let graphql req =
+  handler (if is_admin req then for_admins else for_everybody) ~context:user_of req
+```
+
+### Subscriptions
+
+A subscription is a field whose value comes again and again. Its resolver gets a function that
+sends one, and runs as long as the subscription. A [hub](#hub) tells it what has happened:
+
+```ocaml
+type message = { room : string; text : string }
+
+let hub : message Kirin.Hub.t = Kirin.Hub.create ()
+
+let say =
+  field "say" ~typ:(non_null message)
+    ~args:Arg.[ arg "room" ~typ:(non_null id); arg "text" ~typ:(non_null string) ]
+    ~resolve:(fun _ () room text ->
+      let message = { room; text } in
+      Kirin.Hub.publish hub message;
+      message)
+
+let message_added =
+  subscription_field "messageAdded" ~typ:(non_null message)
+    ~args:Arg.[ arg "room" ~typ:(non_null id) ]
+    ~resolve:(fun _ room send ->
+      let messages = Kirin.Hub.subscribe hub in
+      let rec go_on () =
+        match Kirin.Hub.next messages with
+        | Message message ->
+          if message.room = room then send message;
+          go_on ()
+        | Missed _ -> Error (error ~code:"MISSED_MESSAGES" "Load the room again")
+        | Closed -> Ok ()
+      in
+      go_on ())
+
+let schema = schema query ~mutations:[ say ] ~subscriptions:[ message_added ]
+```
+
+What is published before the resolver has called `Hub.subscribe`, the client does not get. So
+when it needs all messages, let the resolver subscribe first, and then send those that are
+there already.
+
+The answers are [server-sent events](#server-sent-events). A client asks for them with
+`Accept: text/event-stream`, by POST or GET:
+
+```
+$ curl -N -G localhost:8000/graphql -H 'Accept: text/event-stream' \
+    --data-urlencode 'query=subscription { messageAdded(room: "1") { text } }'
+event: next
+data: {"data":{"messageAdded":{"text":"Hello"}}}
+
+```
+
+This is the "distinct connections mode" of
+[graphql-sse](https://github.com/enisdenjo/graphql-sse), whose client does the rest:
+
+```js
+import { createClient } from 'graphql-sse';
+
+const client = createClient({ url: '/graphql' });
+const query = 'subscription { messageAdded(room: "1") { text } }';
+for await (const { data, errors } of client.iterate({ query })) show(data, errors);
+```
+
+An `EventSource` of the browser works too, with the document in the query string. It comes back
+when a stream ends, so the page has to close it on the event `complete`.
+
+| When | The client gets | The resolver |
+|---|---|---|
+| the resolver returns `Ok ()` | `complete`, and does not come back | |
+| it returns an `Error`, or raises an exception | the error as the last `next`, then `complete` | |
+| the client leaves | | is cancelled |
+| the client reads slowly | | waits in `send` |
+| the server stops | the end of the response without `complete`, so graphql-sse connects again | is cancelled |
+
+A quiet stream sends a line that clients ignore every 15 seconds. Each open one counts in
+`max_connections` and in `max_requests`.
+
+A client that takes only events gets the answer to a query or a mutation as one `next` and
+`complete`, and so it does with the errors of its document. A client that takes none gets 406
+for a subscription. There is nothing for WebSockets.
+
+### GraphiQL
+
+[GraphiQL](https://github.com/graphql/graphiql) is a page to write and send operations. It is
+no part of this package, but an application can serve it:
+
+```ocaml
+let graphiql = Kirin.get "/graphiql" (fun _ -> Kirin.html page)
+```
+
+`page` is this text, which loads GraphiQL from a CDN. It is
+[the example of GraphiQL](https://github.com/graphql/graphiql/tree/main/examples/graphiql-cdn)
+with the address of the server in it, and with a client for subscriptions:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>GraphiQL</title>
+    <style>
+      body { margin: 0 }
+      #graphiql { height: 100dvh }
+    </style>
+    <link
+      rel="stylesheet"
+      href="https://esm.sh/graphiql@6.1.1/dist/style.css"
+      integrity="sha384-KeDMfSVZVFRaeCTJ2NGVrOSVIgBXIUJWe9z7Q4A5/OmFnxL+vBmc9TVpxuGxw1YC"
+      crossorigin="anonymous"
+    />
+    <script type="importmap">
+      {
+        "imports": {
+          "react": "https://esm.sh/react@19.3.1",
+          "react/": "https://esm.sh/react@19.3.1/",
+          "react-dom": "https://esm.sh/react-dom@19.3.1",
+          "react-dom/": "https://esm.sh/react-dom@19.3.1/",
+          "graphiql": "https://esm.sh/graphiql@6.1.1?standalone&external=react,react-dom,@graphiql/react,graphql",
+          "graphiql/": "https://esm.sh/graphiql@6.1.1/",
+          "graphiql/setup-workers/esm.sh": "https://esm.sh/graphiql@6.1.1/setup-workers/esm.sh?deps=@graphiql/react@1.2.0",
+          "@graphiql/react": "https://esm.sh/@graphiql/react@1.2.0?standalone&external=react,react-dom,graphql,@graphiql/toolkit,@emotion/is-prop-valid",
+          "@graphiql/toolkit": "https://esm.sh/@graphiql/toolkit@1.1.0?standalone&external=graphql",
+          "graphql": "https://esm.sh/graphql@17.1.0",
+          "graphql-sse": "https://esm.sh/graphql-sse@2.6.4?standalone&external=graphql",
+          "@emotion/is-prop-valid": "data:text/javascript,"
+        },
+        "integrity": {
+          "https://esm.sh/react@19.3.1": "sha384-ut1U+oIs0ClaOE7uF1+DZAaHVvYvEJZME3mUuqn95yVqQ70a+8u2LN2LD37JgJkO",
+          "https://esm.sh/react-dom@19.3.1": "sha384-FKbbSw/nINZRM0ej/iwjfXbJeAZMJdBKqKmn/I+aIM4Io5qupmM8sZJxaJZDO0sv",
+          "https://esm.sh/graphiql@6.1.1": "sha384-/2C7E3/C++kYsA6vHawDqLYlw8XnwEZJ6X7d8dOLWGvQn41iZ1Nn/vh3d527scUD",
+          "https://esm.sh/graphiql@6.1.1/setup-workers/esm.sh?deps=@graphiql/react@1.2.0": "sha384-Vxg1hc23NywQRYe75CodXIj6iQUgB3UNNbHovpMO/uzw7MTl7ojpXobF6vbpOgx1",
+          "https://esm.sh/graphiql@6.1.1?standalone&external=react,react-dom,@graphiql/react,graphql": "sha384-OS+OmqlGoUMyKn0qzN64tmFbX6ALv7melbK79cLHk3KOvY3p+uXLztEkr4GfwB5W",
+          "https://esm.sh/@graphiql/react@1.2.0?standalone&external=react,react-dom,graphql,@graphiql/toolkit,@emotion/is-prop-valid": "sha384-mjfCvhesZzz5gzjXdl1z1+9exqoNJfOMjZfbGgc/ZH9oUk8ay611bp9a8ZM7t+PW",
+          "https://esm.sh/@graphiql/toolkit@1.1.0?standalone&external=graphql": "sha384-VQouv7Jbhr/7v7hfQat/YlQ7CpyT9La1S8lVwaAdeNIqXIxikDNmScAaPyFBlodE",
+          "https://esm.sh/graphql@17.1.0": "sha384-hdUYl3n29QjYvHsW+Ytx5SmSpSVSoLFp2IN/zVmKJCSWHtHWJuoxez3Az1mFbBTC",
+          "https://esm.sh/graphql-sse@2.6.4?standalone&external=graphql": "sha384-z89hLGMeDn6uB7SLUeUt0kl2o2ZxE7XlYMXtH+05Y6RG1zXxvEWSQAENy10M63Dc"
+        }
+      }
+    </script>
+    <script type="module">
+      import React from 'react';
+      import ReactDOM from 'react-dom/client';
+      import { GraphiQL } from 'graphiql';
+      import { createTransport } from '@graphiql/toolkit';
+      import { createClient } from 'graphql-sse';
+      import 'graphiql/setup-workers/esm.sh';
+
+      const url = '/graphql';
+      const transport = createTransport({ url, subscriptionClient: createClient({ url }) });
+      const root = ReactDOM.createRoot(document.getElementById('graphiql'));
+      root.render(React.createElement(GraphiQL, { transport }));
+    </script>
+  </head>
+  <body>
+    <div id="graphiql">Loading</div>
+  </body>
+</html>
+```
+
+The versions are exact, and the browser refuses a file that does not have its hash. But these
+are only the first file of each package, and it names others that have none. So this page runs
+whatever `esm.sh` sends, with the cookies of everybody who opens it. Leave it out of a server
+where people log in, or build GraphiQL into files of your own. Where pages have a
+`Content-Security-Policy`, this one needs another.
+
+### Relay
+
+`Kirin_graphql.Relay` has what [Relay](https://relay.dev/docs/guides/graphql-server-specification/)
+expects of a server, and other clients know it too: an id that leads to every object, and lists
+that come in pages.
+
+```ocaml
+let node, node_field = Relay.node_definitions ()
+let user_as_node = add_type node user
+
+let find_node info global_id =
+  match Relay.from_global_id global_id with
+  | Some ("User", id) -> Option.map user_as_node (Users.find info.ctx id)
+  | Some _ | None -> None
+
+let user_connection, _ = Relay.connection_definitions "User" user
+
+let query =
+  [ node_field find_node;
+    io_field "users" ~typ:(non_null user_connection)
+      ~args:(Relay.args ())
+      ~resolve:(fun info () first after last before ->
+        Relay.(
+          connection_from_list (Users.all info.ctx) (get_args first after last before)
+          |> Result.map_error to_error)) ]
+```
+
+The `id` of a user is `Relay.to_global_id "User" user.id` then. `connection_from_list` cuts a
+page out of a list, with at most 1,000 edges (`?max_page_size`). A cursor that it has not made
+is an error with the code `BAD_USER_INPUT`. When the list is long, let the database find the
+page, and make a `Relay.connection` of it yourself. `examples/relay_app` has a page that uses
+this.
+
+### Without HTTP
+
+`execute` is for tests, and for a page that the server makes:
+
+```ocaml
+let answer = execute schema ~ctx:pool {|{ user(id: "1") { name } }|}
+(* `Assoc [ ("data", `Assoc [ ("user", `Assoc [ ("name", `String "Ann") ]) ]) ] *)
+```
 
 ---
 
