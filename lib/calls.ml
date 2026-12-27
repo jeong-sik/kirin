@@ -244,7 +244,7 @@ let ask t work ~held_by ~wait hold =
     hold (fun () -> is_held := true; wait ());
     if not !is_held then let_go ()
   in
-  add held_by { begins = carried begins; refuse = let_go }
+  add held_by { begins; refuse = let_go }
 
 (* Why a fiber is cancelled that waits in the domain of [t], for one of another domain. *)
 let why_let_go t reason =

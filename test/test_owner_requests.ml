@@ -538,42 +538,44 @@ let work_that_is_passed_on () =
    in the middle of a turn. So the response is in front, and the work comes in the next turn,
    but the owner has something else to do in between. *)
 let the_last_work_of_a_handler () =
-  let is_done = ref false and is_over = Atomic.make false in
-  let entries =
-    S.entries_of ~min_level:Error @@ fun () ->
-    with_owner @@ fun ~env inner ->
-    Eio.Switch.run @@ fun sw ->
-    with_another_owner ~env @@ fun outer ~sw:_ ->
-    let is_held = Atomic.make false and has_answered = Atomic.make false in
-    let hold_the_domain () =
-      Atomic.set is_held true;
-      keep_busy_until has_answered;
-      Eio.Fiber.yield ();
-      (* Time enough for a server that waits for nothing to end. *)
-      let start = Unix.gettimeofday () in
-      while not (Atomic.get is_over) && Unix.gettimeofday () -. start < 0.3 do
-        Domain.cpu_relax ()
-      done
+  let check_before what answer =
+    let is_done = ref false and is_over = Atomic.make false in
+    let entries =
+      S.entries_of ~min_level:Error @@ fun () ->
+      with_owner @@ fun ~env inner ->
+      Eio.Switch.run @@ fun sw ->
+      with_another_owner ~env @@ fun outer ~sw:_ ->
+      let is_held = Atomic.make false and has_answered = Atomic.make false in
+      let hold_the_domain () =
+        Atomic.set is_held true;
+        keep_busy_until has_answered;
+        Eio.Fiber.yield ();
+        (* Time enough for a server that waits for nothing to end. *)
+        let start = Unix.gettimeofday () in
+        while not (Atomic.get is_over) && Unix.gettimeofday () -. start < 0.3 do
+          Domain.cpu_relax ()
+        done
+      in
+      let work () = Eio_unix.sleep 0.05; is_done := true in
+      let handler req =
+        Eio.Fiber.fork ~sw (fun () -> Owner.run outer hold_the_domain);
+        while not (Atomic.get is_held) do Eio.Fiber.yield () done;
+        (* This one has its turn when the handler has ended. *)
+        Eio.Fiber.fork ~sw (fun () -> Eio.Fiber.yield (); Atomic.set has_answered true);
+        Request.background req work;
+        answer ()
+      in
+      let owners = [ Owner.handler outer; Owner.handler inner ] in
+      let app = Kirin.router (Kirin.through owners [ Kirin.get "/" handler ]) in
+      with_server ~config:{ Kirin.default_config with grace = patience } ~env app (fun address ->
+        ignore (ask ~env address (get "/") : T.response));
+      Atomic.set is_over true
     in
-    let work () = Eio_unix.sleep 0.05; is_done := true in
-    let handler req =
-      Eio.Fiber.fork ~sw (fun () -> Owner.run outer hold_the_domain);
-      while not (Atomic.get is_held) do Eio.Fiber.yield () done;
-      (* This one has its turn when the handler has returned. *)
-      Eio.Fiber.fork ~sw (fun () -> Eio.Fiber.yield (); Atomic.set has_answered true);
-      Request.background req work;
-      Kirin.text "ok"
-    in
-    let app =
-      Kirin.router
-        (Kirin.through [ Owner.handler outer; Owner.handler inner ] [ Kirin.get "/" handler ])
-    in
-    with_server ~config:{ Kirin.default_config with grace = patience } ~env app (fun address ->
-      ignore (ask ~env address (get "/") : T.response));
-    Atomic.set is_over true
+    check Alcotest.(list string) (what ^ ": the log") [] (about_the_background entries);
+    check Alcotest.bool (what ^ ": the server waits for the work") true !is_done
   in
-  check Alcotest.(list string) "the log" [] (messages entries);
-  check Alcotest.bool "the server waits for it" true !is_done
+  check_before "a response" (fun () -> Kirin.text "ok");
+  check_before "an exception" fail
 
 (* It ends with its request, here when the response has been sent. *)
 let a_fork_that_goes_on () =
