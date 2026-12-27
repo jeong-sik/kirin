@@ -301,11 +301,13 @@ let what_goes_along () =
 (* A server that answers although the domain of the state does nothing for a while. *)
 let a_busy_owner () =
   let app owner =
+    let state _ = Kirin.text "state" in
     Kirin.router
       (Kirin.get "/health" (fun _ -> Kirin.text "ok")
        :: Kirin.through
             [ Kirin.time_limit 0.1; Owner.handler owner ]
-            [ Kirin.get "/state" (fun _ -> Kirin.text "state") ])
+            [ Kirin.get "/state" state ]
+       @ Kirin.through [ Owner.handler owner ] [ Kirin.get "/later" state ])
   in
   with_owner @@ fun ~env owner ->
   with_server ~env (app owner) @@ fun address ->
@@ -320,7 +322,7 @@ let a_busy_owner () =
     (fun () -> keep_busy_until have_answers);
   check Alcotest.(list int) "one does not need the owner, the other does not wait for ever"
     [ 200; 504 ] !answers;
-  check Alcotest.int "and later" 200 (ask ~env address (get "/state")).status
+  check Alcotest.string "and later" "state" (T.body (ask ~env address (get "/later")))
 
 (* -- Whole handlers ------------------------------------------------------------- *)
 
