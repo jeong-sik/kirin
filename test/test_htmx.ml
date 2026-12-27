@@ -424,6 +424,9 @@ let test_for_the_browser () =
       ("JSON behind a link", by_a_link, Kirin.json (`String nasty_text)) ];
   let not_run = Kirin.stream (fun _ -> fail "nobody reads this one") in
   goes_to "a stream" target (ask ~target ~headers:by_a_link not_run);
+  (* The browser gets it with the answer that comes next. *)
+  check (option string) "a cookie" None
+    (header "set-cookie" (ask ~target (Kirin.set_header "Set-Cookie" "a=b" download)));
   (* This one is an address of another host for a browser. *)
   shows_the_text "two slashes" ~status:200
     (ask ~target:"//elsewhere.example/a" ~headers:by_a_link (Kirin.text nasty_text))
