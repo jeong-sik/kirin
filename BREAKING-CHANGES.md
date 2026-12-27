@@ -262,6 +262,7 @@ types. Now there are two functions, whose names say what they do.
 | `redirect_permanent url` | `` redirect ~status:`Permanent_redirect url ``, or `` `Moved_permanently `` as before |
 | `Kirin.response_status`, `Kirin.response_header`, `Kirin.response_body` | `Kirin.Response.status_code`, `header`, `body` |
 | `Kirin.template_parse`, `template_render` and the others | `Kirin.Template.parse`, `render`, ... |
+| `Kirin.template_context_empty` | `Kirin.Template.empty_context` |
 | `Kirin.html_escape` | `Kirin.Template.html_escape` |
 | `Kirin.webrtc_connection_state` | `Kirin.WebRTC.connection_state` |
 
@@ -272,7 +273,8 @@ whoever asks for a directory without the slash at its end.
 
 **`redirect` takes the five statuses of a redirect only.** With any other status it did not
 lead anywhere, and now it does not compile. `Response.redirection_of_int` is for a number
-that comes from elsewhere.
+that comes from elsewhere. It takes the place of `Kirin_tanstack.Handler.redirect_status_of_int`,
+which made a 302 of any other number.
 
 **`redirect` encodes** what no address can contain, such as a space or `가`. An address that
 is encoded already stays as it is.

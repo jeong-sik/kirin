@@ -112,6 +112,7 @@ let test_not_an_origin () =
       "https://example.com/"; "https://example.com/path"; "https://example.com?query=value";
       "https://example.com#fragment"; "https://ex ample.com"; ""; "null";
       "NULL"; "https://*.example.com"; "*"; "//example.com"; "https:/example.com";
+      "https://a.example,b.example"; "https://a.example,https://b.example";
     ]
 
 (* Whoever runs the site has to see why a form does not work. *)
