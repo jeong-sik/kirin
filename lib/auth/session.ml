@@ -129,7 +129,8 @@ let note_use t { key; version; expires_at; stored; data = _ } ~now =
     | Error why -> Kirin.Logger.warn "The use of a session was not noted: %s" why
 
 let check t =
-  Auth.make ~reads:[ "Cookie" ] ~challenge:("Cookie", []) (fun req ->
+  let credentials = [ Kirin.Api.Cookie (Kirin.Cookie.name t.cookie) ] in
+  Auth.make ~credentials ~reads:[ "Cookie" ] ~challenge:("Cookie", []) (fun req ->
     let now = t.now () in
     match find t req ~now with
     | Error why -> Error (Auth.Answer (unavailable why))
