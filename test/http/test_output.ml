@@ -106,6 +106,18 @@ let a_write_is_cancelled =
   Alcotest.(check string) name expected (interrupted ~sleep (write output 5000));
   check_left name output None
 
+(* Also when it has nothing to send: it would use the slices of this domain. *)
+let another_domain =
+  each @@ fun ~name ~ending:_ ~now:_ ~sleep:_ output ->
+  let said pieces =
+    Domain.join
+      (Domain.spawn (fun () ->
+         match outcome (send output pieces) with
+         | outcome -> outcome
+         | exception Invalid_argument _ -> "refused"))
+  in
+  Alcotest.(check (list string)) name [ "refused"; "refused" ] [ said [ "text" ]; said [] ]
+
 let case name fn = Alcotest.test_case name `Quick fn
 
 let tests =
@@ -116,4 +128,5 @@ let tests =
     case "a send is cancelled" (a_send_is_cancelled pieces);
     case "a slice is cancelled" (a_send_is_cancelled a_slice);
     case "a single write is cancelled" a_write_is_cancelled;
+    case "another domain" another_domain;
   ]

@@ -16,14 +16,20 @@ let without_usual_port scheme authority =
     String.sub authority 0 (String.length authority - String.length suffix)
   | Some _ | None -> authority
 
+(* The host of a URL can have more letters (RFC 3986, section 3.2.2), but no server has them in
+   its name. Whoever writes a star means a wildcard, and whoever writes a comma two names. *)
+let is_host text =
+  let is_in_a_name = function
+    | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | ':' | '[' | ']' -> true
+    | _ -> false
+  in
+  Kirin_http.Target.is_authority text && String.for_all is_in_a_name text
+
 let parse text =
   match String.split_on_char '/' (String.lowercase_ascii text) with
   | [ "null" ] -> Some Null
   | [ scheme; ""; authority ]
-    when String.ends_with ~suffix:":" scheme
-         && Kirin_http.Target.is_authority authority
-         (* A host name could have one, but whoever writes it means a wildcard. *)
-         && not (String.contains authority '*') ->
+    when String.ends_with ~suffix:":" scheme && is_host authority ->
     Some (Origin { scheme; authority = without_usual_port scheme authority })
   | _ -> None
 

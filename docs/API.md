@@ -171,6 +171,9 @@ Fatal error: exception Settings in the environment are missing or wrong:
   DATABASE_URL is required
 ```
 
+The message of a function of your own, in `Schema.map`, does stand there. Let it say how the
+setting has to look, and not what it is.
+
 ### HTTPS
 
 The library `kirin.tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
@@ -1353,7 +1356,7 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 val status : t -> Http.Status.t
 val status_code : t -> int
 
-(** The first header with this name *)
+(** The header with this name, and the last one if there are several *)
 val header : string -> t -> string option
 
 (** A text, a stream, an upgrade or a problem *)
@@ -4116,15 +4119,19 @@ A limit of one keeps work apart that several visitors ask for at the same time:
 let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
 
 let team req =
-  let id = Kirin.param "id" req in
-  (match Kirin.Ratelimit.take refreshes id with
-   | Ok _ -> Kirin.Request.background req (fun () -> read_scores id)
-   | Error _ -> ());
-  show_team id
+  match find_team (Kirin.param "id" req) with
+  | None -> Kirin.not_found ()
+  | Some team ->
+    (match Kirin.Ratelimit.take refreshes team.id with
+     | Ok _ -> Kirin.Request.background req (fun () -> read_scores team)
+     | Error _ -> ());
+    show_team team
 ```
 
 The scores of a team are read ten minutes after the last time at the earliest, and only
-when somebody looks at them.
+when somebody looks at them. The limit counts teams that exist. If it counted whatever is in
+the address, a client could make up a new name for each request, and each would start the
+work once more.
 
 ---
 
