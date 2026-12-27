@@ -6,7 +6,7 @@
 
     When many clients are answered at the same time, all of them have a buffer.
     Most responses are short, so there are small ones too: of these the pool can
-    keep enough. *)
+    keep more. *)
 
 type t
 
