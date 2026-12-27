@@ -207,7 +207,7 @@ module Private = struct
   let moved ~sw ~to_:owner ~timers t =
     match t.home with
     | None -> t
-    | Some { calls = before; hold_server } ->
+    | Some { calls = before; hold_server; catch_up = _ } ->
       (* Only the domain before looks into [time]. For a limit inside of another one it is there
          by the time that this domain gets to what is sent from here. *)
       let rec time_there (time : Application.time ref) : Application.time =
@@ -217,7 +217,10 @@ module Private = struct
         and inside fn =
           let inner = ref Application.no_limit in
           let count wait =
-            ignore (!time.inside (fun time -> inner := time; wait ()) : (unit, _) result)
+            match !time.inside (fun time -> inner := time; wait ()) with
+            | Ok () | Error `Timeout -> ()
+            (* There is another domain before that one, and it is not there any more. *)
+            | exception Calls.Gone -> ()
           in
           Calls.stay owner (fun () -> fn (time_there inner)) ~held_by:before count
           |> Option.to_result ~none:`Timeout
@@ -226,11 +229,9 @@ module Private = struct
       in
       let start fn hold = Calls.start ~sw owner fn ~held_by:before hold in
       let hold_server fn =
-        (* What is left to say there is that the owner has ended before [fn]. *)
-        let hold wait = ignore (hold_server (Background.logged wait) : bool) in
-        Option.is_some (start fn hold)
+        Option.is_some (start fn (fun wait -> ignore (hold_server wait : bool)))
       in
-      let background = Background.run ~hold:hold_server ~held_by:"the server or the owner" in
+      let background = Background.run Owner ~hold:hold_server in
       let fork fn =
         match start fn (fun wait -> ignore (t.fork wait : unit Eio.Promise.or_exn)) with
         | Some result -> result
@@ -246,10 +247,12 @@ module Private = struct
         time = time_there (ref t.time);
         fork;
         timers;
-        home = Some { calls = owner; hold_server };
+        home =
+          Some { calls = owner; hold_server; catch_up = (fun () -> Calls.let_them_begin owner) };
         routing = { t.routing with on_exception = Option.map on_exception t.routing.on_exception };
       }
 
+  let catch_up t = Option.iter (fun { catch_up; _ } -> catch_up ()) t.home
   let failure t = t.routing.shared.failure
   let set_failure failure t = t.routing.shared.failure <- failure
 end

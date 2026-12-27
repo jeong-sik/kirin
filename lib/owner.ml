@@ -31,9 +31,12 @@ let elsewhere t handle req =
     let timers = timers t (Request.timers req) in
     handle (Request.Private.moved ~sw:t.sw ~to_:t.calls ~timers req)
   with
-  | response -> from_there response
+  | response ->
+    Request.Private.catch_up req;
+    from_there response
   | exception exn ->
     let backtrace = Printexc.get_raw_backtrace () in
+    Request.Private.catch_up req;
     (match Request.Private.failure req with
      (* The response to [exn] is there already, and goes the same way. *)
      | Some (same, response) when same == exn ->

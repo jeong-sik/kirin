@@ -19,6 +19,25 @@ let with_owner fn =
 
 let elsewhere env fn = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) fn
 
+(* [fn] gets an owner in a domain of its own, with the switch that this one ends with. A test
+   may let it fail with [Out_of_stock]. *)
+let with_another_owner ~env fn =
+  let ready, set_ready = Eio.Promise.create () and is_over, end_it = Eio.Promise.create () in
+  let be_the_owner () =
+    match
+      elsewhere env @@ fun () ->
+      Eio.Switch.run @@ fun sw ->
+      Eio.Promise.resolve set_ready (Owner.here ~sw, sw);
+      Eio.Promise.await is_over
+    with
+    | () | exception Out_of_stock -> ()
+  in
+  let use () =
+    let owner, sw = Eio.Promise.await ready in
+    Fun.protect (fun () -> fn owner ~sw) ~finally:(Eio.Promise.resolve end_it)
+  in
+  snd (Eio.Fiber.pair be_the_owner use)
+
 (* Nothing else happens in this domain meanwhile. *)
 let keep_busy_until is_so =
   let start = Unix.gettimeofday () in

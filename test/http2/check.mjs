@@ -192,11 +192,10 @@ for (const [where, prefix] of [['', ''], [' at the owner', '/owner']]) {
 
 // One of the streams of a connection waits for the owner, and the others do not.
 withNode('an owner that computes', async session => {
-  let hasEnded = false;
-  const computed = get(session, '/owner/compute').then(answer => { hasEnded = true; return answer; });
+  const computed = get(session, '/owner/compute');
   const waits = get(session, '/owner/number/1');
-  assert.equal((await get(session, '/number/2')).body.toString(), '2');
-  assert(!hasEnded, 'the connection has waited for the owner');
+  // The owner computes until this one is answered.
+  assert.equal((await get(session, '/release')).body.toString(), 'released');
   assert.equal((await computed).body.toString(), 'done');
   assert.equal((await waits).body.toString(), '1');
 });

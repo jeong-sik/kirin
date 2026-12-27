@@ -68,10 +68,12 @@ val send : t -> (unit -> unit) -> unit
     [held_by] has begun. What cancels [wait] cancels [fn]. If [hold] has not called it, [fn] is
     cancelled too: nobody there can wait for it any more.
 
+    [fn] sees [Let_go Not_held] also when it is [held_by] that comes to its end. When [wait] is
+    called in a function that is held itself, and that one is let go, the reason goes on to
+    [fn].
+
     The result is that of [fn]. It is [None] when [fn] never begins, because [sw] or
     [held_by] is at its end.
-
-    [wait] raises {!Gone} when [sw] has ended before [fn].
     @raise Invalid_argument in another domain than that of [t], and in a system thread. *)
 val start :
   sw:Eio.Switch.t ->
@@ -88,3 +90,7 @@ val start :
     @raise Gone when [held_by] is at its end.
     @raise Invalid_argument in another domain than that of [t], and in a system thread. *)
 val stay : t -> (unit -> 'a) -> held_by:t -> ((unit -> unit) -> unit) -> 'a option
+
+(** [let_them_begin t] returns when all that others have sent to [t] so far has begun, or
+    never will. *)
+val let_them_begin : t -> unit

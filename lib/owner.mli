@@ -94,8 +94,9 @@ exception Gone
       made with {!Middleware.on_response}: around them too, a few lines need no lock. When
       the request or the server turns out to be over, the function has begun already, and is
       cancelled.
-    - An exception that a router outside gets with its [on_exception] is dealt with outside:
-      in the domain of the connection, and with the request of there.
+    - An exception that a router outside gets with its [on_exception] is dealt with where that
+      router is: in its domain, and with the request of there. A middleware inside that wants
+      to see the response has to wait for it, so then others can come in between.
     - A response that takes over the connection, such as a {!Websocket}, raises
       [Invalid_argument]: its messages are read and written in the domain of the connection.
       Keep its route out of here, and call {!run} for what it needs. *)
