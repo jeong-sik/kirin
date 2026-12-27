@@ -23,7 +23,8 @@ let create ~sw ~env ?(limits = Limits.default) ?(trust = Trust.system) ?(allow =
   { client = Call.client ~sw ~clock ~mono_clock ~trust ~allow network; limits }
 
 let with_cookies t = { t with client = Call.with_cookies t.client }
-let cookies t url = Call.cookies t.client url
+let cookies t url = Call.cookies t.client ~from:Same_site url
+let keep_cookies t url headers = Call.keep_cookies t.client url headers
 
 type 'body response = 'body Response.t = {
   status : Http.Status.t;

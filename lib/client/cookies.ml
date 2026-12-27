@@ -1,4 +1,7 @@
-module Date = Kirin_http.Date
+type from =
+  | Same_site
+  | Link
+  | Cross_site
 
 type cookie = {
   name : string;
@@ -7,6 +10,7 @@ type cookie = {
   host_only : bool;  (* it is not for the hosts below [domain] *)
   path : string;
   secure : bool;
+  same_site : [ `Strict | `Lax | `None ];
   ends : float;  (* [infinity]: it lives as long as the jar *)
 }
 
@@ -56,15 +60,33 @@ let is_protected (url : Url.t) =
   | `Http, Name name -> name = "localhost" || is_below name ~domain:"localhost"
   | `Http, Address address -> is_loopback address
 
-let is_for url ~now cookie =
+(* A site is a domain that somebody has, such as "example.com", with everything below it. *)
+let site (url : Url.t) =
+  match url.host with
+  | Address _ -> host url
+  | Name name -> (
+    let labels = List.filter (fun label -> label <> "") (String.split_on_char '.' name) in
+    match List.rev labels with
+    | last :: before :: _ -> before ^ "." ^ last
+    | [ _ ] | [] -> name)
+
+let same_site a b = site a = site b
+
+let goes_along cookie from =
+  match from, cookie.same_site with
+  | Same_site, (`Strict | `Lax | `None) | Link, (`Lax | `None) | Cross_site, `None -> true
+  | Link, `Strict | Cross_site, (`Strict | `Lax) -> false
+
+let is_for url ~now ~from cookie =
   now < cookie.ends
   && (if cookie.host_only then host url = cookie.domain else is_in_domain url cookie.domain)
   && path_matches url.path ~cookie_path:cookie.path
   && (is_protected url || not cookie.secure)
+  && goes_along cookie from
 
-let find t ~now url =
+let find t ~now ~from url =
   let longer_path_first a b = Int.compare (String.length b.path) (String.length a.path) in
-  List.filter (is_for url ~now) (Atomic.get t)
+  List.filter (is_for url ~now ~from) (Atomic.get t)
   |> List.stable_sort longer_path_first
   |> List.map (fun cookie -> cookie.name, cookie.value)
 
@@ -127,6 +149,13 @@ let domain_of url attributes =
   else if asked_for = own then Some (own, true)
   else None
 
+(* The draft calls it "Default" when the attribute is not there, or says something else. *)
+let same_site_of attributes : [ `Strict | `Lax | `None ] =
+  match Option.map String.lowercase_ascii (List.assoc_opt "samesite" attributes) with
+  | Some "strict" -> `Strict
+  | Some "none" -> `None
+  | Some _ | None -> `Lax
+
 let directory path =
   match String.rindex_opt path '/' with
   | None | Some 0 -> "/"
@@ -145,10 +174,7 @@ let read url ~now text =
   | [] -> None
   | pair :: attributes ->
     let name, value = cut pair and attributes = read_attributes attributes in
-    let secure = List.mem_assoc "secure" attributes in
-    let for_other_sites =
-      Option.map String.lowercase_ascii (List.assoc_opt "samesite" attributes) = Some "none"
-    in
+    let secure = List.mem_assoc "secure" attributes and same_site = same_site_of attributes in
     let promises prefix = String.starts_with ~prefix (String.lowercase_ascii name) in
     let take (domain, host_only) =
       let is_for_the_host = host_only && List.assoc_opt "path" attributes = Some "/" in
@@ -157,14 +183,14 @@ let read url ~now text =
         || (not (String.contains pair '='))
         || String.length name + String.length value > longest
         || (secure && not (is_protected url))
-        || (for_other_sites && not secure)
+        || (same_site = `None && not secure)
         || (promises "__secure-" && not secure)
         || (promises "__host-" && not (secure && is_for_the_host))
       in
       if is_refused then None
       else
         let path = path_of url attributes and ends = end_of attributes ~now in
-        Some { name; value; domain; host_only; path; secure; ends }
+        Some { name; value; domain; host_only; path; secure; same_site; ends }
     in
     Option.bind (domain_of url attributes) take
 

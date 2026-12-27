@@ -231,11 +231,25 @@ val with_response :
     cookies for its own address. A [Cookie] among the [headers] of a request is sent
     instead of them.
 
+    A request is like one for an address that somebody has typed: it carries the cookies
+    whatever they say in [SameSite]. It is one of another site when a redirect between two
+    sites has led to it, as in a login over another server, or when its [headers] say
+    [Sec-Fetch-Site: cross-site]. Then, and for the redirects that follow, the cookies with
+    [SameSite=Strict] stay here. Those with [SameSite=Lax] or without the attribute go along
+    only when the method reads, such as GET, and the [headers] do not say in
+    [Sec-Fetch-Mode] or [Sec-Fetch-Dest] that it is for a script or a frame.
+
     The cookies are in memory only. There is no list of domains such as [co.uk] in here,
     under which anybody can have a name: a server at [a.co.uk] can set a cookie that
-    [b.co.uk] gets as well. So give servers that do not trust each other two clients. *)
+    [b.co.uk] gets as well, and the two count as one site. So give servers that do not trust
+    each other two clients. *)
 val with_cookies : t -> t
 
 (** [cookies client url] is the name and the value of each cookie that a request for [url]
     would carry now, such as [cookies ann response.url]. *)
 val cookies : t -> Url.t -> (string * string) list
+
+(** [keep_cookies client url headers] keeps the cookies of a response from [url] with these
+    [headers]. [client] does so itself with every response that it gets. This is for the
+    others, such as the one to the handshake of a WebSocket. *)
+val keep_cookies : t -> Url.t -> Http.Header.t -> unit

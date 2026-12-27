@@ -22,15 +22,14 @@ let client ~sw ~clock ~mono_clock ~trust ~allow network =
 
 let with_cookies client = { client with cookies = Some (Cookies.create ()) }
 
-let cookies client url =
+let cookies client ~from url =
   match client.cookies with
   | None -> []
-  | Some jar -> Cookies.find jar ~now:(Eio.Time.now client.clock) url
+  | Some jar -> Cookies.find jar ~now:(Eio.Time.now client.clock) ~from url
 
-let keep_cookies client (response : _ Response.t) =
+let keep_cookies client url headers =
   Option.iter
-    (fun jar ->
-      Cookies.receive jar ~now:(Eio.Time.now client.clock) response.url response.headers)
+    (fun jar -> Cookies.receive jar ~now:(Eio.Time.now client.clock) url headers)
     client.cookies
 
 (* A limit ends up to one tick late. *)
@@ -67,7 +66,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
   in
   let rec go whole (message : Message.t) ~redirects ~tries =
     let judge (response : Body.t Response.t) =
-      keep_cookies client response;
+      keep_cookies client response.url response.headers;
       match if redirects > 0 then Redirect.next message response else None with
       | Some next -> Elsewhere next
       | None -> (
@@ -85,7 +84,8 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
     in
     (* The cookies are those for this address. [message] goes on without them: after a
        redirect others may be the right ones. *)
-    let complete = Message.with_cookies (cookies client message.url) message in
+    let cookies = cookies client ~from:(Message.from message) message.url in
+    let complete = Message.with_cookies cookies message in
     match Attempt.run client.connections client.secure complete ~timers ~limits ~sent judge with
     | Ok (Final result) -> result
     | Ok (Elsewhere next) -> go whole next ~redirects:(redirects - 1) ~tries

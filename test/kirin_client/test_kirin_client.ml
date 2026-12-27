@@ -14,6 +14,7 @@ let () =
       "Redirect", Test_redirect.tests;
       "Cookies", Test_cookies.tests;
       "Cookie_dates", Test_cookie_dates.tests;
+      "Same_site", Test_same_site.tests;
       "Events", Test_events.tests;
       "Https", Test_https.tests;
       "Sockets", Test_sockets.tests;
