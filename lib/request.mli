@@ -17,8 +17,14 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
-(** The domain of the connection, see {!Private.moved}. *)
-type home
+(** The domain of a server, for handlers that run in another one. *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+      (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
+          {!background}, and says whether it does. After the end of the server nobody calls
+          [fn]. [fn] raises nothing, unless it is cancelled. *)
+}
 
 type scheme = [ `Http | `Https ]
 
@@ -59,15 +65,6 @@ val make :
   Http.Method.t ->
   string ->
   t
-
-(** The domain of a server, for handlers that run in another one. *)
-type home = {
-  calls : Calls.t;
-  hold_server : (unit -> unit) -> bool;
-      (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
-          {!background}, and says whether it does. After the end of the server nobody calls
-          [fn]. [fn] raises nothing, unless it is cancelled. *)
-}
 
 (** The request that a connection has read, for the server. [exchange] is what the
     server has written down about it, and [home] is where the server is. *)

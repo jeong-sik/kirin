@@ -547,6 +547,9 @@ let after_the_server () =
     let app = Kirin.router (Kirin.through [ Owner.handler owner ] [ Kirin.get "/" stream ]) in
     with_server ~env app (fun address -> ignore (ask ~env address (get "/") : T.response));
     let req, send = Option.get !kept in
+    (match Kirin.time_limit patience (fun _ -> Kirin.text "") req with
+     | (_ : Response.t) -> Alcotest.fail "nobody looks at this limit"
+     | exception Owner.Gone -> ());
     Request.set_time_limit patience req;
     Request.background req run;
     check Alcotest.bool "fork says so" true
@@ -558,7 +561,49 @@ let after_the_server () =
   check Alcotest.bool "nothing runs" false !has_run;
   check
     Alcotest.(list string)
-    "the log" [ "Not done in the background: the server has already stopped" ]
+    "the log" [ "Not done in the background: the server or the owner has already stopped" ]
+    (messages entries)
+
+(* The other way round: the server goes on, but what the owner has begun for it does not. *)
+let an_owner_that_fails () =
+  let work req () =
+    Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> Request.background req ignore)
+  in
+  let entries =
+    S.entries_of ~min_level:Error @@ fun () ->
+    Eio_main.run @@ fun env ->
+    let owner, set_owner = Eio.Promise.create () and fails, fail = Eio.Promise.create () in
+    let be_the_owner () =
+      elsewhere env @@ fun () ->
+      Eio.Switch.run @@ fun sw ->
+      Eio.Promise.resolve set_owner (Owner.here ~sw);
+      Eio.Promise.await fails;
+      Eio.Switch.fail sw Out_of_stock
+    in
+    let ask_it () =
+      let handler req = Request.background req (work req); Kirin.text "ok" in
+      let app =
+        Kirin.router
+          (Kirin.through [ Owner.handler (Eio.Promise.await owner) ] [ Kirin.get "/" handler ])
+      in
+      with_server ~env app @@ fun address ->
+      ignore (ask ~env address (get "/") : T.response);
+      Eio.Promise.resolve fail ()
+    in
+    Eio.Fiber.both
+      (fun () ->
+        match be_the_owner () with
+        | () -> Alcotest.fail "it does not fail"
+        | exception Out_of_stock -> ())
+      ask_it
+  in
+  check
+    Alcotest.(list string)
+    "the log"
+    [
+      "Not done in the background: the server or the owner has already stopped";
+      "Failed in the background: " ^ Printexc.to_string Owner.Gone;
+    ]
     (messages entries)
 
 (* What it gives to [background] would run somewhere else than the handler itself. *)
@@ -940,6 +985,7 @@ let () =
           case "a fork that goes on" a_fork_that_goes_on;
           case "after the request" after_the_request;
           case "after the server" after_the_server;
+          case "an owner that fails" an_owner_that_fails;
           case "nothing of the first request" nothing_of_the_first_request;
           case "called from elsewhere" called_from_elsewhere;
           case "health checks" health_checks;

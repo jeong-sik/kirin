@@ -127,8 +127,8 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
   Calls.with_here @@ fun calls ->
   let share sw =
     let hold_server = hold_server ~sw counts in
-    let server =
-      { Request.leaving; stopping = stop; background = Background.run ~hold:hold_server }
+    let background = Background.run ~hold:hold_server ~held_by:"the server" in
+    let server = { Request.leaving; stopping = stop; background }
     and home = { Request.calls; hold_server } in
     let respond exchange request =
       let req = Request.of_connection ~server ~exchange ~home request in

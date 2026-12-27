@@ -230,6 +230,7 @@ module Private = struct
         let hold wait = ignore (hold_server (Background.logged wait) : bool) in
         Option.is_some (start fn hold)
       in
+      let background = Background.run ~hold:hold_server ~held_by:"the server or the owner" in
       let fork fn =
         match start fn (fun wait -> ignore (t.fork wait : unit Eio.Promise.or_exn)) with
         | Some result -> result
@@ -241,7 +242,7 @@ module Private = struct
       in
       {
         t with
-        server = { t.server with background = Background.run ~hold:hold_server };
+        server = { t.server with background };
         time = time_there (ref t.time);
         fork;
         timers;
