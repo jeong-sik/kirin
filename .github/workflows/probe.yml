@@ -1,0 +1,20 @@
+name: Probe
+on:
+  push:
+    branches: [ probe/documents ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  documents:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+    - name: Install dependencies
+      run: opam install . --deps-only -y
+    - name: Build
+      run: opam exec -- dune build --release @install
+    - name: Check the examples
+      run: opam exec -- python3 probe/check.py README.md docs/API.md docs/MIGRATION-FROM-DREAM.md

@@ -76,6 +76,7 @@ The package `kirin` has more than one library. A program links those that it nam
 
 ## Core Types
 
+<!-- interface of Kirin -->
 ```ocaml
 (** Handler: Direct-style function from request to response *)
 type handler = Request.t -> Response.t
@@ -102,7 +103,7 @@ val start :
 ```
 
 ```ocaml
-let () = Kirin.start ~port:3000 @@ Kirin.router [...]
+let () = Kirin.start ~port:3000 @@ Kirin.router routes
 ```
 
 `host`, `port` and `tls` replace those of `config`. `on_ready` gets the address when
@@ -141,7 +142,7 @@ type config = {
   host : string;          (* "127.0.0.1" *)
   port : int;             (* 8000 *)
   tls : Kirin_http.Secure.t option;             (* None *)
-  http2 : [ `Never | `With_tls | `Always ];     (* `With_tls *)
+  http2 : http2;          (* `With_tls, or `Never, or `Always *)
   backlog : int;          (* 128 *)
   reuse_port : bool;      (* false *)
   domains : int;          (* 1 *)
@@ -695,6 +696,10 @@ let config = { Kirin.default_config with on_finished }
 A program that has a logger already gets all entries as values, those of Kirin too. Kirin
 itself writes nothing any more then, so the function keeps each of them:
 
+<!-- with
+module My_logger : sig val write : int -> string -> (string * Yojson.Safe.t) list -> unit end
+module Alarm : sig val ring : ?request_id:string -> string -> unit end
+-->
 ```ocaml
 let () =
   Kirin.Logger.redirect (fun { level; message; context; request_id; _ } ->
@@ -771,6 +776,10 @@ They are the numbers of one process. All its `domains` count together, but each 
 A trace says what a program has done for a request, in which order and for how long. It goes
 on when one program asks another one.
 
+<!-- with
+type order = { id : int }
+module Mail : sig val send : order -> unit end
+-->
 ```ocaml
 let send_mail order =
   Kirin.Trace.span "send mail" ~attributes:[ ("order.id", `Int order.id) ] (fun () ->
@@ -799,6 +808,8 @@ take its time: no request waits for it, as long as it waits with functions of Ei
 a POST to `/v1/traces`, or as a line of a file. With the [HTTP client](#http-client) of Kirin:
 
 ```ocaml
+module Client = Kirin_client
+
 let export client spans =
   let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
   match
@@ -816,6 +827,9 @@ goes on after that belongs into a span of its own.
 
 Another program goes on with the trace when it gets the headers for that:
 
+<!-- with
+module Http_client : sig val get : string -> headers:(string * string) list -> string end
+-->
 ```ocaml
 let ask_for_the_price item =
   Kirin.Trace.span "GET /prices/:item" ~kind:Client (fun () ->
@@ -847,13 +861,10 @@ module Request : sig
   val scheme : t -> [ `Http | `Https ] option
   val host : t -> string option             (* with the port, unless it is the usual one *)
   val peer : t -> Eio.Net.Sockaddr.stream   (* the other end of the connection *)
-
-  (* For tests: a request without a connection *)
-  val make :
-    ?peer:Eio.Net.Sockaddr.stream -> ?headers:(string * string) list -> ?body:string ->
-    Http.Method.t -> string -> t
 end
 ```
+
+`make` is for tests, a request without a connection:
 
 ```ocaml
 let answer = handler (Kirin.Request.make `POST "/users?page=2" ~body:{|{"name":"a"}|})
@@ -879,7 +890,7 @@ Kirin.get "/users/:name" (fun req ->
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
   let segments = Kirin.rest req in              (* ["css"; "a b.css"] *)
-  (* ... *))
+  asset segments)
 ```
 
 Both are decoded, so they can hold any character, also `<` and `/`. A parameter is
@@ -891,9 +902,11 @@ have: that is a mistake in the program, and no client can bring it about.
 ```ocaml
 (** Get the first value of a query parameter *)
 val query : string -> Request.t -> string option
+```
 
+```ocaml
 (** Get every value of a query parameter in the order sent, [] if not found *)
-val Kirin.Request.query_all : string -> Request.t -> string list
+val Request.query_all : string -> Request.t -> string list
 ```
 
 **Example:**
@@ -939,11 +952,11 @@ val form_body : Request.t -> ((string * string) list, Kirin.Urlencoded.error) re
 let raw = Kirin.body req
 
 match Kirin.json_body req with
-| Ok json -> (* ... *)
+| Ok json -> save json
 | Error e -> Kirin.bad_request ~detail:(Kirin.Json.error_message e) ()
 
 match Kirin.form_body req with
-| Ok form -> let email = List.assoc_opt "email" form in (* ... *)
+| Ok form -> subscribe (List.assoc_opt "email" form)
 | Error e ->
   Kirin.problem `Request_entity_too_large ~detail:(Kirin.Urlencoded.error_message e)
 ```
@@ -1034,14 +1047,16 @@ the program starts.
 
 ```ocaml
 (* Whole requests *)
-val Kirin.Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
-val Kirin.Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
-val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
+val Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+```
 
+```ocaml
 (* Values that you have already *)
-val Kirin.Schema.decode :
+val Schema.decode :
   ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) result
-val Kirin.Schema.decode_pairs :
+val Schema.decode_pairs :
   ?max_errors:int -> ?files:(string * Multipart.file) list ->
   'a fields -> (string * string) list -> ('a, Error.t list) result
 ```
@@ -1053,6 +1068,9 @@ the text for people, `Schema.Error.summary` one line about a list of errors, and
 
 A page for people shows the errors itself:
 
+<!-- with
+type user = { name : string }
+-->
 ```ocaml
 let submit req =
   match Kirin.Input.form user req with
@@ -1097,7 +1115,9 @@ let album =
     and+ photos = field "photos" (list ~min_items:1 ~max_items:10 file) in
     { title; photos })
 
-let create_album = Kirin.validated_form album (fun album _req -> ...)
+let create_album = Kirin.validated_form album (fun { title; photos } _req ->
+  save title photos;
+  Kirin.redirect "/albums")
 
 (* Of up to 50 MB, instead of the 10 MiB that the server allows by default *)
 let create_large_album req =
@@ -1119,19 +1139,17 @@ has schemas of its own.
 
 ### Response Type
 
-```ocaml
-module Response : sig
-  type body =
-    | String of string
-    | Stream of { length : int option; write : (string -> unit) -> unit }
-    | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+`Kirin.Response` has the types:
 
-  type t = {
-    status : Http.Status.t;
-    headers : Http.Header.t;
-    body : body;
-  }
-end
+<!-- interface of Response -->
+```ocaml
+type body =
+  | String of string
+  | Stream of { length : int option; write : streamed -> unit }  (* while it is sent *)
+  | Upgrade of (upgraded -> unit)  (* the connection, for another protocol *)
+  | Problem of Problem.t           (* an error whose text is not written yet *)
+
+type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 ```
 
 The server writes Content-Length, Transfer-Encoding, Connection and Date.
@@ -1175,6 +1193,9 @@ Kirin.empty `No_content
 first mistake, so whatever is in a title, the document can be read: `&` and `<` are
 escaped, and what XML cannot contain, such as a control character, becomes `U+FFFD`.
 
+<!-- with
+type article = { title : string; url : string; published : string; summary : string }
+-->
 ```ocaml
 open Kirin.Xml
 
@@ -1225,6 +1246,13 @@ val attachment : string -> Response.t -> Response.t
 `send` returns when the client has taken the text, so a body may be longer than
 the memory. The function is cancelled when the client goes away.
 
+<!-- with
+module Orders : sig
+  type t
+  val iter : Kirin_db.t -> (t -> unit) -> unit
+  val to_csv : t -> string
+end
+-->
 ```ocaml
 let export db _req =
   Kirin.stream ~headers:[ "Content-Type", "text/csv; charset=utf-8" ] (fun send ->
@@ -1282,6 +1310,9 @@ describes it (`application/problem+json`). It goes by the `Accept` header.
 {"title": "Conflict", "status": 409, "detail": "Somebody else has this seat.", "free": []}
 ```
 
+<!-- with
+module Layout : sig val page : Kirin.Request.t -> title:string -> string end
+-->
 ```ocaml
 (* Pages for the site, JSON below /api *)
 let page req status problem =
@@ -1324,6 +1355,10 @@ to a response get this one as well, so CORS headers are there.
 
 An application can answer for exceptions of its own:
 
+<!-- with
+exception Out_of_stock
+module Alarm : sig val ring : exn -> unit end
+-->
 ```ocaml
 let on_exception req exn backtrace =
   match exn with
@@ -1408,6 +1443,7 @@ and not the part. [HTML](#html) has examples.
 
 ### Response Inspection
 
+<!-- interface of Response -->
 ```ocaml
 (* In Kirin.Response *)
 
@@ -1904,6 +1940,7 @@ release into the new directory under the names that they had in their URLs, such
 
 ### Files for Some Users
 
+<!-- with open Kirin_auth -->
 ```ocaml
 let papers = Kirin.Static.load_exn ~for_one_user:true ~at:"/members" "members"
 
@@ -2086,7 +2123,9 @@ val Cookie.Signed.make :
   ?domain:string -> ?path:string -> ?max_age:int -> ?secure:bool ->
   ?http_only:bool -> ?same_site:[ `Strict | `Lax | `None ] ->
   key:Cookie.Signed.key -> valid_for:int -> string -> Cookie.Signed.t
+```
 
+```ocaml
 val cookie_signed :
   ?clock:_ Eio.Time.clock -> Cookie.Signed.t -> Request.t ->
   (string, [ `Missing | `Invalid | `Expired ]) result
@@ -2210,6 +2249,9 @@ The documentation of `Cross_origin` says which clients are not protected.
 one request to the next. The browser gets a cookie with a random id. The data stay on the
 server, as a value of a type of your own:
 
+<!-- with
+type user = { id : int }
+-->
 ```ocaml
 open Kirin_auth
 
@@ -2266,6 +2308,7 @@ let log_out req = Session.stop sessions req (Kirin.redirect "/")
 and only one request gets it. Here a form leaves a message, and the next page shows it once.
 Both handlers are behind `Auth.require`, which gives them the user:
 
+<!-- with open Kirin_auth -->
 ```ocaml
 let messages =
   Session.create ~store ~idle:(30 * 60) ~lifetime:(12 * 60 * 60)
@@ -2290,6 +2333,11 @@ let settings _user req =
 Somebody who ticks a box at the login stays logged in when the browser is closed. That is a
 second kind of session, with longer times and a cookie that has a `max_age`:
 
+<!-- with
+open Kirin_auth
+type login = { user_id : int }
+type user = { id : int }
+-->
 ```ocaml
 let day = 24 * 60 * 60
 
@@ -2323,6 +2371,7 @@ All programs with this database share its table, so also between them no two kin
 sessions may have the same purpose. The table is one of the [migrations](#migrations) of the
 application:
 
+<!-- with open Kirin_auth -->
 ```ocaml
 let migrations = [ Kirin_db.Session_store.migration ~version:1 ]
 
@@ -2347,6 +2396,10 @@ For another place, make a `Session_store.t`. It is a record of four functions.
 A check finds out who sends a request. `Auth.require` puts it in front of a handler, which
 gets the answer as its first argument. So the handler cannot run without the check:
 
+<!-- with
+open Kirin_auth
+type login = { user_id : int }
+-->
 ```ocaml
 type role = Member | Admin
 type user = { id : int; name : string; role : role }
@@ -2386,6 +2439,7 @@ let routes =
 To make sure that every route names its rule, make the routes with functions that ask for
 it. A route without a rule then does not compile:
 
+<!-- with open Kirin_auth -->
 ```ocaml
 let get path rule handler = Kirin.get path (rule handler)
 let post path rule handler = Kirin.post path (rule handler)
@@ -2399,6 +2453,7 @@ let routes =
 
 When handlers do not need to know who it is, a check is a middleware for a whole scope:
 
+<!-- with open Kirin_auth -->
 ```ocaml
 let admins_only handler = Auth.require admin (fun _admin -> handler)
 
@@ -2414,6 +2469,7 @@ let admin_routes =
 `Kirin_auth.Password` (library `kirin.auth`) stores passwords as
 PBKDF2-HMAC-SHA256 hashes (RFC 8018).
 
+<!-- interface of Kirin_auth.Password -->
 ```ocaml
 (** A text to store: $pbkdf2-sha256$i=600000,l=32$salt$hash *)
 val hash : pool:Eio.Executor_pool.t -> ?iterations:int -> string -> string
@@ -2448,6 +2504,10 @@ wait for a free worker while it keeps one busy.
 fewer iterations than the default. A login is the only time when the password is
 known, so replace such a hash there:
 
+<!-- with
+open Kirin_auth
+type user = { password_hash : string }
+-->
 ```ocaml
 let log_in ~pool user password =
   match Password.verify ~pool password user.password_hash with
@@ -2466,6 +2526,9 @@ let log_in ~pool user password =
 `Jwt`, in the package `kirin-oauth`, is for claims that one program signs and another one
 checks, such as the token of an API:
 
+<!-- with
+type user = { id : int }
+-->
 ```ocaml
 open Kirin_auth
 open Kirin_oauth
@@ -2506,6 +2569,9 @@ let by_token =
 `Oauth2`, in the package `kirin-oauth`, logs people in with an account at Google, Microsoft,
 GitHub, Discord, or any provider of OpenID Connect or OAuth 2.0. It takes two routes:
 
+<!-- with
+type login = { user_id : int }
+-->
 ```ocaml
 open Kirin_auth
 open Kirin_oauth
@@ -2536,6 +2602,10 @@ let routes ~http =
 `http` is a function that sends a request. With the [HTTP client](#http-client) of Kirin it
 is `http client`:
 
+<!-- with
+open Kirin_oauth
+module Client = Kirin_client
+-->
 ```ocaml
 let http client { Oauth2.meth; url; headers; body } =
   let body =
@@ -2788,6 +2858,7 @@ rendered for every request.
 
 ### Parsing
 
+<!-- interface of Template -->
 ```ocaml
 (* In Kirin.Template, like everything in this chapter *)
 
@@ -2825,6 +2896,7 @@ let () =
 
 ### Context
 
+<!-- interface of Template -->
 ```ocaml
 (** The values of a page *)
 type context = Yojson.Safe.t
@@ -2840,6 +2912,7 @@ val context_of : (string * Yojson.Safe.t) list -> context
 
 ### Rendering
 
+<!-- interface of Template -->
 ```ocaml
 (** The template for {{> name}}. None prints nothing *)
 type partials = string -> t option
@@ -2939,6 +3012,7 @@ A catalogue holds the texts of all languages. It is built when the program
 starts and does not change: every function returns a new one. All requests can
 read it at the same time.
 
+<!-- interface of I18n -->
 ```ocaml
 (* In Kirin.I18n *)
 type t
@@ -2962,6 +3036,7 @@ A locale name that is not a language tag, such as `ko_KR` or `english`, raises
 
 ### Translation
 
+<!-- interface of I18n -->
 ```ocaml
 val translate :
   t -> locale:locale -> ?args:(string * string) list -> ?count:int -> key -> string
@@ -3009,6 +3084,7 @@ let handler req =
 
 ### Plural Forms
 
+<!-- interface of I18n -->
 ```ocaml
 type plural_category = Zero | One | Two | Few | Many | Other
 
@@ -3027,6 +3103,7 @@ and is the value of `{{count}}`. A `count` in `~args` replaces that value, for
 example by a formatted number. `other` stands in for a form that is left out,
 and is used when there is no `~count`.
 
+<!-- with module I18n = Kirin.I18n -->
 ```ocaml
 let cart =
   I18n.create ()
@@ -3097,6 +3174,7 @@ A name that is none of these next to `other` and another one, as in
 `{"one": ..., "other": ..., "=0": ...}`, is an error. A misspelt `other` is not:
 `{"one": ..., "othr": ...}` is a group.
 
+<!-- interface of I18n -->
 ```ocaml
 val load_directory : path:string -> t -> (t, load_error) result
 val load_json : locale:locale -> path:string -> t -> (t, load_error) result
@@ -3122,6 +3200,7 @@ val load_error_to_string : load_error -> string
 ```
 
 **Example:**
+<!-- with module I18n = Kirin.I18n -->
 ```ocaml
 let texts () =
   match I18n.load_directory ~path:"locales" (I18n.create ()) with
@@ -3132,6 +3211,7 @@ let texts () =
 
 ### The Locale of a Request
 
+<!-- interface of I18n -->
 ```ocaml
 (** The locale for an Accept-Language header, or the default locale *)
 val detect_locale : t -> string -> locale
@@ -3187,6 +3267,7 @@ A page with a tag of its own has the locale in the tag, and `Vary` in `~headers`
 
 ### Numbers, Money and Dates
 
+<!-- interface of I18n -->
 ```ocaml
 val format_number : ?locale:locale -> float -> string
 
@@ -3244,6 +3325,7 @@ translation, who would read 01/05/2024 as the first of May.
 
 ### Handshake
 
+<!-- interface of Websocket -->
 ```ocaml
 type t
 type message = Text of string | Binary of string
@@ -3267,6 +3349,7 @@ val protocol : t -> string option
 
 ### Messages
 
+<!-- interface of Websocket -->
 ```ocaml
 (** The next message; [None] is the end of the connection. *)
 val receive : t -> message option
@@ -3308,6 +3391,7 @@ A connection belongs to the domain that serves it. In another one, `send`,
 `Kirin.Hub` passes messages on to everybody who follows. The interface file has
 the details.
 
+<!-- interface of Hub -->
 ```ocaml
 type 'a t
 
@@ -3367,6 +3451,7 @@ A hub reaches the subscribers of one process.
 
 ### Events
 
+<!-- interface of Sse -->
 ```ocaml
 val data : string -> event                (* arrives as a "message" event *)
 val event : string -> string -> event     (* the name, the data *)
@@ -3377,6 +3462,7 @@ val encode : event -> string
 
 ### Responses
 
+<!-- interface of Sse -->
 ```ocaml
 (** A response for the events that the function sends. It ends when the function
     returns. *)
@@ -3432,6 +3518,7 @@ thousand things at once opens a thousand connections.
 
 ### Requests
 
+<!-- interface of Kirin_client -->
 ```ocaml
 val request :
   ?limits:Limits.t ->
@@ -3450,6 +3537,7 @@ val form : (string * string) list -> content
 
 A status such as 404 or 500 is a response, and no error:
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let last_release client req =
   let part name = Client.Url.encode (Kirin.param name req) in
@@ -3501,6 +3589,7 @@ When it says `false`, the request can be made again, whatever it asks for.
 what went wrong. For an API that thinks for a minute it has to be longer, and the limit
 of the handler as well:
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let patient = { Client.Limits.default with whole = 120. }
 let client = Client.create ~sw ~env ~limits:patient ()
@@ -3552,15 +3641,18 @@ give servers that do not trust each other two clients.
 
 ### Bodies as They Come
 
+<!-- interface of Kirin_client -->
 ```ocaml
 val with_response :
-  (* the arguments of [request] *) ->
+  ?limits:Limits.t -> ?redirects:int -> ?retries:int -> ?query:(string * string) list ->
+  ?headers:(string * string) list -> ?body:content ->
   t -> Http.Method.t -> string -> (Body.t response -> 'a) -> ('a, Error.t) result
 ```
 
 The function gets the response when its head is there, and reads the body as far as it
 wants to. `whole` ends then, and only `silence` counts.
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let save client url path =
   Client.with_response client `GET url (fun response ->
@@ -3574,6 +3666,7 @@ let save client url path =
 
 `Client.Events` reads an event stream, which is how the APIs of language models answer:
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let ask client ~key question ~on_word =
   let headers = [ "Authorization", "Bearer " ^ key ] in
@@ -3594,6 +3687,7 @@ let ask client ~key question ~on_word =
 The certificate of a server is always checked, and nothing turns that off. A server with
 a certificate of your own needs its authority:
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let client_for_database ~sw ~env pem =
   match Client.Trust.system_and pem with
@@ -3608,6 +3702,7 @@ its own machine or network. A check of the name does not help: it can have anoth
 address a moment later. `allow` is asked about each address, before the connection is
 opened:
 
+<!-- with module Client = Kirin_client -->
 ```ocaml
 let client_for_previews ~sw ~env =
   Client.create ~sw ~env ~allow:Client.Address.is_public ()
@@ -3622,6 +3717,13 @@ a program that works with a language model can use what an application does and
 knows. The interface file of `Kirin_mcp` has the details, and
 `examples/mcp_server` is a whole server.
 
+<!-- with
+module Weather : sig
+  type t
+  val find : string -> days:int -> t option
+  val to_string : t -> string
+end
+-->
 ```ocaml
 module Mcp = Kirin_mcp
 
@@ -3672,6 +3774,15 @@ An object inside of the result decides for itself, with
 A tool gets the call besides its input. It says who is calling, and takes reports
 about the progress:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Files : sig
+  type t
+  val of_folder : 'user -> string -> t list
+  val import : t -> unit
+  val name : t -> string
+end
+-->
 ```ocaml
 let import =
   Mcp.tool "import" ~description:"Imports the files of a folder"
@@ -3697,6 +3808,11 @@ does not keep a result for a client that comes back.
 `Mcp.anyone` lets everybody call who can reach the port. Otherwise a function says
 who is calling, and the tools get what it returns:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Users : sig type t val of_token : string -> t option val id : t -> string end
+module Orders : sig type t val find : Users.t -> int -> t option end
+-->
 ```ocaml
 let by_token =
   Kirin_auth.Auth.bearer (fun token ->
@@ -3733,6 +3849,7 @@ help.
 Clients that have to log in first look for the authorization server. `Mcp.access
 ~oauth` says where it is:
 
+<!-- with module Mcp = Kirin_mcp -->
 ```ocaml
 let oauth =
   { Mcp.resource = "https://shop.example.com/mcp";
@@ -3747,6 +3864,10 @@ serve too (RFC 9728).
 
 `Mcp.server_for` chooses a server for each request, by who is calling:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Users : sig type t val is_staff : t -> bool end
+-->
 ```ocaml
 let shop =
   let for_everybody = Mcp.server ~name:"shop" ~version:"1.0.0" [ search ] in
@@ -3760,6 +3881,10 @@ who has asked.
 
 This is also how tools come and go while the program runs:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Plugins : sig val tools : unit -> unit Mcp.item list end
+-->
 ```ocaml
 let current = Atomic.make (server_with (Plugins.tools ()))
 let plugins = Mcp.server_for (fun _ -> Atomic.get current)
@@ -3783,6 +3908,13 @@ process.
 What has to last longer than a call belongs in the database of the application. One
 tool gives out a handle, and another one takes it as an argument:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Baskets : sig
+  val create : owner:'user -> string
+  val add : string -> owner:'user -> string -> bool
+end
+-->
 ```ocaml
 let create_basket =
   Mcp.tool "create_basket" ~description:"Begins an empty basket"
@@ -3813,6 +3945,10 @@ none.
 `~on_finished` hears of every call of a tool, a resource or a prompt when it is
 over, for logs, metrics and audits:
 
+<!-- with
+module Mcp = Kirin_mcp
+module Users : sig type t val id : t -> string end
+-->
 ```ocaml
 let log (call : Users.t Mcp.finished) =
   let outcome =
@@ -3859,6 +3995,7 @@ by default.
 begins with `/.well-known/`, and clients look for that only at the root. So do not
 put them into a `Kirin.scope`. `Kirin.through` puts middlewares around them:
 
+<!-- with module Mcp = Kirin_mcp -->
 ```ocaml
 Kirin.router
   (Kirin.through [ limit ] (Mcp.routes server ~access ~path:"/tools/mcp"))
@@ -3876,6 +4013,7 @@ Pages that may call can read all that they get, also an error, so they need no
 A client can also start the server as a program and talk to it over stdin and
 stdout:
 
+<!-- with module Mcp = Kirin_mcp -->
 ```ocaml
 let () =
   Eio_main.run (fun env ->
@@ -3905,6 +4043,7 @@ only the function of `Mcp.access` can, before anything runs. Kirin has no MCP cl
 talk directly, without the server. The interface file has the details, and
 `examples/webrtc_chat` is a page that uses it.
 
+<!-- interface of Signaling -->
 ```ocaml
 type t
 
@@ -3930,6 +4069,7 @@ val rooms : t -> (string * int) list         (* how many are in each *)
 
 `join` is the last step of a handler. Who may come is decided before it:
 
+<!-- with type user = { name : string } -->
 ```ocaml
 let relay = Kirin.Signaling.create ~max_peers:8 ()
 
@@ -4011,6 +4151,13 @@ the whole program.
 [graphql](https://github.com/andreas/ocaml-graphql-server). `~context` finds out what
 the resolvers have to know about a request, such as its user:
 
+<!-- with
+module Users : sig
+  type t
+  val name : t -> string
+  val rename : t -> string -> (string, string) result
+end
+-->
 ```ocaml
 open Kirin_graphql
 
@@ -4148,13 +4295,16 @@ both cases, also those that had arrived.
 
 ### Limits and Errors
 
+<!-- interface of Multipart -->
 ```ocaml
 type limits = {
   max_parts : int;         (* 1000 *)
   max_header_bytes : int;  (* 16 KiB for the header lines of one part *)
   max_field_bytes : int;   (* 1 MiB for one field that is not a file *)
 }
+```
 
+```ocaml
 Kirin.Multipart.(iter ~limits:{ default_limits with max_parts = 5000 } req save)
 ```
 
@@ -4195,6 +4345,7 @@ same one.
 val cache_control : Cache_control.t -> middleware
 
 module Cache_control : sig
+  type t
   val no_store : t                (* nobody keeps it *)
   val no_cache : t                (* everybody may, and asks before each use *)
   val private_no_cache : t        (* the same, for the browser of one user *)
@@ -4230,7 +4381,9 @@ val etag : middleware
 
 (** Names the version of a page *)
 val with_etag : Etag.t -> Response.t -> Response.t
+```
 
+```ocaml
 (** Decides before the page is made *)
 val Conditional.respond :
   ?etag:Etag.t -> ?last_modified:float -> ?headers:(string * string) list ->
@@ -4244,6 +4397,12 @@ work. Streams pass through.
 
 A handler that knows the version of what it shows saves the work too:
 
+<!-- with
+module Posts : sig
+  type t = { revision : int }
+  val find : Kirin_db.t -> string -> t
+end
+-->
 ```ocaml
 (* When the program starts. The layout is in the program, and the page names the files. *)
 let release =
@@ -4283,6 +4442,13 @@ With PUT, PATCH and DELETE the function runs only if the client named the curren
 version with `If-Match`, or no version at all. Otherwise the answer is a 412, and the
 change of somebody else is not lost:
 
+<!-- with
+module Documents : sig
+  type t = { version : string }
+  val find : Kirin_db.t -> string -> t
+  val store : Kirin_db.t -> t -> string -> unit
+end
+-->
 ```ocaml
 let update db req =
   let document = Documents.find db (Kirin.param "id" req) in
@@ -4299,6 +4465,7 @@ transaction.
 ```ocaml
 module Cache : sig
   type ('k, 'v) t
+  type stats  (* a record of numbers *)
 
   (* [clock] is for tests *)
   val create :
@@ -4319,6 +4486,13 @@ module Cache : sig
 end
 ```
 
+<!-- with
+module Users : sig
+  type t
+  val find : Kirin_db.t -> int -> (t, string) result
+  val rename : Kirin_db.t -> int -> string -> (unit, string) result
+end
+-->
 ```ocaml
 (* Up to 10,000 users, for five minutes *)
 let users = Kirin.Cache.create ~max_size:10_000 ~default_ttl:300. ()
@@ -4451,6 +4625,7 @@ The count here begins anew with the program, and each process has its own.
 
 A limit of one keeps work apart that several visitors ask for at the same time:
 
+<!-- with type team = { id : int } -->
 ```ocaml
 let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
 
@@ -4468,40 +4643,6 @@ The scores of a team are read ten minutes after the last time at the earliest, a
 when somebody looks at them. The limit counts teams that exist. If it counted whatever is in
 the address, a client could make up a new name for each request, and each would start the
 work once more.
-
----
-
-## Internal Modules
-
-For advanced use cases, internal modules are exposed:
-
-```ocaml
-module Request = Request
-module Response = Response
-module Router = Router
-module Middleware = Middleware
-module Static = Static
-module Media_type = Media_type
-module Cookie = Cookie
-module Etag = Etag
-module Conditional = Conditional
-module Cache_control = Cache_control
-module Multipart = Multipart
-module Compress = Compress
-module Ratelimit = Ratelimit
-module Ip = Ip              (* addresses, and ranges of them *)
-module Proxies = Proxies
-module Websocket = Websocket
-module Sse = Sse
-module Template = Template
-```
-
-**Example:**
-```ocaml
-(* Direct access to internal functions *)
-let content_type = Kirin.Media_type.(of_name default) "file.json"
-let etag = Kirin.Etag.generate "content"
-```
 
 ---
 
@@ -5264,6 +5405,7 @@ A pool of connections that several fibers and domains share. It opens
 connections when they are needed, up to a limit, and lends each one to one
 caller at a time.
 
+<!-- interface of Pool -->
 ```ocaml
 (** A pool of ['conn]. ['err] is what [connect] returns when it fails. *)
 type ('conn, 'err) t
@@ -5388,6 +5530,7 @@ their names. For the others they ask each time, such as the page and the files f
 
 Server HTML shell with `__INITIAL_DATA__` for SEO.
 
+<!-- with module Manifest = Kirin_react.Manifest -->
 ```ocaml
 let handler req =
   let user = fetch_current_user req in
@@ -5405,6 +5548,7 @@ let handler req =
 
 Server-side rendering with Node.js worker pool.
 
+<!-- with module Ssr = Kirin_react.Ssr -->
 ```ocaml
 let () =
   let config = {
@@ -5425,6 +5569,7 @@ let () =
 
 ### Manifest Module
 
+<!-- interface of Kirin_react -->
 ```ocaml
 module Manifest : sig
   type entry = {
@@ -5447,11 +5592,12 @@ end
 
 ### Meta Module
 
+<!-- interface of Kirin_react -->
 ```ocaml
 module Meta : sig
   val title : string -> string
   val description : string -> string
-  val og : name:string -> content:string -> string
+  val og : property:string -> content:string -> string
   val twitter : name:string -> content:string -> string
   val canonical : string -> string
 end
@@ -5459,6 +5605,7 @@ end
 
 ### SSR Configuration
 
+<!-- interface of Kirin_react.Ssr -->
 ```ocaml
 type config = {
   bundle: string;           (* Path to Node.js SSR bundle *)
@@ -5478,6 +5625,7 @@ val default_config : config
 
 ### SSR Statistics
 
+<!-- interface of Kirin_react.Ssr -->
 ```ocaml
 type stats = {
   total_renders: int;
@@ -5490,11 +5638,12 @@ type stats = {
   idle_workers: int;
 }
 
-val stats : Ssr.t -> stats
+val stats : t -> stats
 ```
 
 ### Streaming SSR
 
+<!-- interface of Kirin_react -->
 ```ocaml
 module Streaming : sig
   module SSE : sig
