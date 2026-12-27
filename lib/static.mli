@@ -66,7 +66,10 @@ val error_to_string : error -> string
     files. The small ones come first. What does not fit is read from the disk while it is
     sent, and a text for which there was no room has no such form. The log says so, once.
     When a file on the disk is not the same as at the start any more, the request fails,
-    because its URL promises the old content. The error is in the log.
+    because its URL promises the old content, and a response that has begun is cut. The error
+    is in the log. What tells is the size of the file and the time of its last change: other
+    content with the same two is not noticed, and on a disk in the network a change may be
+    noticed some seconds late. So put the next release into a directory of its own.
 
     {b Time.} This returns when all files are read and hashed, and all texts compressed, one
     after the other. For each coding they are read once more. So the program starts later by
@@ -147,8 +150,9 @@ val load_exn :
     A file up to 64 KiB is read at once, and its version is its content. A larger one
     is read while it is sent, and its version is its size and its times on this
     machine. If another file takes its place just before it is sent, the request
-    fails. There are no compressed forms here. {!Kirin.compress} around it compresses
-    the small texts for each request.
+    fails. If somebody writes over it while it is sent, this client can get a part of
+    both. {!Fs_compat.save} puts a new file into its place instead. There are no compressed
+    forms here. {!Kirin.compress} around it compresses the small texts for each request.
 
     {b Uploads.} A page or an SVG that a user uploads can run scripts, and they may
     do what every page of its host may do. So show uploads on a host of their own,

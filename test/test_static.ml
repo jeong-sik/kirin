@@ -37,6 +37,9 @@ let both ?hidden ?(at = "/assets") dir test =
   test "load" (Static.load_exn ?hidden ~at dir);
   test "live" (Static.live ?hidden ~at dir)
 
+(* Of a file that nobody has changed for years. *)
+let old_time = 1_000_000_000.
+
 (* [sha256sum] prints 7c98040a... for this. *)
 let css = "body{}"
 
@@ -456,14 +459,17 @@ let test_memory_for_many_pictures () =
   let _, log = load_and_log ~memory:1_000_000 dir in
   check int "room for all" 0 (List.length log)
 
+(* A file that is not in the memory, and the function that asks for it. *)
+let with_a_file_on_disk content f =
+  with_files [ "a.bin", content ] @@ fun dir ->
+  let path = Filename.concat dir "a.bin" in
+  Unix.utimes path old_time old_time;
+  let files = Static.load_exn ~memory:0 ~at:"/" dir in
+  f path (fun () -> ask files (Static.url files "a.bin"))
+
 let test_changed_on_disk () =
-  let old_time = 1_000_000_000. in
   let changes what change =
-    with_files [ "a.bin", "old" ] @@ fun dir ->
-    let path = Filename.concat dir "a.bin" in
-    Unix.utimes path old_time old_time;
-    let files = Static.load_exn ~memory:0 ~at:"/" dir in
-    let ask () = ask files (Static.url files "a.bin") in
+    with_a_file_on_disk "old" @@ fun path ask ->
     shows (what ^ ": before") "old" (ask ());
     change path;
     check string (what ^ ": nothing of it is sent") "" (Stream_body.sent_before_failure (ask ()))
@@ -475,7 +481,21 @@ let test_changed_on_disk () =
   changes "another file" (fun path ->
     replace path "new";
     Unix.utimes path old_time old_time);
-  changes "gone" Unix.unlink
+  changes "gone" Unix.unlink;
+  (* To open a pipe can mean to wait until somebody opens the other end. *)
+  ignore (Unix.alarm 60 : int);
+  changes "a pipe" (fun path -> Unix.unlink path; Unix.mkfifo path 0o600);
+  ignore (Unix.alarm 0 : int)
+
+(* Somebody copies the next release into the directory of this one. What is mixed of both would
+   stay in browsers for a year. *)
+let test_written_over_while_sending () =
+  let length = 200_000 in
+  with_a_file_on_disk (String.make length 'a') @@ fun path ask ->
+  let write_over _ = write path (String.make length 'b') in
+  let sent = Stream_body.sent_before_failure ~send:write_over (ask ()) in
+  check int "what was read before" 65_536 (String.length sent);
+  check bool "all of it old" true (String.for_all (Char.equal 'a') sent)
 
 (* -- Which files are shown ------------------------------------------------------------------ *)
 
@@ -786,7 +806,6 @@ let test_live () =
   let tag () = Option.get (header "etag" (ask ())) in
   goes_on "no directory yet" (ask ());
   refuses "no file yet" (fun () -> Static.url files "app.css");
-  let old_time = 1_000_000_000. in
   let make content =
     replace path content;
     Unix.utimes path old_time old_time
@@ -882,6 +901,7 @@ let () =
           case "the first coding first" test_memory_for_several_codings;
           case "many pictures" test_memory_for_many_pictures;
           case "a file that has changed" test_changed_on_disk;
+          case "a file that is written over while it is sent" test_written_over_while_sending;
         ] );
       ( "shown or not",
         [

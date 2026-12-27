@@ -562,10 +562,13 @@ let work_that_comes_too_late () =
 (* Such as one in the network that is gone. The server ends meanwhile, too. *)
 let a_disk_that_hangs () =
   Temp_files.with_files [ ("report.txt", "42") ] @@ fun dir ->
+  (* This one does not look at the disk before it sends the file. *)
+  let files = Kirin.Static.load_exn ~memory:0 ~at:"/files" dir in
   let handler =
-    Kirin.router
-      [ Kirin.get "/" (fun _ -> Kirin.text "ok");
-        Kirin.get "/report" (Kirin.file (Filename.concat dir "report.txt")) ]
+    Kirin.static files
+    @@ Kirin.router
+         [ Kirin.get "/" (fun _ -> Kirin.text "ok");
+           Kirin.get "/report" (Kirin.file (Filename.concat dir "report.txt")) ]
   in
   in_a_switch @@ fun ~sw ~env ->
   Hanging_disk.while_it_hangs @@ fun _ ->
@@ -575,7 +578,8 @@ let a_disk_that_hangs () =
       (List.map (fun r -> r.T.status) (ask ~sw ~net address (get ~headers:close path)))
   in
   check "a page without a file" 200 "/";
-  check "a file, when the time of its handler is over" 504 "/report"
+  check "a file, when the time of its handler is over" 504 "/report";
+  check "one that is read while it is sent" 504 "/files/report.txt"
 
 (* While the server looks up the address of its host, for example. *)
 let a_stop_that_comes_first () =
