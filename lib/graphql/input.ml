@@ -110,9 +110,13 @@ let object_ ?doc name ~fields ~coerce = Object { name; doc; id = Type.Id.make ()
 let obj ?doc name ~fields ~coerce = object_ ?doc name ~fields:(Lazy.from_val fields) ~coerce
 let list item = List item
 
-let non_null : type a. a option typ -> a typ = function
-  | Non_null _ -> invalid_arg "Kirin_graphql.Arg.non_null: this type is never null already"
-  | (Scalar _ | Enum _ | Object _ | List _) as typ -> Non_null typ
+let is_nullable : type a. a typ -> bool = function
+  | Non_null _ -> false
+  | Scalar _ | Enum _ | Object _ | List _ -> true
+
+let non_null typ =
+  if is_nullable typ then Non_null typ
+  else invalid_arg "Kirin_graphql.Arg.non_null: this type is never null already"
 
 let arg ?doc name ~typ = { name; doc; typ; default = None }
 let arg' ?doc name ~typ ~default = { name; doc; typ = non_null typ; default = Some default }
