@@ -482,7 +482,8 @@ give the probes [a server of their own](#health).
 - When the client leaves, or the time of the request is over, `fn` is cancelled. If it has not
   begun, it never does.
 - Every call wakes the other domain. One that gets all that a request needs costs less than
-  ten.
+  ten. On a virtual machine with four cores, a request that asked the owner once took 35 µs
+  longer than one that did not, and one that asked ten times, one after the other, 255 µs.
 - `here` ends with its switch, but not before the functions that run. So let the server end
   first, as above: a stream can go on for as long as its client likes.
 
@@ -680,6 +681,10 @@ A message is one line, whatever a client has put into it. No request waits for t
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
 is so while a server runs. A program without one, or with `Kirin_grpc.Server.serve`, calls
 `Kirin.Logger.start sw` for it.
+
+The lines are written by threads of their own, a few milliseconds later. A program that ends
+writes the rest first, unless nobody takes them for a second. One that is killed with
+`SIGKILL` loses the last lines.
 
 ```ocaml
 let () = Kirin.Logger.configure ~format:`Json ~min_level:Warn ()
