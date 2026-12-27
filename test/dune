@@ -59,11 +59,16 @@
  (libraries kirin kirin.mcp alcotest eio eio_main fmt test_client test_responses test_served
   test_socket unix yojson))
 
-(test
- (name test_openapi)
+; Routes that say what they read and answer. json_schema.ml reads their document,
+; and any_schema.ml generates schemas and values.
+
+(tests
+ (names test_api test_api_mistakes test_api_qcheck test_openapi)
  (package kirin)
- (modules test_openapi)
- (libraries kirin alcotest str))
+ (modules test_api test_api_mistakes test_api_qcheck test_openapi any_schema
+          json_schema)
+ (libraries kirin kirin.http alcotest http openapi_routes qcheck-core qcheck-alcotest
+  test_responses yojson))
 
 (test
  (name test_i18n)

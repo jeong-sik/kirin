@@ -535,6 +535,31 @@ let schedule =
 서버는 멈출 때 하던 일이 끝나기를 기다립니다. 실패는 로그에 남습니다. `schedule`을 서버와
 함께 돌리는 방법은 [API 문서의 Background Work 장](./API.md#background-work)에 있습니다.
 
+## API 문서 (OpenAPI)
+
+Dream 에는 없는 기능입니다. 문서를 손으로 썼다면 라우트 선언으로 옮길 수 있습니다.
+같은 선언이 요청을 검사하고 문서도 만들어서, 둘이 어긋나지 않습니다.
+
+```ocaml
+module Api = Kirin.Api
+
+let show_user =
+  Api.get "/users/:id" ~summary:"사용자 한 명"
+    (Api.path Kirin.Schema.(field "id" (int ~minimum:1 ())))
+    ~answers:[ Api.answer `OK user; Api.problem `Not_found ]
+    (* id 는 이미 int 입니다. 숫자가 아니면 400 *)
+    (fun id _req -> Kirin.json (user_to_json (find_user id)))
+
+let routes = [ show_user; Kirin.get "/" home ]
+
+let app =
+  Kirin.router
+    (Kirin.get "/openapi.json" (Api.document ~title:"사용자" ~version:"1" routes) :: routes)
+```
+
+`Kirin.get` 으로 만든 라우트와 섞어 써도 되고, 그런 라우트는 문서에 나오지 않습니다.
+[API 문서의 OpenAPI 장](./API.md#openapi)에 자세한 설명이 있습니다.
+
 ## 다른 서버 부르기
 
 Dream 에는 HTTP 클라이언트가 없어서 보통 `cohttp-lwt-unix` 를 같이 씁니다.

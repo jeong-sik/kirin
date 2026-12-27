@@ -140,7 +140,8 @@ val through : middleware list -> route list -> route list
     {!Request.param} is not. It is not called when the client has left.
 
     @raise Invalid_argument if two routes are for the same requests. It names all
-    of them. *)
+    of them. Also if a route of {!Api} has not said what the parameters of its whole
+    pattern are, or has named one that is not there. *)
 val router :
   ?on_exception:(Request.t -> exn -> Printexc.raw_backtrace -> Response.t) ->
   route list ->
@@ -156,3 +157,27 @@ val on_exception : Request.t -> exn -> Printexc.raw_backtrace -> Response.t
 
 val meth : route -> Http.Method.t
 val pattern : route -> string
+
+(** {1 For {!Api}}
+
+    No application needs these. *)
+
+module Private : sig
+  type segment =
+    | Literal of string  (** Decoded. It is empty after a slash at the end. *)
+    | Parameter of string
+
+  (** The whole pattern, with the prefixes of its scopes. *)
+  val segments : route -> segment list
+
+  (** [describe operation route] is [route], which says this about itself. {!scope} and
+      {!through} keep it, and it changes nothing in what the router does.
+      @raise Invalid_argument if the pattern ends with a star. *)
+  val describe : Operation.t -> route -> route
+
+  val operation : route -> Operation.t option
+
+  (** The routes that say something about themselves, in the same order.
+      @raise Invalid_argument as {!router} does for the same list. *)
+  val described : route list -> (route * Operation.t) list
+end

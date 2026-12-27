@@ -79,6 +79,10 @@ type content =
 
 val content : meth:Http.Method.t -> t -> content
 
+(** [false] for 1xx, 204 and 304: whatever the handler says, there is nothing behind the
+    head. *)
+val status_has_content : Http.Status.t -> bool
+
 (** {1 HTTP/1.1} *)
 
 (** How the client finds the end of the response. *)

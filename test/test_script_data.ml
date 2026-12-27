@@ -390,17 +390,6 @@ let react =
       (fun title -> [ ("", titled title) ])
   ]
 
-let kirin =
-  let spec title = Kirin.Openapi.create ~title ~version:"1.0.0" () in
-  [ scripts "kirin: Swagger UI"
-      (fun title -> Kirin.Openapi.swagger_ui ~spec_url:title (spec title))
-      (fun title -> [ ("url: ", text title) ]);
-    attribute "spec-url" "kirin: ReDoc"
-      (fun title ->
-        Kirin.Openapi.redoc ~spec_url:(Yojson.Safe.to_string (titled title)) (spec title))
-      (fun title -> [ ("", titled title) ])
-  ]
-
 (* {1 Other ways to a script} *)
 
 (* The value of each attribute is a program, and a program may have any character in it. *)
@@ -454,7 +443,7 @@ let () =
         List.map test
           (List.concat
              [ remix; vue; solid; svelte; astro; preact; alpine; tanstack; angular; qwik; lit;
-               react; kirin ]) );
+               react ]) );
       ( "other ways",
         [ Alcotest.test_case "alpine: every directive" `Quick directives;
           Alcotest.test_case "svelte: events" `Quick events ] )

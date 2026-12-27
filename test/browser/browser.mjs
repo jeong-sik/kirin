@@ -52,6 +52,8 @@ async function devtools(url) {
   socket.onmessage = ({ data }) => {
     const { id, method, params, result, error } = JSON.parse(data);
     if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails);
+    // What a Content-Security-Policy or the hash of a file has kept out.
+    if (method === 'Log.entryAdded' && params.entry.source === 'security') errors.push(params.entry);
     if (method === 'Browser.downloadWillBegin') downloads.push(params.suggestedFilename);
     if (id === undefined) return;
     const { resolve, reject } = waiting.get(id);
@@ -71,6 +73,7 @@ async function open(browser, url) {
   const { targetId } = await browser.send('Target.createTarget', { url });
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
   await browser.send('Runtime.enable', {}, sessionId);
+  await browser.send('Log.enable', {}, sessionId);
   const run = async expression => {
     const { result, exceptionDetails } =
       await browser.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
@@ -93,8 +96,9 @@ export async function eventually(what, read, expected) {
   console.log(`ok: ${what}`);
 }
 
-// Runs [test] with a browser, and stops all programs after it. No script on a page may
-// have failed. [downloads] has the names of the files that the browser has saved.
+// Runs [test] with a browser, and stops all programs after it. [errors] has the scripts that
+// have failed on a page, and what the browser has kept out. It has to be empty in the end.
+// [downloads] has the names of the files that the browser has saved.
 export async function withBrowser(flags, test) {
   const profile = await mkdtemp(join(tmpdir(), 'kirin-browser-'));
   try {
@@ -109,8 +113,9 @@ export async function withBrowser(flags, test) {
     const browser = await devtools(chrome.url);
     await browser.send('Browser.setDownloadBehavior',
       { behavior: 'allow', downloadPath: profile, eventsEnabled: true });
-    await test({ open: url => open(browser, url), downloads: browser.downloads });
-    assert.deepEqual(browser.errors, []);
+    const { downloads, errors } = browser;
+    await test({ open: url => open(browser, url), downloads, errors });
+    assert.deepEqual(errors, []);
   } finally {
     for (const program of programs) {
       if (program.exitCode === null && program.signalCode === null) {
