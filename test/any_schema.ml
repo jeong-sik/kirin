@@ -182,7 +182,7 @@ let rec value shape : json Gen.t =
     match shape with
     | Text _ -> map (fun text -> `String text) (one_of [ "a"; "ab"; "abb"; "가나"; "7"; "" ])
     | Int _ -> oneof [ map (fun n -> `Int n) (int_range (-3) 7); one_of [ `Float 2.; `Float 2.5 ] ]
-    | Float _ -> one_of [ `Int 3; `Int 4; `Float (-2.5); `Float 1.5; `Float 2. ]
+    | Float _ -> one_of [ `Int 2; `Int 3; `Int 4; `Float (-2.5); `Float 1.5; `Float 2. ]
     | Bool -> map (fun value -> `Bool value) bool
     | Enum names -> map (fun name -> `String name) (one_of names)
     | Const constant -> pure (constant :> json)

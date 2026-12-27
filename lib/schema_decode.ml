@@ -229,7 +229,6 @@ let all_distinct mode items =
   let _, distinct, _ =
     List.fold_left
       (fun (index, distinct, before) item ->
-        let item = match item with Value value -> Value (canonical value) | Text _ | Upload _ -> item in
         if Items.mem item before then begin
           report (enter (Index index) mode) Duplicate_item;
           (index + 1, false, before)
@@ -283,7 +282,7 @@ let rec read : type a. mode -> a t -> input -> a option =
   | List { counts; distinct; item } ->
     let* items = items mode input in
     let count = check mode counts (List.length items) in
-    let distinct = (not distinct) || all_distinct mode items in
+    let distinct = (not distinct) || all_distinct mode (List.map (json_value item) items) in
     let* values = read_items mode item items in
     if Option.is_some count && distinct then Some values else None
   | Nullable schema ->
@@ -321,6 +320,31 @@ let rec read : type a. mode -> a t -> input -> a option =
           let result = read mode (body_of node) input in
           seen.results <- Result_of (node.id, result) :: seen.results;
           result))
+
+(* An item as the JSON value that its schema reads, to compare it with the others: [2] and
+   [02] in a form are the same number. A text that the schema cannot read stays a text. *)
+and json_value : type a. a t -> single -> single =
+ fun schema item ->
+  match item with
+  | Value value -> Value (canonical value)
+  | Text _ | Upload _ ->
+    let read_by reader to_json =
+      match reader item with Ok value -> Value (canonical (to_json value)) | Error _ -> item
+    in
+    (match schema with
+     | Text _ | Enum _ | File -> item
+     | Int _ -> read_by int_of int_json
+     | Float _ -> read_by float_of float_json
+     | Bool -> read_by bool_of (fun value -> `Bool value)
+     | Constant constant ->
+       if is_constant constant item then Value (canonical (constant :> Yojson.Safe.t)) else item
+     | Raw | List _ | Record _ | Tagged _ -> read_by json_of Fun.id
+     | Nullable schema -> json_value schema item
+     | Map (_, schema) -> json_value schema item
+     | Recursive node -> json_value (body_of node) item
+     | Any_of { schemas; _ } ->
+       let reads schema = Option.is_some (read (Decide None) schema (One item)) in
+       Option.fold ~none:item ~some:(fun schema -> json_value schema item) (List.find_opt reads schemas))
 
 and read_items : type a. mode -> a t -> single list -> a list option =
  fun mode schema items ->

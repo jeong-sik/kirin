@@ -546,6 +546,39 @@ let test_conversions () =
   value (Alcotest.list Alcotest.int) nested "[1,[2,[3]]]" [ 1; 2; 3 ];
   wrong "neither number nor list" nested [ "abc" ] [ No_match ]
 
+(* Somebody who may choose each thing once could write its number in another way. *)
+let test_distinct_texts () =
+  let read schema texts =
+    let fields = Schema.(field "x" (list ~unique_items:true schema)) in
+    match Schema.decode_pairs fields (List.map (fun text -> ("x", text)) texts) with
+    | Ok _ -> []
+    | Error errors -> errors
+  in
+  let compare_with expected schema texts =
+    check (Alcotest.list error) (String.concat " and " texts) expected (read schema texts)
+  in
+  let same schema = compare_with [ { path = [ "x"; "1" ]; code = Duplicate_item } ] schema
+  and different schema = compare_with [] schema in
+  let number = Schema.(map (fun n -> Ok (string_of_int n)) (int ())) in
+  same (Schema.int ()) [ "2"; "02" ];
+  same (Schema.float ()) [ "2"; "2.0" ];
+  same (Schema.float ()) [ "1000"; "1e3" ];
+  same Schema.bool [ "true"; "on" ];
+  same (Schema.const (`Int 2)) [ "2"; "02" ];
+  same number [ "2"; "02" ];
+  same (Schema.nullable number) [ "2"; "02" ];
+  same (Schema.named "Number" number) [ "2"; "02" ];
+  same Schema.json [ "[1]"; "[1.0]" ];
+  same Schema.(obj (return ())) [ {|{"a":1,"b":2}|}; {|{"b":2,"a":1}|} ];
+  different (Schema.int ()) [ "2"; "3" ];
+  different (Schema.string ()) [ "2"; "02" ];
+  different (Schema.nullable number) [ ""; "0" ];
+  (* The first one of a union that reads a text says what it is. *)
+  same Schema.(any_of [ number; string () ]) [ "2"; "02" ];
+  different Schema.(any_of [ string (); number ]) [ "2"; "02" ];
+  let not_a_number index : Error.t = { path = [ "x"; index ]; code = Wrong_type Integer } in
+  compare_with [ not_a_number "0"; not_a_number "1" ] (Schema.int ()) [ "two"; "three" ]
+
 let test_error_index () =
   check (decoded (Alcotest.list Alcotest.int)) "the position of the value"
     (Error [ { path = [ "id"; "1" ]; code = Wrong_type Integer } ])
@@ -971,6 +1004,7 @@ let () =
           quick "nested unions read each value once" test_nested_unions ] );
       ( "forms",
         [ quick "conversions" test_conversions;
+          quick "the same item in two texts" test_distinct_texts;
           quick "the position in a repeated name" test_error_index;
           quick "files" test_files ] );
       ("declarations", [ quick "wrong ones raise" test_wrong_declarations ]);

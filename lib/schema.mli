@@ -108,7 +108,8 @@ val file : Multipart.file t
 
 (** A list. Items are the same for [unique_items] when they are the same JSON
     value: [1] and [1.0] are, and so are two objects with their names in a
-    different order. *)
+    different order. The text of an item in a form stands for the value that its
+    schema reads: for an {!int}, [2] and [02] are the same. *)
 val list : ?min_items:int -> ?max_items:int -> ?unique_items:bool -> 'a t -> 'a list t
 
 (** [null] as [None]. A field that may be missing is another thing: see

@@ -66,20 +66,21 @@ let place_name = function
   | In_header -> "headers"
   | In_form -> "form"
 
-(* As a client writes it that follows the document. The server also reads what no document
-   says: 1 for true, 2.0 for a whole number, and an empty text for something that is not
-   there. *)
-let text_of : json -> string = function
-  | `String "" -> "ab"
-  | `String text -> text
-  | `Int (0 | 1) -> "5"
-  | `Int n -> string_of_int n
-  | `Float n when Float.is_integer n -> string_of_int (Float.to_int n)
-  | value -> Yojson.Safe.to_string value
+(* As a client writes it that follows the document. In a text, the server reads some things
+   that no document says: 1 is true, and an empty text is something that is not there. And
+   a whole number has digits alone, while 2.0 is one for JSON Schema. *)
+let text_of shape (value : json) =
+  match shape, value with
+  | _, `String "" -> "ab"
+  | _, `String text -> text
+  | Float _, (`Int _ | `Float _) -> Yojson.Safe.to_string value
+  | _, `Int (0 | 1) -> "5"
+  | _, `Float n when Float.is_integer n -> string_of_int (Float.to_int n)
+  | _, value -> Yojson.Safe.to_string value
 
 (* The texts that are sent for one name. *)
 let texts_for place { name; need; shape } =
-  let one shape = Gen.map text_of (value shape) in
+  let one shape = Gen.map (text_of shape) (value shape) in
   let count =
     match place, shape, need with
     | In_path, _, _ -> Gen.pure 1
