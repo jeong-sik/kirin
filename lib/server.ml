@@ -180,13 +180,13 @@ let with_certificate { tls; _ } ~env fn =
 
 let never () = fst (Eio.Promise.create ())
 
-let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
+let serve ?(config = default_config) ?(stop = never ()) ?(leaving = stop) ~env ~socket handler =
   set_clock env;
   let counts = counts config in
   exporting config ~env @@ fun () ->
   while_open counts config @@ fun () ->
   with_certificate config ~env @@ fun () ->
-  listen ~config ~leaving:stop ~stop ~counts ~env socket handler
+  listen ~config ~leaving ~stop ~counts ~env socket handler
 
 (* Listening *)
 
