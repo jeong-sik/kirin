@@ -95,11 +95,15 @@ type route = {
   pattern : pattern;
   layers : layer list;  (* the outermost first *)
   handler : handler;
+  operation : Operation.t option;  (* what it says about itself *)
 }
 
 let meth route = route.meth
 let pattern route = route.pattern.text
-let route meth text handler = { meth; pattern = parse text; layers = []; handler }
+
+let route meth text handler =
+  { meth; pattern = parse text; layers = []; handler; operation = None }
+
 let get text = route `GET text
 let post text = route `POST text
 let put text = route `PUT text
@@ -392,6 +396,19 @@ let check_conflicts shapes =
       ("Kirin.router: two routes for the same requests:"
        ^ String.concat "" (List.map line conflicts))
 
+(* A scope puts its prefix before a pattern, and the prefix can have parameters. So only
+   now is it clear which ones a route has. *)
+let check_operation route =
+  let { text; names; _ } = route.pattern in
+  Option.iter (Operation.check_path ~pattern:text names) route.operation
+
+(* The routes by their shape, if nothing is wrong with the list. *)
+let checked routes =
+  let shapes = by_shape routes in
+  check_conflicts shapes;
+  List.iter check_operation routes;
+  shapes
+
 (* The scopes that [route] is in: the segments of the whole prefix, and the layers
    down to there. *)
 let scopes_of (route : route) =
@@ -405,9 +422,7 @@ let scopes_of (route : route) =
   in
   go [] 0 route.layers
 
-let make_tree routes =
-  let shapes = by_shape routes in
-  check_conflicts shapes;
+let make_tree shapes routes =
   let add_place (shapes, has_star) routes tree =
     match routes with
     | [] -> tree
@@ -430,7 +445,7 @@ let make_tree routes =
 let on_exception = Failures.on_exception
 
 let router ?on_exception routes =
-  let tree = make_tree routes in
+  let tree = make_tree (checked routes) routes in
   match on_exception with
   | None -> answer tree
   | Some on_exception ->
@@ -444,3 +459,25 @@ let router ?on_exception routes =
          if not (Failures.is_cancelled ()) then
            ignore (Failures.answer req exn backtrace : Response.t);
          Printexc.raise_with_backtrace exn backtrace)
+
+module Private = struct
+  type nonrec segment = segment =
+    | Literal of string
+    | Parameter of string
+
+  let segments route = route.pattern.segments
+
+  let describe operation route =
+    if route.pattern.has_star then
+      Operation.refuse operation.Operation.meth route.pattern.text
+        "ends with a star, and OpenAPI has nothing for that. Make this one with Kirin.route";
+    { route with operation = Some operation }
+
+  let operation route = route.operation
+
+  let described routes =
+    let (_ : route list Shapes.t) = checked routes in
+    List.filter_map
+      (fun route -> Option.map (fun operation -> (route, operation)) route.operation)
+      routes
+end

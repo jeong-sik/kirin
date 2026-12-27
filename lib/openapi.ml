@@ -1,391 +1,275 @@
-(** OpenAPI/Swagger Support (Phase 14)
+(* https://spec.openapis.org/oas/v3.1.1.html *)
 
-    Automatic API documentation generation with Swagger UI integration.
+module Path = Router.Private
 
-    {b Quick Start:}
-    {[
-      (* Create OpenAPI spec *)
-      let spec = Openapi.create
-        ~title:"My API"
-        ~version:"1.0.0"
-        ~description:"Example API" ()
+type json = Yojson.Safe.t
+type members = (string * json) list
 
-      (* Add schema *)
-      let user_schema = Openapi.(object_ [
-        field "name" (string ());
-        field "email" (string ~format:"email" ());
-      ] ~required:["name"; "email"])
+let openapi_version = "3.1.1"
+let form_type = "application/x-www-form-urlencoded"
+let multipart_type = "multipart/form-data"
+let text value : json = `String value
+let member name value : members = [ (name, value) ]
+let optional name = Option.fold ~none:[] ~some:(fun value -> member name (text value))
+let list_unless_empty name = function [] -> [] | items -> member name (`List items)
+let object_unless_empty name = function [] -> [] | members -> member name (`Assoc members)
 
-      (* Kirin integration *)
-      let docs_routes = [
-        Router.get "/openapi.json" (fun _ ->
-          Response.json (Openapi.spec_json spec));
-        Router.get "/docs" (fun _ ->
-          Response.html (Openapi.swagger_ui spec));
-      ]
-    ]}
+(* A route and what it says about itself, with the names that it has in the document. *)
+type entry = {
+  route : Router.route;
+  operation : Operation.t;
+  meth : string;
+  path : string;
+  hierarchy : string;  (* [path] without the names of the parameters *)
+  id : string;
+}
 
-    Type definitions and builder functions are in {!Openapi_schema}.
-    UI rendering is in {!Openapi_ui}.
-*)
+(* [parameter name] is what stands for a parameter. *)
+let path_with parameter segments =
+  List.map
+    (function
+      | Path.Literal text -> "/" ^ Uri.pct_encode ~component:`Path text
+      | Path.Parameter name -> "/{" ^ parameter name ^ "}")
+    segments
+  |> String.concat ""
 
-(** Re-export all schema types and builders for backward compatibility. *)
-include Openapi_schema
+(* It depends on this route alone. So it stays the same when others come and go, and with
+   it the names in the programs that somebody has made of the document. *)
+let default_id meth segments =
+  let word = function
+    | Path.Literal text -> text
+    | Path.Parameter name -> "by_" ^ name
+  in
+  meth :: List.filter (fun word -> word <> "") (List.map word segments)
+  |> String.concat "_"
+  |> String.map (function
+       | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '\128' .. '\255') as c -> c
+       | _ -> '_')
 
-(** {1 JSON Encoding} *)
+let entry (route, (operation : Operation.t)) =
+  let meth = String.lowercase_ascii (Http.Method.to_string (Router.meth route)) in
+  let segments = Path.segments route in
+  {
+    route;
+    operation;
+    meth;
+    path = path_with Fun.id segments;
+    hierarchy = path_with (fun _ -> "") segments;
+    id = Option.value operation.id ~default:(default_id meth segments);
+  }
 
-let schema_type_to_string = function
-  | String -> "string"
-  | Integer -> "integer"
-  | Number -> "number"
-  | Boolean -> "boolean"
-  | Array -> "array"
-  | Object -> "object"
-  | Null -> "null"
-
-let param_in_to_string = function
-  | Path -> "path"
-  | Query -> "query"
-  | Header -> "header"
-  | Cookie -> "cookie"
-
-let rec schema_to_json schema =
-  match schema.ref_path with
-  | Some ref_path -> `Assoc [("$ref", `String ref_path)]
-  | None ->
-    let fields = [] in
-    let fields = match schema.schema_type with
-      | None -> fields
-      | Some t -> ("type", `String (schema_type_to_string t)) :: fields
+let rec refuse_pairs same why = function
+  | [] -> ()
+  | one :: others ->
+    let describe { route; _ } =
+      Printf.sprintf "%s %S" (Http.Method.to_string (Router.meth route)) (Router.pattern route)
     in
-    let fields = match schema.format with
-      | None -> fields
-      | Some f -> ("format", `String f) :: fields
-    in
-    let fields = match schema.title with
-      | None -> fields
-      | Some t -> ("title", `String t) :: fields
-    in
-    let fields = match schema.description with
-      | None -> fields
-      | Some d -> ("description", `String d) :: fields
-    in
-    let fields = match schema.default with
-      | None -> fields
-      | Some d -> ("default", d) :: fields
-    in
-    let fields = match schema.enum with
-      | None -> fields
-      | Some e -> ("enum", `List e) :: fields
-    in
-    let fields = match schema.items with
-      | None -> fields
-      | Some i -> ("items", schema_to_json i) :: fields
-    in
-    let fields = match schema.properties with
-      | None -> fields
-      | Some props ->
-        let prop_json = `Assoc (List.map (fun (n, s) -> (n, schema_to_json s)) props) in
-        ("properties", prop_json) :: fields
-    in
-    let fields = match schema.required with
-      | None -> fields
-      | Some r -> ("required", `List (List.map (fun s -> `String s) r)) :: fields
-    in
-    let fields = match schema.minimum with
-      | None -> fields
-      | Some m -> ("minimum", `Float m) :: fields
-    in
-    let fields = match schema.maximum with
-      | None -> fields
-      | Some m -> ("maximum", `Float m) :: fields
-    in
-    let fields = match schema.min_length with
-      | None -> fields
-      | Some m -> ("minLength", `Int m) :: fields
-    in
-    let fields = match schema.max_length with
-      | None -> fields
-      | Some m -> ("maxLength", `Int m) :: fields
-    in
-    let fields = match schema.pattern with
-      | None -> fields
-      | Some p -> ("pattern", `String p) :: fields
-    in
-    let fields = if schema.nullable then ("nullable", `Bool true) :: fields else fields in
-    let fields = match schema.example with
-      | None -> fields
-      | Some e -> ("example", e) :: fields
-    in
-    `Assoc (List.rev fields)
+    Option.iter
+      (fun other ->
+        invalid_arg (Printf.sprintf "Kirin.Api: %s and %s %s" (describe one) (describe other) why))
+      (List.find_opt (same one) others);
+    refuse_pairs same why others
 
-let parameter_to_json param =
-  let fields = [
-    ("name", `String param.name);
-    ("in", `String (param_in_to_string param.param_in));
-    ("required", `Bool param.required);
-    ("schema", schema_to_json param.schema);
-  ] in
-  let fields = match param.description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
-  in
-  let fields = match param.example with
-    | None -> fields
-    | Some e -> ("example", e) :: fields
-  in
-  let fields = if param.deprecated then ("deprecated", `Bool true) :: fields else fields in
-  `Assoc fields
+let check entries =
+  refuse_pairs
+    (fun one other -> one.id = other.id)
+    "have the same id. Give one of them another ~id" entries;
+  refuse_pairs
+    (fun one other -> one.hierarchy = other.hierarchy && one.path <> other.path)
+    "have one path, for OpenAPI. Give the parameters the same names" entries
 
-let media_type_to_json mt =
-  let fields = [] in
-  let fields = match mt.media_schema with
-    | None -> fields
-    | Some s -> ("schema", schema_to_json s) :: fields
-  in
-  let fields = match mt.media_example with
-    | None -> fields
-    | Some e -> ("example", e) :: fields
-  in
-  let fields = match mt.media_examples with
-    | None -> fields
-    | Some ex -> ("examples", `Assoc (List.map (fun (n, v) -> (n, v)) ex)) :: fields
-  in
-  `Assoc fields
+(* What a route reads *)
 
-let request_body_to_json rb =
-  let fields = [
-    ("content", `Assoc (List.map (fun (ct, mt) -> (ct, media_type_to_json mt)) rb.body_content));
-    ("required", `Bool rb.body_required);
-  ] in
-  let fields = match rb.body_description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
-  in
-  `Assoc fields
+let schema definitions (Operation.Any schema) : json =
+  `Assoc (Schema.Private.describe definitions schema)
 
-let response_to_json resp =
-  let fields = [("description", `String resp.response_description)] in
-  let fields = match resp.response_content with
-    | None -> fields
-    | Some content ->
-      ("content", `Assoc (List.map (fun (ct, mt) -> (ct, media_type_to_json mt)) content)) :: fields
-  in
-  `Assoc fields
+let content content_type members = member "content" (`Assoc [ (content_type, `Assoc members) ])
 
-let operation_to_json op =
-  let fields = [] in
-  let fields = match op.summary with
-    | None -> fields
-    | Some s -> ("summary", `String s) :: fields
-  in
-  let fields = match op.description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
-  in
-  let fields = match op.operation_id with
-    | None -> fields
-    | Some id -> ("operationId", `String id) :: fields
-  in
-  let fields = if op.tags = [] then fields
-    else ("tags", `List (List.map (fun t -> `String t) op.tags)) :: fields
-  in
-  let fields = if op.parameters = [] then fields
-    else ("parameters", `List (List.map parameter_to_json op.parameters)) :: fields
-  in
-  let fields = match op.request_body with
-    | None -> fields
-    | Some rb -> ("requestBody", request_body_to_json rb) :: fields
-  in
-  let fields =
-    let responses_json = `Assoc (List.map (fun (code, resp) ->
-      (string_of_int code, response_to_json resp)
-    ) op.responses) in
-    ("responses", responses_json) :: fields
-  in
-  let fields = if op.deprecated then ("deprecated", `Bool true) :: fields else fields in
-  let fields = match op.security with
-    | None -> fields
-    | Some sec ->
-      let sec_json = `List (List.map (fun req ->
-        `Assoc (List.map (fun (name, scopes) ->
-          (name, `List (List.map (fun s -> `String s) scopes))
-        ) req)
-      ) sec) in
-      ("security", sec_json) :: fields
-  in
-  `Assoc (List.rev fields)
+let place_name : Operation.place -> string = function
+  | In_path -> "path"
+  | In_query -> "query"
+  | In_header -> "header"
 
-let path_item_to_json pi =
-  let fields = [] in
-  let fields = match pi.path_summary with
-    | None -> fields
-    | Some s -> ("summary", `String s) :: fields
-  in
-  let fields = match pi.path_description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
-  in
-  let fields = match pi.get with
-    | None -> fields
-    | Some op -> ("get", operation_to_json op) :: fields
-  in
-  let fields = match pi.post with
-    | None -> fields
-    | Some op -> ("post", operation_to_json op) :: fields
-  in
-  let fields = match pi.put with
-    | None -> fields
-    | Some op -> ("put", operation_to_json op) :: fields
-  in
-  let fields = match pi.delete with
-    | None -> fields
-    | Some op -> ("delete", operation_to_json op) :: fields
-  in
-  let fields = match pi.patch with
-    | None -> fields
-    | Some op -> ("patch", operation_to_json op) :: fields
-  in
-  let fields = match pi.options with
-    | None -> fields
-    | Some op -> ("options", operation_to_json op) :: fields
-  in
-  let fields = match pi.head with
-    | None -> fields
-    | Some op -> ("head", operation_to_json op) :: fields
-  in
-  let fields = if pi.path_parameters = [] then fields
-    else ("parameters", `List (List.map parameter_to_json pi.path_parameters)) :: fields
-  in
-  `Assoc fields
+let parameter definitions (parameter : Operation.parameter) : json =
+  let { Operation.place; name; schema = described; is_required; description; written } = parameter in
+  let as_schema = member "schema" (schema definitions described) in
+  `Assoc
+    (List.concat
+       [ member "name" (text name);
+         member "in" (text (place_name place));
+         optional "description" description;
+         (if is_required then member "required" (`Bool true) else []);
+         (match written with
+          | As_text -> as_schema
+          (* One [name=value] for each item. *)
+          | As_items -> member "style" (text "form") @ member "explode" (`Bool true) @ as_schema
+          | As_json -> content Operation.json_type as_schema) ])
 
-let security_scheme_to_json scheme =
-  let type_fields = match scheme.scheme_type with
-    | ApiKey { name; scheme_in } ->
-      [("type", `String "apiKey"); ("name", `String name); ("in", `String (param_in_to_string scheme_in))]
-    | Http { scheme; bearer_format } ->
-      let fields = [("type", `String "http"); ("scheme", `String scheme)] in
-      (match bearer_format with
-       | None -> fields
-       | Some bf -> ("bearerFormat", `String bf) :: fields)
-    | OAuth2 { flows = _ } ->
-      [("type", `String "oauth2")]
-    | OpenIdConnect { openid_connect_url } ->
-      [("type", `String "openIdConnect"); ("openIdConnectUrl", `String openid_connect_url)]
-  in
-  let fields = match scheme.scheme_description with
-    | None -> type_fields
-    | Some d -> ("description", `String d) :: type_fields
-  in
-  `Assoc fields
+(* https://spec.openapis.org/oas/v3.1.1.html#encoding-object: what a field needs one for.
+   Without it, a value whose schema has no type is binary. *)
+let encoding definitions ({ name; schema = Any schema; carried } : Operation.form_field) =
+  let has_type = List.mem_assoc "type" (Schema.Private.describe definitions schema) in
+  object_unless_empty name
+    (match carried with
+     | One Upload | Each Upload -> []
+     | One Json_text | Each Json_text -> member "contentType" (text Operation.json_type)
+     | Each Plain -> member "style" (text "form") @ member "explode" (`Bool true)
+     | One Plain -> if has_type then [] else member "contentType" (text "text/plain"))
 
-let components_to_json comp =
-  let fields = [] in
-  let fields = if comp.schemas = [] then fields
-    else ("schemas", `Assoc (List.map (fun (n, s) -> (n, schema_to_json s)) comp.schemas)) :: fields
-  in
-  let fields = if comp.security_schemes = [] then fields
-    else ("securitySchemes", `Assoc (List.map (fun (n, s) -> (n, security_scheme_to_json s)) comp.security_schemes)) :: fields
-  in
-  let fields = if comp.parameters = [] then fields
-    else ("parameters", `Assoc (List.map (fun (n, p) -> (n, parameter_to_json p)) comp.parameters)) :: fields
-  in
-  let fields = if comp.responses = [] then fields
-    else ("responses", `Assoc (List.map (fun (n, r) -> (n, response_to_json r)) comp.responses)) :: fields
-  in
-  `Assoc fields
+let is_upload ({ carried; _ } : Operation.form_field) =
+  match carried with
+  | One Upload | Each Upload -> true
+  | One (Plain | Json_text) | Each (Plain | Json_text) -> false
 
-let info_to_json info =
-  let fields = [
-    ("title", `String info.title);
-    ("version", `String info.version);
-  ] in
-  let fields = match info.description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
+let body definitions (body : Operation.body) =
+  let content =
+    match body with
+    | Json_body described -> content Operation.json_type (member "schema" (schema definitions described))
+    | Form_body { schema = described; fields } ->
+      let form =
+        member "schema" (schema definitions described)
+        @ object_unless_empty "encoding" (List.concat_map (encoding definitions) fields)
+      in
+      let types = if List.exists is_upload fields then [ multipart_type ] else [ form_type; multipart_type ] in
+      member "content" (`Assoc (List.map (fun content_type -> (content_type, `Assoc form)) types))
   in
-  let fields = match info.terms_of_service with
-    | None -> fields
-    | Some t -> ("termsOfService", `String t) :: fields
+  member "requestBody" (`Assoc (member "required" (`Bool true) @ content))
+
+(* Who asks *)
+
+let scheme_name : Operation.credentials -> string = function
+  | Authorization scheme -> "authorization_" ^ String.lowercase_ascii scheme
+  | Header name -> "header_" ^ String.lowercase_ascii name
+  | Cookie name -> "cookie_" ^ name
+
+let scheme (credentials : Operation.credentials) : json =
+  let key place name = [ ("type", text "apiKey"); ("in", text place); ("name", text name) ] in
+  `Assoc
+    (match credentials with
+     | Authorization scheme ->
+       [ ("type", text "http"); ("scheme", text (String.lowercase_ascii scheme)) ]
+     | Header name -> key "header" name
+     | Cookie name -> key "cookie" name)
+
+(* A request has to have all names of one of these lists: one of each item of
+   [credentials]. *)
+let requirements credentials =
+  let with_one_of alternatives lists =
+    List.concat_map
+      (fun names -> List.map (fun one -> List.sort_uniq String.compare (scheme_name one :: names)) alternatives)
+      lists
   in
-  let fields = match info.contact with
-    | None -> fields
-    | Some c ->
-      let cf = [] in
-      let cf = match c.contact_name with None -> cf | Some n -> ("name", `String n) :: cf in
-      let cf = match c.contact_url with None -> cf | Some u -> ("url", `String u) :: cf in
-      let cf = match c.contact_email with None -> cf | Some e -> ("email", `String e) :: cf in
-      ("contact", `Assoc cf) :: fields
+  let add lists names = if List.mem names lists then lists else lists @ [ names ] in
+  List.fold_left (fun lists alternatives -> with_one_of alternatives lists) [ [] ] credentials
+  |> List.fold_left add []
+
+let security credentials =
+  let requirement names : json = `Assoc (List.map (fun name -> (name, `List [])) names) in
+  if List.is_empty credentials then []
+  else member "security" (`List (List.map requirement (requirements credentials)))
+
+(* What it answers *)
+
+let problem_name = "Problem"
+let problem_reference = member "$ref" (text ("#/components/responses/" ^ problem_name))
+
+(* What {!Problem} and {!Input.response} write. *)
+let problem_schema =
+  let open Schema in
+  let mistake =
+    let+ _ = field "path" ~description:"The field, such as items.0.name, or root." (string ())
+    and+ _ = field "message" ~description:"For people." (string ())
+    and+ _ = field "code" ~description:"For programs, such as required_field." (string ()) in
+    ()
   in
-  let fields = match info.license with
-    | None -> fields
-    | Some l ->
-      let lf = [("name", `String l.license_name)] in
-      let lf = match l.license_url with None -> lf | Some u -> ("url", `String u) :: lf in
-      ("license", `Assoc lf) :: fields
+  obj
+    (let+ _ =
+       optional_field "type" (string ())
+         ~description:"A URI for this kind of problem. Without it, the status says all."
+     and+ _ = field "title" (string ()) ~description:"The kind of problem, in a few words."
+     and+ _ = field "status" (int ~minimum:400 ~maximum:599 ())
+     and+ _ =
+       optional_field "detail" (string ()) ~description:"What is wrong with this request, for people."
+     and+ _ =
+       optional_field "errors" (list (obj mistake))
+         ~description:"Everything that is wrong with what the request has sent."
+     in
+     ())
+
+let problem definitions : json =
+  `Assoc
+    (member "description" (text "An error, as RFC 9457 describes it.")
+     @ content Problem.json_type (member "schema" (schema definitions (Operation.Any problem_schema))))
+
+let answer definitions ({ status; description; content = declared } : Operation.answer) =
+  let code = string_of_int (Http.Status.to_int status) in
+  let words =
+    match description, Kirin_http.Reason_phrase.of_status status with
+    | Some words, _ | None, Some words -> words
+    | None, None -> code
   in
-  `Assoc fields
+  let description = member "description" (text words) in
+  ( code,
+    `Assoc
+      (match declared with
+       | Nothing -> description
+       | Json_content described ->
+         description @ content Operation.json_type (member "schema" (schema definitions described))
+       | Other_content content_type -> description @ content content_type []
+       | Problem -> problem_reference @ description) )
 
-let server_to_json srv =
-  let fields = [("url", `String srv.url)] in
-  let fields = match srv.server_description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
+let responses definitions answers : json =
+  `Assoc (List.map (answer definitions) answers @ [ ("default", `Assoc problem_reference) ])
+
+(* All of it *)
+
+let operation definitions { operation; id; _ } : json =
+  `Assoc
+    (List.concat
+       [ optional "summary" operation.summary;
+         optional "description" operation.description;
+         list_unless_empty "tags" (List.map text operation.tags);
+         member "operationId" (text id);
+         list_unless_empty "parameters" (List.map (parameter definitions) operation.parameters);
+         Option.fold operation.body ~none:[] ~some:(body definitions);
+         security operation.credentials;
+         member "responses" (responses definitions operation.answers) ])
+
+(* Each path once, where it comes first, with all of its operations. *)
+let paths definitions entries =
+  let add paths ({ path; meth; _ } as entry) =
+    let operations = Option.value (List.assoc_opt path paths) ~default:[] in
+    let operations = operations @ member meth (operation definitions entry) in
+    if List.mem_assoc path paths then
+      List.map (fun (other, before) -> (other, if other = path then operations else before)) paths
+    else paths @ [ (path, operations) ]
   in
-  `Assoc fields
+  List.fold_left add [] entries |> List.map (fun (path, operations) -> (path, `Assoc operations))
 
-let tag_to_json t =
-  let fields = [("name", `String t.tag_name)] in
-  let fields = match t.tag_description with
-    | None -> fields
-    | Some d -> ("description", `String d) :: fields
+let schemes entries =
+  List.concat_map (fun { operation; _ } -> List.concat operation.credentials) entries
+  |> List.map (fun credentials -> (scheme_name credentials, scheme credentials))
+  |> List.sort_uniq (fun (one, _) (other, _) -> String.compare one other)
+
+let document ?description ?(servers = []) ~title ~version routes : json =
+  let entries = List.map entry (Router.Private.described routes) in
+  check entries;
+  let definitions = Schema.Private.definitions "#/components/schemas/" in
+  let paths = paths definitions entries in
+  let info =
+    member "title" (text title) @ optional "description" description @ member "version" (text version)
   in
-  `Assoc fields
-
-let to_json spec =
-  let fields = [
-    ("openapi", `String spec.openapi);
-    ("info", info_to_json spec.info);
-  ] in
-  let fields = if spec.servers = [] then fields
-    else ("servers", `List (List.map server_to_json spec.servers)) :: fields
+  let components =
+    List.concat
+      [ object_unless_empty "schemas" (Schema.Private.defined definitions);
+        member "responses" (`Assoc [ (problem_name, problem definitions) ]);
+        object_unless_empty "securitySchemes" (schemes entries) ]
   in
-  let fields =
-    let paths_json = `Assoc (List.map (fun (p, pi) -> (p, path_item_to_json pi)) (List.rev spec.paths)) in
-    ("paths", paths_json) :: fields
-  in
-  let fields = match spec.components with
-    | None -> fields
-    | Some c -> ("components", components_to_json c) :: fields
-  in
-  let fields = if spec.tags = [] then fields
-    else ("tags", `List (List.map tag_to_json spec.tags)) :: fields
-  in
-  `Assoc (List.rev fields)
-
-let to_json_string ?(pretty = true) spec =
-  let json = to_json spec in
-  if pretty then Yojson.Safe.pretty_to_string json
-  else Yojson.Safe.to_string json
-
-(** {1 YAML Export} *)
-
-(** Convert to YAML string (simplified, JSON-compatible YAML). *)
-let to_yaml_string spec =
-  to_json_string ~pretty:true spec
-
-(** {1 Route Integration} *)
-
-(** Get JSON spec as Yojson value (for Kirin integration).
-    Usage: [Router.get "/openapi.json" (fun _ -> Response.json (Openapi.spec_json spec))] *)
-let spec_json spec = to_json spec
-
-(** Get Swagger UI HTML (for Kirin integration).
-    Usage: [Router.get "/docs" (fun _ -> Response.html (Openapi.swagger_ui spec))] *)
-let swagger_ui ?(spec_url = "/openapi.json") spec =
-  Openapi_ui.swagger_ui_html ~spec_url ~title:spec.info.title
-
-(** Get ReDoc HTML (for Kirin integration).
-    Usage: [Router.get "/docs/redoc" (fun _ -> Response.html (Openapi.redoc spec))] *)
-let redoc ?(spec_url = "/openapi.json") spec =
-  Openapi_ui.redoc_html ~spec_url ~title:spec.info.title
+  let server url : json = `Assoc [ ("url", text url) ] in
+  `Assoc
+    (List.concat
+       [ member "openapi" (text openapi_version);
+         member "info" (`Assoc info);
+         list_unless_empty "servers" (List.map server servers);
+         member "paths" (`Assoc paths);
+         member "components" (`Assoc components) ])

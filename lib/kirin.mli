@@ -256,7 +256,10 @@ val stream :
   ?headers:(string * string) list ->
   ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 Typed input} *)
+(** {1 Typed input}
+
+    These are for one handler. {!Api} has routes that say all that they read and answer,
+    and makes an OpenAPI document of them. *)
 
 (** [validated schema handler] reads the JSON body with [schema] and gives the
     value to [handler]. A request that does not fit gets the answer of
@@ -322,7 +325,6 @@ module Migrate = Migrate
 module Query = Query
 module Graphql = Graphql_adapter
 module Graphql_relay = Graphql_relay
-module Openapi = Openapi
 module Grpc = Grpc
 module WebRTC = Webrtc_adapter
 module Secure_random = Secure_random
@@ -331,4 +333,5 @@ module Schema = Schema
 module Settings = Settings
 module Xml = Xml
 module Input = Input
+module Api = Api
 module Testing = Testing
