@@ -991,6 +991,9 @@ can run it. The [API reference](docs/API.md#testing) says what else there is.
 ## Documentation
 
 - [API Reference](docs/API.md)
+- [`examples/board`](examples/board/main.ml), an application of a few small files: the tasks
+  of a team in a database, with pages for people, an API for programs, tools for language
+  models, and a test of all three
 - [Design Document](docs/DESIGN.md)
 
 ## License
