@@ -68,11 +68,14 @@ val coding : string -> (string -> string) -> coding
     (RFC 9530). A compressed response is without them.
 
     {b Time.} A body of up to 64 KiB is compressed at once, and nothing else runs on this
-    domain in the meantime. While a longer one is compressed, other requests go on: gzip
-    takes steps of 64 KiB, and the function of another coding runs in a thread. That helps
-    if it lets go of the lock of OCaml while it works, as functions of a C library can. If
-    there is a [pool], a longer one is done on another domain. The client waits for the end
-    in any case, and so does its request, even when the client has left.
+    domain in the meantime. While a longer one is compressed, other requests go on:
+
+    - gzip takes steps of 64 KiB. When the client leaves, it stops after one of them.
+    - The function of another coding runs in a thread, and always to its end. This helps the
+      others if it lets go of the lock of OCaml while it works, as functions of a C library
+      can. The thread is one of those that {!Fs_compat} has. So while a disk does not answer
+      and all of them wait for it, such a body waits as well.
+    - With a [pool], both are done on another domain, and need no thread.
 
     {b Secrets.} Text that is there twice makes a compressed body shorter. So a
     page that shows a secret, such as a key, and also text from the request gets

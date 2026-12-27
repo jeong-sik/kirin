@@ -51,7 +51,8 @@ let gzip_in_steps ~window ~between text =
 type coding = {
   name : string;  (* in lower case *)
   encode : string -> string;
-  for_response : string -> string;  (* the same, and lets others go on during a long text *)
+  for_response : string -> string;
+  lets_others_go_on : bool;  (* whether [for_response] does that during a long text *)
 }
 
 let gzip =
@@ -63,6 +64,7 @@ let gzip =
     for_response =
       (fun text ->
         gzip_in_steps ~window:(window ()) ~between:With_or_without_eio.yield text);
+    lets_others_go_on = true;
   }
 
 (* What Accept-Encoding calls a body without a coding, and all that it does not name. *)
@@ -79,11 +81,7 @@ let coding name encode =
   let name = canonical name in
   if (not (Kirin_http.Field.is_token name)) || List.mem name [ identity; any ] then
     invalid_arg (Printf.sprintf "Kirin.Compress.coding: %S is not the name of a coding" name);
-  let for_response text =
-    if String.length text <= step then encode text
-    else With_or_without_eio.in_thread (fun () -> encode text)
-  in
-  { name; encode; for_response }
+  { name; encode; for_response = encode; lets_others_go_on = false }
 
 let encode coding text = coding.encode text
 let name coding = coding.name
@@ -99,12 +97,14 @@ let distinct codings =
    client gets it when a function of the application fails. *)
 let smaller ?pool coding text =
   let compress () = coding.for_response text in
-  match
+  let compress_long () =
     match pool with
-    | Some pool when String.length text > step ->
-      Eio.Executor_pool.submit_exn pool ~weight:1.0 compress
-    | Some _ | None -> compress ()
-  with
+    (* The weight says that this needs all of that domain, so it gets no thread there. *)
+    | Some pool -> Eio.Executor_pool.submit_exn pool ~weight:1.0 compress
+    | None when coding.lets_others_go_on -> compress ()
+    | None -> With_or_without_eio.in_thread compress
+  in
+  match if String.length text > step then compress_long () else compress () with
   | compressed ->
     if String.length compressed < String.length text then Some compressed else None
   | exception exn ->

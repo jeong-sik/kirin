@@ -304,6 +304,25 @@ let test_function_that_fails_when_cancelled () =
   in
   check string "what the server gets" "too late" outcome
 
+(* It must not, because its thread has no event loop. The log says so, and nobody calls it once
+   more where there is one. *)
+let test_function_that_uses_eio () =
+  let calls = Atomic.make 0 in
+  let coding =
+    Compress.coding "zstd" (fun text ->
+      Atomic.incr calls;
+      Eio.Fiber.yield ();
+      in_coding "zstd" text)
+  in
+  let page = Kirin.text (lines (block + 1)) in
+  let log =
+    Test_served.entries_of (fun () ->
+      Eio_main.run @@ fun _ ->
+      check_untouched "the page" ~vary:(Some "Accept-Encoding") page
+        (through ~codings:[ coding ] ~headers:with_zstd page))
+  in
+  check (pair int int) "calls, and lines in the log" (1, 1) (Atomic.get calls, List.length log)
+
 (* What [on_problem] makes out of a problem has a text, as any other page. *)
 let test_page_of_a_problem () =
   let app =
@@ -521,6 +540,16 @@ let test_steps () =
   let content = lines (5 * block) in
   same_text "without Eio" content (gunzip (body (through (Kirin.text content))))
 
+let test_client_that_leaves () =
+  Eio_mock.Backend.run @@ fun () ->
+  let is_done = ref false in
+  Eio.Fiber.first
+    (fun () ->
+      ignore (through (Kirin.text (lines (5 * block))) : Response.t);
+      is_done := true)
+    ignore;
+  check bool "the other steps are left out" false !is_done
+
 let test_pool () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
@@ -601,6 +630,20 @@ let test_pool_and_an_application () =
   check bool "a short body" true (is_done_here block);
   check bool "a long one" false (is_done_here (block + 1))
 
+let test_while_a_disk_hangs () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let pool = Eio.Executor_pool.create ~sw ~domain_count:1 (Eio.Stdenv.domain_mgr env) in
+  let long = lines (block + 1) in
+  let with_a_function ?pool () =
+    body (through ~codings:[ zstd ] ?pool ~headers:with_zstd (Kirin.text long))
+  in
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  same_text "gzip needs no thread" long (gunzip (body (through (Kirin.text long))));
+  same_text "neither does a pool" (in_coding "zstd" long) (with_a_function ~pool ());
+  check bool "a function without a pool waits in line" true
+    (Hanging_disk.waits_in_line (fun () -> with_a_function ()))
+
 let () =
   let case name test = test_case name `Quick test in
   run "Compression"
@@ -623,6 +666,7 @@ let () =
           case "a function that fails" test_function_that_fails;
           case "a function that fails when nobody waits"
             test_function_that_fails_when_cancelled;
+          case "a function that uses Eio" test_function_that_uses_eio;
           case "digests" test_digests;
           case "what stays as it is" test_left_alone;
           case "a page for a problem" test_page_of_a_problem;
@@ -644,9 +688,11 @@ let () =
       ( "long bodies",
         [
           case "in steps" test_steps;
+          case "in steps, for a client that leaves" test_client_that_leaves;
           case "in a pool" test_pool;
           case "in a thread" test_thread;
           case "a short body needs no thread" test_no_thread;
           case "in a pool, by an application" test_pool_and_an_application;
+          case "while a disk hangs" test_while_a_disk_hangs;
         ] );
     ]
