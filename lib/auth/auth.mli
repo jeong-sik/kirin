@@ -1,3 +1,4 @@
+(* with type login = { user_id : int } *)
 (** Who sends a request, and whether they may.
 
     A check finds that out. It gives the principal, the one who sent the request,

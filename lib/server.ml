@@ -103,24 +103,15 @@ let what_is_left { slots; in_the_background; _ } =
     (Listener.open_connections slots) (Atomic.get in_the_background)
 
 (* Runs [fn] as long as it needs, but not longer than the server. *)
-let background ~sw { in_the_background; observer; _ } fn =
+let hold_server ~sw { in_the_background; observer; _ } fn =
   let run () =
     Observer.during_background observer @@ fun () ->
     Atomic.incr in_the_background;
     Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)
   in
-  if Option.is_some (Eio.Switch.get_error sw) then Request.Private.not_in_the_background ()
-  else
-    Eio.Fiber.fork ~sw (fun () ->
-      try run ()
-      with exn ->
-        let backtrace = Printexc.get_raw_backtrace () in
-        (match exn with
-         | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()
-         | _ -> Logger.error ~backtrace "Failed in the background: %s" (Printexc.to_string exn));
-        (* When it was cancelled, that is what the switch has to see, whatever
-           [fn] has made of it. *)
-        Eio.Fiber.check ())
+  let is_there = Option.is_none (Eio.Switch.get_error sw) in
+  if is_there then Eio.Fiber.fork ~sw run;
+  is_there
 
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
@@ -133,9 +124,12 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
     | `Always -> true
   in
   (* Around all that uses it. *)
-  Calls.with_here @@ fun home ->
+  Calls.with_here @@ fun calls ->
   let share sw =
-    let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
+    let hold_server = hold_server ~sw counts in
+    let background = Background.run ~hold:hold_server ~held_by:"the server" in
+    let server = { Request.leaving; stopping = stop; background }
+    and home = { Request.calls; hold_server } in
     let respond exchange request =
       let req = Request.of_connection ~server ~exchange ~home request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
@@ -180,13 +174,13 @@ let with_certificate { tls; _ } ~env fn =
 
 let never () = fst (Eio.Promise.create ())
 
-let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
+let serve ?(config = default_config) ?(stop = never ()) ?(leaving = stop) ~env ~socket handler =
   set_clock env;
   let counts = counts config in
   exporting config ~env @@ fun () ->
   while_open counts config @@ fun () ->
   with_certificate config ~env @@ fun () ->
-  listen ~config ~leaving:stop ~stop ~counts ~env socket handler
+  listen ~config ~leaving ~stop ~counts ~env socket handler
 
 (* Listening *)
 
@@ -287,7 +281,7 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
       on_ready address;
       `Stop_daemon);
     let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
-    let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
+    let serve_elsewhere () = Another_domain.run (Eio.Stdenv.domain_mgr env) serve_here in
     Eio.Fiber.all (serve_here :: List.init (config.domains - 1) (fun _ -> serve_elsewhere))
   in
   (* On the switch of the program, so that this function can return although

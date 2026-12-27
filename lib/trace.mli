@@ -1,3 +1,7 @@
+(* with
+   type order = { id : int }
+   module Mail : sig val send : order -> unit end
+   module Client = Kirin_client *)
 (** Traces: what a program does for a request, in which order and for how long, also when
     several programs work on it.
 

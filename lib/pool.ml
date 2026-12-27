@@ -267,7 +267,7 @@ let create ~sw ~clock ?domain_mgr ?(min_size = 0) ?(max_size = 10) ?(idle_timeou
   Eio.Fiber.fork_daemon ~sw (fun () ->
     match domain_mgr with
     | None -> work ()
-    | Some domain_mgr -> Eio.Domain_manager.run domain_mgr work);
+    | Some domain_mgr -> Another_domain.run domain_mgr work);
   (* Here and not in [work], which cannot do it while [connect] blocks. *)
   Eio.Fiber.fork_daemon ~sw (fun () ->
     Fun.protect ~finally:(fun () -> locked pool (fun () -> shut pool)) Eio.Fiber.await_cancel);

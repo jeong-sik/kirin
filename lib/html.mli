@@ -1,3 +1,6 @@
+(* with
+   open Kirin.Html
+   type seat = { id : string; name : string; free : bool; taken : bool } *)
 (** HTML that functions put together.
 
     {[
@@ -265,7 +268,7 @@ val a_when : bool -> attribute -> attribute
 val a_none : attribute
 
 (** [attribute name value] is for attributes that are not here:
-    {[ meta [ attribute "property" "og:title"; a_content title ] ]}
+    {[ meta [ attribute "property" "og:title"; a_content seat.name ] ]}
 
     @raise Invalid_argument if [name] cannot be the name of an attribute, if it begins
     with [on] (that is {!a_on}), and if it is [srcdoc] ({!a_srcdoc}). *)

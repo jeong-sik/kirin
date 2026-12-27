@@ -1,7 +1,12 @@
 type socket = [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
+type portion =
+  | One_write
+  | Bytes of int
+
 type way = {
-  pieces : string Queue.t;  (* a read gets no more than one of them, and none is empty *)
+  portion : portion;  (* what a read gets *)
+  written : string Queue.t;  (* what each write has left there, and none is empty *)
   mutable used : int;  (* how much of the first one was read *)
   mutable room : int;
   mutable state : [ `Open | `Ended | `Broken ];
@@ -9,9 +14,10 @@ type way = {
   changed : Eio.Condition.t;
 }
 
-let way ~room =
+let way ~portion ~room =
   {
-    pieces = Queue.create ();
+    portion;
+    written = Queue.create ();
     used = 0;
     room;
     state = `Open;
@@ -38,7 +44,7 @@ let put way bytes =
     if bytes <> "" then
       change way (fun () ->
         way.room <- way.room - String.length bytes;
-        Queue.add bytes way.pieces)
+        Queue.add bytes way.written)
 
 let finish way = if way.state = `Open then change way (fun () -> way.state <- `Ended)
 let break way = change way (fun () -> way.state <- `Broken)
@@ -76,27 +82,45 @@ let using side fn =
     side.running <- side.running - 1;
     if side.is_closed && side.running = 0 then hang_up side)
 
+(* Moves what is there into [buffer]. The result is how much that is. *)
+let rec take way buffer =
+  match Queue.peek_opt way.written with
+  | None -> 0
+  | Some first ->
+    let n = Int.min (Cstruct.length buffer) (String.length first - way.used) in
+    Cstruct.blit_from_string first way.used buffer 0 n;
+    way.used <- way.used + n;
+    if way.used < String.length first then n
+    else begin
+      ignore (Queue.pop way.written : string);
+      way.used <- 0;
+      match way.portion with
+      | One_write -> n
+      | Bytes _ -> n + take way (Cstruct.shift buffer n)
+    end
+
 let rec read side buffer =
   let way = side.reads in
-  match Queue.peek_opt way.pieces, way.state with
-  | _ when not side.listens -> raise End_of_file
-  | Some piece, _ ->
-    let n = Int.min (Cstruct.length buffer) (String.length piece - way.used) in
-    Cstruct.blit_from_string piece way.used buffer 0 n;
+  if not side.listens then raise End_of_file
+  else if not (Queue.is_empty way.written) then begin
+    let most =
+      match way.portion with
+      | One_write -> Cstruct.length buffer
+      | Bytes most -> Int.min most (Cstruct.length buffer)
+    in
+    let n = take way (Cstruct.sub buffer 0 most) in
     change way (fun () ->
-      way.used <- way.used + n;
       way.room <- (if way.room > max_int - n then max_int else way.room + n);
-      way.bytes_read <- way.bytes_read + n;
-      if way.used = String.length piece then begin
-        ignore (Queue.pop way.pieces : string);
-        way.used <- 0
-      end);
+      way.bytes_read <- way.bytes_read + n);
     n
-  | None, `Ended -> raise End_of_file
-  | None, `Broken -> raise (is_broken ())
-  | None, `Open ->
-    await_change way;
-    read side buffer
+  end
+  else
+    match way.state with
+    | `Ended -> raise End_of_file
+    | `Broken -> raise (is_broken ())
+    | `Open ->
+      await_change way;
+      read side buffer
 
 let rec write side buffers =
   let way = side.writes in
@@ -172,6 +196,6 @@ let socket ~reads ~writes ?(on_write = ignore) ?(on_end = ignore) ?(on_close = i
 (* About what the operating systems of both sides hold for a program that does not read. *)
 let window = 65_536
 
-let pair () =
-  let there = way ~room:window and back = way ~room:window in
+let pair ~portion =
+  let there = way ~portion ~room:window and back = way ~portion ~room:window in
   socket ~reads:back ~writes:there (), socket ~reads:there ~writes:back ()

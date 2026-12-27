@@ -2,16 +2,21 @@
 
 type socket = [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
+(** What one read gets of the bytes that are there. *)
+type portion =
+  | One_write  (** What was written at once, or a part of it. *)
+  | Bytes of int  (** So many, wherever a write has ended, or all when there are fewer. *)
+
 (** One of its two ways. *)
 type way
 
-val way : room:int -> way
+val way : portion:portion -> room:int -> way
 
 (** How many more bytes can be written before somebody has to wait. *)
 val set_room : way -> int -> unit
 
-(** [put way bytes]: a read gets [bytes], or a part of them, and nothing else together
-    with them. It does not wait for room. In a way that is broken they are lost.
+(** [put way bytes] is a write that does not wait for room. In a way that is broken the
+    bytes are lost.
     @raise Failure after {!finish}. *)
 val put : way -> string -> unit
 
@@ -45,4 +50,4 @@ val socket :
 
 (** Both ends. As on a real connection, a write waits when the other end does not read:
     after 64 KiB. *)
-val pair : unit -> socket * socket
+val pair : portion:portion -> socket * socket
