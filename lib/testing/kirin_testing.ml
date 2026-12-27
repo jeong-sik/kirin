@@ -21,16 +21,6 @@ let address text =
   | Ok address -> Eio.Net.Ipaddr.of_raw (Ipaddr.to_octets address)
   | Error (`Msg why) -> invalid_arg ("Kirin_testing: " ^ why)
 
-let serve ?(config = default_config) ?address:text t origin handler =
-  Hosts.serve t (Origin.of_string origin) ~config ~address:(Option.map address text) handler
-
-let stop t origin =
-  if not (Hosts.stop t (Origin.of_string origin)) then
-    invalid_arg (Printf.sprintf "Kirin_testing.stop: nobody is at %S" origin)
-
-let from text t = Hosts.seen_from (address text) t
-let switch = Hosts.switch
-
 let env t =
   let { Event_loop.clock; mono_clock; _ } = Hosts.time t in
   object
@@ -40,6 +30,36 @@ let env t =
     method domain_mgr = Eio_mock.Domain_manager.create ()
   end
 
+let serve_socket ?address:text t origin ~grace run =
+  Hosts.serve t (Origin.of_string origin) ~address:(Option.map address text) ~grace run
+
+let serve ?(config : Kirin.Server.config = default_config) ?address t origin handler =
+  serve_socket ?address t origin ~grace:config.grace (fun ~tls ~stop socket ->
+    Kirin.Server.serve ~config:{ config with tls } ~stop ~env:(env t) ~socket handler)
+
+let serve_by_hand ?address t origin play =
+  serve_socket ?address t origin ~grace:0. (fun ~tls ~stop:_ socket ->
+    let play =
+      match tls with
+      | None -> play
+      | Some (secure : Kirin_http.Secure.t) -> (
+        let agree = secure.agree ~protocols:[ "http/1.1" ] in
+        fun flow ->
+          match agree flow with
+          | Ok { flow; _ } -> play flow
+          (* They have not agreed, and the client says why. *)
+          | Error _ -> ())
+    in
+    Eio.Net.run_server socket ~on_error:raise (fun (flow : Wire.socket) _ ->
+      try play (flow :> Eio.Flow.two_way_ty Eio.Resource.t)
+      with End_of_file | Eio.Io _ -> ()))
+
+let stop t origin =
+  if not (Hosts.stop t (Origin.of_string origin)) then
+    invalid_arg (Printf.sprintf "Kirin_testing.stop: nobody is at %S" origin)
+
+let from text t = Hosts.seen_from (address text) t
+let switch = Hosts.switch
 let network = Hosts.network
 
 let trust t =

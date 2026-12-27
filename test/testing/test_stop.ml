@@ -121,23 +121,29 @@ let nobody_waits () =
 (* However far a client has come when the server stops, it does not wait in vain. *)
 let in_the_middle () =
   let bank = "https://bank.example" in
-  let stop_after steps =
-    T.run @@ fun t ->
-    T.serve t bank (fun _ -> Kirin.text "hello");
-    let client = T.client t and before = T.now t in
-    let answer = meanwhile t (fun () -> Client.get client bank) in
-    for _ = 1 to steps do
-      Eio.Fiber.yield ()
-    done;
-    T.stop t bank;
-    let result = Eio.Promise.await_exn answer in
-    check_seconds (Printf.sprintf "after %d steps" steps) 0. (T.now t -. before);
-    Result.is_ok result
+  let check kind serve =
+    let stop_after steps =
+      T.run @@ fun t ->
+      serve t bank;
+      let client = T.client t and before = T.now t in
+      let answer = meanwhile t (fun () -> Client.get client bank) in
+      for _ = 1 to steps do
+        Eio.Fiber.yield ()
+      done;
+      T.stop t bank;
+      let result = Eio.Promise.await_exn answer in
+      check_seconds (Printf.sprintf "%s, after %d steps" kind steps) 0. (T.now t -. before);
+      Result.is_ok result
+    in
+    let steps = 200 in
+    let results = List.init steps stop_after in
+    Alcotest.(check bool) (kind ^ ": the first one was too late") false (List.hd results);
+    Alcotest.(check bool) (kind ^ ": the last one was not") true (List.nth results (steps - 1))
   in
-  let steps = 200 in
-  let results = List.init steps stop_after in
-  Alcotest.(check bool) "the first one was too late" false (List.hd results);
-  Alcotest.(check bool) "the last one was not" true (List.nth results (steps - 1))
+  check "a handler" (fun t origin -> T.serve t origin (fun _ -> Kirin.text "hello"));
+  check "by hand" (fun t origin ->
+    T.serve_by_hand t origin
+      (Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"))
 
 let tests =
   [

@@ -16,15 +16,19 @@ val authority : t -> X509.Certificate.t
 
 (** {1 Servers} *)
 
-(** [serve t url ~config ~address handler] serves [handler] at the scheme, the host and
-    the port of [url].
+type listening_socket = [ `Generic ] Eio.Net.listening_socket_ty Eio.Resource.t
+
+(** [serve t url ~address ~grace run] puts a server at the scheme, the host and the port of
+    [url]. [run ~tls ~stop socket] does its work: it accepts the clients from [socket], and
+    returns when [stop] is there and nothing is left to do. What still runs [grace] seconds
+    after [stop] is cancelled. [tls] is there if the scheme asks for it.
     @raise Invalid_argument if somebody is there. *)
 val serve :
   t ->
   Kirin_client.Url.t ->
-  config:Kirin.Server.config ->
   address:address option ->
-  (Kirin.Request.t -> Kirin.Response.t) ->
+  grace:float ->
+  (tls:Kirin_http.Secure.t option -> stop:unit Eio.Promise.t -> listening_socket -> unit) ->
   unit
 
 (** [stop t url] is {!Kirin_testing.stop}, and [false] if nobody is there. *)

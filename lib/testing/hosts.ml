@@ -126,7 +126,9 @@ module Listening_socket = struct
   let getsockopt _ _ = invalid_arg "This socket has no options" [@@warning "-32"]
 end
 
-let listening_socket =
+type listening_socket = [ `Generic ] Eio.Net.listening_socket_ty Eio.Resource.t
+
+let listening_socket : Listening_socket.t -> listening_socket =
   let handler = Eio.Net.Pi.listening_socket (module Listening_socket) in
   fun arrivals -> Eio.Resource.T (arrivals, handler)
 
@@ -138,27 +140,17 @@ let rec hang_up arrivals =
     Eio.Resource.close socket;
     hang_up arrivals
 
-let start t ~(config : Kirin.Server.config) handler =
+let start t ~grace run =
   let arrivals = Eio.Stream.create max_int in
   let stopping, set_stopping = Eio.Promise.create () in
   let ended, set_ended = Eio.Promise.create () in
-  let { Event_loop.clock; mono_clock; _ } = t.time in
-  let env =
-    object
-      method clock = clock
-      method mono_clock = mono_clock
-    end
-  in
-  let serve () =
-    Kirin.Server.serve ~config ~stop:stopping ~env ~socket:(listening_socket arrivals) handler
-  in
   let end_of_grace () =
     Eio.Promise.await stopping;
-    if config.grace < infinity then Eio.Time.Mono.sleep mono_clock config.grace
+    if grace < infinity then Eio.Time.Mono.sleep t.time.mono_clock grace
     else Eio.Fiber.await_cancel ()
   in
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-    Eio.Fiber.first serve end_of_grace;
+    Eio.Fiber.first (fun () -> run ~stop:stopping (listening_socket arrivals)) end_of_grace;
     Eio.Promise.resolve set_ended ();
     `Stop_daemon);
   let stop () =
@@ -168,17 +160,16 @@ let start t ~(config : Kirin.Server.config) handler =
   in
   { arrivals; stopping; stop }
 
-let serve t (url : Url.t) ~(config : Kirin.Server.config) ~address handler =
+let serve t (url : Url.t) ~address ~grace run =
   let address =
     match url.host, address with
     | Address address, None | Name _, Some address -> address
     | Name name, None -> address_of t name
-    | Address _, Some _ -> invalid_arg "Kirin_testing.serve: ~address is for a name"
+    | Address _, Some _ -> invalid_arg "Kirin_testing: ~address is for a name"
   in
   let place = address, url.port in
   if Hashtbl.mem t.servers place then
-    invalid_arg
-      (Printf.sprintf "Kirin_testing.serve: somebody is at %s already" (Origin.to_string url));
+    invalid_arg (Printf.sprintf "Kirin_testing: somebody is at %s already" (Origin.to_string url));
   let host =
     match url.host with
     | Address address -> Format.asprintf "%a" Eio.Net.Ipaddr.pp address
@@ -191,7 +182,7 @@ let serve t (url : Url.t) ~(config : Kirin.Server.config) ~address handler =
     | `Http -> None
     | `Https -> Some (Authority.server (Lazy.force t.authority) host)
   in
-  Hashtbl.add t.servers place (start t ~config:{ config with tls } handler)
+  Hashtbl.add t.servers place (start t ~grace (run ~tls))
 
 let stop t url =
   match find t url with

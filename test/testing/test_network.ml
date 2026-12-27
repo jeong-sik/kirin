@@ -82,10 +82,12 @@ let refused name why fn =
 let wrong_calls () =
   T.run @@ fun t ->
   T.serve t home hello;
-  refused "twice" "Kirin_testing.serve: somebody is at http://localhost already" (fun () ->
+  refused "twice" "Kirin_testing: somebody is at http://localhost already" (fun () ->
     T.serve t home hello);
-  refused "twice at one address" "Kirin_testing.serve: somebody is at http://a.example already"
+  refused "twice at one address" "Kirin_testing: somebody is at http://a.example already"
     (fun () -> T.serve t "http://a.example" ~address:"127.0.0.1" hello);
+  refused "by hand" "Kirin_testing: somebody is at http://localhost already" (fun () ->
+    T.serve_by_hand t home ignore);
   let example = "http://localhost or https://shop.example:8000" in
   List.iter
     (fun text ->
@@ -93,7 +95,7 @@ let wrong_calls () =
         (Printf.sprintf "Kirin_testing: %S should look like %s" text example)
         (fun () -> T.serve t text hello))
     [ ""; "localhost"; "http://localhost/path"; "http://localhost?a"; "ws://localhost" ];
-  refused "an address of an address" "Kirin_testing.serve: ~address is for a name" (fun () ->
+  refused "an address of an address" "Kirin_testing: ~address is for a name" (fun () ->
     T.serve t "http://10.0.0.1" ~address:"10.0.0.2" hello);
   refused "to stop nobody" "Kirin_testing.stop: nobody is at \"http://b.example\"" (fun () ->
     T.stop t "http://b.example")
@@ -120,6 +122,7 @@ let addresses () =
   T.serve t "http://app.localhost" hello;
   T.serve t "http://shop.example" hello;
   T.serve t "http://intranet.example" ~address:"10.0.0.5" hello;
+  T.serve_by_hand t "http://printer.example" ~address:"10.0.0.6" ignore;
   let client =
     Client.create ~sw:(T.switch t) ~env:(T.env t) ~network:(T.network t)
       ~allow:Client.Address.is_public ()
@@ -130,7 +133,7 @@ let addresses () =
       match error (Client.get client url) with
       | Forbidden_address -> ()
       | _ -> Alcotest.failf "%s is no public address" url)
-    [ home; "http://app.localhost"; "http://intranet.example" ];
+    [ home; "http://app.localhost"; "http://intranet.example"; "http://printer.example" ];
   T.stop t "http://intranet.example";
   T.serve t "http://intranet.example" ~address:"50.1.2.3" hello;
   check_page "the last address counts" (200, "hello") (get client "http://intranet.example")

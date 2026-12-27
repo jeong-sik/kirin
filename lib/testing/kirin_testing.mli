@@ -116,11 +116,33 @@ val serve :
   (Kirin.Request.t -> Kirin.Response.t) ->
   unit
 
+(** [serve_by_hand t origin play] is a server that the test plays itself, without HTTP:
+    [play flow] writes what it likes on each connection, which is closed when it returns. So
+    a test sees what an application makes of an answer that is cut, is no HTTP, or never
+    comes:
+
+    {[
+      T.serve_by_hand t "https://accounts.example" (fun flow ->
+        Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nan" flow)
+    ]}
+
+    What the client sends can be read from [flow]. With [https] the network does TLS, and
+    [flow] is what is said inside of it. [Eio.Flow.shutdown flow `Send] says goodbye there;
+    without that the client can tell that the connection was cut.
+
+    A client may leave at any time. What [play] gets then, [End_of_file] or [Eio.Io], ends
+    only this connection. Any other exception of [play] ends the test.
+
+    @param address as for {!serve}.
+    @raise Invalid_argument as {!serve} does. *)
+val serve_by_hand :
+  ?address:string -> t -> string -> (Eio.Flow.two_way_ty Eio.Resource.t -> unit) -> unit
+
 (** [stop t origin] stops the server there as a signal does it: it takes no new client,
     event streams and WebSockets end, the requests that are running have the [grace] of the
-    config, and what is left then is cancelled. When [stop] returns nothing of it runs any
-    more, so a test can look at what it did last. After that [origin] can be served again,
-    as when a program is started anew.
+    config, and what is left then is cancelled. With {!serve_by_hand} that is everything, at
+    once. When [stop] returns nothing of it runs any more, so a test can look at what it did
+    last. After that [origin] can be served again, as when a program is started anew.
     @raise Invalid_argument if nobody is there. *)
 val stop : t -> string -> unit
 

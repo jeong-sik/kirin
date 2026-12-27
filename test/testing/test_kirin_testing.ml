@@ -3,6 +3,7 @@ let () =
     [
       "Run", Test_run.tests;
       "Network", Test_network.tests;
+      "By_hand", Test_by_hand.tests;
       "Stop", Test_stop.tests;
       "Visitor", Test_visitor.tests;
       "Websocket", Test_websocket.tests;
