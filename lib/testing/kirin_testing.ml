@@ -91,8 +91,14 @@ let stop t origin =
       (Printf.sprintf "Kirin_testing.stop: nobody is at %S, or it was told to stop already" origin)
 
 let from text t = Hosts.seen_from (address text) t
+
+let in_pieces size t =
+  if size < 1 then invalid_arg (Printf.sprintf "Kirin_testing.in_pieces: %d < 1" size);
+  Hosts.in_pieces size t
+
 let switch = Hosts.switch
 let network = Hosts.network
+let random = Hosts.random
 
 let trust t =
   match Client.Trust.only (X509.Certificate.encode_pem (Hosts.authority t)) with
@@ -100,7 +106,8 @@ let trust t =
   | Error why -> failwith why
 
 let client t =
-  Client.create ~sw:(switch t) ~env:(env t) ~network:(network t) ~trust:(trust t) ()
+  Client.create ~sw:(switch t) ~env:(env t) ~network:(network t) ~trust:(trust t)
+    ~random:(random t) ()
 
 let visitor t = Client.with_cookies (client t)
 

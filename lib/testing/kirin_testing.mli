@@ -184,6 +184,15 @@ val visitor : t -> Kirin_client.t
     @raise Invalid_argument if [address] is not an IP address. *)
 val from : string -> t -> t
 
+(** [in_pieces n t] is [t] for clients whose connections cut what is written, and join it:
+    [client (in_pieces 1 t)]. A real network does so where it likes. In [t] itself a read
+    gets what one write has left there, so a program looks right that takes this for a rule.
+    Here a read gets [n] bytes, or all that have arrived when these are fewer, on both sides:
+    with [1] each byte comes alone, and with [max_int] everything comes at once. With [https]
+    who reads still gets whole records of TLS.
+    @raise Invalid_argument if [n] is less than 1. *)
+val in_pieces : int -> t -> t
+
 (** [ok result] is what is in the [Ok].
     @raise Failure for an [Error], with its text. *)
 val ok : ('a, Kirin_client.Error.t) result -> 'a
@@ -218,11 +227,16 @@ val env :
   ; net : Eio_mock.Net.t
   ; domain_mgr : Eio.Domain_manager.ty Eio.Resource.t >
 
-(** With these two an application makes its own client:
-    [Kirin_client.create ~sw ~env ~network:(network t) ~trust:(trust t) ()]. *)
+(** With these three an application makes its own client:
+    [Kirin_client.create ~sw ~env ~network:(network t) ~trust:(trust t) ~random:(random t) ()]. *)
 val network : t -> Kirin_client.Network.t
 
 val trust : t -> Kirin_client.Trust.t
+
+(** [random t limit] is a number between 0 and [limit]. The first call gets the same one in
+    every run of the program, and so does the second. So a test that waits by chance, as a
+    client does before another try, takes the same time in every run. *)
+val random : t -> float -> float
 
 (** {1 WebSockets} *)
 
@@ -306,7 +320,8 @@ module Connection : sig
   (** {2 What the client does} *)
 
   (** [send c bytes]: the server reads [bytes] at once, and not together with those of
-      another [send]. When it has closed the connection they are lost.
+      another [send], unless {!in_pieces} says otherwise. When it has closed the connection
+      they are lost.
       @raise Failure after {!leave}. *)
   val send : t -> string -> unit
 

@@ -207,7 +207,7 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   let failed why =
     failwith (Printf.sprintf "Kirin_testing.Websocket.connect: %S: %s" text why)
   in
-  let client, server = Wire.pair () in
+  let client, server = Wire.pair ~portion:(Hosts.portion hosts) in
   if not (Hosts.arrive hosts url server) then failed "nobody is there";
   let sw = Hosts.switch hosts in
   Eio.Switch.on_release sw (fun () -> Eio.Resource.close client);

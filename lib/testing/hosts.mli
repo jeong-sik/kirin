@@ -11,6 +11,15 @@ val time : t -> Event_loop.time
 (** [seen_from address t] is [t] for clients that are at [address]. *)
 val seen_from : address -> t -> t
 
+(** [in_pieces size t] is [t] for clients whose connections have [Wire.Bytes size]. *)
+val in_pieces : int -> t -> t
+
+(** What a read gets on the connections of the clients. *)
+val portion : t -> Wire.portion
+
+(** See {!Kirin_testing.random}. *)
+val random : t -> float -> float
+
 (** The certificate of the {!Authority} of this network. *)
 val authority : t -> X509.Certificate.t
 
