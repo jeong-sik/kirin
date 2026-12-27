@@ -1,0 +1,30 @@
+; The examples in the documents have to compile. "dune build @check" looks at them, and says
+; which line of which document is wrong. examples_of.ml has the rules for a writer.
+
+(executable
+ (name examples_of)
+ (modules examples_of)
+ (libraries compiler-libs.common))
+
+(rule
+ (with-stdout-to readme.ml
+  (run ./examples_of.exe %{dep:../../README.md} README.md)))
+
+(rule
+ (with-stdout-to reference.ml
+  (run ./examples_of.exe %{dep:../../docs/API.md} docs/API.md)))
+
+(rule
+ (with-stdout-to from_dream.ml
+  (run ./examples_of.exe %{dep:../../docs/MIGRATION-FROM-DREAM.md}
+   docs/MIGRATION-FROM-DREAM.md)))
+
+; An example may define something that nobody uses, so there are no warnings.
+(library
+ (name documents)
+ (modules readme reference from_dream)
+ (flags (:standard -w -a))
+ (libraries kirin kirin.auth kirin.htmx kirin.http kirin.mcp kirin.react kirin.trpc
+  kirin-browser kirin-client kirin-db kirin-graphql kirin-grpc kirin-oauth
+  kirin-postgresql kirin-testing kirin-tls kirin-webrtc eio eio.unix eio_main
+  js_of_ocaml))

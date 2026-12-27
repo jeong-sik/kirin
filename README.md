@@ -140,7 +140,7 @@ Kirin.get "/users/:id" (fun req ->
 Kirin.get "/posts/:user_id/:post_id" (fun req ->
   let user_id = Kirin.param "user_id" req in
   let post_id = Kirin.param "post_id" req in
-  (* ... *))
+  show_post ~user_id ~post_id)
 
 (* All that follows: ["css"; "main.css"] for /assets/css/main.css *)
 Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
@@ -341,6 +341,9 @@ errors of handlers and for those of Kirin itself: a path without a route, a
 method that a path does not have, input that does not fit, a body that is too
 long, an exception, a handler that takes too long.
 
+<!-- with
+module Layout : sig val page : Kirin.Request.t -> title:string -> string end
+-->
 ```ocaml
 let error_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
@@ -495,6 +498,12 @@ kept by nobody, whatever the policy says.
 a 304 without a body when it is the same. The handler still makes the page. One
 that knows the version first saves that work too:
 
+<!-- with
+module Posts : sig
+  type t = { revision : int }
+  val find : string -> t
+end
+-->
 ```ocaml
 (* The layout is in the program, and each page names its style sheet. *)
 let release =
@@ -513,6 +522,12 @@ if the page depends on them. What it leaves out stays old for those who have the
 `Kirin.Cache` keeps values in memory. When a hundred requests need the same user at
 once, one of them asks the database and the others wait for the result:
 
+<!-- with
+module Users : sig
+  type t
+  val find : Kirin_db.t -> int -> (t, string) result
+end
+-->
 ```ocaml
 let users = Kirin.Cache.create ~default_ttl:60. ()
 
@@ -528,6 +543,9 @@ An `Ok` is kept. An `Error` is not, so the next request asks the database again.
 
 `Kirin.Html` has a function for each element and each attribute:
 
+<!-- with
+type seat = { id : string; name : string; free : bool }
+-->
 ```ocaml
 open Kirin.Html
 
@@ -560,6 +578,9 @@ of an attribute. Both show it as somebody has typed it, whatever is in it.
 With `kirin.htmx` among the `libraries`, one handler sends a part of the page to htmx, and the
 page to everybody else:
 
+<!-- with
+open Kirin.Html
+-->
 ```ocaml
 module Hx = Kirin_htmx
 
@@ -681,6 +702,17 @@ is not supported.
 
 A page that shows how things are, and keeps up with what changes:
 
+<!-- with
+module Score : sig
+  type t
+  val to_json : t -> string
+  val list_to_json : t list -> string
+end
+module Store : sig
+  val save : Score.t -> unit
+  val all : unit -> Score.t list
+end
+-->
 ```ocaml
 let scores : Score.t Kirin.Hub.t = Kirin.Hub.create ()
 
@@ -706,6 +738,9 @@ was. A client that has missed more than the hub keeps gets the snapshot again.
 
 A response with an end, such as the progress of a job, needs no hub:
 
+<!-- with
+module Export : sig val run : progress:(int -> unit) -> unit end
+-->
 ```ocaml
 let export _req =
   Kirin.Sse.stream (fun send ->
@@ -750,6 +785,13 @@ the test plays the other server.
 Programs that work with a language model can use an application over MCP. The
 library is `kirin.mcp`:
 
+<!-- with
+module Weather : sig
+  type t
+  val find : string -> days:int -> t option
+  val to_string : t -> string
+end
+-->
 ```ocaml
 module Mcp = Kirin_mcp
 
@@ -888,6 +930,9 @@ A handler is a function, and `Kirin.Server.answer` gives its response to one req
 several requests, for time, streams, WebSockets and other servers there is `kirin-testing`:
 a network in memory, whose servers are handlers.
 
+<!-- with
+module My_app : sig val routes : client:Kirin_client.t -> Kirin.handler end
+-->
 ```ocaml
 module Client = Kirin_client
 module T = Kirin_testing
