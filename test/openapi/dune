@@ -1,0 +1,11 @@
+; Routes with everything in them that a document can have. A test looks at their
+; document, and CI asks the JSON Schema of OpenAPI about it.
+(library
+ (name openapi_routes)
+ (modules openapi_routes)
+ (libraries kirin kirin.auth))
+
+(executable
+ (name print_document)
+ (modules print_document)
+ (libraries openapi_routes yojson))

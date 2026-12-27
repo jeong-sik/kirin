@@ -108,7 +108,8 @@ val file : Multipart.file t
 
 (** A list. Items are the same for [unique_items] when they are the same JSON
     value: [1] and [1.0] are, and so are two objects with their names in a
-    different order. *)
+    different order. The text of an item in a form stands for the value that its
+    schema reads: for an {!int}, [2] and [02] are the same. *)
 val list : ?min_items:int -> ?max_items:int -> ?unique_items:bool -> 'a t -> 'a list t
 
 (** [null] as [None]. A field that may be missing is another thing: see
@@ -160,6 +161,12 @@ val map : ('a -> ('b, string) result) -> 'a t -> 'b t
                  { value; children })))
     ]} *)
 val recursive : string -> ('a t -> 'a t) -> 'a t
+
+(** [named name schema] is [schema], and accepts the same. The name is for documents, as in
+    {!recursive}: {!json_schema} writes the schema once, and refers to it everywhere else.
+    In a document of {!Api} it is what people read, and what the type is called in a client
+    that a program makes. *)
+val named : string -> 'a t -> 'a t
 
 (** {1 Fields} *)
 
@@ -266,13 +273,18 @@ val decode : ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) resu
     - {!bool}: [true], [1], [yes], [on], or [false], [0], [no], [off], in upper
       or lower case;
     - {!const}: as the text, the whole number or the boolean that it is;
-    - {!list}: an item for each time that the name is there. With any other
-      schema a repeated name is an error;
+    - {!list}: an item for each time that the name is there. Without the name
+      the field is missing, so a list that may be empty needs a default. With
+      any other schema a repeated name is an error;
     - {!nullable}: the empty text is [None];
     - {!file}: not at all, it has to be in [files];
     - {!map}, {!any_of}, {!recursive}: as the schemas inside them;
-    - {!obj}, {!tagged}, {!json}, and a list inside a list: JSON text. A script
-      that sends it as a [Blob] sends it as a file, so it may be in [files] too.
+    - {!obj}, {!tagged}, {!json}, and a list inside a list: JSON text.
+
+    A script gives a part of a form a type by sending a [Blob], and then it is in
+    [files]. So a field that has no {!file} in its schema is read from there too:
+    JSON whatever its type is, and every other value when the type is
+    [text/plain].
 
     A browser sends an empty text for an input that nobody filled in. So the
     empty text counts as missing for an {!optional_field} and for a {!field}
@@ -297,7 +309,71 @@ val decode_pairs :
     [https]. A {!file} is written as OpenAPI 3.1 has it for raw bytes: with a
     [contentMediaType] and without a [type].
 
-    A {!recursive} schema is written once under ["$defs"], and used by
-    references that start at the top of the value. Raises [Invalid_argument]
-    when two recursive schemas in it have the same name. *)
+    A schema with a name, which is a {!recursive} or a {!named} one, is written once
+    under ["$defs"], and used by references that start at the top of the value. Raises
+    [Invalid_argument] when two schemas in it have the same name. *)
 val json_schema : 'a t -> Yojson.Safe.t
+
+(** {1 For {!Api}}
+
+    No application needs these. *)
+
+module Private : sig
+  (** A schema whose values do not matter where it is used. *)
+  type any = Any : 'a t -> any
+
+  type field = {
+    name : string;
+    schema : any;
+    is_required : bool;
+    description : string option;
+  }
+
+  (** In the order of the declaration. *)
+  val fields : 'a fields -> field list
+
+  (** What {!decode_pairs} takes for a value. *)
+  type single =
+    | Plain of { has_type : bool }
+        (** The text itself. JSON Schema says no [type] of a union, and then OpenAPI takes it
+            for a file unless it is told that it is a text. *)
+    | Json_text
+    | Upload
+
+  (** The [Content-Type] of a part that is {!Plain}. *)
+  val plain_type : string
+
+  (** One of them, or one for each item of a list. *)
+  type carried = One of single | Each of single
+
+  (** Why nothing can be said for all values of a schema. *)
+  type obstacle =
+    | Null  (** [null] is one of them. In a form, an empty text stands for it. *)
+    | Mixed  (** Some are carried in one way, and some in another one. *)
+
+  val carried : 'a t -> (carried, obstacle) result
+
+  (** Whether a {!file} can be somewhere in a value. *)
+  val has_file : 'a t -> bool
+
+  (** Whether an empty text or an empty list is a value of the schema. *)
+  val has_empty : 'a t -> bool
+
+  (** The schemas with a name in one document. *)
+  type definitions
+
+  (** [definitions place] is empty. A reference to one of them is [place] and its name. *)
+  val definitions : string -> definitions
+
+  (** [used_by user definitions] is the same table, for the schemas of [user], such as a
+      route. The error about two schemas with one name says where the two are. *)
+  val used_by : string -> definitions -> definitions
+
+  (** [describe definitions schema] is the keywords of [schema]. What has a name in it goes
+      into [definitions].
+      @raise Invalid_argument if another schema is there under the same name. *)
+  val describe : definitions -> 'a t -> (string * Yojson.Safe.t) list
+
+  (** All that have come in so far, by their names. *)
+  val defined : definitions -> (string * Yojson.Safe.t) list
+end

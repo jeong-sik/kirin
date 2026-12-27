@@ -776,6 +776,63 @@ Some input is judged differently:
 - `3.0` is accepted as a whole number, and `0x10` in a query string is not.
 - At most 100 errors are listed, unless `decode` gets `~max_errors`.
 
+### Routes describe themselves, and `Openapi` is gone
+
+`Kirin.Openapi` wrote an OpenAPI 3.0.3 document from a second description of the routes,
+and nothing compared it with them. `Kirin.Api` makes routes that say what they read and
+what they answer. It reads the requests with the same declaration, and makes an OpenAPI
+3.1.1 document of it (#191).
+
+#### Migration
+
+```ocaml
+(* Before: a route, and what somebody has written about it *)
+let routes = [ Kirin.get "/users/:id" show_user ]
+
+let show_user_operation =
+  Kirin.Openapi.(
+    operation ~summary:"Shows a user"
+      ~parameters:[ path_param ~name:"id" ~schema:(integer ()) () ]
+      ~responses:[ (200, response ~description:"The user" ~content:(ref_ "#/components/schemas/User") ()) ]
+      ())
+
+(* After: the route says it. [show_user] gets the id as an [int] *)
+let show_user_route =
+  Kirin.Api.get "/users/:id" ~summary:"Shows a user"
+    (Kirin.Api.path Kirin.Schema.(field "id" (int ())))
+    ~answers:[ Kirin.Api.answer `OK ~description:"The user" user ]
+    show_user
+
+let routes = [ show_user_route ]
+let document = Kirin.get "/openapi.json" (Kirin.Api.document ~title:"Users" ~version:"1" routes)
+```
+
+| `Openapi` | `Api` |
+|---|---|
+| `create`, `add_path` | `Api.document ~title ~version routes`, which is a handler |
+| `spec_json`, `to_json` | the same handler, or `Api.to_json ~title ~version routes` |
+| `to_json_string`, `to_yaml_string` | `Yojson.Safe.pretty_to_string (Api.to_json ...)`. The second one gave JSON too |
+| `operation ~summary ~description ~tags ~operation_id` | `~summary`, `~description`, `~tags` and `~id` of the route |
+| `path_param`, `query_param`, `header_param` | `Api.path`, `Api.query`, `Api.header` |
+| `json_body`, `form_body`, `multipart_body` | `Api.json`, `Api.form`. With a `Schema.file` in it, a form is `multipart/form-data` |
+| `response`, `empty_response` | `Api.answer`, `Api.empty`, `Api.data`, `Api.problem` |
+| `string ()`, `integer ()`, `object_ ...` and the like | `Kirin.Schema`, the same that reads the request |
+| `add_schema`, `ref_` | `Schema.named "User" schema` |
+| `add_security_scheme`, `~security` | `Auth.input check`, or `Api.custom ~credentials rule` |
+| `swagger_ui`, `redoc` | a route of your own, see [A Page for People](docs/API.md#a-page-for-people) |
+
+`Kirin.Api` has no words for these. `Api.to_json` is a value to which a program can add them:
+
+- for the API: the contact, the license, the terms of service, external documents,
+  descriptions of tags, descriptions and variables of servers, and `security` for all routes;
+- for a route: `deprecated`, examples, headers of a response, cookies as parameters, and the
+  description of a path or of a body;
+- for a login: the schemes `OAuth2` and `OpenIdConnect`, and the description of a scheme;
+- for a schema: a title, a default value, and a `format` of your own.
+
+A program that reads the document has to know OpenAPI 3.1. In 3.0, `null` and the limits of
+numbers are written in another way.
+
 ### Templates are parsed once, and a mistake in a template is an error
 
 `Template.render` and `Template.html` take a parsed template, not a string (#164).

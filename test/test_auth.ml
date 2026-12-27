@@ -317,6 +317,54 @@ let test_scope () =
   check_answer "a member" forbidden (ask "/admin/users" (bearer "bob-token"));
   check_answer "an admin" (200, "ann, bob", []) (ask "/admin/users" (bearer "ann-token"))
 
+(* {1 Routes that say who may ask} *)
+
+module Api = Kirin.Api
+
+let route_for check = Api.get "/" (Auth.input check) ~answers:[ Api.data ~content_type:"text/plain" `OK ] greet
+
+let test_input () =
+  let ask check headers = Kirin.router [ route_for check ] (request headers) in
+  check_answer "somebody" (hello "ann") (ask by_token (bearer "ann-token"));
+  check_answer "nobody" (unknown [ {|Bearer realm="api"|} ]) (ask by_token []);
+  check_answer "a member" forbidden (ask (Auth.only is_admin by_token) (bearer "bob-token"));
+  check bool "no other user gets the answer" true (is_private (ask by_token (bearer "ann-token")))
+
+(* What the document says that a request needs: one of these lists, and all names in it. *)
+let test_credentials () =
+  let check_credentials what wanted check_of_user =
+    let requirements =
+      Yojson.Safe.Util.(
+        Api.to_json ~title:"" ~version:"" [ route_for check_of_user ]
+        |> member "paths" |> member "/" |> member "get" |> member "security" |> to_list
+        |> List.map (fun requirement -> List.map fst (to_assoc requirement)))
+    in
+    check (list (list string)) what wanted requirements
+  in
+  let mine ?credentials reads =
+    Auth.make ?credentials ~reads ~challenge:("Negotiate", []) (fun _ -> Error Auth.Unknown)
+  in
+  check_credentials "a token" [ [ "authorization_bearer" ] ] by_token;
+  check_credentials "a key" [ [ "header_x-api-key" ] ] by_key;
+  check_credentials "one of the two" [ [ "authorization_bearer" ]; [ "header_x-api-key" ] ]
+    (Auth.first [ by_token; by_key ]);
+  check_credentials "with conditions" [ [ "authorization_bearer" ] ]
+    (Auth.only is_admin (Auth.and_then Result.ok by_token));
+  check_credentials "the scheme of the challenge" [ [ "authorization_negotiate" ] ] (mine [ "authorization" ]);
+  check_credentials "what the application says" [ [ "cookie_me" ] ]
+    (mine [ "Authorization" ] ~credentials:[ Api.Cookie "me" ]);
+  List.iter
+    (fun (what, unknown) ->
+      match Auth.input unknown with
+      | (_ : user Api.input) -> failf "%s: accepted" what
+      | exception Invalid_argument _ -> ())
+    [
+      "another header", mine [ "X-Ticket" ];
+      "two headers", mine [ "Authorization"; "X-Ticket" ];
+      "one of several", Auth.first [ by_token; mine [ "X-Ticket" ] ];
+      "with a condition", Auth.only is_admin (mine [ "X-Ticket" ]);
+    ]
+
 let () =
   run "Kirin_auth.Auth"
     [
@@ -345,5 +393,10 @@ let () =
           test_case "exceptions" `Quick test_exceptions;
         ] );
       ( "routes",
-        [ test_case "each has a rule" `Quick test_routes; test_case "a scope" `Quick test_scope ] );
+        [
+          test_case "each has a rule" `Quick test_routes;
+          test_case "a scope" `Quick test_scope;
+          test_case "an input" `Quick test_input;
+          test_case "credentials in the document" `Quick test_credentials;
+        ] );
     ]
