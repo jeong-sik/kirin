@@ -10,29 +10,12 @@ let json_object fields = Yojson.Safe.to_string (`Assoc fields)
 
 (* {1 A page and its parts} *)
 
-(* Vary is for the cache of the browser. Others know a response by its address only. *)
-let depends_on_request response =
-  Kirin.add_header "vary" Request.vary response
-  |> Kirin.Cache_control.(set private_no_cache)
-
-let respond ?status ~layout part req =
-  depends_on_request
-    (if Request.wants_fragment req then Kirin.fragment ?status part
-     else Kirin.page ?status (layout part))
-
-let redirect address req =
-  (* htmx gives the address to the browser, which would run a script in it. *)
-  let usual = Kirin.redirect (Kirin.Url.block_script address) in
-  depends_on_request
-    (match Kirin.Response.header "location" usual with
-     | Some address when Request.is_htmx req ->
-       Kirin.empty `No_content |> Kirin.set_header "HX-Redirect" address
-     | Some _ | None -> usual)
-
-let response_handling = "responseHandling"
+let respond = Page.respond
+let redirect = Page.redirect
+let only_html = Page.only_html
 
 (* The rules of htmx 2, and one more: https://htmx.org/docs/#response-handling *)
-let shown_answers : Yojson.Safe.t =
+let response_handling : Yojson.Safe.t =
   let answer code ~swap others =
     `Assoc ([ ("code", `String code); ("swap", `Bool swap) ] @ others)
   in
@@ -43,11 +26,13 @@ let shown_answers : Yojson.Safe.t =
       answer "[45].." ~swap:false [ ("error", `Bool true) ] ]
 
 let config ?(settings = []) () =
-  let settings =
-    if List.mem_assoc response_handling settings then settings
-    else (response_handling, shown_answers) :: settings
+  let usual =
+    [ ("responseHandling", response_handling);
+      ("allowNestedOobSwaps", `Bool false);
+      ("refreshOnHistoryMiss", `Bool true) ]
   in
-  Html.(meta [ a_name "htmx-config"; a_content (json_object settings) ])
+  let others = List.filter (fun (name, _) -> not (List.mem_assoc name settings)) usual in
+  Html.(meta [ a_name "htmx-config"; a_content (json_object (others @ settings)) ])
 
 (* {1 Requests} *)
 

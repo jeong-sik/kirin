@@ -24,10 +24,16 @@
     Attributes that are not here are [Html.attribute "hx-..."]. The
     {{:https://htmx.org/reference/}reference of htmx} has all of them.
 
-    {b HTML from others} that comes in through {!Kirin.Html.raw} can have such attributes too,
-    and would make requests in the name of whoever looks at it. A program that cleans HTML
-    has to remove what begins with [hx-] and [data-hx-]. An element around it with
-    [attribute "hx-disable" ""] switches htmx off inside.
+    {b Every answer is HTML for htmx.} It looks neither at the [Content-Type] nor at the
+    [Content-Disposition], and runs the scripts that it finds. So a text for htmx is
+    [Kirin.fragment (text s)], and not [Kirin.text s]. For everything else that a page with
+    htmx can reach, there is {!only_html}: put it around the router.
+
+    {b HTML from others} that comes in through {!Kirin.Html.raw} can have these attributes
+    too, and would make requests in the name of whoever looks at it. A program that cleans
+    HTML has to remove the attributes and the elements that begin with [hx-] and [data-hx-],
+    and [template]. An element around it with [attribute "hx-disable" ""] is not enough: htmx
+    looks for some of them in the whole answer before it looks at that.
 
     @since 3.0.0
     @status stable *)
@@ -67,14 +73,49 @@ val respond :
     ]}
 
     To show a part again after a form was sent, a usual redirect is right:
-    [Kirin.redirect "/seats"]. *)
+    [Kirin.redirect "/seats"].
+
+    An address that came with the request can lead to another site, see
+    {!Kirin.Response.is_local}. *)
 val redirect : string -> Kirin.Request.t -> Kirin.Response.t
 
-(** [config ()] belongs into the [head] of every page. It makes htmx show an answer with the
-    status 422, a form with its mistakes. By itself, htmx 2 shows no answer from 400 on.
+(** [only_html handler] belongs around everything that a page with htmx can reach:
 
-    [settings] are {{:https://htmx.org/reference/#config}others}. These are for a page with a
-    [Content-Security-Policy] that allows neither [eval] nor styles inside of the page:
+    {[ Kirin.start @@ Kirin.compress () @@ Hx.only_html @@ Kirin.router [ ... ] ]}
+
+    With {!boost}, a click on a link to a download puts the file into the page. If somebody
+    has uploaded it, that is a program of theirs on this site, although nothing happens
+    without htmx. The same goes for a text and for JSON that have a name in them, say. Here,
+    htmx gets HTML of [handler] as it is, and never anything else:
+
+    - A download is for the browser, and so is a text or a picture that a boosted link leads
+      to. htmx gets the address for it ([HX-Redirect]), so [handler] runs once more.
+    - So is a redirect to another site. htmx would put the page of that site into this one.
+    - Every other text becomes HTML that shows it. In JSON, [<] becomes [\u003c].
+
+    It has to be inside of {!Kirin.compress}, because it cannot read what is compressed. A
+    [handler] that is asked by htmx sees no [If-None-Match]: a browser could take its 304 for
+    what it has kept, and that was perhaps not for htmx.
+
+    A cache between the server and the browser may give htmx a file that it has kept, without
+    asking here. Most of them do not look at [Vary]. So uploads that such a cache may keep
+    need a host of their own. *)
+val only_html :
+  (Kirin.Request.t -> Kirin.Response.t) -> Kirin.Request.t -> Kirin.Response.t
+
+(** [config ()] belongs into the [head] of every page. These rules are not those of htmx:
+
+    - It shows an answer with the status 422, a form with its mistakes. By itself, htmx 2
+      shows no answer from 400 on ([responseHandling]).
+    - An element with {!swap_oob} inside of another one is a part of that like all others
+      ([allowNestedOobSwaps]). So the same element can be in a page, where it says nothing.
+    - When somebody goes back to a page that htmx has not kept, the browser loads it, with
+      its scripts and styles ([refreshOnHistoryMiss]).
+
+    [settings] are {{:https://htmx.org/reference/#config}others}, or these with another value.
+    The following ones are for a page with a [Content-Security-Policy] that allows neither
+    [eval] nor styles inside of the page. With the first one, {!on} does nothing, and a
+    condition in {!trigger} always holds.
 
     {[
       Hx.config
@@ -108,12 +149,19 @@ val patch : string -> attribute
 val delete : string -> attribute
 
 (** [trigger "input changed delay:300ms"] is when the element makes its request, in the
-    {{:https://htmx.org/attributes/hx-trigger/}language of htmx}. What stands in brackets
-    there is JavaScript, so nothing that a user has typed may be in it. *)
+    {{:https://htmx.org/attributes/hx-trigger/}language of htmx}. This is a part of the
+    program: what stands in brackets is JavaScript, and a comma begins another trigger. So
+    nothing that a user has typed may be in it. *)
 val trigger : string -> attribute
 
 (** [boost true] makes htmx load what the links and forms inside of the element lead to, and put
-    it in place of the [body]. [boost false] is for a part of that where it shall not. *)
+    it in place of the [body], or into the {!target} of the element. [boost false] is for a
+    part of that where it shall not.
+
+    It takes every link to this host, also one that a user has written. Not all of them lead
+    to a page, so it needs {!only_html} around the router. A link to a download is better with
+    [boost false]: otherwise the file is asked for twice, and an {!indicator} stays, because
+    htmx does not hear that nobody has left the page. *)
 val boost : bool -> attribute
 
 (** {2 What is sent with it} *)
@@ -124,7 +172,8 @@ val include_ : string -> attribute
 (** [vals [ ("page", `Int 2) ]] sends these fields, too. *)
 val vals : (string * Yojson.Safe.t) list -> attribute
 
-(** The same for header fields. *)
+(** The same for header fields. Their values should be ASCII: htmx writes other letters in one
+    of two ways, and only {!Request} reads both. *)
 val headers : (string * string) list -> attribute
 
 (** {2 Before and while it is sent} *)
@@ -152,7 +201,8 @@ val sync : string -> attribute
     such as ["this"] and ["closest li"]. Without it, that is the element itself. *)
 val target : string -> attribute
 
-(** [swap style] is what the answer does there. *)
+(** [swap style] is what the answer does there. [textContent] of htmx is not among the styles: it
+    would show the escapes of a {!Kirin.fragment}. *)
 val swap : ?modifiers:Swap.modifier list -> Swap.t -> attribute
 
 (** [select selector] takes this part of the answer only. *)
@@ -167,8 +217,9 @@ val select : string -> attribute
         (concat [ row seat; span [ a_id "free"; Hx.swap_oob `Outer_html ] [ textf "%d" free ] ])
     ]}
 
-    A browser drops a [tr] or [td] that comes after another element, because it is in no
-    table. {!Kirin.Html.template} around it keeps it. *)
+    Nothing may be around such an element, see {!config}. A browser drops a [tr] or [td] that
+    comes after another element, because it is in no table. {!Kirin.Html.template} around it
+    keeps it, and that is no element for htmx. *)
 val swap_oob : ?target:string -> Swap.part -> attribute
 
 (** What the browser shows as the address of the page afterwards, and has in its history as a
@@ -178,8 +229,8 @@ val push_url : [ `Requested | `Unchanged | `Address of string ] -> attribute
 (** The same, in place of the entry that is there. *)
 val replace_url : [ `Requested | `Unchanged | `Address of string ] -> attribute
 
-(** The element stays as it is when an answer has one with the same [id], such as a video that
-    is playing. *)
+(** The element stays as it is when an answer has one with the same [id] and this attribute,
+    such as a video that is playing. *)
 val preserve : attribute
 
 (** {1 Scripts} *)

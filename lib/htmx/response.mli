@@ -19,7 +19,8 @@
     [Hx.trigger "seats-changed from:body"], and scripts with [addEventListener].
 
     [detail] is the [detail] of the event. When it has a field [target], a CSS selector, the
-    event goes to that element, and so do the events that were added after it.
+    event goes to that element, and so do the events that were added after it. When there is
+    no such element, htmx raises an exception, and does not show the answer.
 
     The event comes before the page changes, or after that with [`Swap], or when the new
     elements have settled with [`Settle].
@@ -56,7 +57,8 @@ val reselect : string -> Kirin.Response.t -> Kirin.Response.t
     page there is {!Kirin_htmx.redirect}. *)
 
 (** [location ~target address] makes htmx ask for [address], put the answer into [target], and
-    show [address] as that of the page. *)
+    show [address] as that of the page. [target] is a CSS selector, and none of the words that
+    {!Kirin_htmx.target} knows. *)
 val location : target:string -> ?swap:Swap.t -> string -> Kirin.Response.t
 
 (** Loads the page again. *)

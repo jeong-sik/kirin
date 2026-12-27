@@ -510,8 +510,10 @@ of an attribute. Both show it as somebody has typed it, whatever is in it.
 - `Kirin.Url.path` makes an address from parts that may contain anything. An address that
   begins with `javascript:` leads nowhere.
 - `json_script` has data for the scripts of the page. Nothing in the data can end it.
-- `raw` takes a string that is HTML already, for example from a Markdown library. A search
-  for that word finds all places that need a second look.
+- `raw` takes a string that is HTML already, for example from a Markdown library that removes
+  scripts. `a_on`, `a_style`, `inline_script` and `style` take a piece of a program. Nobody can
+  escape what a user has typed in these, so a search for the five names finds the places that
+  need a second look.
 
 ### htmx
 
@@ -529,6 +531,10 @@ let search =
   form [ a_action "/seats"; Hx.get "/seats"; Hx.target "#seats"; Hx.swap `Outer_html ]
     [ input [ a_type "search"; a_name "name" ]; button [] [ text "Find" ] ]
 ```
+
+htmx reads every answer as HTML, also a text, JSON or a file that somebody has uploaded. So
+`Hx.only_html` belongs around the router. It leaves downloads to the browser, and makes HTML of
+a text.
 
 [`examples/shopping_list`](examples/shopping_list/views.ml) has forms that work with htmx
 and without JavaScript. After a mistake they are there again, with what was typed.

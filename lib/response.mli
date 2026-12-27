@@ -149,8 +149,9 @@ val with_status : Http.Status.t -> t -> t
 (** [text ?status body] creates a plain text response. *)
 val text : ?status:Http.Status.t -> string -> t
 
-(** [html ?status ?doctype body] creates an HTML response.
-    If [doctype] is [true], prepends the DOCTYPE declaration. *)
+(** [html text] is for a text that is HTML already: what a user has typed has to be escaped
+    in it. {!page} and {!fragment} take what the functions of {!Html} make, and those escape
+    it. [doctype] puts [<!DOCTYPE html>] in front. *)
 val html : ?status:Http.Status.t -> ?doctype:bool -> string -> t
 
 (** [page html] is a whole page: the doctype, and [html], which {!Html.html} has made. *)
@@ -167,10 +168,12 @@ val page : ?status:Http.Status.t -> Html.t -> t
     with all that it needs. *)
 val fragment : ?status:Http.Status.t -> Html.t -> t
 
-(** [json ?status body] creates a JSON response from a Yojson value. *)
+(** [json value] is [value] for everybody who reads JSON. What a browser could take for HTML is
+    written as an escape, [<] as [\u003c] for example: see {!Json.for_script}.
+    @raise Yojson.Json_error for a number that JSON does not have, such as [`Float nan]. *)
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> t
 
-(** [json_string ?status body] creates a JSON response from a pre-serialized string. *)
+(** [json_string text] is the same for a text that is JSON already. It is sent as it is. *)
 val json_string : ?status:Http.Status.t -> string -> t
 
 (** [data ~content_type bytes] is for everything without a function of its own, such as a

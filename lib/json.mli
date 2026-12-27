@@ -48,14 +48,21 @@ val parse : ?max_depth:int -> string -> (Yojson.Safe.t, error) result
 
 (** {1 Writing}
 
-    [Yojson.Safe.to_string] writes a value for everybody who expects JSON, and so does
-    {!Response.json}. In two places somebody else reads the text first. What they would
-    take for something of their own is written as an escape, such as [\u003c], which is
-    the same character for every program that reads JSON. *)
+    [Yojson.Safe.to_string] writes a value for everybody who expects JSON. In some places
+    somebody else reads the text first. What they would take for something of their own is
+    written as an escape here, such as [\u003c], which is the same character for every
+    program that reads JSON. Bytes that are not UTF-8 become U+FFFD.
 
-(** [for_script value] is [value] for the inside of a [<script>] element. A browser looks
-    there for the end of the element before anything reads the JSON, so the text
-    [</script>] in [value] would be that end. {!Html.json_script} makes the element.
+    These functions raise [Yojson.Json_error] for a number that JSON does not have, such as
+    [`Float nan]. *)
+
+(** [for_script value] is [value] where a browser looks for HTML: inside of a [<script>]
+    element, whose end would be the text [</script>] in [value], or in the answer to a script
+    that puts all it gets into the page, as htmx does. {!Html.json_script} makes the element,
+    and {!Response.json} the answer.
+
+    A script reads it with [JSON.parse]. JavaScript reads nearly the same as a part of a
+    program, but there a field with the name [__proto__] is no field.
 
     It is not for an attribute, since the quotes of the JSON stay as they are. There JSON is
     a text like any other, for {!Html.a_data} or {!Template.html_escape}. *)

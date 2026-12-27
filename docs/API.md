@@ -1552,6 +1552,9 @@ let download req =
   |> Kirin.attachment "upload"
 ```
 
+Pages with htmx need `Hx.only_html` around the router as well. htmx does not know what a
+download is, and would put it into the page.
+
 ### One File
 
 ```ocaml
@@ -2263,6 +2266,9 @@ val respond :
 (** Leaves the page, with htmx and without it *)
 val redirect : string -> Request.t -> Response.t
 
+(** Around the router: htmx gets HTML, and nothing else *)
+val only_html : (Request.t -> Response.t) -> Request.t -> Response.t
+
 (** For the head of the page *)
 val config : ?settings:(string * Yojson.Safe.t) list -> unit -> Html.t
 ```
@@ -2295,11 +2301,30 @@ let log_in =
 forms. It works without JavaScript, too.
 
 By itself, htmx 2 shows no answer with a status from 400 on. `config` makes it show those with
-422, so a form comes back with its mistakes.
+422, so a form comes back with its mistakes. It also changes two other rules: an element with
+`Hx.swap_oob` has to be at the top of an answer, and when somebody goes back to a page that
+htmx has not kept, the browser loads it again.
 
 After a usual redirect, the browser gets the next page without a word to htmx, which puts it
 where the answer would have been. That is right for the list after `add_seat`. To leave the
 page, for example to log in, there is `Hx.redirect`.
+
+**What is no HTML.** htmx reads every answer as HTML, whatever its `Content-Type` is, and runs
+the scripts in it. With `Hx.boost`, a click on a link to a download puts the file into the page,
+and perhaps a stranger has uploaded it. So `Hx.only_html` belongs around the router:
+
+```ocaml
+let () = Kirin.start @@ Kirin.compress () @@ Hx.only_html @@ Kirin.router routes
+```
+
+Then a download is for the browser, and so is a text or a picture that a boosted link leads to,
+or a redirect to another site. The handler runs once more for these. Every other text arrives as
+HTML that shows it. In a handler for htmx, write `Kirin.fragment (text message)` in place of
+`Kirin.text message`.
+
+**HTML from others.** A program that cleans it has to remove the attributes and elements that
+begin with `hx-` and `data-hx-`, and `template`. An element with `hx-disable` around it is not
+enough: htmx looks for some of them in the whole answer before it looks at that.
 
 **Caches.** Most caches between the server and the browser, such as a CDN, know a response by
 its address only. They would show the part to people who want the page, so `respond` and

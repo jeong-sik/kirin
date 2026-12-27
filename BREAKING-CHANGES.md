@@ -2414,7 +2414,10 @@ input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.targ
 - A handler that answers one address with a page or with a part of it should use
   `Hx.respond`, which keeps the part out of the caches of a CDN.
 - `Hx.config ()` in the `head` makes htmx show an answer with the status 422. Without it,
-  htmx shows no answer from 400 on.
+  htmx shows no answer from 400 on. It also makes htmx look for `hx-swap-oob` only at the top
+  of an answer.
+- `Hx.only_html` belongs around the router. htmx reads every answer as HTML, also
+  `Kirin.text`, `Kirin.json` and a download.
 
 ### JSON for a script of a page is written by `Kirin.Json.for_script`
 
@@ -2435,6 +2438,9 @@ What the adapters write is different, too:
 - `Kirin_alpine` escapes the values of attributes. Write an expression as Alpine reads it,
   such as `Directive.show "count > 0 && open"`. One with `&amp;` would be escaped twice.
 - `Kirin_alpine` writes names as strings: `Alpine.data("counter", () => ({ "count": 0 }))`.
+
+`Kirin.json` and the JSON of a problem have the same escapes. Every program that reads JSON gets
+the same value, but a test that compares the text of an answer has to compare the value now.
 
 ### `Kirin_react.static_routes` shows the build with `Kirin.Static`
 

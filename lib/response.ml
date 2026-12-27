@@ -69,7 +69,7 @@ let body_to_string t =
   match t.body with
   | String s -> s
   | Upgrade _ -> ""
-  | Problem problem -> Yojson.Safe.to_string (Problem.to_json ~status:t.status problem)
+  | Problem problem -> Json.for_script (Problem.to_json ~status:t.status problem)
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
     write
@@ -117,7 +117,7 @@ let fragment ?status part = html ?status (Html.to_string part) |> set_header "x-
 let json_string ?status body = data ?status ~content_type:"application/json; charset=utf-8" body
 
 (** JSON response *)
-let json ?status body = json_string ?status (Yojson.Safe.to_string body)
+let json ?status body = json_string ?status (Json.for_script body)
 
 (** Empty response with just status *)
 let empty status =
@@ -224,7 +224,7 @@ let to_http ?(accept = "") t : Kirin_http.Response.t =
     let content_type, text =
       if Problem.prefers_html accept then
         ("text/html; charset=utf-8", Problem.to_html ~status problem)
-      else (Problem.json_type, Yojson.Safe.to_string (Problem.to_json ~status problem))
+      else (Problem.json_type, Json.for_script (Problem.to_json ~status problem))
     in
     let headers =
       Http.Header.add (Http.Header.replace headers "content-type" content_type) "vary" "accept"

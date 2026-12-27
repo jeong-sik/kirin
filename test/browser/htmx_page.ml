@@ -50,12 +50,57 @@ let elsewhere _ = Hx.Response.location ~target:"#답" (Kirin.Url.path [ "places"
 let place req = Kirin.fragment (text (Kirin.param "name" req))
 let login _ = Kirin.page (page (p [ a_id "login" ] [ text "Log in" ]))
 
+(* {1 What is no HTML}
+
+   A stranger has sent all of it. If somebody reads it as HTML, the page gets another title. *)
+
+let hostile = {|<p id="stranger">in</p><img src="x" onerror="document.title = 'stranger'">|}
+let other_site req = Option.value (Kirin.query "to" req) ~default:"/"
+
+let files req =
+  let read id address = button [ a_id id; Hx.get address; Hx.target "#answer" ] [ text "Read" ] in
+  let link id address = a [ a_id id; a_href address ] [ text "Open" ] in
+  Kirin.page
+    (page
+       (section []
+          [ nav [ Hx.boost true ]
+              [ link "text" "/files/text"; link "file" "/files/file";
+                link "away" (Kirin.Url.path ~query:[ ("to", other_site req) ] [ "away" ]) ];
+            read "read-text" "/files/text"; read "read-json" "/files/json";
+            read "read-comment" "/comment";
+            p [ a_id "mine" ] [ text "mine" ];
+            div [ a_id "answer" ] [] ]))
+
+(* The browser keeps it, and asks each time whether it has changed. *)
+let text_file req =
+  if Option.is_some (Kirin.header "If-None-Match" req) then Kirin.empty `Not_modified
+  else
+    Kirin.text hostile
+    |> Kirin.set_header "ETag" {|"1"|}
+    |> Kirin.set_header "Cache-Control" "no-cache"
+
+let download _ = Kirin.attachment "가.html" (Kirin.html hostile)
+let json_file _ = Kirin.json_string (Yojson.Safe.to_string (`String hostile))
+
+(* Its writer wants to have it in another place of the page. *)
+let comment _ =
+  Kirin.fragment
+    (div [ attribute "hx-disable" "" ]
+       [ raw {|<p id="mine" data-hx-swap-oob="true">a stranger</p>|} ])
+
 let () =
   Kirin.start ?port:(Option.bind (Sys.getenv_opt "PORT") int_of_string_opt)
+  @@ Hx.only_html
   @@ Kirin.router
        [ Kirin.get "/" home;
          Kirin.post "/echo" echo;
          Kirin.get "/elsewhere" elsewhere;
          Kirin.get "/places/:name" place;
          Kirin.get "/members" (Hx.redirect "/login");
-         Kirin.get "/login" login ]
+         Kirin.get "/login" login;
+         Kirin.get "/files" files;
+         Kirin.get "/files/text" text_file;
+         Kirin.get "/files/file" download;
+         Kirin.get "/files/json" json_file;
+         Kirin.get "/comment" comment;
+         Kirin.get "/away" (fun req -> Kirin.redirect (other_site req)) ]

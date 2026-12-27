@@ -14,7 +14,6 @@ type part =
 (** What a whole answer can do. htmx does [`Inner_html] unless told otherwise. *)
 type t =
   [ part
-  | `Text_content  (** Like [`Inner_html], but no element is read in it. *)
   | `None  (** Nothing. Parts with {!Kirin_htmx.swap_oob} still find their targets. *) ]
 
 type edge = [ `Top | `Bottom ]

@@ -107,7 +107,7 @@
 (test
  (name test_htmx)
  (modules test_htmx)
- (libraries kirin kirin.htmx test_markup alcotest str yojson))
+ (libraries http kirin kirin.htmx test_markup alcotest str yojson))
 
 (test
  (name test_trpc)

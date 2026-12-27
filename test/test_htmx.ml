@@ -45,7 +45,6 @@ let test_choices () =
   let swap ?modifiers value style = is value "hx-swap" value (Hx.swap ?modifiers style) in
   swap "innerHTML" `Inner_html;
   swap "outerHTML" `Outer_html;
-  swap "textContent" `Text_content;
   swap "beforebegin" `Before_begin;
   swap "afterbegin" `After_begin;
   swap "beforeend" `Before_end;
@@ -101,15 +100,24 @@ let test_config () =
   List.iter
     (fun (status, shown) -> check bool (string_of_int status) shown (shows rules status))
     [ (200, true); (201, true); (204, false); (403, false); (404, false); (422, true); (500, false) ];
-  let others = Hx.config ~settings:[ ("allowEval", `Bool false) ] () in
-  check json "another setting" (`Bool false) (setting "allowEval" others);
-  check json "is added to them" rules (setting "responseHandling" others);
-  check json "rules of one's own" (`Assoc [ ("responseHandling", `List []) ])
-    (settings_of (Hx.config ~settings:[ ("responseHandling", `List []) ] ()))
+  let others =
+    Hx.config ~settings:[ ("allowEval", `Bool false); ("allowNestedOobSwaps", `Bool true) ] ()
+  in
+  List.iter
+    (fun (name, usual, with_others) ->
+      check json name usual (setting name (Hx.config ()));
+      check json (name ^ " beside others") with_others (setting name others))
+    [ ("responseHandling", rules, rules);
+      ("refreshOnHistoryMiss", `Bool true, `Bool true);
+      ("allowNestedOobSwaps", `Bool false, `Bool true);
+      ("allowEval", `Null, `Bool false) ];
+  let names = List.map fst (Yojson.Safe.Util.to_assoc (settings_of others)) in
+  check int "each one once" (List.length names) (List.length (List.sort_uniq String.compare names))
 
 (* {1 Requests} *)
 
-let request ?(headers = []) () = Kirin.Request.make ~headers `GET "/seats"
+let request ?(meth = `GET) ?(target = "/seats") ?(headers = []) () =
+  Kirin.Request.make ~headers meth target
 
 let from_htmx = ("HX-Request", "true")
 let boosted = ("HX-Boosted", "true")
@@ -196,6 +204,8 @@ let test_redirect () =
   leaves "a browser" (303, Some "/login?a=1", None) [] "/login?a=1";
   leaves "htmx" (204, None, Some "/login?a=1") [ from_htmx ] "/login?a=1";
   leaves "a link that is boosted" (204, None, Some "/login") [ from_htmx; boosted ] "/login";
+  leaves "the way back, where htmx looks at no field" (303, Some "/login", None)
+    [ from_htmx; going_back ] "/login";
   leaves "a script" (204, None, Some "about:blank#blocked") [ from_htmx ] " javascript:alert(1)";
   (* A browser reads a backslash as a slash, and two of them as the start of a host. *)
   let nasty = "/\\가 x" and written = "/%5C%EA%B0%80%20x" in
@@ -234,6 +244,12 @@ let test_events () =
     [ ("seats, changed", `Assoc [ ("free", `Int 3); ("name", `String text) ]);
       ("saved", `Assoc [ ("target", `String "#seats") ]) ]
     "HX-Trigger";
+  let deep = List.fold_left (fun inner () -> `List [ inner ]) `Null (List.init 1_000 ignore) in
+  check (list string) "beside a deep one" [ "deep"; "saved" ]
+    (Kirin.fragment part
+     |> Hx.Response.trigger "deep" ~detail:[ ("value", deep) ]
+     |> Hx.Response.trigger "saved"
+     |> field "HX-Trigger" |> Yojson.Safe.from_string |> Yojson.Safe.Util.keys);
   events "after the swap" [ ("swapped", `Assoc []) ] "HX-Trigger-After-Swap";
   events "after settling" [ ("settled", `Assoc []) ] "HX-Trigger-After-Settle";
   check string "the answer is as it was" (Html.to_string part) (Kirin.Response.body_to_string response);
@@ -271,6 +287,197 @@ let test_response_fields () =
   check json "and what it does there" (`Assoc (place @ [ ("swap", `String "outerHTML") ]))
     (location ~swap:`Outer_html ());
   check string "loading again" "true" (field "HX-Refresh" Hx.Response.refresh)
+
+(* {1 Answers that are no HTML}
+
+   For htmx each of them is HTML, whatever it says about itself. *)
+
+let ask ?meth ?target ?(headers = [ from_htmx ]) response =
+  Hx.only_html (fun _ -> response) (request ?meth ?target ~headers ())
+
+let status = Kirin.Response.status_code
+let body = Kirin.Response.body_to_string
+let one_byte_at_a_time text send = String.iter (fun byte -> send (String.make 1 byte)) text
+
+(* A text of any language, and what is in it for a reader of HTML. *)
+let nasty_text = nasty ^ "가\n"
+
+let shows_the_text what ~status:expected response =
+  check int (what ^ ": status") expected (status response);
+  check bool (what ^ ": it is HTML") true
+    (String.starts_with ~prefix:"text/html" (Option.get (header "content-type" response)));
+  match Markup.read (body response) with
+  | [ Markup.Text text ] -> check string what nasty_text text
+  | _ -> failf "%s: there is more than a text in %S" what (body response)
+
+let download = Kirin.attachment "seats.txt" (Kirin.text nasty_text)
+let html_download = Kirin.attachment "seats.html" (Kirin.html nasty_text)
+
+let test_texts_for_htmx () =
+  let picture = Kirin.Response.data ~content_type:"image/png" nasty_text in
+  List.iter
+    (fun (what, response) -> shows_the_text what ~status:200 (ask response))
+    [ ("a text", Kirin.text nasty_text);
+      ("one of another type", Kirin.Response.data ~content_type:"Text/CSV;charset=utf-8" nasty_text);
+      ("one without a type", Kirin.Response.make (`String nasty_text));
+      ("a picture", picture);
+      ("a text in pieces", Kirin.stream (one_byte_at_a_time nasty_text)) ];
+  shows_the_text "an error" ~status:403
+    (ask ~headers:[ from_htmx; boosted ] (Kirin.text ~status:`Forbidden nasty_text));
+  (* Nobody can ask for these again. *)
+  shows_the_text "a boosted form" ~status:200
+    (ask ~meth:`POST ~headers:[ from_htmx; boosted ] (Kirin.text nasty_text));
+  shows_the_text "the download of a form" ~status:200 (ask ~meth:`POST html_download);
+  List.iter
+    (fun (what, headers) -> shows_the_text what ~status:200 (ask ~headers html_download))
+    [ ("the way back", [ from_htmx; going_back ]);
+      ("the way back, with another setting", [ going_back ]) ];
+  shows_the_text "a field that nobody looks at on the way back" ~status:200
+    (ask ~headers:[ going_back ] (Kirin.set_header "HX-Refresh" "true" (Kirin.text nasty_text)));
+  check (option string) "the letters are those of the text" (Some "text/html; charset=euc-kr")
+    (header "content-type" (ask (Kirin.Response.data ~content_type:"text/plain; charset=euc-kr" "a")));
+  let tagged = Kirin.set_header "ETag" "\"1\"" (Kirin.text nasty_text) in
+  check (option string) "the tag was that of the text" None (header "etag" (ask tagged));
+  one_user_only "a text" (ask tagged)
+
+let test_json_for_htmx () =
+  let value : Yojson.Safe.t = `Assoc [ ("가<&>", `String nasty_text) ] in
+  let written = Yojson.Safe.to_string value in
+  let json_type = "application/problem+json" in
+  List.iter
+    (fun (what, content_type, response) ->
+      let answer = ask response in
+      check (option string) (what ^ ": type") (Some content_type) (header "content-type" answer);
+      check json what value (parse what (body answer));
+      check bool (what ^ ": no tag") false (String.contains (body answer) '<'))
+    [ ("a value", "application/json; charset=utf-8", Kirin.json value);
+      ("a text", "application/json; charset=utf-8", Kirin.json_string written);
+      ("another type", json_type, Kirin.Response.data ~content_type:json_type written);
+      ( "in pieces", json_type,
+        Kirin.stream ~headers:[ ("content-type", json_type) ] (one_byte_at_a_time written) ) ];
+  let problem = Kirin.problem `Unprocessable_entity ~detail:nasty_text in
+  check bool "a problem" false (String.contains (body (ask problem)) '<')
+
+let test_what_stays () =
+  let here = ("Host", "here.example") in
+  let to_ address =
+    Kirin.Response.make ~status:`Found ~headers:[ ("Location", address) ] (`String "")
+  in
+  List.iter
+    (fun (what, response) ->
+      List.iter
+        (fun headers -> check bool what true (ask ~headers:(here :: headers) response == response))
+        [ [ from_htmx ]; [ from_htmx; boosted ]; [ from_htmx; going_back ] ])
+    [ ("a page", Kirin.page (layout part));
+      ("a part", Kirin.fragment ~status:`Not_found part);
+      ( "HTML that says where it is shown",
+        Kirin.set_header "Content-Disposition" "Inline; x=y" (Kirin.fragment part) );
+      ("nothing", Kirin.empty `No_content);
+      ("nothing, with 200", Kirin.empty `OK);
+      ("a field for htmx", Hx.Response.location ~target:"#seats" "/seats");
+      ("a path", to_ "/seats?next=https://elsewhere.example/#a:b");
+      ("a path from here", to_ "seats/7");
+      ("one with a colon later on", to_ "seats/a:b");
+      ("another query", to_ "?next=a:b");
+      ("another part", to_ "#a:b");
+      ("the same address", to_ "");
+      ("this host", to_ "https://here.example/seats");
+      ("this host without TLS", to_ "http://here.example/") ];
+  let told = Kirin.set_header "HX-Redirect" "/seats" (Kirin.text nasty_text) in
+  check bool "htmx does not read this one" true (ask told == told)
+
+(* The browser shows it, or saves it, as if there were no htmx. *)
+let goes_to what expected answer =
+  check
+    (triple int (option string) (option string))
+    what (204, Some expected, None)
+    (status answer, header "hx-redirect" answer, header "location" answer);
+  check string (what ^ ": no content") "" (body answer);
+  one_user_only what answer
+
+let test_for_the_browser () =
+  let target = "/files/%EA%B0%80?v=2&w=a+b" in
+  let by_a_link = [ from_htmx; boosted ] in
+  List.iter
+    (fun (what, headers, response) -> goes_to what target (ask ~target ~headers response))
+    [ ("a download", [ from_htmx ], download);
+      ("one that says that it is HTML", [ from_htmx ], html_download);
+      ("a download behind a link", by_a_link, download);
+      ("a text behind a link", by_a_link, Kirin.text nasty_text);
+      ("JSON behind a link", by_a_link, Kirin.json (`String nasty_text)) ];
+  let not_run = Kirin.stream (fun _ -> fail "nobody reads this one") in
+  goes_to "a stream" target (ask ~target ~headers:by_a_link not_run);
+  (* This one is an address of another host for a browser. *)
+  shows_the_text "two slashes" ~status:200
+    (ask ~target:"//elsewhere.example/a" ~headers:by_a_link (Kirin.text nasty_text))
+
+let test_other_sites () =
+  let to_ address =
+    Kirin.Response.make ~status:`See_other
+      ~headers:[ ("Location", address); ("Set-Cookie", "a=b"); ("Set-Cookie", "c=d") ]
+      (`String "")
+  in
+  let headers = [ from_htmx; ("Host", "here.example") ] in
+  List.iter
+    (fun (address, expected) ->
+      List.iter
+        (fun meth ->
+          let answer = ask ~meth ~headers (to_ address) in
+          goes_to address expected answer;
+          check (list string) "cookies" [ "a=b"; "c=d" ]
+            (Http.Header.get_multi (Kirin.Response.headers answer) "set-cookie"))
+        [ `GET; `POST ])
+    [ ("https://elsewhere.example/a?b=c", "https://elsewhere.example/a?b=c");
+      ("HTTPS:elsewhere.example", "HTTPS:elsewhere.example");
+      ("//elsewhere.example/", "//elsewhere.example/");
+      ("/\\elsewhere.example/", "/%5Celsewhere.example/");
+      ("\\/elsewhere.example/", "%5C/elsewhere.example/");
+      ("https://here.example.elsewhere.example/", "https://here.example.elsewhere.example/");
+      ("https://here.example@elsewhere.example/", "https://here.example@elsewhere.example/");
+      ("JavaScript:alert(1)", "about:blank#blocked") ];
+  let elsewhere = to_ "https://elsewhere.example/" in
+  check bool "without a host, nobody knows what is here" true
+    (header "hx-redirect" (ask (to_ "https://here.example/")) <> None);
+  check bool "on the way back, htmx would show nothing" true
+    (ask ~headers:[ from_htmx; going_back ] elsewhere == elsewhere)
+
+(* What the browser has in its cache may be a text that it has got for somebody else. *)
+let test_what_the_handler_hears () =
+  let heard = ref [] in
+  let conditions =
+    [ ("If-None-Match", "\"1\""); ("If-Modified-Since", "x"); ("If-Match", "\"1\"") ]
+  in
+  let hears what expected ?(meth = `GET) headers =
+    let handler req =
+      heard :=
+        List.filter_map
+          (fun name -> Option.map (fun value -> (name, value)) (Kirin.header name req))
+          [ "If-None-Match"; "If-Modified-Since"; "If-Match"; "Accept-Encoding" ];
+      Kirin.fragment part
+    in
+    ignore (Hx.only_html handler (request ~meth ~headers ()) : Kirin.Response.t);
+    check (list (pair string string)) what expected !heard
+  in
+  let gzip = ("Accept-Encoding", "gzip") and plain = ("Accept-Encoding", "identity") in
+  hears "htmx" [ ("If-Match", "\"1\""); plain ] (from_htmx :: gzip :: conditions);
+  hears "the way back" [ ("If-Match", "\"1\""); plain ] (going_back :: conditions);
+  hears "a change" (conditions @ [ plain ]) ~meth:`PUT (from_htmx :: gzip :: conditions);
+  hears "somebody else" (conditions @ [ gzip ]) (gzip :: conditions)
+
+(* A cache of the browser gives htmx nothing that has come for somebody else. *)
+let test_without_htmx () =
+  let page = Kirin.page (layout part) in
+  check bool "a page" true (ask ~headers:[] page == page);
+  List.iter
+    (fun (what, response) ->
+      let answer = ask ~headers:[] response in
+      check (pair int string) what (status response, body response) (status answer, body answer);
+      check (option string) (what ^ ": type")
+        (header "content-type" response) (header "content-type" answer);
+      check (option string) (what ^ ": what it depends on")
+        (Some Hx.Request.vary) (header "vary" answer))
+    [ ("a text", Kirin.text nasty_text); ("a download", html_download);
+      ("a redirect", Kirin.redirect "/"); ("not modified", Kirin.empty `Not_modified) ]
 
 (* {1 A page of three elements}
 
@@ -322,4 +529,12 @@ let () =
           test_case "another page" `Quick test_redirect;
           test_case "events" `Quick test_events;
           test_case "other fields" `Quick test_response_fields;
-          test_case "settings" `Quick test_config ] ) ]
+          test_case "settings" `Quick test_config ] );
+      ( "answers that are no HTML",
+        [ test_case "texts" `Quick test_texts_for_htmx;
+          test_case "JSON" `Quick test_json_for_htmx;
+          test_case "what stays" `Quick test_what_stays;
+          test_case "what the browser loads" `Quick test_for_the_browser;
+          test_case "other sites" `Quick test_other_sites;
+          test_case "what the handler hears" `Quick test_what_the_handler_hears;
+          test_case "without htmx" `Quick test_without_htmx ] ) ]

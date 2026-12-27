@@ -41,6 +41,7 @@ val ascii : string -> string
     empty page. The scheme is read as browsers do it: in any case, with line breaks and
     tabs anywhere in it, and with spaces in front.
 
-    {!Html} does this for every address in an attribute. An address that reaches the
-    browser in another way, such as inside of JSON, needs it from you. *)
+    {!Html} does this for the attributes that browsers open pages from, see
+    {!Html.a_href}. An address that reaches the browser in another way needs it from you,
+    such as one inside of JSON, or the values of an [animate] in SVG. *)
 val block_script : string -> string

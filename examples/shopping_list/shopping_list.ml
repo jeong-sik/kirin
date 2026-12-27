@@ -47,6 +47,7 @@ let app () =
   let items = Items.create () in
   Kirin.security_headers ~csp:Views.content_security_policy
   @@ Kirin.Cross_origin.protect
+  @@ Hx.only_html
   @@ Kirin.router
        [ Kirin.get "/" (show items);
          Kirin.post "/items" (add items);

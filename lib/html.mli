@@ -19,8 +19,13 @@
     HTML has a type of its own here, so nobody can take a text for it. What a user
     has typed comes in through {!text}, or as the value of an attribute, and both are
     escaped when the page is written: it cannot become an element or an attribute.
-    {!raw} is the only way in for a string that is HTML already. A search for that word
-    finds all places that need a second look.
+    {!raw} is the only way in for a string that is HTML already.
+
+    Some strings are a piece of the program, and there nobody can escape what a user has
+    typed: those for {!a_on}, {!a_style}, {!inline_script} and {!val-style}, and for [on] and
+    [trigger] of [Kirin_htmx]. So are the names of attributes and elements, and the values
+    that a library in the page runs, such as that of [x-data]. A search for [raw] and for
+    these finds all places that need a second look.
 
     The module is meant to be opened at the top of a file with pages. The names of
     attributes begin with [a_], so that [id], [name] and [value] stay free for what
@@ -41,7 +46,8 @@ type attribute
 
 (** {1 Content} *)
 
-(** [text s] shows [s], whatever is in it. *)
+(** [text s] shows [s], whatever is in it. HTML cannot have a NUL, so U+FFFD takes its
+    place. *)
 val text : string -> t
 
 (** [textf "%d seats" n] is {!text} with a format like that of [Printf.sprintf]. *)
@@ -244,6 +250,9 @@ val element : string -> element
     {{:https://html.spec.whatwg.org/multipage/indices.html#attributes-3}HTML standard} have
     functions with their names after [a_], and [_] in place of [-].
 
+    A name is never what a user has typed: with htmx in the page, [data-hx-on-load] is a
+    program.
+
     When an element gets two attributes with one name, the last one counts, as in
     [defaults @ given]. Classes add up:
     {[ li [ a_class "seat"; a_when seat.taken (a_class "taken") ] [ text seat.name ] ]} *)
@@ -280,7 +289,8 @@ val a_role : string -> attribute
     a program on this site. So such an address becomes [about:blank#blocked], see
     {!Url.block_script}. These are the attributes that browsers open pages from. So are the
     [data] of an [object] and [xlink:href] in SVG, which {!val-attribute} makes by the same
-    rule. *)
+    rule. Nothing checks the addresses that an [animate] or a [set] in SVG puts there
+    later. *)
 
 val a_href : string -> attribute
 val a_src : string -> attribute
@@ -467,7 +477,9 @@ val a_writingsuggestions : string -> attribute
     What is inside of [<script>] and [<style>] is not HTML. Browsers take it as it is, up to
     the end tag, so nothing in it can be escaped. The texts that these functions take are
     parts of the program, and never contain a value: a script gets its values from
-    {!json_script}, or from an attribute ({!a_data}). *)
+    {!json_script}, or from an attribute ({!a_data}).
+
+    Only inside of an [svg] it is HTML for them. So these belong outside of a picture. *)
 
 (** A script with an address: [script [ a_src "/app.js"; a_defer ]]. *)
 val script : empty_element
@@ -486,7 +498,8 @@ val inline_script : attribute list -> string -> t
     end the element, see {!Json.for_script}.
 
     The type is [application/json], unless [attributes] has another one, such as
-    [a_type "application/ld+json"] for search engines. *)
+    [a_type "application/ld+json"] for search engines.
+    @raise Yojson.Json_error for a number that JSON does not have, such as [`Float nan]. *)
 val json_script : attribute list -> Yojson.Safe.t -> t
 
 (** [style attributes css]

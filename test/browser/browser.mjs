@@ -47,10 +47,12 @@ async function devtools(url) {
   await once(socket, 'open');
   const waiting = new Map();
   const errors = [];
+  const downloads = [];
   let last = 0;
   socket.onmessage = ({ data }) => {
     const { id, method, params, result, error } = JSON.parse(data);
     if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails);
+    if (method === 'Browser.downloadWillBegin') downloads.push(params.suggestedFilename);
     if (id === undefined) return;
     const { resolve, reject } = waiting.get(id);
     waiting.delete(id);
@@ -61,7 +63,7 @@ async function devtools(url) {
       waiting.set(++last, { resolve, reject });
       socket.send(JSON.stringify({ id: last, method, params, sessionId }));
     });
-  return { send, errors };
+  return { send, errors, downloads };
 }
 
 // A page in a tab of its own. [run] gives the value of an expression there.
@@ -92,7 +94,7 @@ export async function eventually(what, read, expected) {
 }
 
 // Runs [test] with a browser, and stops all programs after it. No script on a page may
-// have failed.
+// have failed. [downloads] has the names of the files that the browser has saved.
 export async function withBrowser(flags, test) {
   const profile = await mkdtemp(join(tmpdir(), 'kirin-browser-'));
   try {
@@ -105,7 +107,9 @@ export async function withBrowser(flags, test) {
       { says: /DevTools listening on (ws:\S+)/ },
     );
     const browser = await devtools(chrome.url);
-    await test({ open: url => open(browser, url) });
+    await browser.send('Browser.setDownloadBehavior',
+      { behavior: 'allow', downloadPath: profile, eventsEnabled: true });
+    await test({ open: url => open(browser, url), downloads: browser.downloads });
     assert.deepEqual(browser.errors, []);
   } finally {
     for (const program of programs) {

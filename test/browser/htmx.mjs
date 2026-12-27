@@ -1,5 +1,5 @@
 // examples/shopping_list with htmx and without it, and what htmx makes of the header
-// fields that kirin_htmx writes.
+// fields that kirin_htmx writes, and of answers that are no HTML.
 //
 //   dune build ./examples/shopping_list/main.exe ./test/browser/htmx_page.exe
 //   node test/browser/htmx.mjs
@@ -104,8 +104,50 @@ async function headerFields(browser) {
     () => other.see(`[document.title, document.querySelectorAll('#part').length]`), ['Page', 1]);
 }
 
+async function otherAnswers(browser) {
+  const { url } = await startServer('test/browser/htmx_page.exe');
+  const { url: otherSite } = await startServer('test/browser/htmx_page.exe');
+  const address = path => new URL(path, url).href;
+  const login = encodeURIComponent(new URL('/login', otherSite));
+  const openFiles = () => visit(browser, address(`/files?to=${login}`));
+  const hostile = await (await fetch(address('/files/text'))).text();
+
+  // From now on the browser has the text. For htmx it asks only whether that has changed.
+  const textIn = page => () => page.run('[document.contentType, document.body.textContent]');
+  const direct = await browser.open(address('/files/text'));
+  await eventually('without htmx, a text is a text', textIn(direct), ['text/plain', hostile]);
+  const links = await openFiles();
+  await links.click('#text');
+  await eventually('a boosted link leads to the same', textIn(links), ['text/plain', hostile]);
+
+  const page = await openFiles();
+  await page.click('#read-text');
+  await eventually('htmx shows a text as it is', page.textOf('#answer'), hostile);
+  await page.click('#read-json');
+  await eventually('and JSON',
+    () => page.see(`JSON.parse(document.querySelector('#answer').textContent)`), hostile);
+  await page.click('#read-comment');
+  await eventually('HTML from others stays where it is',
+    () => page.see(`[...document.querySelectorAll('#mine')].map(p => p.textContent)`),
+    ['mine', 'a stranger']);
+  // The link waits for an end of its request, so [see] would, too.
+  await page.click('#file');
+  await eventually('the browser saves a file', async () => browser.downloads, ['가.html']);
+  await eventually('and nobody else was in the page',
+    () => page.run(`[document.title, document.querySelectorAll('#stranger').length,
+      location.pathname]`),
+    ['Page', 0, '/files']);
+
+  const leaving = await openFiles();
+  await leaving.click('#away');
+  await eventually('a redirect leads to another site',
+    () => leaving.run(`[location.origin, document.querySelector('#login')?.textContent]`),
+    [new URL(otherSite).origin, 'Log in']);
+}
+
 // The way back has to load the page. Otherwise the browser shows it as it was.
 await withBrowser(['--disable-features=BackForwardCache'], async browser => {
   await shoppingList(browser);
   await headerFields(browser);
+  await otherAnswers(browser);
 });

@@ -57,6 +57,9 @@ let rec html = function
 
 (* {2 What a browser has to read} *)
 
+(* All of a text, but for a NUL, which HTML cannot have. *)
+let arrives text = String.concat "\u{FFFD}" (String.split_on_char '\000' text)
+
 (* One value for each name: the last one, and all of them for classes. *)
 let expected_attributes attributes =
   let given = List.map (fun { name; value } -> (String.lowercase_ascii name, value)) attributes in
@@ -65,7 +68,7 @@ let expected_attributes attributes =
     if name = "class" then String.concat " " values else List.nth values (List.length values - 1)
   in
   List.map
-    (fun name -> (name, Markup.with_plain_line_breaks (value name)))
+    (fun name -> (name, arrives (value name)))
     (List.sort_uniq String.compare (List.map fst given))
 
 let rec expected = function
@@ -81,7 +84,7 @@ let rec expected = function
 let rec one_text = function
   | Text first :: Text second :: rest -> one_text (Text (first ^ second) :: rest)
   | Text "" :: rest -> one_text rest
-  | Text text :: rest -> Text (Markup.with_plain_line_breaks text) :: one_text rest
+  | Text text :: rest -> Text (arrives text) :: one_text rest
   | token :: rest -> token :: one_text rest
   | [] -> []
 
@@ -100,7 +103,7 @@ let gen_text =
     map (String.concat "")
       (list_size (int_range 0 6)
          (one_of
-            [ "<"; ">"; "&"; "\""; "'"; "`"; "="; "/"; ";"; "#"; " "; "\t"; "\n"; "\r"; "\r\n"; "\\";
+            [ "<"; ">"; "&"; "\""; "'"; "`"; "="; "/"; ";"; "#"; " "; "\t"; "\n"; "\r"; "\r\n"; "\000"; "\\";
               "a"; "Z9"; "가"; "\u{1F3C0}"; "\u{2028}"; "&amp;"; "&lt"; "&#60;"; "&quot;"; "<!--"; "-->";
               "]]>"; "</"; "</p>"; "</title>"; "</textarea>"; "</noscript>"; "</script>"; "<script>";
               "<img src=x onerror=x>"; "\" onclick=\"x" ])))
@@ -216,19 +219,18 @@ let test_scripts () =
 let test_texts () =
   let written what expected html = check string what expected (Html.to_string html) in
   written "a text" "&lt;b&gt; &amp;amp; &quot;it&#x27;s&quot;" (Html.text "<b> &amp; \"it's\"");
+  written "a line of a form" "a&#13;\nb" (Html.text "a\r\nb");
   written "a format" "2 of &lt;3&gt;" (Html.textf "%d of <%s>" 2 "3");
   written "HTML as it is" "<b>&amp;</b>" (Html.raw "<b>&amp;</b>");
   written "nothing" "" Html.empty;
   written "one after the other, without anything between them" "a<br>b"
     Html.(concat [ text "a"; empty; br []; text "b" ])
 
-(* Browsers drop the first line break after these start tags, whichever it is. *)
+(* Browsers drop a line feed that comes directly after these start tags. *)
 let test_first_line_break () =
   List.iter
     (fun text ->
-      let content =
-        match Markup.with_plain_line_breaks text with "" -> [] | text -> [ Text text ]
-      in
+      let content = match text with "" -> [] | text -> [ Text text ] in
       let expected name = (Start (name, []) :: content) @ [ End name ] in
       let what = Printf.sprintf "%S" text in
       check tokens what (expected "textarea") (read (Html.textarea [] text));

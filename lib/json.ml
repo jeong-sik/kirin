@@ -213,33 +213,49 @@ let add_escape out code = Printf.bprintf out "\\u%04x" code
 (* The first code point that takes two escapes, one for each half of a surrogate pair. *)
 let first_astral = 0x10000
 
-(* All characters that [plain] can be [false] for are inside of strings: the rest of a JSON
-   text is brackets, commas, colons, digits and three words. *)
-let write ~plain value =
-  let text = Yojson.Safe.to_string value in
-  let out = Buffer.create (String.length text) in
-  let rec from i =
-    if i < String.length text then begin
-      let decoded = String.get_utf_8_uchar text i in
-      let character = Uchar.utf_decode_uchar decoded in
-      let code = Uchar.to_int character in
-      if plain code then Buffer.add_utf_8_uchar out character
-      else if code < first_astral then add_escape out code
+let add_character ~plain out character =
+  let code = Uchar.to_int character in
+  if plain code then Buffer.add_utf_8_uchar out character
+  else if code < first_astral then add_escape out code
+  else begin
+    let above = code - first_astral in
+    add_escape out (0xD800 lor (above lsr 10));
+    add_escape out (0xDC00 lor (above land 0x3FF))
+  end
+
+(* [json] with escapes for the characters that are not [plain]. All of these are inside of
+   strings: the rest of a JSON text is brackets, commas, colons, digits and three words. A
+   text that needs none, as most do, is not copied. *)
+let with_escapes ~plain json =
+  let length = String.length json and out = Buffer.create 16 in
+  (* What comes before [start] is in [out] already. From there to [i], all stays as it is. *)
+  let rec from start i =
+    if i = length then
+      if start = 0 then json
       else begin
-        let above = code - first_astral in
-        add_escape out (0xD800 lor (above lsr 10));
-        add_escape out (0xDC00 lor (above land 0x3FF))
-      end;
-      from (i + Uchar.utf_decode_length decoded)
+        Buffer.add_substring out json start (length - start);
+        Buffer.contents out
+      end
+    else if json.[i] < '\128' && plain (Char.code json.[i]) then from start (i + 1)
+    else begin
+      let decoded = String.get_utf_8_uchar json i in
+      let character = Uchar.utf_decode_uchar decoded in
+      let next = i + Uchar.utf_decode_length decoded in
+      if Uchar.utf_decode_is_valid decoded && plain (Uchar.to_int character) then from start next
+      else begin
+        Buffer.add_substring out json start (i - start);
+        add_character ~plain out character;
+        from next next
+      end
     end
   in
-  from 0;
-  Buffer.contents out
+  from 0 0
 
 (* [<], [>] and [&], and two that ended a line in JavaScript before 2019, also inside of a
    string. *)
-let for_script =
-  write ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 | 0x2029 -> false | _ -> true)
+let for_script value =
+  with_escapes (Yojson.Safe.to_string value)
+    ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 | 0x2029 -> false | _ -> true)
 
 let is_printable_ascii code = code >= Char.code ' ' && code <= Char.code '~'
-let for_header = write ~plain:is_printable_ascii
+let for_header value = with_escapes (Yojson.Safe.to_string value) ~plain:is_printable_ascii

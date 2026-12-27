@@ -1,7 +1,7 @@
 type part =
   [ `Inner_html | `Outer_html | `Before_begin | `After_begin | `Before_end | `After_end | `Delete ]
 
-type t = [ part | `Text_content | `None ]
+type t = [ part | `None ]
 
 type edge = [ `Top | `Bottom ]
 
@@ -21,7 +21,6 @@ let style : t -> string = function
   | `Before_end -> "beforeend"
   | `After_end -> "afterend"
   | `Delete -> "delete"
-  | `Text_content -> "textContent"
   | `None -> "none"
 
 let edge : edge -> string = function `Top -> "top" | `Bottom -> "bottom"

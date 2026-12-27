@@ -24,7 +24,8 @@ let events field response =
   match Kirin.Response.header field response with
   | None -> []
   | Some text -> (
-    match Kirin.Json.parse text with
+    (* It is from here, so it is no deeper than what the program has given. *)
+    match Kirin.Json.parse ~max_depth:max_int text with
     | Ok (`Assoc events) -> events
     | Ok _ | Error _ ->
       invalid_arg (Printf.sprintf "Kirin_htmx.Response.trigger: %s has %S already" field text))

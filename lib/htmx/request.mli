@@ -7,11 +7,12 @@
 (** htmx has sent it. *)
 val is_htmx : Kirin.Request.t -> bool
 
-(** It is from a link or a form inside of {!Kirin_htmx.boost}, and the answer takes the
-    place of the whole [body]. *)
+(** It is from a link or a form inside of {!Kirin_htmx.boost}, and wants what a browser would
+    get there: the whole page. *)
 val is_boosted : Kirin.Request.t -> bool
 
-(** Somebody goes back to a page that htmx has not kept, and needs all of it. *)
+(** Somebody goes back to a page that htmx has not kept, and needs all of it. With
+    {!Kirin_htmx.config} the browser asks for it by itself, unless a setting says otherwise. *)
 val is_history_restore : Kirin.Request.t -> bool
 
 (** It is from htmx, and none of the two above: the answer becomes a part of a page. *)
