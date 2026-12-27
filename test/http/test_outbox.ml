@@ -341,16 +341,134 @@ let other_settings () =
 let another_domain () =
   with_outbox @@ fun ~sw:_ client outbox ->
   let stream = Outbox.open_stream outbox 1 in
-  let said =
-    Domain.join
-      (Domain.spawn (fun () ->
-         match Outbox.send stream ~ends:true "abc" with
-         | () -> "sent"
-         | exception Invalid_argument why -> why))
+  let refuses name fn =
+    let said =
+      Domain.join
+        (Domain.spawn (fun () ->
+           match fn () with
+           | () -> "done"
+           | exception Invalid_argument why -> why))
+    in
+    Alcotest.(check string) name "Kirin_http: a connection is used in another domain than its own"
+      said
   in
-  Alcotest.(check string) "refused"
-    "Kirin_http: a connection is used in another domain than its own" said;
+  refuses "a head" (fun () -> Outbox.head stream ~ends:false status_200);
+  refuses "data" (fun () -> Outbox.send stream ~ends:true "abc");
+  refuses "a turn" (fun () -> Outbox.await_turn stream);
   check "nothing was sent" client []
+
+(* -- Turns to make data ------------------------------------------------------- *)
+
+(* So many streams whose data are somewhere else, such as in a file. Each has a fiber that
+   waits for its turn, says so, and sends [data] then. *)
+let with_askers ?first count data fn =
+  with_outbox @@ fun ~sw client outbox ->
+  check_allowed "for all together" (Outbox.allow outbox 1_000_000);
+  Option.iter (first_window outbox) first;
+  let made = ref [] in
+  let streams = Array.init count (fun i -> Outbox.open_stream outbox ((2 * i) + 1)) in
+  let ask i =
+    begins ~sw (fun () ->
+      Outbox.await_turn streams.(i);
+      made := i :: !made;
+      Outbox.send streams.(i) ~ends:true data)
+  in
+  let check_made name expected =
+    Client.settle client;
+    Alcotest.(check (list int)) name expected (List.rev !made)
+  in
+  Client.take_only client 0;
+  fn ~sw client outbox streams ~ask ~check_made
+
+let one_after_another () =
+  with_askers 7 (xs 20_000) @@ fun ~sw:_ client _ _ ~ask ~check_made ->
+  let states = List.init 7 ask in
+  check_made "a few have made their data, and the client takes nothing" [ 0; 1; 2; 3 ];
+  (* The first slice has 16 KiB of each, so the second one has the rest. *)
+  Client.take_only client Output.slice_size;
+  check_made "the next ones do while the last bytes leave" [ 0; 1; 2; 3; 4; 5; 6 ];
+  check_state client "which are not there yet" "waits" (List.hd states);
+  Client.take_only client max_int;
+  List.iter (check_state client "in the end all are" "done") states
+
+(* A client that has stopped four downloads still gets the fifth. *)
+let streams_that_are_stopped () =
+  with_askers ~first:0 5 "abc" @@ fun ~sw:_ client outbox streams ~ask ~check_made ->
+  Client.take_only client max_int;
+  let states = List.init 5 ask in
+  check_made "nothing could be sent" [];
+  Alcotest.(check bool) "it is not the turn of the last one" false (Outbox.is_its_turn streams.(4));
+  check_allowed "open" (Outbox.allow_stream streams.(4) 10);
+  check_made "the last one can go on" [ 4 ];
+  check_state client "it is whole" "done" (List.nth states 4);
+  client.sleep 9.;
+  check_state client "there is still time for the others" "waits" (List.hd states);
+  client.sleep 2.;
+  List.iteri (fun i state -> if i < 4 then check_state client "too late" "stalled" state) states;
+  Alcotest.(check bool) "the connection goes on" false (is_failed outbox)
+
+let stopped_in_the_middle () =
+  with_askers ~first:2 6 "abc" @@ fun ~sw:_ client _ streams ~ask ~check_made ->
+  Client.take_only client max_int;
+  let states = List.init 6 ask in
+  check_made "nobody waits for those who wait for the client" [ 0; 1; 2; 3; 4; 5 ];
+  List.iter (check_state client "a part has left" "waits") states;
+  Array.iter (fun stream -> check_allowed "open" (Outbox.allow_stream stream 10)) streams;
+  List.iter (check_state client "all of it" "done") states
+
+(* What ends a turn: [how] does that with the one of the first stream. *)
+let ends_of_a_turn () =
+  let ends name how =
+    with_askers 6 "" @@ fun ~sw client _ streams ~ask:_ ~check_made:_ ->
+    for i = 0 to 3 do Outbox.await_turn streams.(i) done;
+    Outbox.await_turn streams.(0);
+    let next = begins ~sw (fun () -> Outbox.await_turn streams.(4)) in
+    check_state client (name ^ ": all turns are taken") "waits" next;
+    how ~sw client streams;
+    check_state client (name ^ ": one is free") "done" next;
+    Alcotest.(check bool) (name ^ ": and only one") false (Outbox.is_its_turn streams.(5))
+  in
+  ends "the end of the stream" (fun ~sw:_ _ streams -> Outbox.close streams.(0) (Lost Exit));
+  ends "data that are on the way" (fun ~sw _ streams ->
+    ignore (sends ~sw streams.(0) "abc" : string ref));
+  ends "a send that is cancelled before that" (fun ~sw client streams ->
+    (* Nobody takes this, so nothing else gets on the way. *)
+    let (_ : string ref) = sends ~sw streams.(5) "abc" in
+    Client.settle client;
+    Wire.interrupt (fun () -> Outbox.send streams.(0) ~ends:true "abc"))
+
+let asks_that_are_cancelled () =
+  with_askers 6 "abc" @@ fun ~sw:_ _ _ streams ~ask ~check_made ->
+  for i = 0 to 3 do Outbox.await_turn streams.(i) done;
+  Wire.interrupt (fun () -> Outbox.await_turn streams.(4));
+  let (_ : string ref) = ask 5 in
+  Outbox.close streams.(0) (Lost Exit);
+  check_made "the next one has the turn" [ 5 ];
+  Outbox.close streams.(1) (Lost Exit);
+  Alcotest.(check bool) "who asks again gets one too" true (Outbox.is_its_turn streams.(4));
+  Outbox.await_turn streams.(4)
+
+(* What is in the memory already needs no turn, and leaves no less room for the others. *)
+let texts_take_no_turn () =
+  with_askers 6 "abc" @@ fun ~sw client _ streams ~ask ~check_made ->
+  let texts = List.init 5 (fun i -> sends ~sw streams.(i) (xs 100_000)) in
+  List.iter (check_state client "nobody takes them" "waits") texts;
+  let (_ : string ref) = ask 5 in
+  check_made "it is the turn of the one who asks" [ 5 ]
+
+let asks_that_fail () =
+  with_askers 6 "abc" @@ fun ~sw client _ streams ~ask ~check_made ->
+  for i = 0 to 3 do Outbox.await_turn streams.(i) done;
+  let closed = ask 4 and lost = ask 5 in
+  check_state client "it waits" "waits" closed;
+  Outbox.close streams.(4) Stalled;
+  check_state client "its stream has failed" "stalled" closed;
+  check_state client "that is final" "stalled" (ask 4);
+  let (_ : string ref) = sends ~sw streams.(0) (xs 100_000) in
+  Client.settle client;
+  Client.break client;
+  check_state client "the connection is lost" "lost" lost;
+  check_made "nobody makes data for it" []
 
 (* Whatever a client does with its windows, it gets no more than it lets, gets all that it
    lets, and in the end every body is whole. *)
@@ -364,6 +482,18 @@ let show_step = function
   | Allow n -> Fmt.str "allow %d" n
   | Allow_stream (i, n) -> Fmt.str "allow %d for stream %d" n i
   | First_window n -> Fmt.str "first window %d" n
+
+(* Sends [data] in blocks of [size] bytes, each when it is its turn. *)
+let sends_in_turns ~sw stream data ~size =
+  begins ~sw (fun () ->
+    let rec from at =
+      Outbox.await_turn stream;
+      let n = min size (String.length data - at) in
+      let ends = at + n = String.length data in
+      Outbox.send stream ~ends (String.sub data at n);
+      if not ends then from (at + n)
+    in
+    from 0)
 
 (* A stream as the client sees it. *)
 type seen = {
@@ -382,24 +512,30 @@ let any_windows =
     oneof
       [
         map (fun n -> Allow n) bytes;
-        map2 (fun i n -> Allow_stream (i, n)) (int_range 0 3) bytes;
+        map2 (fun i n -> Allow_stream (i, n)) (int_range 0 7) bytes;
         map (fun n -> First_window n) (oneof [ int_range 0 10; int_range 0 100_000 ]);
       ]
   in
   let length = oneof [ int_range 0 20; int_range 0 100_000 ] in
+  (* As a text, or in blocks of this size. *)
+  let block = option (int_range 20_000 70_000) in
   QCheck2.Test.make ~name:"whatever the windows do" ~count:300
-    ~print:QCheck2.Print.(pair (list int) (list show_step))
-    (pair (list_size (int_range 1 4) length) (list_size (int_range 0 20) step))
-    (fun (lengths, steps) ->
+    ~print:QCheck2.Print.(pair (list (pair int (option int))) (list show_step))
+    (pair (list_size (int_range 1 8) (pair length block)) (list_size (int_range 0 20) step))
+    (fun (bodies, steps) ->
       with_outbox ~limit:infinity @@ fun ~sw client outbox ->
       let connection = ref Frame.default_window and first = ref Frame.default_window in
       let id i = (2 * i) + 1 in
       let streams =
-        lengths
-        |> List.mapi (fun i length ->
+        bodies
+        |> List.mapi (fun i (length, block) ->
              let out = Outbox.open_stream outbox (id i) in
              let data = String.init length (fun j -> Char.chr ((j + (7 * i)) land 0xff)) in
-             let state = sends ~sw out data in
+             let state =
+               match block with
+               | None -> sends ~sw out data
+               | Some size -> sends_in_turns ~sw out data ~size
+             in
              { out; data; state; window = !first; got = Buffer.create 100; is_whole = false })
         |> Array.of_list
       in
@@ -468,5 +604,12 @@ let tests =
     Alcotest.test_case "the largest window" `Quick largest_window;
     Alcotest.test_case "other settings" `Quick other_settings;
     Alcotest.test_case "another domain" `Quick another_domain;
+    Alcotest.test_case "turns: one after another" `Quick one_after_another;
+    Alcotest.test_case "turns: streams that are stopped" `Quick streams_that_are_stopped;
+    Alcotest.test_case "turns: stopped in the middle" `Quick stopped_in_the_middle;
+    Alcotest.test_case "turns: ends" `Quick ends_of_a_turn;
+    Alcotest.test_case "turns: asks that are cancelled" `Quick asks_that_are_cancelled;
+    Alcotest.test_case "turns: texts take none" `Quick texts_take_no_turn;
+    Alcotest.test_case "turns: asks that fail" `Quick asks_that_fail;
     QCheck_alcotest.to_alcotest any_windows;
   ]

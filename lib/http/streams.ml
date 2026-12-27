@@ -233,6 +233,11 @@ let send_whole t stream answer ~meth ~(code : Frame.code) (response : Response.t
     if not !has_begun then send_head ~ends:false;
     Outbox.send stream.out ~ends piece
   in
+  let await_turn () =
+    (* The client may want to see the head before it lets more come. *)
+    if not (!has_begun || Outbox.is_its_turn stream.out) then send_head ~ends:false;
+    Outbox.await_turn stream.out
+  in
   let ends = code = No_error in
   (match Response.content ~meth response with
    | Nothing | Bytes "" ->
@@ -240,7 +245,7 @@ let send_whole t stream answer ~meth ~(code : Frame.code) (response : Response.t
      Outbox.flush t.outbox
    | Bytes data -> send ~ends data
    | Pieces { length; write } ->
-     Answer.write_body answer ~length write (send ~ends:false);
+     Answer.write_body answer ~length ~await_turn write (send ~ends:false);
      send ~ends "");
   code
 
@@ -326,7 +331,11 @@ let is_full t =
   t.fibers >= 2 * streams
   || (Hashtbl.length t.streams >= streams && Hashtbl.fold count t.streams 0 >= streams)
 
-let has_no_room t = t.is_stopping || Eio.Promise.is_resolved t.unused || is_full t
+let has_no_room t =
+  t.is_stopping
+  || Eio.Promise.is_resolved t.unused
+  || is_full t
+  || Load.is_swamped t.transport.shared.load
 
 let serve t id fields ~ends_stream ~start =
   t.last_seen <- id;

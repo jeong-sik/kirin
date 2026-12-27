@@ -43,7 +43,8 @@ val open_stream : t -> int -> stream
 
 (** [head stream ~ends fields] sends the head of a response. With [ends] nothing follows
     it. This does not wait: call {!flush} or {!send} for that.
-    @raise Output.Failed after {!close}. *)
+    @raise Output.Failed after {!close}.
+    @raise Invalid_argument in another domain than that of the connection. *)
 val head : stream -> ends:bool -> Hpack.field list -> unit
 
 (** [send stream ~ends data] sends the next bytes of the body, and returns when the
@@ -54,6 +55,22 @@ val head : stream -> ends:bool -> Hpack.field list -> unit
     had left. The first failure is final.
     @raise Invalid_argument in another domain than that of the connection. *)
 val send : stream -> ends:bool -> string -> unit
+
+(** [await_turn stream] is for whoever has the next data of the body somewhere else. It
+    returns when the connection can use them. Then they should be there soon: only
+    {!most_turns} streams of a connection can have their turn at the same time. It is over
+    when {!send} has passed on all that it got, or has to wait for the window of the stream.
+    So the data of a stream that the client has stopped keep nobody waiting, and a stream
+    whose window is closed gets no turn.
+    @raise Output.Failed as {!send} does. The time of the window counts here too.
+    @raise Invalid_argument in another domain than that of the connection. *)
+val await_turn : stream -> unit
+
+(** Whether {!await_turn} would return at once. *)
+val is_its_turn : stream -> bool
+
+(** 4. While the last bytes of the one are written, the next one gets its data. *)
+val most_turns : int
 
 (** [has_ended stream] is [true] when a whole response was sent. *)
 val has_ended : stream -> bool

@@ -48,8 +48,9 @@
       response is not whole: [cut], [stalled], [client_left] or [stopped].
     - [http_server_active_requests], [kirin_requests_limit]: the requests that are not
       over yet, and how many there may be.
-    - [kirin_unsent_response_bytes], [kirin_unsent_response_limit_bytes]: the responses that
-      wait for their clients, and how much of that there may be.
+    - [kirin_unsent_responses], [kirin_unsent_response_bytes],
+      [kirin_unsent_response_limit_bytes]: the responses that wait for their clients, how
+      much that is, and how much it may be.
     - [kirin_requests_refused_total] by [reason]: a 503 because one of the two limits was
       reached, [requests] or [unsent].
     - [kirin_connections_total], [kirin_active_connections]: accepted since the start, and

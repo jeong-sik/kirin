@@ -4,7 +4,6 @@ type shared = {
   load : Load.t;
   timers : Timers.t;
   slices : Slices.t;
-  unsent : Unsent.t;
   date : Date.clock;
   leaving : unit Eio.Promise.t;
   mutable is_finishing : bool;
@@ -20,10 +19,19 @@ let tick_for limits =
   Float.min longest (Float.max shortest (Limits.shortest_time limits /. 10.))
 
 (* The less room there is for responses that wait, the less time has a client that takes
-   none. What remains is enough for one that reads at all. *)
-let shrink_by { Limits.write; close; _ } load () =
-  let pressure = Load.pressure load in
-  if pressure > 0. then pressure *. Float.max 0. (write -. close) else 0.
+   none. What remains is enough for one that reads at all.
+
+   From one look to the next the time gets shorter by half at most. So who has waited the
+   longest has to go first, and what that gives back may be enough for all others. *)
+let shrink_by { Limits.write; close; _ } load =
+  let time = ref write in
+  let shrink () =
+    let wanted = write -. (Load.pressure load *. Float.max 0. (write -. close)) in
+    time := Float.max wanted (!time /. 2.);
+    write -. !time
+  in
+  (* Who says that there is no limit means it. *)
+  if write = infinity then Fun.const 0. else shrink
 
 let share ~sw ~limits ~load ~leaving ~clock ~mono_clock for_request =
   {
@@ -33,7 +41,6 @@ let share ~sw ~limits ~load ~leaving ~clock ~mono_clock for_request =
     timers =
       Timers.create ~sw ~tick:(tick_for limits) ~shrink_by:(shrink_by limits load) mono_clock;
     slices = Output.slices ();
-    unsent = Unsent.create load;
     date = Date.clock clock;
     leaving;
     is_finishing = false;
@@ -64,7 +71,7 @@ type t = {
 }
 
 let create shared ~sw ~peer ~is_secure flow =
-  let { limits; timers; slices; unsent; _ } = shared in
+  let { limits; load; timers; slices; _ } = shared in
   let flow = (flow :> Eio.Flow.two_way_ty Eio.Resource.t) in
   {
     shared;
@@ -73,7 +80,7 @@ let create shared ~sw ~peer ~is_secure flow =
     is_secure;
     flow;
     input = Input.create ~max_size:limits.head_size flow;
-    output = Output.create ~timers ~slices ~unsent ~limit:limits.write flow;
+    output = Output.create ~timers ~slices ~load ~limit:limits.write flow;
   }
 
 let await_first_byte { shared; input; _ } ~is_first =

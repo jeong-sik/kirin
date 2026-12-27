@@ -1065,19 +1065,30 @@ let clients_that_take_nothing () =
   check_troubles "no defect" [] c;
   Alcotest.(check (list string)) "the end" [ "GET / 101 stalled" ] (C.endings c)
 
-(* A message that waits for its client counts with the responses that do. *)
+(* Messages that wait for their client count with the responses that do, also those that can
+   only follow when it has taken another one. *)
 let messages_that_wait () =
   let load = C.any_load () in
-  let check name ~waits =
-    Alcotest.(check (pair int int)) name (1, waits) (C.Load.requests load, C.Load.unsent load)
+  let check name ~waiting ~unsent =
+    Alcotest.(check (triple int int int)) name (1, waiting, unsent)
+      (C.Load.requests load, C.Load.waiting load, C.Load.unsent load)
   in
-  connect ~load (fun ~sleep:_ ws -> Ws.send ws (Text big); Ws.iter ignore ws) @@ fun c ->
+  let another = String.make 200_000 'y' in
+  let run ~sleep:_ ws =
+    Eio.Fiber.all
+      (List.map (fun message () -> Ws.send ws (Ws.Text message)) [ big; another; big ]);
+    Ws.iter ignore ws
+  in
+  connect ~load run @@ fun c ->
   C.take_only c 1000;
   c.sleep 1.;
-  check "the client has not taken it" ~waits:(String.length big);
+  check "the client has taken none" ~waiting:1 ~unsent:(300_000 + 200_000);
+  C.take_only c 550_000;
+  c.sleep 1.;
+  check "it has two of them" ~waiting:1 ~unsent:300_000;
   C.take_only c max_int;
   c.sleep 1.;
-  check "it has, and the connection goes on" ~waits:0
+  check "it has all, and the connection goes on" ~waiting:0 ~unsent:0
 
 (* -- a room ----------------------------------------------------------------- *)
 

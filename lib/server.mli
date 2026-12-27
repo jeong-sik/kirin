@@ -68,7 +68,10 @@ type config = {
           handlers can run at the very same time, and what they share needs a
           lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
           program. *)
-  max_connections : int;  (** Open connections. At the limit new clients wait. *)
+  max_connections : int;
+      (** Open connections. At the limit new clients wait. Each WebSocket is a request too,
+          and so is each event stream: for more of them than [max_requests], that one has to
+          go up as well. *)
   max_requests : int;
       (** Requests that are not over, for all [domains] together. Above that they get a 503
           before their handler runs. With HTTP/1.1 there are never more of them than
@@ -78,13 +81,14 @@ type config = {
           and in [max_connections]. *)
   max_unsent : int;
       (** Bytes of responses that wait for their clients, for all [domains] together. Each
-          text counts once for a domain, also when it is on its way to a thousand clients,
-          and those under 4 KiB do not count.
+          text counts once, also when it is on its way to a thousand clients, and those
+          under 4 KiB do not count.
 
           Clients that ask for much and read nothing would fill the memory. So from a quarter
           of [max_unsent] on they have less time to take the next 64 KiB: it goes down
-          from [limits.write] to [limits.close], which it reaches at a half. A request gets a
-          503 before its handler runs when all of it is used.
+          from [limits.write] to [limits.close], which it reaches at a half. The same happens
+          when so many responses wait that they are a quarter of [max_requests]. A request
+          gets a 503 before its handler runs when all of [max_unsent] is used.
 
           A program with less than a gigabyte of memory needs a lower number, and one that
           returns larger responses as a whole text needs a higher one. It is better to
@@ -104,9 +108,10 @@ type config = {
 }
 
 (** 127.0.0.1, port 8000, without TLS, HTTP/2 [`With_tls], one domain, 1,000 connections,
-    10,000 requests, 256 MiB that wait for clients, and {!Kirin_http.Limits.default}. No [notice], 8 seconds of [grace] and 5 for
-    [cleanup]: Docker and Cloud Run kill a program 10 seconds after they told it to
-    stop. With a [tracer], whose last spans can take 2 seconds, 6 seconds of [grace] fit.
+    10,000 requests, 256 MiB that wait for clients, and {!Kirin_http.Limits.default}. No
+    [notice], 8 seconds of [grace] and 5 for [cleanup]: Docker and Cloud Run kill a program
+    10 seconds after they told it to stop. With a [tracer], whose last spans can take 2
+    seconds, 6 seconds of [grace] fit.
     [on_finished] is {!Logger.finished}, which writes one line for each request; [ignore]
     writes none. No [metrics] and no [tracer]. *)
 val default_config : config

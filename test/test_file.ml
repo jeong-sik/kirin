@@ -178,7 +178,8 @@ let test_long_file () =
   (match Response.body (ask path) with
    | Stream { length; write = _ } -> check (option int) "its length is known" (Some 200_001) length
    | String _ | Upgrade _ | Problem _ -> fail "it is not read while it is sent");
-  check bool "all of it" true (String.equal content (body (ask path)));
+  let blocks = Stream_body.blocks (ask path) in
+  check bool "all of it" true (String.equal content (String.concat "" blocks));
   let part = ask ~headers:[ "Range", "bytes=65530-131080" ] path in
   check bool "over the end of a block" true
     (String.equal (String.sub content 65530 65551) (body part))

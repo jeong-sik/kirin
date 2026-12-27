@@ -41,13 +41,16 @@ end
 
 type outcome = (unit, Output.failure) result
 
-(* What a [send] waits for. *)
+(* What a [send] waits for, or an [await_turn], which has no data yet. *)
 type item = {
+  asks : bool;  (* for a turn *)
   data : string;
   ends : bool;
   mutable from : int;  (* the bytes in front of it are with the operating system, or on the way *)
   set_outcome : outcome Eio.Promise.u;
 }
+
+let most_turns = 4
 
 type t = {
   output : Output.t;
@@ -63,7 +66,10 @@ type t = {
   mutable count_left : int;
   flushes : (int * outcome Eio.Promise.u) Queue.t;  (* wait for that [count_left] *)
   streams : (int, stream) Hashtbl.t;
-  turns : (stream * item) Lwt_dllist.t;  (* those that can send, the next one first *)
+  (* Those that can send, and those that ask for a turn. The next one is the first. *)
+  senders : (stream * item) Lwt_dllist.t;
+  askers : (stream * item) Lwt_dllist.t;
+  mutable turns : int;  (* how many streams have theirs now, at most [most_turns] *)
   window : Window.t;
   mutable first_size : int;  (* of the window of a new stream *)
   mutable on_work : unit Eio.Promise.u option;  (* wakes the fiber that writes *)
@@ -77,7 +83,8 @@ and stream = {
   lock : Eio.Mutex.t;
   own_window : Window.t;
   mutable item : item option;  (* until its outcome is known *)
-  mutable turn : (stream * item) Lwt_dllist.node option;  (* in [turns] *)
+  mutable place : (stream * item) Lwt_dllist.node option;  (* in [senders] or [askers] *)
+  mutable has_turn : bool;
   mutable ended : bool;
   mutable failure : Output.failure option;
   mutable sent : int;
@@ -94,29 +101,53 @@ let wake t =
 
 let has_more item = item.from < String.length item.data
 
-(* Who has a turn, and which windows are waited for, follows from the items and the
-   sizes of the windows. These two bring it up to date after a change. *)
+let end_turn stream =
+  if stream.has_turn then begin
+    stream.has_turn <- false;
+    stream.owner.turns <- stream.owner.turns - 1
+  end
+
+let rec give_turns t =
+  (* On a lost connection nobody has to get data any more. *)
+  if t.turns < most_turns && not (Eio.Promise.is_resolved t.failed) then
+    match Lwt_dllist.take_opt_l t.askers with
+    | None -> ()
+    | Some (stream, { set_outcome; _ }) ->
+      stream.place <- None;
+      stream.item <- None;
+      stream.has_turn <- true;
+      t.turns <- t.turns + 1;
+      Eio.Promise.resolve set_outcome (Ok ());
+      give_turns t
+
+(* Who is in which line, who has a turn, and which windows are waited for, follows from the
+   items and the sizes of the windows. These two bring it up to date after a change. *)
 let rec update stream =
   let t = stream.owner in
   let is_open = Window.is_open stream.own_window in
-  let wants_to_send =
+  let line =
     match stream.item with
-    | Some item when has_more item ->
-      if is_open && Option.is_none stream.turn then
-        stream.turn <- Some (Lwt_dllist.add_r (stream, item) t.turns);
-      true
-    | Some _ | None -> false
+    | Some ({ asks = true; _ } as item) -> Some (t.askers, item)
+    | Some item when has_more item -> Some (t.senders, item)
+    | Some _ | None -> None
   in
-  if not (wants_to_send && is_open) then begin
-    Option.iter Lwt_dllist.remove stream.turn;
-    stream.turn <- None
-  end;
-  Window.set_awaited stream.own_window (wants_to_send && not is_open)
+  (match line with
+   | Some (line, item) when is_open ->
+     if Option.is_none stream.place then
+       stream.place <- Some (Lwt_dllist.add_r (stream, item) line)
+   | Some _ | None ->
+     Option.iter Lwt_dllist.remove stream.place;
+     stream.place <- None);
+  Window.set_awaited stream.own_window
+    (Option.is_some line && not is_open)
     ~on_end:(fun () -> close stream Output.Stalled);
+  (* All of its data are on the way, or cannot leave now. *)
+  if Option.is_some stream.item && Option.is_none stream.place then end_turn stream;
+  give_turns t;
   update_connection t
 
 and update_connection t =
-  let is_awaited = not (Window.is_open t.window || Lwt_dllist.is_empty t.turns) in
+  let is_awaited = not (Window.is_open t.window || Lwt_dllist.is_empty t.senders) in
   Window.set_awaited t.window is_awaited ~on_end:(fun () -> fail t Output.Stalled);
   wake t
 
@@ -124,6 +155,7 @@ and close stream failure =
   if Option.is_none stream.failure then stream.failure <- Some failure;
   Option.iter (fun item -> Eio.Promise.resolve item.set_outcome (Error failure)) stream.item;
   stream.item <- None;
+  end_turn stream;
   update stream
 
 and fail t failure =
@@ -142,7 +174,8 @@ let open_stream t id =
       lock = Eio.Mutex.create ();
       own_window = Window.create t.timers ~limit:t.limit t.first_size;
       item = None;
-      turn = None;
+      place = None;
+      has_turn = false;
       ended = false;
       failure = Eio.Promise.peek t.failed;
       sent = 0;
@@ -184,6 +217,7 @@ let flush t =
   end
 
 let head stream ~ends fields =
+  Timers.check_domain stream.owner.timers;
   check stream.failure;
   let block = Buffer.create 256 in
   Hpack.Encoder.encode stream.owner.encoder block fields;
@@ -191,9 +225,9 @@ let head stream ~ends fields =
     Frame.fields out ~stream:stream.id ~ends_stream:ends (Buffer.contents block));
   stream.ended <- ends
 
-let send_item stream ~ends data =
+let wait_for stream ~asks ~ends data =
   let outcome, set_outcome = Eio.Promise.create () in
-  let item = { data; ends; from = 0; set_outcome } in
+  let item = { asks; data; ends; from = 0; set_outcome } in
   stream.item <- Some item;
   update stream;
   try await outcome
@@ -201,15 +235,16 @@ let send_item stream ~ends data =
     (* What comes next would follow a part of these bytes. *)
     if item.from > 0 && Option.is_none stream.failure then stream.failure <- Some Interrupted;
     stream.item <- None;
+    end_turn stream;
     update stream;
     raise exn
 
 let send stream ~ends data =
   Timers.check_domain stream.owner.timers;
-  Output.while_unsent stream.owner.output [ data ] @@ fun () ->
+  Output.while_sent stream.owner.output [ data ] @@ fun () ->
   Eio.Mutex.use_ro stream.lock (fun () ->
     check stream.failure;
-    if data <> "" then send_item stream ~ends data
+    if data <> "" then wait_for stream ~asks:false ~ends data
     else begin
       if ends then begin
         add_for stream (Frame.end_of_data ~stream:stream.id);
@@ -217,6 +252,16 @@ let send stream ~ends data =
       end;
       flush stream.owner
     end)
+
+let is_its_turn stream =
+  stream.has_turn || (Window.is_open stream.own_window && stream.owner.turns < most_turns)
+
+let await_turn stream =
+  Timers.check_domain stream.owner.timers;
+  Output.while_sent stream.owner.output [] @@ fun () ->
+  Eio.Mutex.use_ro stream.lock (fun () ->
+    check stream.failure;
+    if not stream.has_turn then wait_for stream ~asks:true ~ends:false "")
 
 (* Writing *)
 
@@ -265,10 +310,10 @@ let rec take_turns t slice used finished =
   let room = Cstruct.length slice - used - Frame.header_size in
   if room < least_room || not (Window.is_open t.window) then used, finished
   else
-    match Lwt_dllist.take_opt_l t.turns with
+    match Lwt_dllist.take_opt_l t.senders with
     | None -> used, finished
     | Some (stream, item) ->
-      stream.turn <- None;
+      stream.place <- None;
       let size = take_data stream item (Cstruct.shift slice used) ~room in
       update stream;
       take_turns t slice (used + size)
@@ -302,7 +347,7 @@ let write_slice t =
 
 let rec write t =
   if not (Eio.Promise.is_resolved t.failed) then begin
-    if waiting t > 0 || (Window.is_open t.window && not (Lwt_dllist.is_empty t.turns)) then
+    if waiting t > 0 || (Window.is_open t.window && not (Lwt_dllist.is_empty t.senders)) then
       write_slice t
     else begin
       let work, on_work = Eio.Promise.create () in
@@ -327,7 +372,9 @@ let create ~sw ~timers ~limit output =
       count_left = 0;
       flushes = Queue.create ();
       streams = Hashtbl.create 16;
-      turns = Lwt_dllist.create ();
+      senders = Lwt_dllist.create ();
+      askers = Lwt_dllist.create ();
+      turns = 0;
       window = Window.create timers ~limit Frame.default_window;
       first_size = Frame.default_window;
       on_work = None;
