@@ -19,6 +19,7 @@ The name of a package is also the one of its library. The module has an undersco
 | `Kirin.WebRTC.Signaling` | `kirin` | `Kirin.Signaling` |
 | `Kirin_auth.Oauth2`, `Kirin_auth.Jwt` | `kirin-oauth` | `Kirin_oauth.Oauth2`, `Kirin_oauth.Jwt` |
 | the library `kirin.browser` | `kirin-browser` | `Kirin_browser`, as before |
+| `Kirin.Testing` | `kirin-testing` | `Kirin_testing`, [with other functions](#kirin-testing-takes-the-place-of-kirintesting) |
 
 ```dune
 ; Before
@@ -2716,12 +2717,12 @@ fetch('/users', {
 Tests that make their requests with `Kirin.Request.make` need the header too.
 `Kirin_client.json` sends it. `Kirin.json_body` takes a body of any type, as before.
 
-### `kirin.testing` takes the place of `Kirin.Testing`
+### `kirin-testing` takes the place of `Kirin.Testing`
 
 `Kirin.Testing` had requests and responses of its own, and no handler of Kirin could take
 them (#186). So a test could look at the answers of a `Mock`, but not at those of the
 application. Now it asks the application itself: with `Kirin.Server.answer` for one
-request, and with the new library `kirin.testing` for everything that needs a client,
+request, and with the package `kirin-testing` for everything that needs a client,
 time or another server.
 
 #### Migration

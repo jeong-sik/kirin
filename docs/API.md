@@ -54,6 +54,7 @@ into `libraries` in the `dune` file, and the module has the same name with an un
 | `kirin` | `Kirin` | the server, and everything below that names no other package |
 | `kirin-tls` | `Kirin_tls` | [HTTPS](#https) |
 | `kirin-client` | `Kirin_client` | [requests to other servers](#http-client) |
+| `kirin-testing` | `Kirin_testing` | [the tests of an application](#testing), without sockets |
 | `kirin-oauth` | `Kirin_oauth` | [logins at other sites](#login-with-another-site), [JSON Web Tokens](#json-web-tokens) |
 | `kirin-db` | `Kirin_db` | [PostgreSQL and SQLite](#database), migrations, [sessions in a table](#stores) |
 | `kirin-postgresql` | `Kirin_postgresql` | the driver for PostgreSQL, and the codes of its errors |
@@ -4801,14 +4802,15 @@ let a_page () =
 `answer` is what a client gets, also when the handler raises. With `app req` alone the
 test gets the exception.
 
-`Kirin_testing`, in the library `kirin.testing`, is for the rest: several requests that
+`Kirin_testing`, in the package `kirin-testing`, is for the rest: several requests that
 belong together, time, streams, WebSockets, other servers, and what happens on a
-connection. Only the tests name it in their `dune` file:
+connection. Only tests need it: in `dune-project` it is `(kirin-testing :with-test)`, and
+in a `dune` file only their stanza names it:
 
 ```lisp
 (test
  (name test_shop)
- (libraries shop kirin.testing alcotest))
+ (libraries shop kirin-testing alcotest))
 ```
 
 ### A Network in Memory
@@ -4962,7 +4964,7 @@ an event loop that has them:
 let a_new_user () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
-  let db = Result.get_ok (Kirin.Db.connect ~sw ~env "sqlite3::memory:") in
+  let db = Result.get_ok (Kirin_db.connect ~sw ~env "sqlite3::memory:") in
   My_app.create_tables db;
   let t = T.create ~sw ~env () in
   T.serve t "http://localhost" (My_app.routes db);

@@ -82,6 +82,7 @@ opam install kirin kirin-tls kirin-postgresql
 |---|---|
 | `kirin-tls` | HTTPS |
 | `kirin-client` | Requests to other servers |
+| `kirin-testing` | The tests of an application, without sockets |
 | `kirin-oauth` | Logins at other sites, JSON Web Tokens |
 | `kirin-db` | PostgreSQL and SQLite, migrations, sessions in a table |
 | `kirin-postgresql` | The driver for PostgreSQL, with `kirin-db` |
@@ -822,7 +823,7 @@ logins with Google, Microsoft, GitHub, Discord and any provider of OpenID Connec
 ## Testing
 
 A handler is a function, and `Kirin.Server.answer` gives its response to one request. For
-several requests, for time, streams, WebSockets and other servers there is `kirin.testing`:
+several requests, for time, streams, WebSockets and other servers there is `kirin-testing`:
 a network in memory, whose servers are handlers.
 
 ```ocaml

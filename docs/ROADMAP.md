@@ -66,7 +66,7 @@ lib/
 │   └── input.ml       - Reading requests with a schema
 │
 ├── Testing (Phase 17)
-│   └── testing/           - A network in memory for tests, a library of its own (kirin.testing)
+│   └── testing/           - A network in memory for tests (package kirin-testing)
 │
 ├── React Integration (Phase 18)
 │   ├── manifest.ml    - Vite manifest parsing
@@ -388,7 +388,7 @@ lib/
 
 - [x] A network in memory whose servers are handlers, with several servers and TLS
 - [x] A clock that goes on when everybody waits
-- [x] Clients of `kirin.client`, and visitors that keep cookies
+- [x] Clients of `kirin-client`, and visitors that keep cookies
 - [x] WebSockets
 - [x] Connections on which a test writes byte by byte, as a client and as a server
 - [x] The same network in an event loop with files and databases
