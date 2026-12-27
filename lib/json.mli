@@ -1,0 +1,46 @@
+(** JSON text to values, strictly as RFC 8259 defines it.
+
+    One function for every place that reads JSON from outside. It refuses what
+    Yojson's own parser lets through: [NaN], [Infinity], comments, numbers such
+    as [01] or [1.], control characters in strings, invalid UTF-8. A value that
+    {!parse} returns can always be printed as JSON again.
+
+    @since 3.0.0
+    @status stable *)
+
+(** Why a text is not accepted. *)
+type reason =
+  | Unexpected_end  (** The text stops inside a value, or is empty. *)
+  | Unexpected_character of char  (** A byte that the grammar does not allow there. *)
+  | Invalid_escape
+      (** A backslash with something else than the grammar allows after it, or
+          half of a surrogate pair. *)
+  | Invalid_utf8
+  | Number_out_of_range
+      (** A number with a fraction or an exponent that is too large for a
+          [float], such as [1e400]. *)
+  | Too_deep of { max_depth : int }
+      (** More than [max_depth] arrays and objects inside each other. *)
+
+(** [offset] counts bytes from the start of the text, from 0. *)
+type error = { offset : int; reason : reason }
+
+(** [error_message error] is one line for people, such as
+    ["byte 12: unexpected '}'"]. It contains nothing but the position and at
+    most one character of the text, so it can go back to the client. *)
+val error_message : error -> string
+
+(** 128 *)
+val default_max_depth : int
+
+(** [parse text] is the value that [text] stands for.
+
+    [max_depth] (default {!default_max_depth}) is the number of arrays and
+    objects that may be inside each other. Parsing stops at the first bracket
+    past it, so the time and the stack that a text can cost are bounded by its
+    length and by [max_depth].
+
+    A number without fraction and exponent is an [`Int], or an [`Intlit] with
+    its digits when it does not fit into an [int]. A name that an object
+    repeats is in the result as often as in the text. *)
+val parse : ?max_depth:int -> string -> (Yojson.Safe.t, error) result

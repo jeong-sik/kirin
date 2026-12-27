@@ -4,6 +4,4 @@
   kirin
   kirin.react
   yojson
-  unix)
- (preprocess
-  (pps ppx_deriving.show ppx_deriving_yojson)))
+  unix))

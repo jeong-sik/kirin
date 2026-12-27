@@ -1,0 +1,13 @@
+; The package kirin-oauth. RSA and the curves come with GMP, which is why it is one.
+(library
+ (name kirin_oauth)
+ (public_name kirin-oauth)
+ (libraries
+  kirin
+  digestif         ; SHA-256, HMAC
+  base64
+  yojson
+  mirage-crypto-pk ; RS256
+  mirage-crypto-ec ; ES256
+  eio)
+ (instrumentation (backend bisect_ppx)))

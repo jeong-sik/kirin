@@ -3,37 +3,27 @@
  (public_name kirin)
  (libraries
   eio
+  eio.unix
   eio_main
-  cohttp
-  cohttp-eio
+  http
+  kirin.http
   yojson
   uri
-  mirage-crypto
-  mirage-crypto-rng
   cstruct
   base64
   digestif
   eqaf
   decompress.de
   decompress.gz
-  decompress.zl
   bigstringaf
-  grpc-direct
-  grpc-direct-core
-  graphql
-  graphql_parser
-  kirin_mcp
-  ocaml-webrtc
+  lwt-dllist
+  mtime.clock.os
+  ws-direct-core
   hmap
-  caqti
-  caqti-eio
-  caqti-eio.unix
+  logs
+  mtime
   unix
-  kirin_secure_random
   threads
   str
-  dune-build-info
-  mcp_protocol.eio)
- (preprocess
-  (pps ppx_deriving.show ppx_deriving_yojson))
+  dune-build-info)
  (instrumentation (backend bisect_ppx)))

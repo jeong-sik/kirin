@@ -80,18 +80,9 @@ let parse_stream_line line =
 let response_start ~content_type =
   let headers = [
     ("Content-Type", content_type);
-    ("Transfer-Encoding", "chunked");
     ("X-Content-Type-Options", "nosniff");
   ] in
   headers
-
-(** Format chunk for chunked transfer encoding *)
-let format_chunk data =
-  let len = String.length data in
-  Printf.sprintf "%x\r\n%s\r\n" len data
-
-(** End chunk *)
-let end_chunk = "0\r\n\r\n"
 
 (** {1 SSE Streaming} *)
 
@@ -204,7 +195,7 @@ let error_boundary_fallback ~boundary_id ~error_message =
   Printf.sprintf {|<div data-error-boundary="%s" class="ssr-error">
   <h2>Something went wrong</h2>
   <pre>%s</pre>
-</div>|} boundary_id (Kirin.html_escape error_message)
+</div>|} boundary_id (Kirin.Template.html_escape error_message)
 
 (** Stream error recovery script *)
 let error_recovery_script ~boundary_id =

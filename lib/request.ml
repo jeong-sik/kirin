@@ -1,106 +1,290 @@
 (** Request module - Incoming HTTP request representation *)
 
-open Eio
+module Body = Kirin_http.Body
+module Target = Kirin_http.Target
+module Application = Kirin_http.Application
 
-(** Path parameters extracted from route matching *)
 type params = (string * string) list
 
-(** Request type with all HTTP request data *)
-type t = {
-  meth : Http.Method.t;
-  uri : Uri.t;
-  headers : Http.Header.t;
-  body_source : Buf_read.t;
-  mutable cached_body : string option;
-  params : params;
-  ctx : Hmap.t;
-  (* Internal: raw http request for advanced use *)
-  raw : Http.Request.t;
-  (* Address of the connection the request arrived on *)
-  peer : Eio.Net.Sockaddr.stream;
+type server = {
+  leaving : unit Eio.Promise.t;
+  stopping : unit Eio.Promise.t;
+  background : (unit -> unit) -> unit;
 }
 
-(** Create a new request from http components *)
-let make ~peer ~raw ~body_source =
-  let uri = Http.Request.resource raw |> Uri.of_string in
-  let headers = Http.Request.headers raw in
-  let meth = Http.Request.meth raw in
-  { meth; uri; headers; body_source; cached_body = None; params = []; ctx = Hmap.empty; raw; peer }
+type scheme = [ `Http | `Https ]
 
-(** Get HTTP method *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+}
+
+(* What is found out about a request on its way, for all copies of it. *)
+type shared = {
+  exchange : Exchange.t;
+  mutable failure : (exn * Response.t) option;
+}
+
+type t = {
+  meth : Http.Method.t;
+  target : Target.t;
+  headers : Http.Header.t;
+  body : Body.t;
+  peer : Eio.Net.Sockaddr.stream;
+  client : Ip.t option;
+  scheme : scheme option;
+  host : string option;
+  server : server;
+  time : Application.time;
+  fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
+  timers : Kirin_http.Timers.t option;
+  home : home option;
+  params : params;
+  rest : string list;
+  ctx : Hmap.t;
+  routing : routing;
+}
+
+and routing = {
+  shared : shared;
+  on_exception : (exn -> Printexc.raw_backtrace -> Response.t) option;
+  next : t -> Response.t;
+}
+
+let not_yet_routed exchange =
+  let next _ =
+    invalid_arg
+      "Kirin: a middleware calls its handler with the request that it got, or with a copy, and \
+       not with one of its own"
+  in
+  { shared = { exchange; failure = None }; on_exception = None; next }
+
+let no_server =
+  let never () = fst (Eio.Promise.create ()) in
+  { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
+
+(* Without a connection there is nothing that a fiber could end with. *)
+let run_now fn =
+  Eio.Promise.create_resolved (match fn () with value -> Ok value | exception exn -> Error exn)
+
+let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
+  {
+    meth;
+    target;
+    headers;
+    body;
+    peer;
+    client = exchange.Exchange.client;
+    scheme;
+    host = Http.Header.get headers "host";
+    server;
+    time;
+    fork = run_now;
+    timers = None;
+    home = None;
+    params = [];
+    rest = [];
+    ctx = Hmap.empty;
+    routing = not_yet_routed exchange;
+  }
+
+let of_connection ?(server = no_server) ?exchange ?home (r : Application.request) =
+  let exchange =
+    match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
+  in
+  let scheme = if r.is_secure then Some `Https else None in
+  let request =
+    create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
+      ~body:r.body r.head.meth r.target
+  in
+  { request with fork = (fun fn -> r.fork fn); timers = r.timers; home }
+
+let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
+
+let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") meth target =
+  match Target.parse target with
+  | Error e -> invalid_arg (Format.asprintf "Request.make: %S: %a" target Target.pp_error e)
+  | Ok (_, target) ->
+    create ~server ~time:Application.no_limit ~exchange:(Exchange.make (Ip.of_peer peer)) ~peer
+      ~scheme:None ~headers:(Http.Header.of_list headers) ~body:(Body.of_string body) meth target
+
 let meth t = t.meth
-
-(** Get the connection's peer address *)
-let peer t = t.peer
-
-(** Get full URI *)
-let uri t = t.uri
-
-(** Get request path *)
-let path t = Uri.path t.uri
-
-(** Get all headers *)
+let target t = t.target
+let path t = t.target.path
 let headers t = t.headers
-
-(** Get a specific header *)
 let header name t = Http.Header.get t.headers name
 
-(** Get request body as string (Reads entire stream and caches it) *)
-let body t =
-  match t.cached_body with
-  | Some b -> b
-  | None ->
-    let b = try 
-      Buf_read.take_all t.body_source
-    with End_of_file -> "" 
-    in
-    t.cached_body <- Some b;
-    b
+let uri t =
+  match t.target.query with
+  | None -> Uri.of_string t.target.path
+  | Some query -> Uri.of_string (t.target.path ^ "?" ^ query)
 
-(** Get raw body source for streaming *)
-let body_source t = t.body_source
+(* The sender *)
 
-(** Get path parameter by name *)
+let peer t = t.peer
+let client t = t.client
+let scheme t = t.scheme
+let host t = t.host
+let id t = t.routing.shared.exchange.id
+
+let sent_by ?client ?scheme ?host ?id t =
+  let or_else known said = match said with Some _ -> said | None -> known in
+  let { exchange; _ } = t.routing.shared in
+  exchange.client <- or_else exchange.client client;
+  Option.iter
+    (fun id ->
+      if not (Exchange.may_be_id id) then invalid_arg (Printf.sprintf "Request.sent_by: id %S" id);
+      exchange.id <- id)
+    id;
+  {
+    t with
+    client = or_else t.client client;
+    scheme = or_else t.scheme scheme;
+    host = or_else t.host host;
+  }
+
+(* The server *)
+
+let server_is_leaving t = Eio.Promise.is_resolved t.server.leaving
+let stopping t = t.server.stopping
+let background t fn = t.server.background fn
+let fork t fn = t.fork fn
+let timers t = t.timers
+
+(* The body *)
+
+let body t = Body.to_string t.body
+let body_source t = Body.source t.body
+let set_body_limit n t = Body.set_limit t.body n
+
+(* Time *)
+
+let set_time_limit seconds t = t.time.set seconds
+
+(* The route *)
+
+let route t = t.routing.shared.exchange.route
+let rest t = t.rest
+
+exception No_parameter of { name : string; route : string option }
+
+let () =
+  Printexc.register_printer (function
+    | No_parameter { name; route } ->
+      let where =
+        match route with
+        | Some pattern -> Printf.sprintf "the pattern %S" pattern
+        | None -> "a request without a route"
+      in
+      Some (Printf.sprintf "Kirin.param: there is no parameter %S in %s" name where)
+    | _ -> None)
+
 let param name t =
-  List.assoc_opt name t.params
+  match List.assoc_opt name t.params with
+  | Some value -> value
+  | None -> raise (No_parameter { name; route = route t })
 
-(** Get path parameter, raising if not found *)
-let param_exn name t =
-  match param name t with
-  | Some v -> v
-  | None -> failwith ("Missing path parameter: " ^ name)
+module Private = struct
+  let passed_on t = { t with scheme = None }
 
-(** Get query parameter by name *)
-let query name t =
-  Uri.get_query_param t.uri name
+  let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
 
-(** Get all query parameters for a key *)
-let query_all name t =
-  Uri.get_query_param' t.uri name
+  let on_route ~pattern ~params ~rest t =
+    t.routing.shared.exchange.route <- pattern;
+    { t with params; rest }
 
-(** Internal: set path parameters after route matching *)
+  let next t = t.routing.next
+  let with_next next t = { t with routing = { t.routing with next } }
+  let on_exception t = t.routing.on_exception
+
+  let with_on_exception on_exception t =
+    let on_exception exn backtrace = on_exception t exn backtrace in
+    { t with routing = { t.routing with on_exception = Some on_exception } }
+
+  (* The limits, the connection and the server stay where they are. In one domain, none of
+     their functions lets another fiber in between. So what the handler gives them begins where
+     the handler is, at once, and the domain before only hears of it. *)
+  let moved ~sw ~to_:owner ~timers t =
+    match t.home with
+    | None -> t
+    | Some { calls = before; hold_server } ->
+      (* Only the domain before looks into [time]. For a limit inside of another one it is there
+         by the time that this domain gets to what is sent from here. *)
+      let rec time_there (time : Application.time ref) : Application.time =
+        let set seconds =
+          Calls.check_here owner;
+          Calls.send before (fun () -> !time.set seconds)
+        and inside fn =
+          let inner = ref Application.no_limit in
+          let count wait =
+            ignore (!time.inside (fun time -> inner := time; wait ()) : (unit, _) result)
+          in
+          Calls.stay owner (fun () -> fn (time_there inner)) ~held_by:before count
+          |> Option.to_result ~none:`Timeout
+        in
+        { set; inside }
+      in
+      let start fn hold = Calls.start ~sw owner fn ~held_by:before hold in
+      let hold_server fn =
+        (* What is left to say there is that the owner has ended before [fn]. *)
+        let hold wait = ignore (hold_server (Background.logged wait) : bool) in
+        Option.is_some (start fn hold)
+      in
+      let background = Background.run ~hold:hold_server ~held_by:"the server or the owner" in
+      let fork fn =
+        match start fn (fun wait -> ignore (t.fork wait : unit Eio.Promise.or_exn)) with
+        | Some result -> result
+        | None -> Eio.Promise.create_resolved (Error Calls.Gone)
+      in
+      let on_exception there exn backtrace =
+        Calls.run before (fun () ->
+          Crossing.from before ~timers:(fun _ -> t.timers) (there exn backtrace))
+      in
+      {
+        t with
+        server = { t.server with background };
+        time = time_there (ref t.time);
+        fork;
+        timers;
+        home = Some { calls = owner; hold_server };
+        routing = { t.routing with on_exception = Option.map on_exception t.routing.on_exception };
+      }
+
+  let failure t = t.routing.shared.failure
+  let set_failure failure t = t.routing.shared.failure <- failure
+end
+
+(* The query *)
+
+let query_string t = Option.value t.target.query ~default:""
+
+let query_values name t =
+  Seq.filter_map
+    (fun (sent, value) -> if String.equal sent name then Some value else None)
+    (Urlencoded.fields (query_string t))
+
+let query name t = Option.map fst (Seq.uncons (query_values name t))
+
+let query_all name t = List.of_seq (query_values name t)
+let query_fields t = Urlencoded.parse (query_string t)
+
+(* Copies: they share the body *)
+
+let with_meth meth t = { t with meth }
+let with_headers headers t = { t with headers }
 let with_params params t = { t with params }
-
-(** Get the middleware context map *)
 let ctx t = t.ctx
-
-(** Return a copy with a new context map *)
 let with_ctx ctx t = { t with ctx }
 
-(** Parse body as JSON *)
-let json_body t =
-  try Ok (Yojson.Safe.from_string (body t))
-  with Yojson.Json_error msg -> Error (`Json_parse_error msg)
+(* Reading the body *)
 
-(** Parse body as form data (application/x-www-form-urlencoded) *)
-let form_body t =
-  Uri.query_of_encoded (body t)
+let json_body t = Json.parse (body t)
 
-(** Get content-type header *)
+let form_body t = Urlencoded.parse (body t)
 let content_type t = header "content-type" t
+let media_type t = Option.map Header_value.main (content_type t)
 
-(** Check if request is JSON *)
 let is_json t =
-  match content_type t with
-  | Some ct -> String.sub ct 0 (min 16 (String.length ct)) = "application/json"
+  match media_type t with
+  | Some name -> name = "application/json" || String.ends_with ~suffix:"+json" name
   | None -> false

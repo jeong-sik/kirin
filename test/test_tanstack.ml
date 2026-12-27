@@ -2,9 +2,6 @@
 
 open Kirin_tanstack
 
-(* Requests built in tests come from a loopback client. *)
-let loopback_peer : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
-
 (** {1 String Helper} *)
 
 (* Helper to check if string contains substring *)
@@ -824,16 +821,8 @@ let test_handler () =
     Handler.register_handler ~route_id:"boom" ~loader registry;
     (manifest, registry)
   in
-  let get_request path =
-    let raw = Http.Request.make ~meth:`GET path in
-    Kirin.Request.make ~peer:loopback_peer ~raw ~body_source:(Eio.Buf_read.of_string "")
-  in
-  let body_string resp =
-    match Kirin.Response.body resp with
-    | Kirin.Response.String s -> s
-    | Kirin.Response.Stream _ | Kirin.Response.Producer _ ->
-      failwith "expected a string body"
-  in
+  let get_request path = Kirin.Request.make `GET path in
+  let body_string = Kirin.Response.body_to_string in
 
   test "raising loader goes to default error handler without leaking" (fun () ->
     let manifest, registry = raising_setup () in

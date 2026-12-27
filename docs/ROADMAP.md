@@ -18,31 +18,31 @@ lib/
 │
 ├── Web Features
 │   ├── cookie.ml      - Cookie handling (signed)
-│   ├── static.ml      - Static file serving
+│   ├── static.ml      - Files, with their hash in the URL
+│   ├── media_type.ml  - Types of files
 │   ├── multipart.ml   - Multipart form parsing
-│   ├── etag.ml        - ETag caching
-│   ├── compress.ml    - Gzip/deflate compression
+│   ├── etag.ml        - ETags
+│   ├── conditional.ml - 304, 412 and 206
+│   ├── cache_control.ml - Policies for caches
+│   ├── compress.ml    - gzip
 │   ├── ratelimit.ml   - Rate limiting
-│   ├── template.ml    - HTML template engine
-│   └── tls_config.ml  - TLS/HTTPS configuration
+│   └── template.ml    - HTML template engine
 │
 ├── Real-time
 │   ├── websocket.ml   - WebSocket (RFC 6455)
 │   ├── sse.ml         - Server-Sent Events
-│   └── webrtc_adapter.ml - WebRTC P2P (Phase 11)
+│   └── signaling.ml   - Rooms in which browsers find each other (WebRTC)
 │
 ├── Protocol Adapters
-│   ├── grpc.ml            - gRPC integration
-│   ├── graphql_adapter.ml - GraphQL integration
-│   └── mcp_adapter.ml     - MCP (AI agent) integration
+│   ├── grpc/              - gRPC, on top of grpc-direct (package kirin-grpc)
+│   ├── graphql/           - GraphQL and Relay (package kirin-graphql)
+│   ├── webrtc/            - An end of a WebRTC connection (package kirin-webrtc)
+│   └── mcp/               - MCP server, a library of its own (kirin.mcp)
 │
 ├── High-Performance (Phase 9)
-│   ├── stream.ml      - Streaming I/O
 │   ├── pool.ml        - Connection pooling
-│   ├── backpressure.ml- Flow control
 │   ├── cache.ml       - LRU cache with TTL
-│   ├── jobs.ml        - Background job queue
-│   └── parallel.ml    - OCaml 5 Domain parallelism
+│   └── schedule.ml    - Work that is done again and again
 │
 ├── Production (Phase 10)
 │   ├── health.ml      - Kubernetes health checks
@@ -50,8 +50,9 @@ lib/
 │   └── shutdown.ml    - Graceful shutdown
 │
 ├── Database (Phase 12)
-│   ├── db.ml          - Caqti-eio connection pooling
-│   ├── migrate.ml     - Version-tracked migrations
+│   ├── db/            - PostgreSQL and SQLite through Caqti, migrations, sessions in a
+│   │                    table (package kirin-db)
+│   ├── postgresql/    - The driver for PostgreSQL (package kirin-postgresql)
 │   └── query.ml       - Type-safe query builder
 │
 ├── API Documentation (Phase 14)
@@ -60,8 +61,9 @@ lib/
 ├── Internationalization (Phase 15)
 │   └── i18n.ml        - Multi-language support
 │
-├── Validation (Phase 16)
-│   └── validation.ml  - Schema-based validation
+├── Typed input (Phase 16)
+│   ├── schema.ml      - Typed schemas for JSON, forms and query strings
+│   └── input.ml       - Reading requests with a schema
 │
 ├── Testing (Phase 17)
 │   └── testing.ml     - Test utilities and mocks
@@ -214,11 +216,11 @@ lib/
 ### Phase 2: Core Features ✅ Complete
 **Goal**: Production-ready 기본 기능
 
-- [x] Cookie handling (signed, encrypted)
+- [x] Cookie handling (signed)
 - [x] Static file serving
 - [x] Multipart form parsing (RFC 7578)
 - [x] ETag / conditional requests
-- [x] Compression (gzip, deflate)
+- [x] Compression (gzip)
 - [x] Rate limiting middleware
 
 ### Phase 3: Advanced ✅ Complete
@@ -236,8 +238,7 @@ lib/
 ### Phase 5: gRPC Integration ✅ Complete
 **Goal**: gRPC 서비스 지원
 
-- [x] grpc-direct 통합 (Kirin.Grpc 모듈)
-- [x] Unified middleware/interceptor bridge
+- [x] grpc-direct 통합 (Kirin_grpc 모듈)
 - [x] Streaming RPC support (unary, server, client, bidi)
 - [x] gRPC status codes and helpers
 - [x] Health check and reflection modules
@@ -246,7 +247,7 @@ lib/
 ### Phase 6: GraphQL Support ✅ Complete
 **Goal**: GraphQL API 지원
 
-- [x] Graphql 어댑터 (Kirin.Graphql 모듈)
+- [x] Graphql 어댑터 (Kirin_graphql 모듈)
 - [x] Schema-first development
 - [x] HTTP handler (POST /graphql)
 - [x] GraphQL Playground
@@ -256,7 +257,7 @@ lib/
 ### Phase 7: Browser/WASM ✅ Complete
 **Goal**: 브라우저에서 실행
 
-- [x] js_of_ocaml 기반 브라우저 모듈 (`kirin.browser`)
+- [x] js_of_ocaml 기반 브라우저 모듈 (`kirin-browser`)
 - [x] DOM 조작 (query, create, manipulate, events)
 - [x] Fetch API (GET/POST/PUT/DELETE/PATCH)
 - [x] History API 라우팅 (pushState, popstate)
@@ -268,12 +269,11 @@ lib/
 ### Phase 8: MCP Integration ✅ Complete
 **Goal**: AI 에이전트 통합
 
-- [x] MCP Server (tools/resources/prompts 제공)
-- [x] MCP Client (외부 MCP 서버 연결)
+- [x] MCP Server (tools/resources/prompts 제공, 2026-07-28 과 2025-11-25·2025-06-18)
+- [ ] MCP Client (외부 MCP 서버 연결)
 - [x] JSON-RPC 2.0 구현
-- [x] stdio/HTTP+SSE 전송
-- [x] Kirin 어댑터 통합
-- [x] 22 tests for MCP module
+- [x] stdio/Streamable HTTP 전송
+- [x] 공식 conformance suite 를 CI 에서 실행
 
 ---
 
@@ -284,10 +284,8 @@ lib/
 
 - [x] Streaming I/O (chunked transfer)
 - [x] Connection Pool (generic resource pooling)
-- [x] Backpressure (token bucket, bounded channels)
 - [x] LRU Cache (TTL, stats)
-- [x] Background Jobs (priority queue, workers)
-- [x] Parallel Processing (OCaml 5 Domains)
+- [x] Schedule (every so many seconds, once a day)
 - [x] 44 tests for Phase 9 modules
 
 ### Phase 10: Production Hardening ✅ Complete
@@ -319,26 +317,24 @@ lib/
 **Goal**: 데이터베이스 통합
 
 - [x] Caqti-eio integration (connection pooling, transactions)
-- [x] Migration system (version-tracked, checksum validation)
+- [x] Migration system (one transaction per version, checksums, a lock between processes)
 - [x] Type-safe query builder (select, join, insert, update, delete)
-- [x] Multi-database support (PostgreSQL, SQLite, MariaDB)
+- [x] PostgreSQL and SQLite
 - [x] Health check integration
-- [x] 29 database tests (18 Query, 7 Migrate, 4 Db)
+- [x] Database tests on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` is set, and through PgBouncer when `KIRIN_TEST_PGBOUNCER` is set
 
 ---
 
 ### Phase 13: Authentication ✅ Complete
 **Goal**: 인증 및 보안 모듈
 
-- [x] JWT (encode/decode, HMAC-SHA256, claims validation)
+- [x] Sessions with typed data, in memory or in a database
+- [x] Checks in front of handlers (session, bearer token, API key), roles of the application's own type
+- [x] Requests from other sites (`Kirin.Cross_origin`)
+- [x] JWT (HS256/384/512; RS256 and ES256 with a JWKS)
+- [x] OAuth2 and OpenID Connect (Google, Microsoft, GitHub, Discord, others), PKCE, refresh
 - [x] Password hashing (PBKDF2-SHA256, salt, strength checker)
-- [x] Session management (in-memory store, TTL)
-- [x] CSRF protection (token generation/validation)
-- [x] OAuth2 providers (Google, GitHub, Apple, Discord)
-- [x] PKCE support (code_challenge, code_verifier)
-- [x] Auth middleware (Bearer, Session, API Key)
 - [x] Rate limiting (per-IP, per-user)
-- [x] 20 authentication tests (5 JWT, 4 Password, 3 Session, 4 CSRF, 4 OAuth2)
 
 ---
 
@@ -372,20 +368,18 @@ lib/
 
 ---
 
-### Phase 16: Schema-based Validation ✅ Complete
-**Goal**: 요청 데이터 검증
+### Phase 16: Typed Input ✅ Complete
+**Goal**: 요청 데이터를 선언 하나로 OCaml 값으로 읽기
 
-- [x] JSON Schema validators (string, int, float, bool, null)
+- [x] JSON 본문, 폼, 쿼리 문자열을 같은 선언으로 읽기
 - [x] String constraints (min/max length, pattern, format)
 - [x] Number constraints (min/max, exclusive, multiple_of)
-- [x] Array validation (min/max items, unique items)
-- [x] Object validation (required fields, additional properties)
-- [x] Format validators (email, uuid, uri, date, datetime)
-- [x] Composition (oneOf, anyOf, allOf, enum, const)
-- [x] Query parameter coercion (string→int/bool)
-- [x] Custom validators
-- [x] Error formatting (JSON, string)
-- [x] 60 validation tests
+- [x] Lists (min/max items, unique items)
+- [x] Objects (required, optional and default fields, additional properties)
+- [x] Format validators (email, uuid, http url, date, date-time)
+- [x] Unions (tagged, any_of), enum, const, nullable, recursive schemas
+- [x] Own checks and conversions (`map`)
+- [x] JSON Schema 2020-12 output
 
 ---
 
@@ -796,7 +790,7 @@ Key Qwik Concepts:
 ├─────────────────────────────────────────────────────────────┤
 │                High-Performance Layer                        │
 │  ┌─────────┬─────────┬─────────┬─────────┐                 │
-│  │Streaming│  Pool   │  Cache  │  Jobs   │                 │
+│  │Streaming│  Pool   │  Cache  │Schedule │                 │
 │  └─────────┴─────────┴─────────┴─────────┘                 │
 ├─────────────────────────────────────────────────────────────┤
 │                Production Layer                              │
@@ -827,7 +821,7 @@ dune exec examples/hello_world/main.exe
 dune exec examples/blog/main.exe
 dune exec examples/graphql_api/main.exe
 dune exec examples/grpc_service/main.exe
-dune exec examples/high_performance/main.exe
+dune exec examples/background_work/main.exe
 ```
 
 ---
@@ -840,7 +834,7 @@ dune exec examples/high_performance/main.exe
 | 5 | gRPC | 8 |
 | 6 | GraphQL | 8 |
 | 7 | Browser | 0 |
-| 8 | MCP | 22 |
+| 8 | MCP | 75 |
 | 9 | High-Performance | 44 |
 | 10 | Production | 21 |
 | 11 | WebRTC | 12 |
@@ -848,9 +842,9 @@ dune exec examples/high_performance/main.exe
 | 13 | Authentication | 20 |
 | 14 | OpenAPI | 32 |
 | 15 | i18n | 36 |
-| 16 | Validation | 60 |
+| 16 | Typed input | 25 |
 | 17 | Testing | 44 |
-| 18 | React | 58 |
+| 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
 | 21 | TanStack Router | 90 |
@@ -859,7 +853,7 @@ dune exec examples/high_performance/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1047** |
+| **Total** | | **1059** |
 
 ---
 

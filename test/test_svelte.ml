@@ -203,6 +203,16 @@ let action_tests = [
     let found = Action.find_action actions (Some "delete") in
     Alcotest.(check bool) "found" true (Option.is_some found));
 
+  test "action gets every value of a repeated field, commas kept" (fun () ->
+    let seen = ref [] in
+    let action = Action.default (fun _ctx form ->
+      seen := [ Action.get_all form "tag"; Action.get_all form "text" ];
+      Action.success ())
+    in
+    let request = Kirin.Request.make `POST "/items" ~body:"tag=a&text=hello, world&tag=b" in
+    ignore (Handler.action_handler ~actions:[ action ] request);
+    Alcotest.(check (list (list string))) "values" [ [ "a"; "b" ]; [ "hello, world" ] ] !seen);
+
   test "validation required" (fun () ->
     let form = [("email", Action.Text "")] in
     let result = Action.required form "email" in
@@ -645,6 +655,33 @@ let handler_tests = [
     let r2 = Handler.is_vite_request "/api/users" in
     Alcotest.(check bool) "vite" true r1;
     Alcotest.(check bool) "not vite" false r2);
+
+  test "a page that redirects" (fun () ->
+    let answer status =
+      let response =
+        Handler.html_response ~options:()
+          Protocol.{ html = ""; head = ""; css = None; error = None; status;
+                     redirect = Some "/login"; data = None }
+      in
+      (Kirin.Response.status_code response, Kirin.Response.header "location" response)
+    in
+    let check name expected status =
+      Alcotest.(check (pair int (option string))) name (expected, Some "/login") (answer status)
+    in
+    List.iter (fun code -> check (string_of_int code) code code) [ 301; 302; 303; 307; 308 ];
+    check "without a status of its own" 303 200);
+
+  test "load routes" (fun () ->
+    let loader (ctx : Loader.load_context) =
+      Loader.LoadData (`String (String.concat " " (ctx.url :: List.map snd ctx.params)))
+    in
+    let app = Kirin.router (Handler.load_routes ~loaders:[ ("/", loader); ("/users/:id", loader) ]) in
+    let check target expected =
+      Alcotest.(check string) target expected
+        (Kirin.Response.body_to_string (app (Kirin.Request.make `GET target)))
+    in
+    check "/__data.json" {|{"type":"data","data":"/__data.json"}|};
+    check "/users/7/__data.json" {|{"type":"data","data":"/users/7/__data.json 7"}|});
 ]
 
 (** {1 Run All Tests} *)

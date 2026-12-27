@@ -79,7 +79,7 @@ let render ?(ssr_html = "") options =
 </body>
 </html>|}
     options.lang
-    (Kirin.html_escape options.title)
+    (Kirin.Template.html_escape options.title)
     options.meta_tags
     options.preload_hints
     styles_html
@@ -189,9 +189,9 @@ let error_page ~title ~status ~message () =
     <p>%s</p>
 </body>
 </html>|}
-    (Kirin.html_escape title)
+    (Kirin.Template.html_escape title)
     status
-    (Kirin.html_escape message)
+    (Kirin.Template.html_escape message)
 
 (** {1 Streaming Placeholders} *)
 

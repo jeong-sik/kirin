@@ -207,7 +207,7 @@ let handler ~config ~routes ~render_component =
       (* Check for redirects *)
       (match check_redirects matches loader_ctx with
        | Some (url, status) ->
-         Kirin.Response.redirect ~status:(Http.Status.of_int status) url
+         Kirin.Response.redirect ?status:(Kirin.Response.redirection_of_int status) url
        | None ->
          (* Load all data *)
          let loader_data = load_data matches loader_ctx in

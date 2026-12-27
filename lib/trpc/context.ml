@@ -43,20 +43,9 @@ let content_type ctx = header "content-type" ctx
 
 (** {1 Test Helpers} *)
 
-(** Create a base context for testing without a real Request.t.
-    WARNING: Accessing the request field on this context will raise an exception.
-    Only use for tests that only need headers/path. *)
+(** Create a base context for testing, for a GET of [path]. *)
 let base_for_test ?(headers = []) ?(path = "/") () : base =
-  let dummy_request : Request.t =
-    (* Create a minimal dummy request - accessing it will fail but type-checks *)
-    let dummy_buf_read =
-      Eio.Buf_read.of_string ""
-    in
-    let dummy_http_req = Http.Request.make "/" in
-    let loopback : Eio.Net.Sockaddr.stream = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0) in
-    Request.make ~peer:loopback ~raw:dummy_http_req ~body_source:dummy_buf_read
-  in
-  { request = dummy_request; headers; path }
+  { request = Request.make ~headers `GET path; headers; path }
 
 (** {1 Custom Context} *)
 

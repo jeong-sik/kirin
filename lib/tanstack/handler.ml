@@ -17,11 +17,7 @@ type config = {
 let default_not_found _req =
   Response.html ~status:`Not_found "<h1>404 Not Found</h1>"
 
-(** Default error handler: {!Kirin.Middleware.default_error_handler}. It
-    logs the exception server-side and returns a fixed-body 500, so the
-    exception text never reaches the client. Applications that want detailed
-    error pages during development set [config.error_handler]. *)
-let default_error_handler = Middleware.default_error_handler
+let default_error_handler exn req = Router.on_exception req exn (Printexc.get_raw_backtrace ())
 
 (** Default config *)
 let default_config manifest = {
@@ -55,14 +51,6 @@ let parse_method = function
   | `PATCH -> Route_def.PATCH
   | `DELETE -> Route_def.DELETE
   | _ -> Route_def.GET
-
-(** Convert int status to Http.Status.t for redirects *)
-let redirect_status_of_int = function
-  | 301 -> `Moved_permanently
-  | 303 -> `See_other
-  | 307 -> `Temporary_redirect
-  | 308 -> `Permanent_redirect
-  | _ -> `Found  (* 302 default *)
 
 (** {1 Route Handlers} *)
 
@@ -120,7 +108,7 @@ let handle_loader ~ctx_factory ~registry route_match req =
         (* Check for special errors *)
         match Loader.parse_redirect msg with
         | Some (status_code, url) ->
-          Response.redirect ~status:(redirect_status_of_int status_code) url
+          Response.redirect ?status:(Response.redirection_of_int status_code) url
         | None ->
           if Loader.is_not_found msg then
             Response.json (`Assoc [("error", `String "Not found")])
@@ -174,7 +162,7 @@ let handle_action ~ctx_factory ~registry route_match req =
     (loader, action, [ctx_factory], [not_found_handler]) are passed to
     [config.error_handler]; {!Eio.Cancel.Cancelled} is re-raised. *)
 let create_handler ~config ~ctx_factory ~registry =
-  Middleware.catch config.error_handler @@ fun req ->
+  let handle req =
     let path = Request.path req in
     let method_ = Request.meth req in
 
@@ -213,6 +201,11 @@ let create_handler ~config ~ctx_factory ~registry =
 |} route.Manifest.id
           (Yojson.Safe.to_string (`Assoc (List.map (fun (k, v) ->
             (k, `String v)) route_match.Manifest.params))))
+  in
+  fun req ->
+    try handle req with
+    | Eio.Cancel.Cancelled _ as exn -> raise exn
+    | exn -> config.error_handler exn req
 
 (** {1 Route Registration} *)
 

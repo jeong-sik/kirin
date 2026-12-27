@@ -24,15 +24,11 @@ let routes = Kirin.router [
   Kirin.get "/heavy" cpu_heavy_handler;
 ]
 
-let app =
-  Kirin.Logger.middleware
-  @@ routes
-
 let () =
   (* Configure JSON logging *)
   Kirin.Logger.configure ~format:`Json ~min_level:Kirin.Logger.Info ();
   
   Printf.printf "Starting Kirin Multicore Server (Cores detected: %d)\n%!" (Domain.recommended_domain_count ());
   
-  (* Start with native Multicore support (one Eio loop per core) *)
-  Kirin.start ~port:8000 ~domains:4 app
+  (* Four Eio loops, each in a domain of its own *)
+  Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes

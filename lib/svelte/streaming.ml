@@ -65,7 +65,7 @@ let shell ~title ~entry_script:_ ?(lang="en") () =
 <body>
     <div id="svelte">|}
     lang
-    (Kirin.html_escape title)
+    (Kirin.Template.html_escape title)
 
 (** Generate shell end *)
 let shell_end ~entry_script =
@@ -84,7 +84,7 @@ let render_chunk = function
   | Html content -> content
   | Script content -> Printf.sprintf "<script>%s</script>" content
   | Complete -> ""
-  | Error msg -> Printf.sprintf "<!-- SSR Error: %s -->" (Kirin.html_escape msg)
+  | Error msg -> Printf.sprintf "<!-- SSR Error: %s -->" (Kirin.Template.html_escape msg)
 
 (** Render all chunks *)
 let render_chunks stream =
@@ -196,7 +196,6 @@ let streaming_response stream ~title ~entry_script =
 let sse_headers = [
   ("Content-Type", "text/event-stream");
   ("Cache-Control", "no-cache");
-  ("Connection", "keep-alive");
 ]
 
 (** {1 Error Recovery} *)

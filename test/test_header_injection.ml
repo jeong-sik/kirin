@@ -10,14 +10,14 @@ let client_timeout_s = 5.0
    server, so it reaches the handler with a real CR LF in it. *)
 let injected = "/x%0d%0aSet-Cookie:%20pwn=1"
 
-let value_of req = Kirin.query "v" req
+let value_of req = Option.get (Kirin.query "v" req)
 
-(* /redir redirects to [v]; /note adds [v] as a header with with_header;
-   /raw puts [v] into a header without any Response constructor. *)
+(* /redir redirects to [v]; /note sets a header to [v]; /raw puts [v] into a header
+   without any function of Response. *)
 let routes =
   Kirin.router
     [ Kirin.get "/redir" (fun req -> Kirin.redirect (value_of req));
-      Kirin.get "/note" (fun req -> Kirin.text "ok" |> Kirin.with_header "x-note" (value_of req));
+      Kirin.get "/note" (fun req -> Kirin.text "ok" |> Kirin.set_header "x-note" (value_of req));
       Kirin.get "/raw" (fun req ->
         let resp = Kirin.text "ok" in
         { resp with
@@ -59,7 +59,7 @@ let test_redirect () =
   let out = get ("/redir?v=" ^ injected) in
   no_injected_header out
 
-let test_with_header () =
+let test_set_header () =
   let out = get ("/note?v=" ^ injected) in
   no_injected_header out
 
@@ -78,7 +78,7 @@ let () =
   Alcotest.run "Response header injection"
     [ ( "headers",
         [ Alcotest.test_case "a redirect target cannot add a header" `Quick test_redirect;
-          Alcotest.test_case "a with_header value cannot add a header" `Quick test_with_header;
+          Alcotest.test_case "a value of set_header cannot add a header" `Quick test_set_header;
           Alcotest.test_case "a header built without a constructor is a 500" `Quick
             test_header_built_without_constructor;
           Alcotest.test_case "a plain value is sent" `Quick test_safe_value_passes ] ) ]

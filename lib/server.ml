@@ -1,367 +1,363 @@
 (** Server module - Eio-based HTTP server *)
 
-(** Server configuration *)
+module Connection = Kirin_http.Connection
+module Limits = Kirin_http.Limits
+module Listener = Kirin_http.Listener
+module Load = Kirin_http.Load
+module Secure = Kirin_http.Secure
+
+type http2 = [ `Never | `With_tls | `Always ]
+
 type config = {
-  port : int;
   host : string;
+  port : int;
+  tls : Secure.t option;
+  http2 : http2;
   backlog : int;
-  request_timeout : float;  (** Timeout for individual requests in seconds *)
-  stream_read_timeout : float;  (** Timeout for reading stream chunks in seconds *)
-  max_body_size : int;  (** Maximum request body size in bytes. Default 10 MB. *)
+  reuse_port : bool;
+  domains : int;
+  max_connections : int;
+  max_requests : int;
+  max_unsent : int;
+  limits : Limits.t;
+  notice : float;
+  grace : float;
+  cleanup : float;
+  on_finished : Finished.t -> unit;
+  metrics : Metrics.t option;
+  tracer : Trace.t option;
 }
 
-let default_config = {
-  port = 8000;
-  host = "0.0.0.0";
-  backlog = 128;
-  request_timeout = 30.0;  (** 30 seconds default request timeout *)
-  stream_read_timeout = 5.0;  (** 5 seconds default stream read timeout *)
-  max_body_size = 10_485_760;  (** 10 MB *)
-}
+let mebibyte = 1024 * 1024
 
-(** [resp], or a generic 500 when one of its headers contains CR, LF or NUL.
-    Written as is, such a header would end its line early and the rest of
-    the value would reach the client as another header. The Response
-    constructors refuse these headers already; this catches a response
-    whose record or headers were built without them. *)
-let refuse_unsafe_headers request resp =
-  match Response.unsafe_header_name (Response.headers resp) with
-  | None -> resp
-  | Some name ->
-    Logger.error "Response header %S contains CR, LF or NUL, sent 500 instead: %s %s"
-      name
-      (Http.Method.to_string (Cohttp.Request.meth request))
-      (Cohttp.Request.resource request);
-    Response.make
-      ~status:`Internal_server_error
-      ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-      (`String "{\"error\":\"Internal server error\"}")
-
-(** Adapter: Eio.Stream.t string -> Eio.Flow.source for true chunked streaming.
-    Reads from the stream on demand, buffering partial chunks. *)
-module Stream_source = struct
-  type t = {
-    stream : string option Eio.Stream.t;
-    mutable buf : string;
-    mutable pos : int;
+let default_config =
+  {
+    host = "127.0.0.1";
+    port = 8000;
+    tls = None;
+    http2 = `With_tls;
+    backlog = 128;
+    reuse_port = false;
+    domains = 1;
+    max_connections = 1000;
+    max_requests = 10_000;
+    max_unsent = 256 * mebibyte;
+    limits = Limits.default;
+    notice = 0.;
+    grace = 8.;
+    cleanup = 5.;
+    on_finished = Logger.finished;
+    metrics = None;
+    tracer = None;
   }
 
-  let read_methods = []
+let check config =
+  let refuse_if wrong what = if wrong then invalid_arg ("Kirin.Server.config: " ^ what) in
+  refuse_if (config.port < 0 || config.port > 65535) "port is not between 0 and 65535";
+  refuse_if (config.backlog < 1) "backlog < 1";
+  refuse_if (config.domains < 1) "domains < 1";
+  refuse_if (config.max_connections < 1) "max_connections < 1";
+  refuse_if (config.max_requests < 1) "max_requests < 1";
+  refuse_if (config.max_unsent < 1) "max_unsent < 1";
+  (* This way round, NaN is refused too. *)
+  refuse_if (not (config.notice >= 0.)) "notice < 0";
+  refuse_if (not (config.grace >= 0.)) "grace < 0";
+  refuse_if (not (config.cleanup > 0.)) "cleanup <= 0"
 
-  let single_read t dst =
-    (* Use buffered data first *)
-    if t.pos < String.length t.buf then begin
-      let available = String.length t.buf - t.pos in
-      let n = min available (Cstruct.length dst) in
-      Cstruct.blit_from_string t.buf t.pos dst 0 n;
-      t.pos <- t.pos + n;
-      n
-    end else begin
-      (* Take next chunk from stream; None = end of stream *)
-      match Eio.Stream.take t.stream with
-      | None -> raise End_of_file
-      | Some chunk ->
-        let n = min (String.length chunk) (Cstruct.length dst) in
-        Cstruct.blit_from_string chunk 0 dst 0 n;
-        t.buf <- chunk;
-        t.pos <- n;
-        n
-    end
-end
+let accept_field = "accept"
 
-let stream_source_handler : (Stream_source.t, Eio.Flow.source_ty) Eio.Resource.handler =
-  Eio.Flow.Pi.source (module Stream_source)
+let answer = Failures.answered
 
-let make_stream_source (stream : string option Eio.Stream.t) : Eio.Flow.source_ty Eio.Resource.t =
-  Eio.Resource.T ({ Stream_source.stream; buf = ""; pos = 0 }, stream_source_handler)
-
-(* HIGH-RISK-UNREVIEWED: request framing on keep-alive connections.
-
-   Cohttp_eio.Server reads the next request from the same buffer the body
-   reader uses, as soon as the response is written. Body bytes a handler did
-   not read would be parsed as the start of the next request on that
-   connection. So the server reads and drops the rest of every body: before
-   the response when the handler is done with the body, after it when a
-   streaming response may still read it. A connection whose body cannot be
-   finished is closed after its response instead of being reused. *)
-
-(** How a request body ended. *)
-type body_end =
-  | Read_to_end  (** every byte of the body was read; the connection can be reused *)
-  | Left_unread  (** bytes may remain; the connection must close after the response *)
-
-(** When the server settles the request body, decided once the handler has
-    returned. *)
-type body_plan =
-  | Settled of body_end
-      (** Before the response, so its headers can say whether the
-          connection stays open. *)
-  | Drain_after_response
-      (** After the response: a streaming response runs after the handler
-          returns and may still read the body. *)
-
-(** Raised by a response writer after the response is flushed, to end the
-    connection: the request body was not read to its end. [on_error] ignores
-    it. *)
-exception Close_after_response
-
-(** Read what the handler left of the request body and drop it. Gives up,
-    leaving the rest unread, after [config.max_body_size] more bytes or
-    [config.request_timeout] seconds. *)
-let drain_body ~clock ~config body_buf =
-  let rec drop dropped =
-    if Eio.Buf_read.at_end_of_input body_buf then Read_to_end
-    else
-      let n = Eio.Buf_read.buffered_bytes body_buf in
-      if dropped + n > config.max_body_size then Left_unread
-      else begin
-        Eio.Buf_read.consume body_buf n;
-        drop (dropped + n)
-      end
+(* This is for what goes wrong around the handler: the request cannot be read, its
+   time is over and no middleware has asked for the response, the body of the
+   response fails before it begins. *)
+let on_failure head failure =
+  let accept =
+    Option.bind head (fun (head : Kirin_http.Head.t) -> Http.Header.get head.headers accept_field)
   in
-  match Eio.Time.with_timeout clock config.request_timeout (fun () -> Ok (drop 0)) with
-  | Ok body_end -> body_end
-  | Error `Timeout -> Left_unread
+  Response.to_http ?accept (Failures.response ~line:(Asked_for.line_of_head head) failure)
 
-(** [true] when the client asked to wait for "100 Continue" before it sends
-    the body. *)
-let expects_continue request =
-  match Http.Header.get (Http.Request.headers request) "expect" with
-  | None -> false
-  | Some value ->
-    String.split_on_char ',' value
-    |> List.exists (fun e -> String.lowercase_ascii (String.trim e) = "100-continue")
+(* Serving *)
 
-(** [true] when the body has been read to its end, found without reading. *)
-let body_seen_to_end body_buf =
-  Eio.Buf_read.eof_seen body_buf && Eio.Buf_read.buffered_bytes body_buf = 0
+(* What all domains of a server share. *)
+type counts = {
+  slots : Listener.slots;
+  load : Load.t;
+  in_the_background : int Atomic.t;
+  observer : Observer.t;
+}
 
-(** Settles what is left of the body once nothing else will read it.
+let counts { max_connections; max_requests; max_unsent; on_finished; metrics; tracer; _ } =
+  {
+    slots = Listener.slots max_connections;
+    load = Load.create ~requests:max_requests ~unsent:max_unsent;
+    in_the_background = Atomic.make 0;
+    observer = Observer.create ~on_finished ~metrics ~tracer;
+  }
 
-    The server never sends "100 Continue". A client that asked for it either
-    still waits to send the body or sent it after a timer, so reading could
-    wait for bytes that never come, and the next bytes may be either the body
-    or the next request. As Go's net/http does, such a connection is not
-    drained and closes after the response unless the body was already read
-    to its end. *)
-let settle_body ~clock ~config request body_buf =
-  match Http.Request.has_body request with
-  | `No -> Read_to_end
-  | `Yes | `Unknown ->
-    if expects_continue request && not (body_seen_to_end body_buf) then Left_unread
-    else drain_body ~clock ~config body_buf
+let while_open { observer; load; _ } { max_connections; _ } fn =
+  Observer.while_open observer ~max_connections ~load fn
 
-(** Decides when to settle the body of [request], whose handler returned
-    [resp]. A request that does not keep the connection alive is never
-    drained: the connection ends after its response anyway. *)
-let plan_body ~clock ~config request body_buf resp =
-  if not (Http.Request.is_keep_alive request) then Settled Left_unread
-  else
-    match Response.body resp with
-    | Response.String _ -> Settled (settle_body ~clock ~config request body_buf)
-    | Response.Stream _ | Response.Producer _ -> Drain_after_response
+let what_is_left { slots; in_the_background; _ } =
+  Printf.sprintf "Open connections: %d, work in the background: %d"
+    (Listener.open_connections slots) (Atomic.get in_the_background)
 
-let on_server_error ~where = function
-  | Close_after_response -> ()
-  | exn -> Logger.error "%s: %s" where (Printexc.to_string exn)
+(* Runs [fn] as long as it needs, but not longer than the server. *)
+let hold_server ~sw { in_the_background; observer; _ } fn =
+  let run () =
+    Observer.during_background observer @@ fun () ->
+    Atomic.incr in_the_background;
+    Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)
+  in
+  let is_there = Option.is_none (Eio.Switch.get_error sw) in
+  if is_there then Eio.Fiber.fork ~sw run;
+  is_there
 
-(** Chunks a [Response.Producer] may queue ahead of the response writer.
-    A producer that gets this far ahead waits for the client to catch up. *)
-let producer_queue_length = 16
-
-(** Convert Kirin handler to cohttp-eio handler *)
-let make_cohttp_handler ~clock ~config _sw (handler : Router.handler) =
-  (* Cohttp_eio.Server.conn = ((switch, peer address), connection id) *)
-  fun ((_, peer), _) request body ->
-    (* Create Kirin request with raw body source (Zero-Copy) *)
-    (* Cohttp_eio passes body as Flow source, convert to Buf_read.
-       max_size enforces the body limit; Buf_read.Buffer_limit_exceeded
-       is raised lazily when the handler reads beyond the limit. *)
-    let body_buf = Eio.Buf_read.of_flow body ~initial_size:4096 ~max_size:config.max_body_size in
-    let req = Request.make ~peer ~raw:request ~body_source:body_buf in
-
-    (* Call handler with request timeout to prevent hanging requests *)
-    let handle_with_timeout () : Response.t =
-      (* with_timeout expects fn to return result type *)
-      match Eio.Time.with_timeout clock config.request_timeout (fun () ->
-        Ok (refuse_unsafe_headers request (handler req))
-      ) with
-      | Ok resp -> resp
-      | Error `Timeout ->
-          Logger.warn "Request timeout after %.1fs: %s %s"
-            config.request_timeout
-            (Http.Method.to_string (Cohttp.Request.meth request))
-            (Cohttp.Request.resource request);
-          Response.make
-            ~status:`Gateway_timeout
-            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-            (`String "{\"error\":\"Request timeout\"}")
+(* Serves the connections of one domain. *)
+let listen ~config ~leaving ~stop ~counts ~env socket handler =
+  let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+  let { slots; load; observer; _ } = counts and { limits; tls; http2; _ } = config in
+  let http2 =
+    match http2 with
+    | `Never -> false
+    | `With_tls -> Option.is_some tls
+    | `Always -> true
+  in
+  (* Around all that uses it. *)
+  Calls.with_here @@ fun calls ->
+  let share sw =
+    let hold_server = hold_server ~sw counts in
+    let background = Background.run ~hold:hold_server ~held_by:"the server" in
+    let server = { Request.leaving; stopping = stop; background }
+    and home = { Request.calls; hold_server } in
+    let respond exchange request =
+      let req = Request.of_connection ~server ~exchange ~home request in
+      Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
+    Connection.share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure:tls ~http2
+      (Observer.for_request observer ~clock:(Span.clock ~clock ~mono_clock) ~respond ~on_failure)
+  in
+  Listener.run share socket ~stop ~slots ~mono_clock ~on_event:(Observer.on_event observer)
 
-    let resp, body_plan =
-      match handle_with_timeout () with
-      | resp -> (resp, plan_body ~clock ~config request body_buf resp)
-      | exception Eio.Buf_read.Buffer_limit_exceeded ->
-        Logger.warn "Request body too large (limit %d bytes): %s %s"
-          config.max_body_size
-          (Http.Method.to_string (Cohttp.Request.meth request))
-          (Cohttp.Request.resource request);
-        ( Response.make
-            ~status:`Request_entity_too_large
-            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-            (`String (Printf.sprintf "{\"error\":\"Request body too large\",\"max_bytes\":%d}" config.max_body_size)),
-          Settled Left_unread )
-      | exception (Eio.Cancel.Cancelled _ as exn) ->
-        (* Cancellation unwinds the fiber; turning it into a 500 would keep
-           a cancelled request running. *)
-        raise exn
-      | exception exn ->
-        (* Any other handler exception becomes a generic 500. Without this
-           arm the exception escapes to cohttp-eio, which writes no response
-           and drops the connection, so the client sees a reset instead of a
-           status. The exception text goes to the server log only. The
-           handler may have stopped anywhere in the body, so the connection
-           closes after the 500. *)
-        Logger.error "Unhandled handler exception on %s %s: %s"
-          (Http.Method.to_string (Cohttp.Request.meth request))
-          (Cohttp.Request.resource request)
-          (Printexc.to_string exn);
-        ( Response.make
-            ~status:`Internal_server_error
-            ~headers:(Cohttp.Header.of_list [("content-type", "application/json")])
-            (`String "{\"error\":\"Internal server error\"}"),
-          Settled Left_unread )
-    in
+(* Pool and Health measure time on this global clock. *)
+let set_clock env =
+  Time_compat.set_clock (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
 
-    (* Convert to cohttp-eio response *)
-    let status = Response.status resp in
-    let headers =
-      match body_plan with
-      | Settled Read_to_end | Drain_after_response -> Response.headers resp
-      | Settled Left_unread -> Cohttp.Header.replace (Response.headers resp) "connection" "close"
-    in
-    let body = Response.body resp in
+(* [fn], while the spans go to whom they are for. *)
+let exporting { tracer; _ } ~env fn =
+  match tracer with
+  | None -> fn ()
+  | Some tracer ->
+    Trace.exporting tracer fn ~clock:(Eio.Stdenv.clock env) ~mono_clock:(Eio.Stdenv.mono_clock env)
 
-    let respond =
-    match body with
-    | Response.String s ->
-        Cohttp_eio.Server.respond_string ~status ~headers ~body:s ()
+let a_minute = 60.
 
-    | Response.Stream s ->
-        (* True chunked streaming via Flow.source adapter *)
-        let body = make_stream_source s in
-        Cohttp_eio.Server.respond ~status ~headers ~body ()
+(* [fn], while somebody looks after the certificate. When that fails the server goes on
+   with the certificate that it has. *)
+let with_certificate { tls; _ } ~env fn =
+  let clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+  let on_problem problem = Logger.error "TLS: %s" problem in
+  let rec look_after (secure : Secure.t) =
+    match secure.watch ~clock ~on_problem with
+    | () -> Eio.Fiber.await_cancel ()
+    | exception exn ->
+      let backtrace = Printexc.get_raw_backtrace () in
+      Eio.Fiber.check ();
+      Logger.error ~backtrace "Nobody looks after the certificate for a minute: %s"
+        (Printexc.to_string exn);
+      Eio.Time.sleep clock a_minute;
+      look_after secure
+  in
+  match tls with
+  | None -> fn ()
+  | Some secure -> Eio.Fiber.first fn (fun () -> look_after secure)
 
-    | Response.Producer p ->
-        (* The producer fills a bounded queue that the response writer
-           drains, so the two must run at the same time. cohttp-eio calls the
-           writer only after this handler has returned it, so the per-request
-           switch is opened inside the writer: a switch opened here would wait
-           for the producer before a single byte was written, and a producer
-           that outruns the queue (or never stops, as SSE does) would block
-           forever. The producer is a daemon of that switch: it is cancelled
-           once the response is written, or when writing fails (client
-           disconnect). *)
-        fun writer ->
-          Eio.Switch.run @@ fun request_sw ->
-          let stream = Eio.Stream.create producer_queue_length in
-          Eio.Fiber.fork_daemon ~sw:request_sw (fun () ->
-            (try p stream with
-             | Eio.Cancel.Cancelled _ as exn -> raise exn
-             | exn ->
-               Logger.error "Stream producer error: %s" (Printexc.to_string exn);
-               (* Signal end of stream on error *)
-               Eio.Stream.add stream None);
-            `Stop_daemon);
-          let body = make_stream_source stream in
-          Cohttp_eio.Server.respond ~status ~headers ~body () writer
-    in
-    match body_plan with
-    | Settled Read_to_end -> respond
-    | Settled Left_unread -> fun writer -> respond writer; raise Close_after_response
-    | Drain_after_response ->
-        fun writer ->
-          respond writer;
-          (match settle_body ~clock ~config request body_buf with
-           | Read_to_end -> ()
-           | Left_unread -> raise Close_after_response)
+let never () = fst (Eio.Promise.create ())
 
-(** Serve [handler] on [socket], which the caller is already listening on. *)
-let serve ?(config = default_config) ~sw ~env ~socket handler =
-  let clock = Eio.Stdenv.clock env in
-  (* Pool and Shutdown wait with a deadline on this global clock and raise
-     Clock_not_set without it; [start] sets it the same way. *)
-  Time_compat.set_clock (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-  let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
-  Cohttp_eio.Server.run socket server ~on_error:(on_server_error ~where:"Server error")
+let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
+  set_clock env;
+  let counts = counts config in
+  exporting config ~env @@ fun () ->
+  while_open counts config @@ fun () ->
+  with_certificate config ~env @@ fun () ->
+  listen ~config ~leaving:stop ~stop ~counts ~env socket handler
 
-(** Run the server with given handler *)
-let run ?(config = default_config) ~sw ~env handler =
-  let net = Eio.Stdenv.net env in
-  let addr = `Tcp (Eio.Net.Ipaddr.V4.any, config.port) in
-  (* Enable SO_REUSEPORT/ADDR to allow fast restarts and multicore sharing *)
-  let socket = Eio.Net.listen net ~sw ~backlog:config.backlog ~reuse_addr:true ~reuse_port:true addr in
+(* Listening *)
 
-  Printf.printf "🦒 Kirin running on http://%s:%d\n%!" config.host config.port;
+type listen_error =
+  | Unknown_host
+  | System of Unix.error
 
-  serve ~config ~sw ~env ~socket handler
+exception Cannot_listen of { host : string; port : int; error : listen_error }
 
-(** Main entry point - sets up Eio and runs multicore server
+let () =
+  Printexc.register_printer (function
+    | Cannot_listen { host; port; error } ->
+      let why =
+        match error with
+        | Unknown_host -> "there is no address for this name"
+        | System error -> Unix.error_message error
+      in
+      Some (Printf.sprintf "cannot listen on %S, port %d: %s" host port why)
+    | _ -> None)
 
-    In OCaml 5, we use Domain_manager to distribute request handling across cores.
-    Shared-socket pattern is used for optimal efficiency.
-*)
-let start ?(port = 8000) ?(request_timeout = 30.0) ?(stream_read_timeout = 5.0) ?(max_body_size = 10_485_760) ?(domains = Domain.recommended_domain_count ()) handler =
-  Printf.printf "🦒 Kirin scaling up across %d domains (shared socket)...\n%!" domains;
+let is_v4 ip = Eio.Net.Ipaddr.fold ip ~v4:(fun _ -> true) ~v6:(fun _ -> false)
 
-  let config = { default_config with
-    port;
-    request_timeout;
-    stream_read_timeout;
-    max_body_size;
-  } in
+(* A name can have several addresses: localhost often has 127.0.0.1 and ::1. *)
+let address net ~host ~port =
+  let found =
+    match Eio.Net.getaddrinfo_stream net host with
+    | found -> found
+    (* Eio raises this since 1.6. Before, it returned the empty list. *)
+    | exception Eio.Io (Eio.Net.E _, _) -> []
+  in
+  let addresses = List.filter_map (function `Tcp (ip, _) -> Some ip | `Unix _ -> None) found in
+  match List.find_opt is_v4 addresses, addresses with
+  | Some ip, _ | None, ip :: _ -> `Tcp (ip, port)
+  | None, [] -> raise (Cannot_listen { host; port; error = Unknown_host })
 
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
+let listening_socket ~sw ~config net =
+  let { host; port; backlog; reuse_port; _ } = config in
+  let address = address net ~host ~port in
+  (* [reuse_addr]: connections of the program that was here before may still be
+     ending. They would keep the port for a minute or more. *)
+  try Eio.Net.listen net ~sw ~backlog ~reuse_addr:true ~reuse_port address
+  with exn -> (
+    match Listener.unix_error exn with
+    | Some error -> raise (Cannot_listen { host; port; error = System error })
+    | None -> raise exn)
 
-  (* Set global filesystem for Fs_compat (Eio-native file I/O) *)
+let url { tls; _ } : Eio.Net.Sockaddr.stream -> string = function
+  | `Unix path -> "unix:" ^ path
+  | `Tcp (ip, port) ->
+    let scheme = if Option.is_some tls then "https" else "http" in
+    let host = Format.asprintf (if is_v4 ip then "%a" else "[%a]") Eio.Net.Ipaddr.pp ip in
+    Printf.sprintf "%s://%s:%d" scheme host port
+
+let announce config address = Logger.info "🦒 Kirin running on %s" (url config address)
+
+(* Stopping *)
+
+let stop_on_signal ~sw ~within =
+  if not (within > 0.) then invalid_arg "Kirin.Server.stop_on_signal: within <= 0";
+  let part = Stop_signals.register ~within () in
+  Eio.Switch.on_release sw (fun () -> Stop_signals.unregister part);
+  let stop, resolve = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+    Stop_signals.await ();
+    Eio.Promise.resolve resolve ();
+    `Stop_daemon);
+  stop
+
+let go_on = Stop_signals.go_on
+
+(* What was cancelled has this long to end. The program goes on without what takes
+   longer, such as a statement that a database does not answer. *)
+let after_cancelling = 1.
+
+(* Listens and serves, until [await_stop] has returned and the steps are over. *)
+let run_until await_stop ~config ~on_ready ~sw ~env handler =
   Fs_compat.set_fs (Eio.Stdenv.fs env);
-
-  (* Set global clock for Time_compat (Eio-native timestamps) *)
-  let clock = Eio.Stdenv.clock env in
-  Time_compat.set_clock clock;
-
-  (* Start Async Logger (Phase 30) *)
-  Logger.start sw;
-
-  let net = Eio.Stdenv.net env in
-  let domain_mgr = Eio.Stdenv.domain_mgr env in
-
-  let addr = `Tcp (Eio.Net.Ipaddr.V4.any, port) in
-  (* Enable SO_REUSEPORT/ADDR to allow fast restarts and multicore sharing *)
-  let socket = Eio.Net.listen net ~sw ~backlog:config.backlog ~reuse_addr:true ~reuse_port:true addr in
-
-  (* Ensure socket is closed when switch finishes *)
-  Eio.Switch.on_release sw (fun () -> Eio.Net.close socket);
-
-  let server = Cohttp_eio.Server.make ~callback:(make_cohttp_handler ~clock ~config sw handler) () in
-
-  let run_worker () =
-    try
-      Cohttp_eio.Server.run socket server
-        ~on_error:(on_server_error
-                     ~where:(Printf.sprintf "Worker error on domain %d" (Domain.self () :> int)))
-    with
-    | Eio.Cancel.Cancelled _ as e -> raise e
-    | e ->
-      Logger.error "Fatal worker error: %s" (Printexc.to_string e)
+  set_clock env;
+  let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
+  let counts = counts config in
+  let leaving, leave = Eio.Promise.create () in
+  let closed, close = Eio.Promise.create () in
+  let serve () =
+    while_open counts config @@ fun () ->
+    with_certificate config ~env @@ fun () ->
+    Eio.Switch.run ~name:"server" @@ fun server ->
+    let socket = listening_socket ~sw:server ~config (Eio.Stdenv.net env) in
+    (* Before the next lines, which close it at once when somebody has stopped the server
+       while it was looking for its address. *)
+    let address = Eio.Net.listening_addr socket in
+    (* A client that comes later is refused, and does not wait in the queue of a
+       socket that nobody looks at. *)
+    Eio.Fiber.fork_daemon ~sw:server (fun () ->
+      Eio.Promise.await closed;
+      Eio.Net.close socket;
+      `Stop_daemon);
+    Eio.Fiber.fork_daemon ~sw:server (fun () ->
+      on_ready address;
+      `Stop_daemon);
+    let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
+    let serve_elsewhere () = Another_domain.run (Eio.Stdenv.domain_mgr env) serve_here in
+    Eio.Fiber.all (serve_here :: List.init (config.domains - 1) (fun _ -> serve_elsewhere))
   in
+  (* On the switch of the program, so that this function can return although
+     something in there does not end. *)
+  let enough, set_enough = Eio.Promise.create () in
+  let ended =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+      Eio.Fiber.first serve (fun () -> Eio.Promise.await enough))
+  in
+  let cancel () =
+    Eio.Promise.resolve set_enough ();
+    Eio.Cancel.protect @@ fun () ->
+    Eio.Fiber.first
+      (fun () ->
+        match Eio.Promise.await ended with
+        | Ok () | Error (Eio.Cancel.Cancelled _) -> ()
+        | Error exn -> Logger.error "Failed while it was cancelled: %s" (Printexc.to_string exn))
+      (fun () ->
+        sleep after_cancelling;
+        Logger.error "Going on without what cannot be cancelled. %s" (what_is_left counts))
+  in
+  let stop_in_steps () =
+    await_stop ();
+    Logger.info "Stopping";
+    Eio.Promise.resolve leave ();
+    sleep config.notice;
+    Eio.Promise.resolve close ();
+    sleep config.grace
+  in
+  match
+    Eio.Fiber.first
+      (fun () -> Some (Eio.Promise.await ended))
+      (fun () -> stop_in_steps (); None)
+  with
+  | Some (Ok ()) -> Logger.info "Stopped"
+  | Some (Error exn) -> raise exn
+  | None ->
+    Logger.warn "Cancelling what did not end within %gs. %s" config.grace (what_is_left counts);
+    cancel ();
+    Logger.info "Stopped"
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    cancel ();
+    Printexc.raise_with_backtrace exn backtrace
 
-  (* Spawn workers on separate domains *)
-  let workers = List.init (domains - 1) (fun _ ->
-    fun () -> Eio.Domain_manager.run domain_mgr run_worker
-  ) in
+let run ?(config = default_config) ?host ?port ?tls ?stop ?on_ready ~sw ~env handler =
+  let config =
+    {
+      config with
+      host = Option.value host ~default:config.host;
+      port = Option.value port ~default:config.port;
+      tls = (match tls with Some _ -> tls | None -> config.tls);
+    }
+  in
+  check config;
+  let on_ready = Option.value on_ready ~default:(announce config) in
+  let run_until await_stop =
+    exporting config ~env (fun () -> run_until await_stop ~config ~on_ready ~sw ~env handler)
+  in
+  (* A program may call this again and again. Its own switch would keep the threads of the
+     log of each time. *)
+  Eio.Switch.run ~name:"log" @@ fun log ->
+  Logger.start log;
+  match stop with
+  | Some stop -> run_until (fun () -> Eio.Promise.await stop)
+  | None ->
+    let { notice; grace; cleanup; tracer; _ } = config in
+    let for_spans = if Option.is_some tracer then Trace.time_at_the_end else 0. in
+    let within = notice +. grace +. after_cancelling +. for_spans +. cleanup in
+    let part = Stop_signals.register ~within ~cleanup () in
+    Fun.protect ~finally:(fun () -> Stop_signals.unregister part) @@ fun () ->
+    if Stop_signals.has_come () then
+      Logger.warn "No server is started, because the program was asked to end"
+    else run_until Stop_signals.await
 
-  (* Run workers in parallel including the current domain *)
-  Eio.Fiber.all (List.map (fun f -> f) workers @ [run_worker]);
-  ()
+let start ?config ?host ?port ?tls ?on_ready handler =
+  Fun.protect ~finally:go_on @@ fun () ->
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw -> run ?config ?host ?port ?tls ?on_ready ~sw ~env handler

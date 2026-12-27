@@ -175,14 +175,11 @@ module SSE = struct
         complete ();
       ] in
       let body = String.concat "" events in
-      Kirin.Response.make ~status:`OK (`String body)
-      |> Kirin.Response.with_header "Content-Type" "text/event-stream"
-      |> Kirin.Response.with_header "Cache-Control" "no-cache"
-      |> Kirin.Response.with_header "Connection" "keep-alive"
+      Kirin.Response.data ~content_type:"text/event-stream" body
+      |> Kirin.Response.set_header "Cache-Control" "no-cache"
     | Error msg ->
       let body = error msg in
-      Kirin.Response.make ~status:`Internal_server_error (`String body)
-      |> Kirin.Response.with_header "Content-Type" "text/event-stream"
+      Kirin.Response.data ~status:`Internal_server_error ~content_type:"text/event-stream" body
 end
 
 (** React Flight protocol support (future) *)
@@ -202,8 +199,6 @@ let kirin_stream_response ~engine ~url ?(props = `Assoc []) () =
   (* For now, return non-streaming response *)
   (* Full streaming would require Eio stream integration *)
   match Ssr.render engine ~url ~props () with
-  | Ok html ->
-    Kirin.Response.html html
-    |> Kirin.Response.with_header "Transfer-Encoding" "chunked"
+  | Ok html -> Kirin.Response.html html
   | Error msg ->
     Kirin.Response.text ~status:`Internal_server_error ("SSR Error: " ^ msg)

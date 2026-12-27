@@ -5,14 +5,13 @@
 
     {[
       let () = Kirin.start ~port:8000
-        @@ Kirin.logger
         @@ Kirin.router [
              Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
            ]
     ]}
 
     For SSR adapters, import directly: [Kirin_react], [Kirin_vue], etc.
-    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.middleware], etc.
+    For sub-modules, use qualified paths: [Kirin.Cookie.get], [Kirin.Websocket.upgrade], etc.
 *)
 
 (** {1 Core Types} *)
@@ -23,292 +22,309 @@ type route = Router.route
 
 (** {1 Request Helpers} *)
 
+(** What [:name] in the pattern of the route stands for, see {!Request.param}. *)
 val param : string -> Request.t -> string
-val param_opt : string -> Request.t -> string option
-val query : string -> Request.t -> string
-val query_opt : string -> Request.t -> string option
+
+(** What the star at the end of the pattern stands for, see {!Request.rest}. *)
+val rest : Request.t -> string list
+
+(** The first field with this name in the query string. *)
+val query : string -> Request.t -> string option
+
 val body : Request.t -> string
-val json_body :
-  Request.t ->
-  (Yojson.Safe.t, [> `Json_parse_error of string ]) result
-val form_body : Request.t -> (string * string list) list
+val json_body : Request.t -> (Yojson.Safe.t, Json.error) result
+val form_body : Request.t -> ((string * string) list, Urlencoded.error) result
 val header : string -> Request.t -> string option
 
-(** {1 Response Helpers} *)
+(** {1 Response Helpers}
+
+    {!Response} has these, and the functions that look into a response. *)
 
 val text : ?status:Http.Status.t -> string -> Response.t
 val html :
   ?status:Http.Status.t -> ?doctype:bool -> string -> Response.t
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 val json_string : ?status:Http.Status.t -> string -> Response.t
+
+(** A picture, XML, a calendar: everything without a function of its own. *)
+val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
+
 val empty : Http.Status.t -> Response.t
-val redirect : ?status:Http.Status.t -> string -> Response.t
-val redirect_permanent : string -> Response.t
-val not_found : ?body:string -> unit -> Response.t
-val bad_request : ?body:string -> unit -> Response.t
-val server_error : ?body:string -> unit -> Response.t
+
+(** Sends the client to another address, with 303 unless [status] says how else, see
+    {!Response.redirection}. *)
+val redirect : ?status:Response.redirection -> string -> Response.t
+
+(** The same for an address that came with the request, see {!Response.redirect_local}. *)
+val redirect_local :
+  ?status:Response.redirection -> default:string -> string option -> Response.t
+
+(** An error, see {!Response.problem}. {!on_problem} decides how it looks. *)
+val problem :
+  ?kind:string ->
+  ?title:string ->
+  ?detail:string ->
+  ?members:(string * Yojson.Safe.t) list ->
+  Http.Status.t ->
+  Response.t
+
+val not_found : ?detail:string -> unit -> Response.t
+val bad_request : ?detail:string -> unit -> Response.t
+val server_error : ?detail:string -> unit -> Response.t
 val htmx :
   ?status:Http.Status.t ->
   ?target:string -> ?swap:string -> string -> Response.t
-val with_header : string -> string -> Response.t -> Response.t
+
+(** This one header, whatever the response had before under that name. *)
+val set_header : string -> string -> Response.t -> Response.t
+
+(** One more header, for the few that may be there several times. *)
+val add_header : string -> string -> Response.t -> Response.t
+
 val with_status : Http.Status.t -> Response.t -> Response.t
 
-(** {1 Response Inspection} *)
+(** {1 Routing}
 
-val response_body : Response.t -> Response.body
-val response_status : Response.t -> int
-val response_header : string -> Response.t -> string option
+    {!Router} describes these. *)
 
-(** {1 Routing} *)
+val router :
+  ?on_exception:(Request.t -> exn -> Printexc.raw_backtrace -> Response.t) ->
+  route list ->
+  handler
 
-val router : Router.t -> Router.handler
-val dispatch : Router.t -> Request.t -> Response.t
-val get : string -> Router.handler -> Router.route
-val post : string -> Router.handler -> Router.route
-val put : string -> Router.handler -> Router.route
-val patch : string -> Router.handler -> Router.route
-val delete : string -> Router.handler -> Router.route
-val head : string -> Router.handler -> Router.route
-val options : string -> Router.handler -> Router.route
-val scope :
-  string ->
-  (Router.handler -> Router.handler) list ->
-  Router.route list -> Router.route list
+val get : string -> handler -> route
+val post : string -> handler -> route
+val put : string -> handler -> route
+val patch : string -> handler -> route
+val delete : string -> handler -> route
+val head : string -> handler -> route
+val options : string -> handler -> route
+
+(** Routes below a prefix, and middlewares for everything there. *)
+val scope : string -> middleware list -> route list -> route list
+
+(** Middlewares for these routes. *)
+val through : middleware list -> route list -> route list
 
 (** {1 Middleware} *)
 
-val logger : Middleware.t
-val catch : (exn -> Request.t -> Response.t) -> Middleware.t
-val cors : ?config:Middleware.cors_config -> unit -> Middleware.t
-val timing : Middleware.t
+(** Changes every response, also that to a failure, see {!Middleware.on_response}. *)
+val on_response : (Request.t -> Response.t -> Response.t) -> Middleware.t
+
+(** Decides how errors look, see {!Middleware.on_problem}. *)
+val on_problem :
+  (Request.t -> Http.Status.t -> Problem.t -> Response.t) -> Middleware.t
+
+(** How many seconds the handlers have, see {!Middleware.time_limit}. *)
+val time_limit : float -> Middleware.t
+
+(** What code deep in a view can ask for without being passed it, see
+    {!Middleware.provide}. *)
+val provide : 'a Eio.Fiber.key -> (Request.t -> 'a) -> Middleware.t
+
+(** The addresses of the proxies in front of the server, see {!Proxies.trust}. Put
+    it around everything that asks for {!Request.client}. *)
+val behind_proxies :
+  ?client:string ->
+  ?scheme:string ->
+  ?host:string ->
+  ?id:string ->
+  string list ->
+  Middleware.t
+
+(** One address for a site, see {!Proxies.canonical}. *)
+val canonical : ?from:string list -> string -> Middleware.t
+
+(** Sends everybody to another address, see {!Proxies.moved_to}. *)
+val moved_to : string -> handler
+
+(** The host names that the server answers to, see {!Hosts.only}. *)
+val hosts : string list -> Middleware.t
+
+(** Which pages of other sites may read the responses, see {!Cors.allow}. *)
+val cors :
+  ?credentials:bool -> ?expose:string list -> ?max_age:float -> Cors.origins -> Middleware.t
+
+(** What browsers should not do with the responses, see {!Security_headers.add}. *)
+val security_headers :
+  ?frames:Security_headers.frames -> ?csp:string -> ?https_for:float -> Middleware.t
+
 val pipeline : Middleware.t list -> Middleware.t
 
 (** {1 Server} *)
 
+(** {!Server} describes these, and how a server stops. *)
+
 val start :
+  ?config:Server.config ->
+  ?host:string ->
   ?port:int ->
-  ?request_timeout:float ->
-  ?stream_read_timeout:float ->
-  ?max_body_size:int ->
-  ?domains:int -> Router.handler -> unit
+  ?tls:Kirin_http.Secure.t ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
+  handler ->
+  unit
+
 val run :
   ?config:Server.config ->
+  ?host:string ->
+  ?port:int ->
+  ?tls:Kirin_http.Secure.t ->
+  ?stop:unit Eio.Promise.t ->
+  ?on_ready:(Eio.Net.Sockaddr.stream -> unit) ->
   sw:Eio.Switch.t ->
-  env:< clock : [> float Eio.Time.clock_ty ] Eio.Time.clock;
-        net : [> [> `Generic ] Eio.Net.ty ] Eio.Net.t; .. > ->
-  Router.handler -> unit
+  env:
+    < net : _ Eio.Net.t ;
+      clock : _ Eio.Time.clock ;
+      mono_clock : _ Eio.Time.Mono.t ;
+      domain_mgr : _ Eio.Domain_manager.t ;
+      fs : Eio.Fs.dir_ty Eio.Path.t ;
+      .. > ->
+  handler ->
+  unit
 
 (** {1 Configuration} *)
 
 type config = Server.config
 val default_config : Server.config
-type cors_config = Middleware.cors_config
-val default_cors_config : Middleware.cors_config
 
-(** {1 Static Files} *)
+(** How long the server waits for a client, and how much it takes. *)
+module Limits = Kirin_http.Limits
 
-val static :
-  string -> dir:string ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
+(** {1 Files} *)
+
+(** [static files] answers for the files of a directory, and leaves the other
+    requests to the handler behind it. See {!Static}. *)
+val static : Static.t -> (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** [file path] is a handler for one file. See {!Static.file}. *)
+val file : ?content_type:string -> string -> Request.t -> Response.t
+
+(** [attachment name response] is a download with a file name in any language. See
+    {!Response.attachment}. *)
+val attachment : string -> Response.t -> Response.t
 
 (** {1 Cookie Shortcuts} *)
 
-val cookie : string -> Request.t -> string option
+val cookie : Cookie.t -> Request.t -> string option
 val cookies : Request.t -> (string * string) list
-val set_cookie :
-  ?attrs:Cookie.attributes ->
-  string -> string -> Response.t -> Response.t
-val delete_cookie :
-  ?path:string -> string -> Response.t -> Response.t
-val cookie_signed : string -> Request.t -> string option
+val set_cookie : Cookie.t -> string -> Response.t -> Response.t
+val delete_cookie : Cookie.t -> Response.t -> Response.t
+val cookie_signed :
+  ?clock:_ Eio.Time.clock ->
+  Cookie.Signed.t ->
+  Request.t ->
+  (string, [ `Missing | `Invalid | `Expired ]) result
 val set_cookie_signed :
-  ?attrs:Cookie.attributes ->
-  string -> string -> Response.t -> Response.t
-val set_cookie_secret : string -> unit
+  ?clock:_ Eio.Time.clock ->
+  Cookie.Signed.t -> string -> Response.t -> Response.t
+val delete_cookie_signed : Cookie.Signed.t -> Response.t -> Response.t
 
 (** {1 Compression} *)
 
+(** See {!Compress.middleware}, which has more options. *)
 val compress :
   ?min_size:int ->
   (Request.t -> Response.t) -> Request.t -> Response.t
-val compress_gzip : string -> string
-val compress_deflate : string -> string
 
 (** {1 Rate Limiting} *)
 
-val rate_limit :
-  ?config:Ratelimit.config ->
-  ?get_key:(Request.t -> string) ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
+(** [rate_limit 100 ~per:60.] lets each client send 100 requests in 60 seconds, to
+    all routes together that this one value is put around, see {!Ratelimit}.
+    {!Ratelimit.client} says who a client is, unless there is a [key].
+    @raise Invalid_argument as {!Ratelimit.create} does. *)
+val rate_limit : ?key:(Request.t -> string) -> per:float -> int -> Middleware.t
 
-type rate_limit_config =
-  Ratelimit.config = {
-  requests_per_second : float;
-  burst_size : int;
-}
+(** {1 Caching} *)
 
-val default_rate_limit_config : Ratelimit.config
-
-(** {1 ETag} *)
-
+(** Answers with a 304 when the client has the page already. See
+    {!Conditional.middleware}. *)
 val etag : (Request.t -> Response.t) -> Request.t -> Response.t
-val generate_etag : ?weak:bool -> string -> Etag.t
+
+(** [with_etag tag response] names the version of a page, for {!etag}. *)
 val with_etag : Etag.t -> Response.t -> Response.t
 
-(** {1 WebSocket Shortcuts} *)
-
-val is_websocket_upgrade : Request.t -> bool
-val websocket_upgrade : Request.t -> (Response.t, string) result
-val websocket :
-  path:string -> handler:Websocket.handler ->
-  (Request.t -> Response.t) -> Request.t -> Response.t
-val ws_text : ?fin:bool -> string -> Websocket.frame
-val ws_binary : ?fin:bool -> string -> Websocket.frame
-val ws_ping : ?payload:string -> unit -> Websocket.frame
-val ws_pong : payload:string -> Websocket.frame
-val ws_close :
-  ?code:Websocket.close_code ->
-  ?reason:string -> unit -> Websocket.frame
-val ws_encode : Websocket.frame -> string
-val ws_decode : ?max_payload_size:int -> string -> (Websocket.frame * int, string) result
-val ws_echo_handler : Websocket.handler
-
-type ws_opcode = Websocket.opcode =
-  | Continuation | Text | Binary | Close | Ping | Pong
-
-(** {1 SSE Shortcuts} *)
-
-val sse_data : string -> Sse.event
-val sse_event : string -> string -> Sse.event
-val sse_with_id : string -> Sse.event -> Sse.event
-val sse_with_retry : int -> Sse.event -> Sse.event
-val sse_encode : Sse.event -> string
-val sse_response : Sse.event list -> Response.t
-val sse_stream_response : Sse.event Eio.Stream.t -> Response.t
-val sse_handler : Sse.Broadcaster.t -> Request.t -> Response.t
-val sse : (Request.t -> Response.t) -> Request.t -> Response.t
-val sse_ping : string
-val sse_last_id : Request.t -> string option
+(** [cache_control policy] says for a group of routes who may keep the answers, and
+    for how long. See {!Cache_control.middleware}. *)
+val cache_control :
+  Cache_control.t -> (Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Streaming} *)
 
+(** See {!Response.stream}. *)
 val stream :
   ?status:Http.Status.t ->
-  ?headers:Http.Header.t -> Stream.producer -> Response.t
-val stream_file :
-  ?filename:string ->
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val stream_file_inline :
-  ?content_type:string -> ?chunk_size:int -> string -> Response.t
-val save_upload :
-  request:Request.t ->
-  dest_path:string -> ?chunk_size:int -> unit -> int
-val read_chunks :
-  request:Request.t -> chunk_size:int -> (string -> unit) -> unit
-val stream_to_response : Response.t -> Response.t
+  ?headers:(string * string) list ->
+  ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 Template Shortcuts} *)
+(** {1 Typed input} *)
 
-type template_context = Template.context
-val template_context_empty : [> `Assoc of 'a list ]
-val template_context :
-  ('a * 'b) list -> [> `Assoc of ('a * [> `String of 'b ]) list ]
-val template_context_of : 'a -> [> `Assoc of 'a ]
-val template_render :
-  ?partials:(string -> string option) ->
-  ([< `Assoc of (string * 'a) list
-    | `Bool of bool
-    | `Float of float
-    | `Int of int
-    | `List of 'a list
-    | `Null
-    | `String of string
-    > `Assoc `Bool `Int `List `Null `String ]
-   as 'a) ->
-  string -> string
-val template_html :
-  ?partials:(string -> string option) ->
-  ([< `Assoc of (string * 'a) list
-    | `Bool of bool
-    | `Float of float
-    | `Int of int
-    | `List of 'a list
-    | `Null
-    | `String of string
-    > `Assoc `Bool `Int `List `Null `String ]
-   as 'a) ->
-  string -> Response.t
-val template_interpolate : string -> (string * string) list -> string
-val html_escape : string -> string
-
-(** {1 TLS Shortcuts} *)
-
-val tls_config :
-  cert_file:string ->
-  key_file:string ->
-  ?ca_file:string ->
-  ?alpn:string list -> unit -> Tls_config.t Tls_config.result
-val tls_from_pem :
-  certificate:string ->
-  private_key:string ->
-  ?ca_cert:string -> ?alpn:string list -> unit -> Tls_config.t
-val tls_dev : unit -> Tls_config.t
-val tls_validate : Tls_config.t -> unit Tls_config.result
-val tls_error_string : Tls_config.error -> string
-
-(** {1 Validation} *)
-
+(** [validated schema handler] reads the JSON body with [schema] and gives the
+    value to [handler]. A request that does not fit gets the answer of
+    {!Input.response}, and [handler] does not run. The Content-Type has to be
+    [application/json], or to end in [+json]: see {!Input.json}. *)
 val validated :
-  'a Validation.typed_schema ->
-  ('a -> Request.t -> Response.t) ->
-  Request.t -> Response.t
+  'a Schema.t -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for the query string. *)
+val validated_query :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
+
+(** The same for a body that is an HTML form, also one with files: see
+    {!Input.form}. *)
+val validated_form :
+  'a Schema.fields -> ('a -> Request.t -> Response.t) -> Request.t -> Response.t
 
 (** {1 Modules} *)
 
+module Json = Json
+module Urlencoded = Urlencoded
 module Request = Request
 module Response = Response
+module Problem = Problem
 module Router = Router
 module Middleware = Middleware
 module Server = Server
 module Static = Static
+module Media_type = Media_type
 module Fs_compat = Fs_compat
 module Time_compat = Time_compat
 module Cookie = Cookie
+module Signed = Signed
+module Secret = Secret
+module Cross_origin = Cross_origin
 module Etag = Etag
+module Conditional = Conditional
+module Cache_control = Cache_control
 module Multipart = Multipart
 module Compress = Compress
 module Ratelimit = Ratelimit
+module Ip = Ip
+module Origin = Origin
+module Proxies = Proxies
+module Hosts = Hosts
+module Cors = Cors
+module Security_headers = Security_headers
 module Template = Template
-module Tls_config = Tls_config
 module Trace = Trace
-module Stream = Stream
 module Pool = Pool
-module Backpressure = Backpressure
 module Cache = Cache
-module Jobs = Jobs
-module Parallel = Parallel
 module Websocket = Websocket
+module Hub = Hub
+module Signaling = Signaling
 module Sse = Sse
 module Logger = Logger
+module Finished = Finished
 module Cluster = Cluster
+module Schedule = Schedule
+module Owner = Owner
 module Health = Health
 module Metrics = Metrics
-module Shutdown = Shutdown
-module Db = Db
-module Migrate = Migrate
 module Query = Query
-module Db_events = Db_events
-module Graphql = Graphql_adapter
-module Graphql_relay = Graphql_relay
 module Openapi = Openapi
-module Grpc = Grpc
-module Mcp = Mcp_adapter
-module WebRTC = Webrtc_adapter
-module Secure_random = Kirin_secure_random
-
-type webrtc_connection_state = Webrtc_adapter.connection_state =
-  | New | Connecting | Connected | Disconnected | Failed | Closed
-module Sync = Sync
+module Secure_random = Secure_random
 module I18n = I18n
-module Validation = Validation
+module Schema = Schema
+module Settings = Settings
+module Xml = Xml
+module Input = Input
 module Testing = Testing

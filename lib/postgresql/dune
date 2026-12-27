@@ -1,0 +1,5 @@
+(library
+ (name kirin_postgresql)
+ (public_name kirin-postgresql)
+ (libraries kirin-db caqti caqti-driver-postgresql)
+ (instrumentation (backend bisect_ppx)))

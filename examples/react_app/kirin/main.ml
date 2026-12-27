@@ -37,12 +37,20 @@ let api_user req =
   let id = int_of_string_opt id_str |> Option.value ~default:0 in
   match List.find_opt (fun u -> u.id = id) users with
   | Some user -> Kirin.json (user_to_json user)
-  | None -> Kirin.json ~status:`Not_found (`Assoc [("error", `String "User not found")])
+  | None -> Kirin.not_found ~detail:"There is no such user." ()
 
 (** Level 1: Static serving (SPA mode) *)
 let level1_routes () =
-  Printf.printf "Level 1: Static mode - serving Vite build from dist/\n%!";
-  Kirin_react.static_routes ()
+  let dist_dir = "../react/dist" in
+  Printf.printf "Level 1: Static mode - serving Vite build from %s\n%!" dist_dir;
+  let config =
+    {
+      Kirin_react.Vite.default_prod_config with
+      dist_dir;
+      manifest_path = Filename.concat dist_dir ".vite/manifest.json";
+    }
+  in
+  Kirin_react.static_routes ~config ()
 
 (** Level 2: Hydration with initial data *)
 let level2_handler manifest req =
@@ -126,5 +134,4 @@ let () =
 
   Printf.printf "Server running at http://localhost:3000\n%!";
   Kirin.start ~port:3000
-  @@ Kirin.logger
   @@ handler

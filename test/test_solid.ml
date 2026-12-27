@@ -669,17 +669,6 @@ let test_streaming () =
     assert_contains script "function" "should be a function"
   );
 
-  test "format chunk" (fun () ->
-    let chunk = Streaming.format_chunk "test data" in
-    assert_contains chunk "9" "should have length in hex";
-    assert_contains chunk "test data" "should contain data"
-  );
-
-  test "end chunk" (fun () ->
-    let chunk = Streaming.end_chunk in
-    assert_eq "0\r\n\r\n" chunk "end chunk should be zero length"
-  );
-
   test "SSE event format" (fun () ->
     let event = Streaming.sse_event ~event_type:"shell" ~data:"<html>" in
     assert_contains event "event: shell" "should have event type";
@@ -774,6 +763,28 @@ let test_handler () =
     ] in
     let routes = Handler.data_routes ~loaders in
     assert_eq_int 1 (List.length routes) "should create one data route"
+  );
+
+  test "a page that redirects" (fun () ->
+    let answer status =
+      Handler.html_response ~options:()
+        Protocol.{ html = ""; head = ""; status; redirect = Some "/login"; resources = [] }
+    in
+    let code status = Kirin.Response.status_code (answer status) in
+    List.iter (fun wanted -> assert_eq_int wanted (code wanted) "the status of the page")
+      [ 301; 302; 303; 307; 308 ];
+    assert_eq_int 303 (code 200) "without a status of its own";
+    assert_eq_opt (Some "/login") (Kirin.Response.header "location" (answer 303)) "the address"
+  );
+
+  test "data_routes: path and parameters" (fun () ->
+    let loader ~url ~params =
+      Router.Data (`String (String.concat " " (url :: List.map snd params)))
+    in
+    let app = Kirin.router (Handler.data_routes ~loaders:[ ("/", loader); ("/users/:id", loader) ]) in
+    let body target = Kirin.Response.body_to_string (app (Kirin.Request.make `GET target)) in
+    assert_eq {|{"type":"data","data":"/_data/"}|} (body "/_data/") "the first page";
+    assert_eq {|{"type":"data","data":"/_data/users/7 7"}|} (body "/_data/users/7") "a user"
   )
 
 (* ===========================================
