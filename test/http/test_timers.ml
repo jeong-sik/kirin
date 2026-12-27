@@ -152,6 +152,22 @@ let inside () =
   check "no limit" ~limit:infinity ~after:100. "the part is done" ~takes:202.
     (fun _ -> sleep 100.)
 
+(* Nobody runs in it any more, but it still says until when there is time. *)
+let inside_a_cancelled_limit () =
+  with_timers @@ fun ~now ~sleep t ->
+  let limit =
+    match Timers.within t 5. (fun limit -> sleep 1.; limit) with
+    | Ok limit -> limit
+    | Error `Timeout -> Alcotest.fail "it has ended"
+  in
+  let part name expected ~takes seconds =
+    Alcotest.check outcome name expected
+      (timed ~now name takes (fun () ->
+         Timers.inside limit (fun _ -> sleep seconds; "done")))
+  in
+  part "the first part" (Ok "done") ~takes:2. 2.;
+  part "the second one has the rest" (Error `Timeout) ~takes:2. 100.
+
 let after () =
   with_timers @@ fun ~now ~sleep t ->
   let ended = ref [] in
@@ -227,6 +243,7 @@ let tests =
     Alcotest.test_case "set" `Quick set;
     Alcotest.test_case "paused" `Quick paused;
     Alcotest.test_case "inside" `Quick inside;
+    Alcotest.test_case "inside a cancelled limit" `Quick inside_a_cancelled_limit;
     Alcotest.test_case "after" `Quick after;
     Alcotest.test_case "shrinking" `Quick shrinking;
     Alcotest.test_case "rests without limits" `Quick rests;

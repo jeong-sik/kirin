@@ -456,6 +456,35 @@ let time_for_a_part () =
   check "too slow" ~takes:100. (504, "from the router") 45.;
   check "a longer limit" ~set:100. ~takes:90. (200, "ok") 115.
 
+(* Until the writer of a stream has sent something, its client can get another response. So what
+   it does before that can have the time that the handler has left. *)
+let time_for_a_writer () =
+  let check name ?set ?(later = 0.) ~handler steps expected at =
+    let respond ~sleep (r : Application.request) =
+      Option.iter r.time.set set;
+      sleep handler;
+      let step seconds =
+        match r.time.inside (fun _ -> sleep seconds) with
+        | Ok () -> ()
+        | Error `Timeout -> raise Application.Too_slow
+      in
+      C.stream (fun send ->
+        List.iter step steps;
+        send "a";
+        step later;
+        send "b")
+    in
+    let c = exchange respond (C.request "/" ^ C.request ~headers:C.close "/") in
+    check_answers name [ expected; expected ] c;
+    check_time name at (fst (List.hd (List.rev c.writes)))
+  in
+  let too_slow = 504, "the handler took too long" in
+  check "in time" ~handler:10. [ 5.; 5. ] (200, "ab") 20.;
+  check "too slow" ~handler:10. [ 100. ] too_slow 30.;
+  check "two steps have no more time than one" ~handler:10. [ 15.; 15. ] too_slow 30.;
+  check "a longer limit" ~set:100. ~handler:10. [ 80. ] (200, "ab") 90.;
+  check "no limit after the first bytes" ~later:100. ~handler:10. [ 5. ] (200, "ab") 15.
+
 (* While the client is slow the limit stands still that runs at the moment. *)
 let a_slow_body_for_a_part () =
   let check name respond =
@@ -1378,6 +1407,7 @@ let tests =
     Alcotest.test_case "a slow head" `Quick slow_head;
     Alcotest.test_case "slow handlers" `Quick slow_handlers;
     Alcotest.test_case "time for a part" `Quick time_for_a_part;
+    Alcotest.test_case "time for a writer" `Quick time_for_a_writer;
     Alcotest.test_case "a slow body for a part" `Quick a_slow_body_for_a_part;
     Alcotest.test_case "stalled clients" `Quick stalled_clients;
     Alcotest.test_case "slow clients" `Quick slow_clients;

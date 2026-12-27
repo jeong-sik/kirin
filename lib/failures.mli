@@ -19,9 +19,6 @@ val response : line:string -> Kirin_http.Application.failure -> Response.t
     transaction is rolled back and nothing is taken for a success. The response to
     it is made once, by the first who asks for it, and kept with the request. *)
 
-(** What a middleware gets from a handler that has used up its time. *)
-exception Too_slow
-
 (** Whether somebody has cancelled this fiber, see {!With_or_without_eio.is_cancelled}.
     Nobody waits for a response then. *)
 val is_cancelled : unit -> bool

@@ -104,7 +104,7 @@ let within ?shrinks t seconds fn =
   | exception _ when !ended && not (Eio.Fiber.is_cancelled ()) -> Error `Timeout
 
 let paused limit fn =
-  if limit.due = never then fn ()
+  if limit.due = never || Option.is_none limit.place then fn ()
   else begin
     let left = limit.due - now_ns limit.group in
     limit.due <- never;

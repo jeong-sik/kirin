@@ -420,6 +420,33 @@ let slow_handler () =
   t.c.sleep 1.;
   check "too late" t [ "1: 504"; {|1: data "sorry", the end|} ]
 
+(* A client gets a 504 for a writer that is too slow before its first bytes. But a stream whose
+   window is closed sends its head, and then waits for as long as the client wants. *)
+let slow_writer () =
+  let respond ~sleep (r : Application.request) =
+    let write { Response.send; await_turn; _ } =
+      await_turn ();
+      match r.time.inside (fun _ -> sleep 10.) with
+      | Ok () -> send "abc"
+      | Error `Timeout -> raise Application.Too_slow
+    in
+    { Response.status = `OK; headers = Http.Header.init (); body = Stream { length = None; write } }
+  in
+  let limits = { Limits.default with handler = 5. } in
+  with_client ~limits respond (fun t ->
+    request t 1 "/";
+    t.c.sleep 4.5;
+    check "there is still time" t [];
+    t.c.sleep 1.;
+    check "too late" t [ "1: 504"; {|1: data "sorry", the end|} ]);
+  with_client ~limits ~settings:[ Initial_window_size 0 ] respond (fun t ->
+    request t 1 "/";
+    check "the head" t [ "1: 200" ];
+    t.c.sleep 20.;
+    window t 1 100;
+    t.c.sleep 11.;
+    check "a turn that comes late" t [ {|1: data "abc"|}; {|1: data "", the end|} ])
+
 (* A body that is larger than all windows. The client sends what it may. Another one that
    nobody reads is not in the way. *)
 let large_body () =
@@ -1287,6 +1314,7 @@ let tests =
     Alcotest.test_case "a send after the end" `Quick send_after_the_end;
     Alcotest.test_case "work that goes on" `Quick forks;
     Alcotest.test_case "a handler that takes too long" `Quick slow_handler;
+    Alcotest.test_case "a writer that takes too long" `Quick slow_writer;
     Alcotest.test_case "a body larger than the windows" `Quick large_body;
     Alcotest.test_case "many requests at the same time" `Quick at_the_same_time;
     Alcotest.test_case "windows of the client" `Quick windows;
