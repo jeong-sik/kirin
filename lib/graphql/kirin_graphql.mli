@@ -1,3 +1,21 @@
+(* with
+   type color = Red | Green
+   type point = { x : float; y : float }
+   type filter = { tag : string option; not : filter option }
+   type message = { room : string; text : string }
+   module Date : sig
+     type t
+     val to_iso8601 : t -> string
+     val of_iso8601 : string -> t option
+   end
+   module Users : sig
+     val find : 'pool -> string -> 'user option
+     val all : 'pool -> 'user list
+   end
+   module Posts : sig
+     val find : 'pool -> tag:string option -> author:string -> first:int -> 'post list
+     val with_id : 'pool -> string -> 'post option
+   end *)
 (** A server for {{:https://spec.graphql.org/}GraphQL}: a schema whose resolvers are
     functions, and the routes that answer queries, mutations and subscriptions.
 

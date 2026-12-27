@@ -80,6 +80,8 @@ let make ?domain ?(path = "/") ?max_age ?(secure = true) ?(http_only = true) ?(s
         ];
   }
 
+let name t = t.name
+
 (* The cookie-octet of RFC 6265 section 4.1.1, without the percent sign that
    starts an escape. *)
 let is_plain_octet = function

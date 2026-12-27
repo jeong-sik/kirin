@@ -132,14 +132,7 @@ let to_json state =
   ]
 
 (** Serialize for HTML embedding *)
-let serialize state =
-  let json = to_json state in
-  let json_str = Yojson.Safe.to_string json in
-  (* Escape for safe HTML embedding *)
-  json_str
-  |> Str.global_replace (Str.regexp "<") "\\u003c"
-  |> Str.global_replace (Str.regexp ">") "\\u003e"
-  |> Str.global_replace (Str.regexp "&") "\\u0026"
+let serialize state = Kirin.Json.for_script (to_json state)
 
 (** Generate transfer state script tag *)
 let script_tag state =

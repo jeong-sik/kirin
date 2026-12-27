@@ -1,3 +1,4 @@
+(* with module Client = Kirin_client *)
 (** Events from a server ([text/event-stream]), as they come: the other end of
     [Kirin.Sse], and the way in which the APIs of language models answer.
 

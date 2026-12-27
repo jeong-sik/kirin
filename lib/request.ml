@@ -14,6 +14,11 @@ type server = {
 
 type scheme = [ `Http | `Https ]
 
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+}
+
 (* What is found out about a request on its way, for all copies of it. *)
 type shared = {
   exchange : Exchange.t;
@@ -33,7 +38,7 @@ type t = {
   time : Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
-  home : Calls.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -196,28 +201,53 @@ module Private = struct
     let on_exception exn backtrace = on_exception t exn backtrace in
     { t with routing = { t.routing with on_exception = Some on_exception } }
 
-  (* The limits, the connection and the server stay at home, and call from there what the
-     handler gives them. *)
-  let moved ~to_:owner ~timers t =
+  (* The limits, the connection and the server stay where they are. In one domain, none of
+     their functions lets another fiber in between. So what the handler gives them begins where
+     the handler is, at once, and the domain before only hears of it. *)
+  let moved ~sw ~to_:owner ~timers t =
     match t.home with
     | None -> t
-    | Some home ->
-      let there fn = Calls.run owner fn and back fn = Calls.run home fn in
-      let rec time_there (time : Application.time) : Application.time =
-        {
-          set = (fun seconds -> back (fun () -> time.set seconds));
-          inside =
-            (fun fn ->
-              back (fun () -> time.inside (fun inner -> there (fun () -> fn (time_there inner)))));
-        }
+    | Some { calls = before; hold_server } ->
+      (* Only the domain before looks into [time]. For a limit inside of another one it is there
+         by the time that this domain gets to what is sent from here. *)
+      let rec time_there (time : Application.time ref) : Application.time =
+        let set seconds =
+          Calls.check_here owner;
+          Calls.send before (fun () -> !time.set seconds)
+        and inside fn =
+          let inner = ref Application.no_limit in
+          let count wait =
+            ignore (!time.inside (fun time -> inner := time; wait ()) : (unit, _) result)
+          in
+          Calls.stay owner (fun () -> fn (time_there inner)) ~held_by:before count
+          |> Option.to_result ~none:`Timeout
+        in
+        { set; inside }
       in
-      let background fn = back (fun () -> t.server.background (fun () -> there fn)) in
+      let start fn hold = Calls.start ~sw owner fn ~held_by:before hold in
+      let hold_server fn =
+        (* What is left to say there is that the owner has ended before [fn]. *)
+        let hold wait = ignore (hold_server (Background.logged wait) : bool) in
+        Option.is_some (start fn hold)
+      in
+      let background = Background.run ~hold:hold_server ~held_by:"the server or the owner" in
+      let fork fn =
+        match start fn (fun wait -> ignore (t.fork wait : unit Eio.Promise.or_exn)) with
+        | Some result -> result
+        | None -> Eio.Promise.create_resolved (Error Calls.Gone)
+      in
+      let on_exception there exn backtrace =
+        Calls.run before (fun () ->
+          Crossing.from before ~timers:(fun _ -> t.timers) (there exn backtrace))
+      in
       {
         t with
         server = { t.server with background };
-        time = time_there t.time;
-        fork = (fun fn -> back (fun () -> t.fork (fun () -> there fn)));
+        time = time_there (ref t.time);
+        fork;
         timers;
+        home = Some { calls = owner; hold_server };
+        routing = { t.routing with on_exception = Option.map on_exception t.routing.on_exception };
       }
 
   let failure t = t.routing.shared.failure

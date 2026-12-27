@@ -58,7 +58,10 @@ const anotherBeginning = 'http2/3.5 Sends invalid connection preface';
 
 async function h2spec(port, expected, ...options) {
   const report = join(directory, `h2spec-${port}.xml`);
-  const args = ['--strict', '--host', 'localhost', '--port', port, '--junit-report', report];
+  const args = [
+    '--strict', '--host', 'localhost', '--port', port, '--path', '/h2spec',
+    '--junit-report', report,
+  ];
   const output = await new Promise((resolve, reject) => {
     execFile(process.env.H2SPEC, [...args, ...options], (error, stdout) => {
       // It ends with 1 when a case has failed.
@@ -151,17 +154,54 @@ withNode('no body', async session => {
   assert.equal((await get(session, '/nowhere')).status, 404);
 });
 
-// Kirin allows 100 at a time.
-withNode('300 requests at once', async session => {
-  const numbers = Array.from({ length: 300 }, (_, i) => String(i));
-  const answers = await Promise.all(numbers.map(n => get(session, `/number/${n}`)));
-  assert.deepEqual(answers.map(({ body }) => body.toString()), numbers);
-});
+// These have handlers in the domain of the connection, and in that of Kirin.Owner.
+for (const [where, prefix] of [['', ''], [' at the owner', '/owner']]) {
+  // Kirin allows 100 at a time.
+  withNode(`300 requests at once${where}`, async session => {
+    const numbers = Array.from({ length: 300 }, (_, i) => String(i));
+    const answers = await Promise.all(numbers.map(n => get(session, `${prefix}/number/${n}`)));
+    assert.deepEqual(answers.map(({ body }) => body.toString()), numbers);
+  });
 
-withNode('ten bodies at once, there and back', async session => {
-  const bodies = Array.from({ length: 10 }, () => randomBytes(3 * mega));
-  const answers = await Promise.all(bodies.map(body => post(session, '/echo', body)));
-  answers.forEach(({ body }, i) => assert(body.equals(bodies[i])));
+  withNode(`ten bodies at once, there and back${where}`, async session => {
+    const bodies = Array.from({ length: 10 }, () => randomBytes(3 * mega));
+    const answers = await Promise.all(bodies.map(body => post(session, `${prefix}/echo`, body)));
+    answers.forEach(({ body }, i) => assert(body.equals(bodies[i])));
+  });
+
+  withNode(`a client that takes little at a time${where}`, async session => {
+    const { body } = await get(session, `${prefix}/long/100000`);
+    assert.equal(body.length, 100_000);
+  }, { settings: { initialWindowSize: 1000 } });
+
+  withNode(`one of two responses is not wanted any more${where}`, async session => {
+    const unwanted = session.request({ ':path': `${prefix}/long/${100 * mega}` });
+    await once(unwanted, 'data');
+    const wanted = get(session, `${prefix}/long/${3 * mega}`);
+    unwanted.close(NGHTTP2_CANCEL);
+    assert.equal((await wanted).body.length, 3 * mega);
+  });
+
+  withNode(`events, until the client has enough${where}`, async session => {
+    const events = session.request({ ':path': `${prefix}/events` });
+    let text = '';
+    events.on('data', piece => { text += piece; });
+    while (!text.includes('data: 3\n')) await once(events, 'data');
+    events.close(NGHTTP2_CANCEL);
+    assert.match(text, /^data: 1\n\ndata: 2\n\ndata: 3\n/);
+    while ((await get(session, '/listeners')).body.toString() !== '0') await sleep(10);
+  });
+}
+
+// One of the streams of a connection waits for the owner, and the others do not.
+withNode('an owner that computes', async session => {
+  let hasEnded = false;
+  const computed = get(session, '/owner/compute').then(answer => { hasEnded = true; return answer; });
+  const waits = get(session, '/owner/number/1');
+  assert.equal((await get(session, '/number/2')).body.toString(), '2');
+  assert(!hasEnded, 'the connection has waited for the owner');
+  assert.equal((await computed).body.toString(), 'done');
+  assert.equal((await waits).body.toString(), '1');
 });
 
 withNode('a body with trailers', async session => {
@@ -170,29 +210,6 @@ withNode('a body with trailers', async session => {
   stream.on('wantTrailers', () => stream.sendTrailers({ 'x-checksum': '1' }));
   stream.end('hello');
   assert.equal((await answer(stream)).body.toString(), 'hello');
-});
-
-withNode('a client that takes little at a time', async session => {
-  const { body } = await get(session, '/long/100000');
-  assert.equal(body.length, 100_000);
-}, { settings: { initialWindowSize: 1000 } });
-
-withNode('one of two responses is not wanted any more', async session => {
-  const unwanted = session.request({ ':path': `/long/${100 * mega}` });
-  await once(unwanted, 'data');
-  const wanted = get(session, `/long/${3 * mega}`);
-  unwanted.close(NGHTTP2_CANCEL);
-  assert.equal((await wanted).body.length, 3 * mega);
-});
-
-withNode('events, until the client has enough', async session => {
-  const events = session.request({ ':path': '/events' });
-  let text = '';
-  events.on('data', piece => { text += piece; });
-  while (!text.includes('data: 3\n')) await once(events, 'data');
-  events.close(NGHTTP2_CANCEL);
-  assert.match(text, /^data: 1\n\ndata: 2\n\ndata: 3\n/);
-  while ((await get(session, '/listeners')).body.toString() !== '0') await sleep(10);
 });
 
 withNode('a ping', session => promisify(session.ping.bind(session))());

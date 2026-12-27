@@ -61,12 +61,16 @@ let rec differences = function
 
 (* Half a second, twice as long each time, up to 30, and at least a half of that. *)
 let pauses () =
-  let measure () =
+  let measure ?random () =
     let script, times = answers [ unavailable () ] in
-    run script (fun client _ -> ignore (get client ~retries:9 ~limits:forever));
+    run ?random script (fun client _ -> ignore (get client ~retries:9 ~limits:forever));
     differences !times
   in
   let longest = [ 0.5; 1.; 2.; 4.; 8.; 16.; 30.; 30.; 30. ] in
+  let check_all = Alcotest.(check (list (float 0.001))) in
+  check_all "with the highest numbers" longest (measure () ~random:Fun.id);
+  check_all "with the lowest" (List.map (fun seconds -> seconds /. 2.) longest)
+    (measure () ~random:(fun _ -> 0.));
   let one = measure () and another = measure () in
   let check seconds longest =
     if seconds < (longest /. 2.) -. 0.001 || seconds > longest +. 0.001 then

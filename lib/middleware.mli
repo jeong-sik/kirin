@@ -1,3 +1,4 @@
+(* with module Layout : sig val page : 'a end *)
 (** Middleware module - Handler composition and built-in middlewares.
 
     @since 1.0.0
@@ -10,7 +11,7 @@
         if is_member req then handler req else Kirin.problem `Forbidden
     ]}
     It calls its handler with the request that it got, or with a copy that has more in
-    its context, and in the same domain.
+    its context, and in the same domain. Only {!Owner.handler} goes to another one.
 
     The handler can raise, also because it is cancelled when the client leaves. So a
     middleware gives back what it has taken with [Fun.protect]. *)

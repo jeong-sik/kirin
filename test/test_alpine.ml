@@ -113,13 +113,13 @@ let test_component_to_x_data () =
     |> with_method "increment" [] "this.count++"
   ) in
   let x_data = Kirin_alpine.Component.to_x_data c in
-  check bool "has count" true (contains x_data "count: 0");
+  check bool "has count" true (contains x_data "\"count\": 0");
   check bool "has increment" true (contains x_data "increment()")
 
 let test_component_to_alpine_data () =
   let c = Kirin_alpine.Component.create "test" in
   let code = Kirin_alpine.Component.to_alpine_data c in
-  check bool "has Alpine.data" true (contains code "Alpine.data('test'")
+  check bool "has Alpine.data" true (contains code "Alpine.data(\"test\"")
 
 let test_component_inline_data () =
   let c = Kirin_alpine.Component.(create "user"
@@ -161,12 +161,12 @@ let test_store_to_object () =
     |> with_property "count" (`Int 5)
   ) in
   let obj = Kirin_alpine.Store.to_object s in
-  check bool "has count" true (contains obj "count: 5")
+  check bool "has count" true (contains obj "\"count\": 5")
 
 let test_store_to_alpine_store () =
   let s = Kirin_alpine.Store.create "data" in
   let code = Kirin_alpine.Store.to_alpine_store s in
-  check bool "has Alpine.store" true (contains code "Alpine.store('data'")
+  check bool "has Alpine.store" true (contains code "Alpine.store(\"data\"")
 
 let test_store_accessor () =
   let s = Kirin_alpine.Store.create "user" in
@@ -179,7 +179,7 @@ let test_store_x_text () =
 
 let test_store_hydration_script () =
   let script = Kirin_alpine.Store.hydration_script ~store_name:"app" ~data:[("ready", `Bool true)] in
-  check bool "has Alpine.store" true (contains script "Alpine.store('app'");
+  check bool "has Alpine.store" true (contains script "Alpine.store(\"app\"");
   check bool "has data" true (contains script "\"ready\"")
 
 (** {1 SSR Tests} *)
@@ -227,7 +227,7 @@ let test_ssr_init_script () =
   let state = Kirin_alpine.Ssr.(empty_state |> with_component c) in
   let script = Kirin_alpine.Ssr.init_script state in
   check bool "has alpine:init" true (contains script "alpine:init");
-  check bool "has component" true (contains script "Alpine.data('counter'")
+  check bool "has component" true (contains script "Alpine.data(\"counter\"")
 
 let test_ssr_render_element () =
   let html = Kirin_alpine.Ssr.render_element

@@ -1,3 +1,4 @@
+(* with module Mailer : sig val welcome : 'a end *)
 (** Request module - Incoming HTTP request representation and accessors.
 
     @since 1.0.0
@@ -17,6 +18,15 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
+(** The domain of a server, for handlers that run in another one. *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+      (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
+          {!background}, and says whether it does. After the end of the server nobody calls
+          [fn]. [fn] raises nothing, unless it is cancelled. *)
+}
+
 type scheme = [ `Http | `Https ]
 
 (** A request. Copies made by the [with_] functions share its body, whose bytes
@@ -34,7 +44,7 @@ type t = private {
   time : Kirin_http.Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
-  home : Calls.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -58,10 +68,9 @@ val make :
   t
 
 (** The request that a connection has read, for the server. [exchange] is what the
-    server has written down about it. [home] leads to the domain of the connection, as long
-    as [server] works there. *)
+    server has written down about it, and [home] is where the server is. *)
 val of_connection :
-  ?server:server -> ?exchange:Exchange.t -> ?home:Calls.t -> Kirin_http.Application.request -> t
+  ?server:server -> ?exchange:Exchange.t -> ?home:home -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -342,10 +351,13 @@ module Private : sig
       first is nothing that an application should notice. *)
   val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
 
-  (** [moved ~to_:owner ~timers req] is [req] for a handler in the domain of [owner], when
-      its body has been read. [timers] are those of this domain. Nothing of a request of
-      {!make} belongs to a domain, so that one stays as it is. *)
-  val moved : to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
+  (** [moved ~sw ~to_:owner ~timers req] is [req] for a handler in the domain of [owner],
+      when its body has been read. [timers] are those of this domain, and what the handler
+      gives to {!background} and {!fork} runs in [sw]. An [on_exception] that [req] has
+      already stays where it is. Nothing of a request of {!make} belongs to a domain, so that
+      one is not changed. *)
+  val moved :
+    sw:Eio.Switch.t -> to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

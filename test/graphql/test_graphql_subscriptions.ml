@@ -142,7 +142,7 @@ let in_the_middle () =
   server.sleep 10.;
   server.stop ();
   server.sleep 1.;
-  C.take client max_int;
+  C.take_only client max_int;
   server.sleep 1.;
   E.check "the event arrives whole" [ numbered 1; numbered 2 ] client;
   E.check_ended "and is the last one" client

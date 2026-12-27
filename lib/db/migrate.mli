@@ -117,11 +117,12 @@ val without_transaction : migration -> migration
     from the start. So write a script that can run twice:
 
     {[
-      without_transaction
-        (migration ~version:3 ~name:"index_email"
-           ~up:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email;
-                CREATE INDEX CONCURRENTLY users_by_email ON users (email)"
-           ~down:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email")
+      Migrate.(
+        without_transaction
+          (migration ~version:3 ~name:"index_email"
+             ~up:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email;
+                  CREATE INDEX CONCURRENTLY users_by_email ON users (email)"
+             ~down:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email"))
     ]}
 
     [CREATE INDEX CONCURRENTLY IF NOT EXISTS] is not enough: a build that failed

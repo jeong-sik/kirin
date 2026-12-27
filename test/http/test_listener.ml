@@ -47,7 +47,8 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
   let sleep = Eio.Time.Mono.sleep mono_clock in
   let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now mono_clock)) /. 1e9 in
   let socket, arrive = C.socket ~sw ~mono_clock ?peer ?descriptor () in
-  List.iter arrive (arrivals (fun () -> C.create mono_clock));
+  let net = Kirin_testing.create ~sw ~env () in
+  List.iter arrive (arrivals (fun () -> C.create net));
   let on_event, events, connections = watch () in
   let leaving, leave = Eio.Promise.create () in
   let stop, set_stop = Eio.Promise.create () in
@@ -171,7 +172,7 @@ let limited_connections () =
     (fun t ->
       let third = List.nth !clients 2 in
       t.sleep 9.;
-      Alcotest.(check int) "the third one waits" 0 third.bytes_read;
+      Alcotest.(check int) "the third one waits" 0 (C.bytes_read third);
       Alcotest.(check int) "two are open" 2 (Listener.open_connections t.slots);
       Alcotest.(check (pair int int)) "as was reported" (2, 0) (t.connections ());
       check_events "it is reported once" [ full 2 ] t;
@@ -248,7 +249,7 @@ let stopping () =
       Alcotest.(check (float 0.)) "it returns after the last response"
         (10. +. Limits.default.close) ended;
       Alcotest.(check (list int)) "which is whole" [ 200 ] (statuses (Option.get !working));
-      Alcotest.(check int) "nobody new" 0 (Option.get !late).bytes_read;
+      Alcotest.(check int) "nobody new" 0 (C.bytes_read (Option.get !late));
       check_events "nothing to report" [] t)
 
 (* Whoever stops the listener may close the socket right after that. The error

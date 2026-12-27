@@ -60,7 +60,7 @@ let suspense_chunk ~id ~html =
 
 (** Create island chunk *)
 let island_chunk ~id ~props =
-  let content = Yojson.Safe.to_string props in
+  let content = Data.serialize props in
   { chunk_type = Island; content; id = Some id; priority = 2 }
 
 (** Create script chunk *)
@@ -83,25 +83,26 @@ let render_chunk chunk =
   | Shell -> chunk.content
   | Suspense ->
     let id = Option.value ~default:"suspense" chunk.id in
+    let id_in_script = Data.serialize (`String id) in
     Printf.sprintf {|<template id="%s">%s</template>
 <script>
 (function(){
-  var t = document.getElementById('%s');
+  var t = document.getElementById(%s);
   if (t) {
     var p = t.previousElementSibling;
-    if (p && p.dataset.suspense === '%s') {
+    if (p && p.dataset.suspense === %s) {
       p.innerHTML = t.innerHTML;
       t.remove();
     }
   }
 })();
-</script>|} id chunk.content id id
+</script>|} (Kirin.Template.html_escape id) chunk.content id_in_script id_in_script
   | Island ->
     let id = Option.value ~default:"island" chunk.id in
     Printf.sprintf {|<script>
 window.__NUXT_ISLANDS__ = window.__NUXT_ISLANDS__ || {};
-window.__NUXT_ISLANDS__['%s'] = %s;
-</script>|} id chunk.content
+window.__NUXT_ISLANDS__[%s] = %s;
+</script>|} (Data.serialize (`String id)) chunk.content
   | Script ->
     Printf.sprintf "<script>%s</script>" chunk.content
   | Flush -> ""

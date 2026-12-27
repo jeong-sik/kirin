@@ -1,3 +1,4 @@
+(* with type user = { password_hash : string } *)
 (** Passwords stored as PBKDF2-HMAC-SHA256 hashes (RFC 8018), each with its
     own salt.
 

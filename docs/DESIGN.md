@@ -72,14 +72,19 @@ type config = {
 
 Kirin does not impose a view layer. It supports:
 
-### HTML (Direct)
+### HTML from functions
+```ocaml
+Kirin.page Kirin.Html.(html [] [ body [] [ h1 [] [ text "Hello" ] ] ])
+```
+
+### HTML from elsewhere
 ```ocaml
 Kirin.html "<h1>Hello</h1>"
 ```
 
-### HTMX (Built-in helper)
+### htmx (library `kirin.htmx`)
 ```ocaml
-Kirin.htmx ~target:"#main" ~swap:"innerHTML" html_content
+Kirin_htmx.respond ~layout part req
 ```
 
 ### JSON API

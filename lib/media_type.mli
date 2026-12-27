@@ -11,6 +11,10 @@
           |> add ~ext:".glb" "model/gltf-binary")
     ]} *)
 
+(** Whether a text is a media type, with parameters or without, such as
+    ["text/css; charset=utf-8"]. *)
+val is_valid : string -> bool
+
 type table
 
 (** Pages, scripts, data, images, fonts, sound, video, documents and archives.

@@ -33,7 +33,7 @@ let test_grpc_logging_interceptor () =
   in
   let results = ref [] in
   let entries =
-    Test_served.entries_of (fun () ->
+    Test_observed.entries_of (fun () ->
       results :=
         List.map call
           [

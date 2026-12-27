@@ -14,9 +14,19 @@ type t = {
 
 exception Gone
 
+(* Why one domain cancels what another one runs. *)
+type why =
+  | Caller_cancelled
+  | Not_held
+
+(* The function sees it as the reason. *)
+exception Let_go of why
+
 let () =
   Printexc.register_printer (function
     | Gone -> Some "Kirin.Owner.Gone: nobody is there any more to run the function"
+    | Let_go Caller_cancelled -> Some "the one who waits for it is cancelled"
+    | Let_go Not_held -> Some "nobody waits for it"
     | _ -> None)
 
 (* The domain alone does not say enough: another thread of it can run in between any two
@@ -24,22 +34,36 @@ let () =
 let this_thread () = Thread.id (Thread.self ())
 let is_here t = this_thread () = t.thread
 
+(* Whether somebody will begin it or refuse it. *)
 let add t call =
   let is_taken =
     Mutex.protect t.lock (fun () ->
       if not t.is_gone then Queue.add call t.waiting;
       not t.is_gone)
   in
-  if is_taken then Eio.Condition.broadcast t.more else call.refuse ()
+  if is_taken then Eio.Condition.broadcast t.more;
+  is_taken
 
+(* All that wait, and at least one. *)
 let next t =
   Eio.Condition.loop_no_mutex t.more (fun () ->
-    Mutex.protect t.lock (fun () -> Queue.take_opt t.waiting))
+    Mutex.protect t.lock (fun () ->
+      if Queue.is_empty t.waiting then None
+      else begin
+        let calls = Queue.create () in
+        Queue.transfer t.waiting calls;
+        Some calls
+      end))
 
+(* A switch that is at its end starts no fiber, and does not say so. *)
+let begin_in ~sw { begins; refuse } =
+  if Option.is_none (Eio.Switch.get_error sw) then Eio.Fiber.fork ~sw begins else refuse ()
+
+(* One call for each turn would not do: when a fiber of this domain computes for 10 ms at a
+   time, that would be a hundred calls in a second. With more than that the line gets longer
+   and longer, until nobody waits any more for the call whose turn it is. *)
 let rec serve t ~sw =
-  let { begins; refuse } = next t in
-  (* A switch that is at its end starts no fiber, and does not say so. *)
-  if Option.is_none (Eio.Switch.get_error sw) then Eio.Fiber.fork ~sw begins else refuse ();
+  Queue.iter (begin_in ~sw) (next t);
   (* Other domains can send calls without end. The fibers of this one have their turn too. *)
   Eio.Fiber.yield ();
   serve t ~sw
@@ -85,67 +109,173 @@ let with_here fn =
   let use () = Fun.protect (fun () -> fn t) ~finally:(Eio.Promise.resolve end_it) in
   snd (Eio.Fiber.pair serve use)
 
-type state =
-  | Waiting
+type 'a state =
+  | Waiting of (unit -> 'a)
   | Running
-  | Taken_back  (* it never runs *)
+  | Refused  (* it never runs *)
 
-type 'a outcome =
-  | Returned of 'a
-  | Raised of exn * Printexc.raw_backtrace
-  | Has_gone
+(* A function that one domain runs, and another one waits for. *)
+type 'a work = {
+  state : 'a state Atomic.t;
+  outcome : 'a Eio.Promise.or_exn;
+  set_outcome : ('a, exn) result Eio.Promise.u;
+  (* That of the exception in [outcome]. It is there before the outcome is. *)
+  mutable backtrace : Printexc.raw_backtrace option;
+  (* Only the domain where the function runs uses these two. *)
+  mutable context : Eio.Cancel.t option;  (* that of the function, while it runs *)
+  mutable cancelled : why option;  (* when the other domain wanted that *)
+}
 
-let result = function
-  | Returned value -> value
-  | Raised (exn, backtrace) -> Printexc.raise_with_backtrace exn backtrace
-  | Has_gone -> raise Gone
-
-(* What the function sees as the reason when its caller is cancelled. *)
-exception Caller_cancelled
-
-let call_there t fn =
-  (* A thread without an event loop cannot wait. It hears so before anything is done. *)
-  Eio.Fiber.check ();
-  let fn = Provided.carried (Span.carried (Exchange.carried fn)) in
-  let state = Atomic.make Waiting in
-  let goes_on_to next = Atomic.compare_and_set state Waiting next in
+let work state =
   let outcome, set_outcome = Eio.Promise.create () in
-  (* Of the function while it runs. Only the domain of [t] uses it. *)
-  let context = ref None in
-  let begins () =
-    if goes_on_to Running then begin
-      let outcome =
-        match
-          Eio.Cancel.sub (fun own ->
-            context := Some own;
-            fn ())
-        with
-        | value -> Returned value
-        (* This fiber itself is cancelled: the switch of [t] ends with an error. *)
-        | exception Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> Has_gone
-        | exception exn -> Raised (exn, Printexc.get_raw_backtrace ())
-      in
-      context := None;
-      Eio.Promise.resolve set_outcome outcome
-    end
-  in
-  let refuse () = if goes_on_to Taken_back then Eio.Promise.resolve set_outcome Has_gone in
-  let cancel () = Option.iter (fun own -> Eio.Cancel.cancel own Caller_cancelled) !context in
-  add t { begins; refuse };
-  match Eio.Promise.await outcome with
-  | outcome -> result outcome
-  | exception exn -> (
-      let backtrace = Printexc.get_raw_backtrace () in
-      let is_cancelled () = Printexc.raise_with_backtrace exn backtrace in
-      if goes_on_to Taken_back then is_cancelled ()
-      else begin
-        (* It may use what belongs to the caller, so the caller cannot go on before it has
-           ended. When nobody takes this call any more, it is cancelled already. *)
-        add t { begins = cancel; refuse = ignore };
-        match Eio.Cancel.protect (fun () -> Eio.Promise.await outcome) with
-        | Raised (Eio.Cancel.Cancelled _, _) | Has_gone -> is_cancelled ()
-        (* What it has done is done, as if the caller had called it here. *)
-        | (Returned _ | Raised _) as outcome -> result outcome
-      end)
+  {
+    state = Atomic.make state;
+    outcome;
+    set_outcome;
+    backtrace = None;
+    context = None;
+    cancelled = None;
+  }
 
-let run t fn = if is_here t then fn () else call_there t fn
+(* The function, for the first who asks. From then on nobody keeps it: with a handler it has
+   the whole body of a request, and a call that was taken back stays in the line for a while. *)
+let leaves_the_line work ~as_:state =
+  match Atomic.get work.state with
+  | Waiting fn as waiting when Atomic.compare_and_set work.state waiting state -> Some fn
+  | Waiting _ | Running | Refused -> None
+
+(* Whether it was in time. *)
+let refuse work =
+  let is_in_time = Option.is_some (leaves_the_line work ~as_:Refused) in
+  if is_in_time then Eio.Promise.resolve_error work.set_outcome Gone;
+  is_in_time
+
+(* Runs it in this fiber. *)
+let outcome_of work fn =
+  let outcome =
+    match
+      Eio.Cancel.sub (fun own ->
+        work.context <- Some own;
+        fn ())
+    with
+    | value -> Ok value
+    | exception exn ->
+      work.backtrace <- Some (Printexc.get_raw_backtrace ());
+      Error exn
+  in
+  work.context <- None;
+  outcome
+
+(* The same in a fiber that is only there for this. *)
+let carry_out work fn =
+  Eio.Promise.resolve work.set_outcome
+    (match outcome_of work fn with
+     (* This fiber itself is cancelled: the switch of the domain ends with an error. *)
+     | Error (Eio.Cancel.Cancelled _) when Eio.Fiber.is_cancelled () -> Error Gone
+     | outcome -> outcome)
+
+let raise_again work exn =
+  match work.backtrace with
+  | Some backtrace -> Printexc.raise_with_backtrace exn backtrace
+  | None -> raise exn
+
+(* When nobody takes this call any more, what runs there is cancelled already. *)
+let cancel t work why =
+  let begins () =
+    Option.iter
+      (fun own ->
+        work.cancelled <- Some why;
+        Eio.Cancel.cancel own (Let_go why))
+      work.context
+  in
+  ignore (add t { begins; refuse = ignore } : bool)
+
+(* When the one who waits is cancelled, then so is the function. It may use what belongs to
+   whoever waits, so nobody goes on before it has ended. *)
+let await_outcome t work =
+  match Eio.Promise.await work.outcome with
+  | outcome -> outcome
+  | exception Eio.Cancel.Cancelled _ ->
+    if not (refuse work) then cancel t work Caller_cancelled;
+    Eio.Cancel.protect (fun () -> Eio.Promise.await work.outcome)
+
+(* [fn], for which all that is known here is known in every fiber. *)
+let carried fn = Provided.carried (Span.carried (Exchange.carried fn))
+
+(* -- With a result ---------------------------------------------------------- *)
+
+let apart t fn =
+  (* A thread without an event loop cannot wait, and a caller that is cancelled does not.
+     They hear so before anything is done. *)
+  Eio.Fiber.check ();
+  let work = work (Waiting fn) in
+  let refuse () = ignore (refuse work : bool) in
+  let begins () = Option.iter (carry_out work) (leaves_the_line work ~as_:Running) in
+  if not (add t { begins; refuse }) then refuse ();
+  match await_outcome t work with
+  (* What it has done is done, also for a caller that is cancelled, as if that one had called
+     it here. *)
+  | Ok value -> value
+  | Error exn ->
+    (match exn with
+     (* When the caller is cancelled, these two only follow from that. *)
+     | Eio.Cancel.Cancelled _ | Gone -> Eio.Fiber.check ()
+     | _ -> ());
+    raise_again work exn
+
+let run t fn = if is_here t then fn () else apart t (carried fn)
+
+let send t fn = ignore (add t { begins = fn; refuse = ignore } : bool)
+
+(* -- Without waiting ---------------------------------------------------------- *)
+
+let check_here t =
+  if not (is_here t) then
+    invalid_arg "Kirin: this belongs to the handler, and is called in another domain than its own"
+
+(* Whether [held_by] is there to hear of [work], which runs here. *)
+let ask t work ~held_by ~wait hold =
+  let let_go () = cancel t work Not_held in
+  let begins () =
+    let is_held = ref false in
+    hold (fun () -> is_held := true; wait ());
+    if not !is_held then let_go ()
+  in
+  add held_by { begins = carried begins; refuse = let_go }
+
+(* Returns when all that is in the line now has begun, or never will. *)
+let let_them_begin t =
+  let have_begun, set_have_begun = Eio.Promise.create () in
+  let pass () = Eio.Promise.resolve set_have_begun () in
+  if add t { begins = pass; refuse = pass } then Eio.Promise.await have_begun
+
+let start ~sw t fn ~held_by hold =
+  check_here t;
+  let work = work Running in
+  let wait () =
+    match await_outcome t work with
+    | Error Gone -> raise Gone
+    (* The last thing that [fn] has done may be to start another function. That one has to be
+       held before this one is let go: a server that stops waits for nothing else. *)
+    | Ok _ | Error _ -> let_them_begin held_by
+  in
+  (* On a switch that is at its end no fiber would begin. *)
+  if Option.is_none (Eio.Switch.get_error sw) && ask t work ~held_by ~wait hold then begin
+    Eio.Fiber.fork ~sw (fun () -> carry_out work fn);
+    Some work.outcome
+  end
+  else None
+
+let stay t fn ~held_by hold =
+  check_here t;
+  let work = work Running in
+  let wait () = ignore (await_outcome t work : (unit, exn) result) in
+  if not (ask t work ~held_by ~wait hold) then raise Gone;
+  let outcome = outcome_of work fn in
+  Eio.Promise.resolve_ok work.set_outcome ();
+  match outcome, work.cancelled with
+  | Ok value, _ -> Some value
+  (* When this fiber itself is cancelled, that comes first. *)
+  | Error _, Some Caller_cancelled when not (Eio.Fiber.is_cancelled ()) -> None
+  | Error _, Some Not_held when not (Eio.Fiber.is_cancelled ()) -> raise Gone
+  | Error exn, (Some _ | None) -> raise_again work exn

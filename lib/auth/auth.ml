@@ -1,5 +1,6 @@
 module Request = Kirin.Request
 module Response = Kirin.Response
+module Api = Kirin.Api
 module Field = Kirin_http.Field
 
 type refusal =
@@ -10,6 +11,7 @@ type refusal =
 type 'p check = {
   reads : string list;  (* names of request headers *)
   challenges : Request.t -> string list;  (* for the WWW-Authenticate of a 401 *)
+  credentials : Api.credentials list option;  (* [None] when nobody has said what they are *)
   run : Request.t -> ('p, refusal) result;
 }
 
@@ -42,10 +44,15 @@ let check_name ~fn name =
 
 (* {1 Checks} *)
 
-let make ~reads ~challenge:how run =
+let make ?credentials ~reads ~challenge:how run =
   List.iter (check_name ~fn:"make") reads;
   let challenge = challenge ~fn:"make" how in
-  { reads; challenges = (fun _ -> [ challenge ]); run }
+  let credentials =
+    match credentials, List.map String.lowercase_ascii reads with
+    | None, [ "authorization" ] -> Some [ Api.Authorization (fst how) ]
+    | (Some _ | None), _ -> credentials
+  in
+  { reads; challenges = (fun _ -> [ challenge ]); credentials; run }
 
 (* RFC 6750 section 2.1. The name of a scheme ignores case (RFC 9110 section 11.1). *)
 let bearer_token req =
@@ -67,11 +74,12 @@ let bearer ?(parameters = [ ("realm", "api") ]) verify =
     reads = [ "Authorization" ];
     challenges =
       (fun req -> [ (if Option.is_some (bearer_token req) then with_token else without_token) ]);
+    credentials = Some [ Api.Authorization "Bearer" ];
     run = (fun req -> Option.fold (bearer_token req) ~none:(Error Unknown) ~some:verify);
   }
 
 let api_key ?(header = "X-API-Key") verify =
-  make ~reads:[ header ]
+  make ~credentials:[ Api.Header header ] ~reads:[ header ]
     ~challenge:("ApiKey", [ ("header", header) ])
     (fun req -> Option.fold (Request.header header req) ~none:(Error Unknown) ~some:verify)
 
@@ -90,9 +98,15 @@ let first checks =
       | Error another, Unknown -> attempt another req rest
       | Error _, (Forbidden | Answer _) -> attempt refusal req rest)
   in
+  let with_those_of check others =
+    match check.credentials, others with
+    | Some credentials, Some others -> Some (credentials @ others)
+    | None, _ | _, None -> None
+  in
   {
     reads = List.concat_map (fun check -> check.reads) checks |> List.sort_uniq String.compare;
     challenges = (fun req -> List.concat_map (fun check -> check.challenges req) checks);
+    credentials = List.fold_right with_those_of checks (Some []);
     run = (fun req -> attempt Unknown req checks);
   }
 
@@ -146,6 +160,12 @@ let require ?login check handler =
     match check.run req with
     | Ok principal -> handler principal req
     | Error refusal -> refuse ?login check req refusal)
+
+let input check =
+  match check.credentials with
+  | Some credentials -> Api.custom ~credentials (require check)
+  | None ->
+    invalid_arg "Auth.input: a document cannot say what this check reads. Auth.make takes ~credentials"
 
 let optional check handler req =
   let change, handler =

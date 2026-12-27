@@ -81,7 +81,7 @@ let check_time name expected at =
   if at < expected || at > expected +. 1.1 then Alcotest.failf "%s: at %g, not at %g" name at expected
 
 let time_of text (c : C.t) =
-  match List.find_opt (fun (_, bytes) -> T.contains bytes text) (List.rev c.writes) with
+  match List.find_opt (fun (_, bytes) -> T.contains bytes text) (C.writes c) with
   | Some (at, _) -> at
   | None -> Alcotest.failf "no %S in %S" text (C.received c)
 
@@ -209,7 +209,7 @@ let a_slow_client () =
   c.sleep 20.;
   check_ended "the work is done" (Some "done") ended;
   Alcotest.(check bool) "the client has not got all of it" false (has_ended c);
-  C.take c max_int;
+  C.take_only c max_int;
   c.sleep 1.;
   match List.rev (events c) with
   | answer :: last :: before ->

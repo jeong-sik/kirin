@@ -38,7 +38,8 @@ type running = {
   parent_id : string option;
   now : unit -> int;
   began : int;
-  mutable attributes : (string * value) list;  (* the last one first, each name once *)
+  (* The last one first, each name once. Two domains can add some at the same time. *)
+  attributes : (string * value) list Atomic.t;
   mutable error : string option;
 }
 
@@ -148,11 +149,13 @@ let begin_span ~now ~began tracer (parent : Trace_context.t option) =
     | None -> new_trace tracer
   in
   let parent_id = Option.map (fun (parent : Trace_context.t) -> parent.span_id) parent in
-  { context; parent_id; now; began; attributes = []; error = None }
+  { context; parent_id; now; began; attributes = Atomic.make []; error = None }
 
-let add_to running attributes =
+let rec add_to running attributes =
   let add all (name, value) = (name, value) :: List.remove_assoc name all in
-  running.attributes <- List.fold_left add running.attributes attributes
+  let before = Atomic.get running.attributes in
+  let after = List.fold_left add before attributes in
+  if not (Atomic.compare_and_set running.attributes before after) then add_to running attributes
 
 (* [error] counts more than what the span has said of itself. *)
 let end_span tracer running ~ended ?error kind name =
@@ -163,7 +166,7 @@ let end_span tracer running ~ended ?error kind name =
     record tracer
       {
         trace_id; span_id; parent_id; state; name; kind; began; ended;
-        attributes = List.rev attributes;
+        attributes = List.rev (Atomic.get attributes);
         error = Option.map (Log_text.cut ~at:Log_text.max_from_client) error;
       }
 

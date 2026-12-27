@@ -28,7 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-        ocaml-compiler: ['5.2', '5.4']
+        # The oldest and the newest. Some of the jobs below have 5.4.
+        ocaml-compiler: ['5.2', '5.5']
 
     runs-on: ${{ matrix.os }}
 
@@ -103,37 +104,48 @@ jobs:
         pgbouncer -q -d "$dir/pgbouncer.ini"
         echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
 
-    # Eio has two backends for Linux. The one for macOS also runs in containers that
-    # do not allow io_uring, as those of Docker by default.
+    # Eio has two backends for Linux. Both are named here: without a name it takes posix
+    # where io_uring is not allowed, and nobody would notice. posix is also the one for
+    # macOS, and for containers that do not allow io_uring, as those of Docker by default.
     - name: Run tests
       env:
-        EIO_BACKEND: ${{ matrix.ocaml-compiler == '5.2' && 'posix' || '' }}
+        EIO_BACKEND: ${{ matrix.ocaml-compiler == '5.2' && 'posix' || runner.os == 'Linux' && 'io-uring' || '' }}
       run: opam exec -- dune runtest --release
 
     - name: Build documentation
       run: opam exec -- dune build --release @doc
 
     - name: Check WebSockets with the Autobahn test suite
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       run: |
         opam exec -- dune build ./test/autobahn/echo_server.exe
         test/autobahn/run.sh
 
     - name: Set up Node
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/setup-node@v4
       with:
         node-version: 22
 
-    - name: Check WebRTC signaling with pages in a browser
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+    - name: Check WebRTC signaling, htmx and the page of an API in a browser
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       timeout-minutes: 5
       run: |
-        opam exec -- dune build ./examples/webrtc_chat/main.exe
+        opam exec -- dune build ./examples/webrtc_chat/main.exe \
+          ./examples/shopping_list/main.exe ./test/browser/htmx_page.exe \
+          ./examples/api/main.exe
         node test/browser/webrtc_chat.mjs
+        node test/browser/htmx.mjs
+        node test/browser/api.mjs
+
+    - name: Check an OpenAPI document with the JSON Schema of the standard
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
+      run: |
+        opam exec -- dune exec ./test/openapi/print_document.exe > "$RUNNER_TEMP/openapi.json"
+        npx --yes --package @seriousme/openapi-schema-validator@2.12.0 validate-api "$RUNNER_TEMP/openapi.json"
 
     - name: Check HTTP/2 and TLS with h2spec, Node, curl and OpenSSL
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       timeout-minutes: 10
       env:
         H2SPEC: ${{ runner.temp }}/h2spec
@@ -147,20 +159,20 @@ jobs:
         node test/http2/check.mjs
 
     - name: Keep the report of the test suite
-      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/upload-artifact@v4
       with:
         name: autobahn
         path: _build/autobahn
 
     - name: Check MCP with its conformance suite
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       run: |
         opam exec -- dune build ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
         test/mcp_conformance/run.sh
 
     - name: Keep the results of the conformance suite
-      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/upload-artifact@v4
       with:
         name: mcp-conformance
@@ -234,13 +246,19 @@ jobs:
         kill $!
         wait $!
 
+    # One of the examples has tests, and they need Alcotest.
     - name: Install the other packages
-      run: opam install . -y
+      run: opam install . alcotest -y
 
     - name: Build all examples
       run: |
         cp -r examples/. "$RUNNER_TEMP/programs"
+        # In this repository a test belongs to a package. Here there is none.
+        sed -i '/^ (package kirin-testing)$/d' "$RUNNER_TEMP/programs/http_client/dune"
         opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+    - name: Run the tests of an example
+      run: opam exec -- dune runtest --root "$RUNNER_TEMP/programs"
 
   # Each opam file names the libraries that the dune files of its package use. This tool
   # needs an older dune than the other jobs have, so it is installed together with it.
@@ -277,7 +295,7 @@ jobs:
       OPAMUPGRADECRITERIA: +removed,+count[version-lag,solution]
       # Without kirin-grpc and kirin-webrtc: what they need does not say which versions of
       # its own libraries are too old.
-      PACKAGES: kirin,kirin-tls,kirin-client,kirin-oauth,kirin-db,kirin-postgresql,kirin-graphql,kirin-browser
+      PACKAGES: kirin,kirin-tls,kirin-client,kirin-testing,kirin-oauth,kirin-db,kirin-postgresql,kirin-graphql,kirin-browser
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -289,7 +307,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        opam install ./kirin{,-tls,-client,-oauth,-db,-postgresql,-graphql,-browser}.opam --deps-only --with-test -y
+        opam install ./kirin{,-tls,-client,-testing,-oauth,-db,-postgresql,-graphql,-browser}.opam --deps-only --with-test -y
         opam list --installed --columns=name,version
 
     - name: Build

@@ -289,7 +289,7 @@ let early_response () =
       check_seconds (name ^ ": the connection is closed") 0. (await_closed first);
       Alcotest.(check (option (float 0.)))
         (name ^ ": without a goodbye inside of a request")
-        None first.goodbye_at;
+        None (goodbye_at first);
       check_hello (name ^ ": the next request") (Client.get client url);
       check_int (name ^ ": uses another one") 2 (count server))
     [ "the answer is there", Fun.id; "also when the connection breaks", breaking ]

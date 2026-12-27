@@ -1,10 +1,15 @@
+; A test belongs to the package that needs the most. test_client, test_served and
+; test_frames use kirin-testing, so a test with one of them belongs to that package. kirin
+; cannot need it, not even for its tests: opam would have to install each before the other.
+; test_observed, test_responses and test_socket need no more than kirin.
+
 (test
  (name test_kirin)
  (package kirin)
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
           test_template_suite test_query_suite test_secure_random_suite)
- (libraries kirin alcotest eio eio.mock eio_main str test_served unix))
+ (libraries kirin alcotest eio eio.mock eio_main str unix))
 
 (test
  (name test_health)
@@ -22,11 +27,17 @@
 ; tests of other packages too.
 
 (tests
- (names test_auth test_session test_signed test_cross_origin)
+ (names test_auth test_session test_signed)
  (package kirin)
- (modules test_auth test_session test_signed test_cross_origin auth_support cookie_jar)
- (libraries kirin kirin.auth test_responses test_served alcotest base64 digestif eio eio.mock
+ (modules test_auth test_session test_signed auth_support cookie_jar)
+ (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock
   fmt http qcheck-core qcheck-alcotest yojson))
+
+(test
+ (name test_cross_origin)
+ (package kirin-testing)
+ (modules test_cross_origin auth_support)
+ (libraries kirin test_responses test_served alcotest eio eio.mock http))
 
 (test
  (name test_password)
@@ -35,18 +46,29 @@
  (libraries kirin.auth base64 alcotest eio eio_main))
 
 (tests
- (names test_mcp test_mcp_requests test_mcp_http test_mcp_stdio)
+ (names test_mcp test_mcp_requests test_mcp_stdio)
  (package kirin)
- (modules mcp_messages mcp_client test_mcp test_mcp_requests test_mcp_http
-  test_mcp_stdio)
+ (modules mcp_messages mcp_client test_mcp test_mcp_requests test_mcp_stdio)
  (libraries kirin kirin.auth kirin.mcp alcotest cstruct eio eio.mock eio.unix
-  eio_main fmt http mtime test_client test_responses test_served test_socket unix yojson))
+  eio_main fmt http mtime test_responses yojson))
 
 (test
- (name test_openapi)
+ (name test_mcp_http)
+ (package kirin-testing)
+ (modules mcp_messages test_mcp_http)
+ (libraries kirin kirin.mcp alcotest eio eio_main fmt test_client test_responses test_served
+  test_socket unix yojson))
+
+; Routes that say what they read and answer. json_schema.ml reads their document,
+; and any_schema.ml generates schemas and values.
+
+(tests
+ (names test_api test_api_mistakes test_api_qcheck test_openapi)
  (package kirin)
- (modules test_openapi)
- (libraries kirin alcotest str))
+ (modules test_api test_api_mistakes test_api_qcheck test_openapi any_schema
+          json_schema)
+ (libraries kirin kirin.http alcotest http openapi_routes qcheck-core qcheck-alcotest
+  test_responses yojson))
 
 (test
  (name test_i18n)
@@ -70,7 +92,21 @@
  (name test_json)
  (package kirin)
  (modules test_json)
- (libraries kirin alcotest fmt qcheck-core qcheck-alcotest yojson))
+ (libraries kirin alcotest fmt qcheck-core qcheck-alcotest str yojson))
+
+; HTML from functions. markup reads it back like a browser.
+
+(tests
+ (names test_html test_html_names test_url)
+ (package kirin)
+ (modules test_html test_html_names test_url)
+ (libraries kirin kirin.http test_markup alcotest qcheck-core qcheck-alcotest yojson))
+
+(test
+ (name test_html_examples)
+ (package kirin)
+ (modules test_html_examples)
+ (libraries kirin kirin.htmx test_markup alcotest yojson))
 
 (test
  (name test_urlencoded)
@@ -86,27 +122,28 @@
 
 (test
  (name test_schema)
- (package kirin)
+ (package kirin-testing)
  (modules test_schema)
  (libraries kirin kirin.http test_client alcotest fmt http yojson))
-
-(test
- (name test_testing)
- (package kirin)
- (modules test_testing)
- (libraries kirin alcotest str unix))
 
 (test
  (name test_react)
  (package kirin)
  (modules test_react temp_files)
- (libraries kirin kirin.react alcotest str unix))
+ (libraries kirin kirin.react test_markup alcotest str unix yojson))
+
+; The pages of examples/shopping_list.
+(test
+ (name test_shopping_list)
+ (package kirin)
+ (modules test_shopping_list)
+ (libraries http kirin shopping_list test_markup alcotest))
 
 (test
  (name test_htmx)
  (package kirin)
  (modules test_htmx)
- (libraries kirin kirin.htmx alcotest str))
+ (libraries http kirin kirin.htmx test_markup alcotest str yojson))
 
 (test
  (name test_trpc)
@@ -180,6 +217,15 @@
  (modules test_remix)
  (libraries kirin kirin.remix alcotest str unix))
 
+; What the adapters for frontends write into pages for scripts.
+(test
+ (name test_script_data)
+ (package kirin)
+ (modules test_script_data)
+ (libraries kirin kirin.alpine kirin.angular kirin.astro kirin.lit kirin.preact
+  kirin.qwik kirin.react kirin.remix kirin.solid kirin.svelte kirin.tanstack
+  kirin.vue test_markup test_responses alcotest yojson))
+
 (test
  (name test_streaming)
  (package kirin)
@@ -244,21 +290,21 @@
 
 (test
  (name test_trace)
- (package kirin)
+ (package kirin-testing)
  (modules test_trace)
  (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_frames test_responses
             test_served unix yojson))
 
 (test
  (name test_observability_examples)
- (package kirin)
+ (package kirin-testing)
  (modules test_observability_examples)
  (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_responses test_served
             yojson))
 
 (test
  (name test_trace_context)
- (package kirin)
+ (package kirin-testing)
  (modules test_trace_context)
  (libraries kirin alcotest test_client test_responses test_served))
 
@@ -283,13 +329,13 @@
 
 (test
  (name test_websocket)
- (package kirin)
+ (package kirin-testing)
  (modules test_websocket)
  (libraries kirin alcotest base64 eio fmt test_client test_frames test_responses))
 
 (test
  (name test_signaling)
- (package kirin)
+ (package kirin-testing)
  (modules test_signaling)
  (libraries kirin alcotest eio eio_main fmt qcheck-core qcheck-alcotest str test_client
   test_frames yojson))
@@ -302,19 +348,19 @@
 
 (test
  (name test_sse)
- (package kirin)
+ (package kirin-testing)
  (modules test_sse)
  (libraries kirin alcotest eio fmt qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
  (name test_router)
- (package kirin)
+ (package kirin-testing)
  (modules test_router)
  (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
  (name test_finished)
- (package kirin)
+ (package kirin-testing)
  (modules test_finished)
  (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
 
@@ -322,50 +368,50 @@
  (name test_metrics)
  (package kirin)
  (modules test_metrics)
- (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_served))
+ (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_observed))
 
 (test
  (name test_server_metrics)
- (package kirin)
+ (package kirin-testing)
  (modules test_server_metrics)
  (libraries kirin alcotest test_client test_frames test_served unix))
 
-(test
- (name test_owner)
+(tests
+ (names test_owner test_owner_requests)
  (package kirin)
- (modules test_owner stream_body)
- (libraries kirin kirin.http alcotest eio eio.unix eio_main test_responses test_served
+ (modules owner_support stream_body test_owner test_owner_requests)
+ (libraries kirin kirin.http alcotest eio eio.unix eio_main test_observed test_responses
   unix))
 
 (test
  (name test_server_load)
- (package kirin-client)
+ (package kirin-testing)
  (modules test_server_load)
  (libraries kirin kirin-client alcotest eio eio_main fmt http test_client test_responses
   test_served))
 
 (test
  (name test_server_tls)
- (package kirin)
+ (package kirin-testing)
  (modules test_server_tls)
  (libraries kirin kirin.http alcotest eio test_client test_responses test_served yojson))
 
 (test
  (name test_https)
- (package kirin-client)
+ (package kirin-testing)
  (modules test_https)
  (libraries kirin kirin-client kirin-tls alcotest domain-name eio eio_main fmt http ptime
   ptime.clock.os test_frames test_responses test_served tls uri x509))
 
 (test
  (name test_provide)
- (package kirin)
+ (package kirin-testing)
  (modules test_provide)
  (libraries kirin alcotest eio test_client test_served))
 
 (test
  (name test_request_id)
- (package kirin)
+ (package kirin-testing)
  (modules test_request_id)
  (libraries kirin alcotest eio http test_client test_responses test_served unix))
 
@@ -389,7 +435,7 @@
 
 (test
  (name test_hosts)
- (package kirin)
+ (package kirin-testing)
  (modules test_hosts)
  (libraries kirin alcotest test_responses test_served))
 

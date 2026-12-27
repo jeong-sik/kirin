@@ -21,8 +21,8 @@ depends: [
   "base64" {>= "3.4"}
   "alcotest" {>= "1.7.0" & with-test}
   "fmt" {with-test}
+  "kirin-testing" {= version & with-test}
   "bigstringaf" {with-test}
-  "cstruct" {with-test}
   "decompress" {with-test}
   "mtime" {with-test}
   "odoc" {with-doc}

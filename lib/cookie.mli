@@ -74,6 +74,9 @@ val make :
   string ->
   t
 
+(** The name that {!make} was given. *)
+val name : t -> string
+
 (** [get cookie req] is the value that {!set} was given, or [None] when the
     request does not carry the cookie. The value comes from the client, who
     can send anything.

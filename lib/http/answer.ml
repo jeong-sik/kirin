@@ -187,7 +187,7 @@ let write_body t ~length ~await_turn write send =
     | Some _ | None -> ()
   in
   let send chunk =
-    if !ended then invalid_arg "Response body: send called after the body ended";
+    if !ended then Response.too_late_to_send ();
     written := !written + String.length chunk;
     require (fun declared -> !written <= declared);
     send chunk

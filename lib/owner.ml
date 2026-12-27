@@ -14,42 +14,32 @@ let here ~sw = { calls = Calls.here ~sw; sw; timers = None }
 let run t fn = Calls.run t.calls fn
 
 let timers t of_connection =
-  Option.map
-    (fun of_connection ->
-      match t.timers with
-      | Some timers -> timers
-      | None ->
-        let timers = Timers.beside ~sw:t.sw of_connection in
-        t.timers <- Some timers;
-        timers)
-    of_connection
+  let create of_connection =
+    if Option.is_none t.timers then t.timers <- Some (Timers.beside ~sw:t.sw of_connection)
+  in
+  if Option.is_none t.timers then
+    (* They live as long as the owner, and must not keep what belongs to the first request. *)
+    Option.iter (fun timers -> Calls.apart t.calls (fun () -> create timers)) of_connection;
+  t.timers
 
-(* [streamed] belongs to the domain that calls this. *)
-let write_there t write (streamed : Response.streamed) =
-  Calls.with_here @@ fun back ->
-  run t @@ fun () ->
-  write
-    {
-      streamed with
-      send = (fun text -> Calls.run back (fun () -> streamed.send text));
-      await_turn = (fun () -> Calls.run back streamed.await_turn);
-      timers = timers t streamed.timers;
-    }
+(* [req] is that of the connection. *)
+let elsewhere t handle req =
+  ignore (Request.body req : string);
+  let from_there = Crossing.from t.calls ~timers:(timers t) in
+  match
+    run t @@ fun () ->
+    let timers = timers t (Request.timers req) in
+    handle (Request.Private.moved ~sw:t.sw ~to_:t.calls ~timers req)
+  with
+  | response -> from_there response
+  | exception exn ->
+    let backtrace = Printexc.get_raw_backtrace () in
+    (match Request.Private.failure req with
+     (* The response to [exn] is there already, and goes the same way. *)
+     | Some (same, response) when same == exn ->
+       Request.Private.set_failure (Some (exn, from_there response)) req
+     | Some _ | None -> ());
+    Printexc.raise_with_backtrace exn backtrace
 
 let handler t handle req =
-  if Calls.is_here t.calls then handle req
-  else begin
-    ignore (Request.body req : string);
-    let response : Response.t =
-      run t @@ fun () ->
-      handle (Request.Private.moved ~to_:t.calls ~timers:(timers t (Request.timers req)) req)
-    in
-    match response.body with
-    | String _ | Problem _ -> response
-    | Stream { length; write } ->
-      { response with body = Stream { length; write = write_there t write } }
-    | Upgrade _ ->
-      invalid_arg
-        "Kirin.Owner.handler: a connection cannot be taken over in another domain than its own. \
-         Keep this route out of here, and call Kirin.Owner.run for what it needs."
-  end
+  if Calls.is_here t.calls then handle req else elsewhere t handle req
