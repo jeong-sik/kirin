@@ -1,0 +1,427 @@
+{
+ "programs": {
+  "lib/calls.ml": [
+   [
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/owner.ml": [
+   [
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/provided.ml": [
+   [
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/server.ml": [
+   [
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "a call to nobody waits",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "else call.refuse ()",
+     "new": "else ()"
+    }
+   ]
+  },
+  {
+   "name": "the end forgets who waits",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "List.iter (fun { refuse; _ } -> refuse ()) left",
+     "new": "ignore left"
+    }
+   ]
+  },
+  {
+   "name": "the end is not noted",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "      t.is_gone <- true;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "nobody else has a turn",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Fiber.yield ();\n  serve t ~sw\n",
+     "new": "  serve t ~sw\n"
+    }
+   ]
+  },
+  {
+   "name": "a call for a switch at its end",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "if Option.is_none (Eio.Switch.get_error sw) then Eio.Fiber.fork ~sw begins else refuse ();",
+     "new": "ignore refuse; Eio.Fiber.fork ~sw begins;"
+    }
+   ]
+  },
+  {
+   "name": "an owner of another domain",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Switch.check sw;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a thread counts as its domain",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Thread.id (Thread.self ())",
+     "new": "(Domain.self () :> int)"
+    }
+   ]
+  },
+  {
+   "name": "who is not there yet runs all the same",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "if goes_on_to Taken_back then is_cancelled ()",
+     "new": "if false then is_cancelled ()"
+    }
+   ]
+  },
+  {
+   "name": "the function does not hear of it",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        add t { begins = cancel; refuse = ignore };\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the caller does not wait for the end",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        add t { begins = cancel; refuse = ignore };\n",
+     "new": "        add t { begins = cancel; refuse = ignore };\n        if true then is_cancelled () else\n"
+    }
+   ]
+  },
+  {
+   "name": "a result in spite of it is lost",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "| (Returned _ | Raised _) as outcome -> result outcome",
+     "new": "| Returned _ | Raised _ -> is_cancelled ()"
+    }
+   ]
+  },
+  {
+   "name": "the request does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "(Span.carried (Exchange.carried fn))",
+     "new": "(Span.carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "the span does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "(Span.carried (Exchange.carried fn))",
+     "new": "(Exchange.carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "what is provided does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Provided.carried (Span",
+     "new": "Fun.id (Span"
+    }
+   ]
+  },
+  {
+   "name": "a thread without a loop",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Fiber.check ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an owner that fails",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        | exception Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> Has_gone\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a way back that ends too early",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    Eio.Cancel.protect @@ fun () ->\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a way back that never ends",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "~finally:(Eio.Promise.resolve end_it)",
+     "new": "~finally:ignore"
+    }
+   ]
+  },
+  {
+   "name": "the oldest one counts",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "List.fold_left around fn bindings",
+     "new": "List.fold_left around fn (List.rev bindings)"
+    }
+   ]
+  },
+  {
+   "name": "what is provided goes one step",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "fun () -> Eio.Fiber.with_binding all bindings fn",
+     "new": "fn"
+    }
+   ]
+  },
+  {
+   "name": "pieces from another domain",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "      send = (fun text -> Calls.run back (fun () -> streamed.send text));\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "turns from another domain",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "      await_turn = (fun () -> Calls.run back streamed.await_turn);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the clock of the server in a stream",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "      timers = timers t streamed.timers;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the clock of the server in a handler",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "~timers:(timers t (Request.timers req))",
+     "new": "~timers:(Request.timers req)"
+    }
+   ]
+  },
+  {
+   "name": "the body is not read before",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "    ignore (Request.body req : string);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a new clock each time",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "        t.timers <- Some timers;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "at home it goes the long way",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "if Calls.is_here t.calls then handle req",
+     "new": "if false then handle req"
+    }
+   ]
+  },
+  {
+   "name": "the limit from another domain",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "set = (fun seconds -> back (fun () -> time.set seconds));",
+     "new": "set = time.set;"
+    }
+   ]
+  },
+  {
+   "name": "a limit around it goes home",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "there (fun () -> fn (time_there inner))",
+     "new": "fn (time_there inner)"
+    }
+   ]
+  },
+  {
+   "name": "the background is at home",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "t.server.background (fun () -> there fn)",
+     "new": "t.server.background fn"
+    }
+   ]
+  },
+  {
+   "name": "the background from another domain",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "back (fun () -> t.server.background (fun () -> there fn))",
+     "new": "t.server.background (fun () -> there fn)"
+    }
+   ]
+  },
+  {
+   "name": "a fork is at home",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "back (fun () -> t.fork (fun () -> there fn))",
+     "new": "back (fun () -> t.fork fn)"
+    }
+   ]
+  },
+  {
+   "name": "a fork from another domain",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "back (fun () -> t.fork (fun () -> there fn))",
+     "new": "t.fork (fun () -> there fn)"
+    }
+   ]
+  },
+  {
+   "name": "the inner owner does not know the outer one",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "        home = Some owner;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a server without a way back",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "Request.of_connection ~server ~exchange ~home request",
+     "new": "ignore home; Request.of_connection ~server ~exchange request"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,21 @@
+name: Deliberate bugs
+on:
+  push:
+    branches: [ fix/review-remarks ]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ load, owner, again ]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/ocaml
+      with:
+        ocaml-compiler: '5.4'
+    - run: opam install . --deps-only --with-test -y
+    - run: opam exec -- python3 .github/probe/run.py .github/probe/${{ matrix.part }}.json
+      env:
+        SECONDS_PER_PROGRAM: ${{ matrix.part == 'again' && 200 || 90 }}

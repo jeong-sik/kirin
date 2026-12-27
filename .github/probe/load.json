@@ -1,0 +1,815 @@
+{
+ "programs": {
+  "lib/disk.ml": [
+   [
+    "test/test_file.exe",
+    "test/test_static.exe"
+   ],
+   [
+    "test/test_server_load.exe"
+   ]
+  ],
+  "lib/http/answer.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/http1.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/load.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/outbox.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/output.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/streams.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/transport.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/http/unsent.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server_load.exe",
+    "test/test_websocket.exe"
+   ],
+   [
+    "test/tls/test_tls.exe",
+    "test/test_server_tls.exe",
+    "test/test_server.exe",
+    "test/test_response_framing.exe"
+   ]
+  ],
+  "lib/representation.ml": [
+   [
+    "test/test_conditional.exe"
+   ],
+   [
+    "test/test_static.exe"
+   ]
+  ],
+  "lib/server_metrics.ml": [
+   [
+    "test/test_server_load.exe",
+    "test/test_server_metrics.exe"
+   ]
+  ],
+  "lib/websocket.ml": [
+   [
+    "test/test_websocket.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "a text counts each time",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "(fun one -> one.text == text)",
+     "new": "(fun _ -> false)"
+    }
+   ]
+  },
+  {
+   "name": "equal texts are the same",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "one.text == text",
+     "new": "String.equal one.text text"
+    }
+   ]
+  },
+  {
+   "name": "texts are added without the lock",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "Mutex.protect t.lock (fun () -> List.map (add t) texts)",
+     "new": "List.map (add t) texts"
+    }
+   ]
+  },
+  {
+   "name": "texts are removed without the lock",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "Mutex.protect t.lock (fun () -> List.iter (remove t) sending))",
+     "new": "List.iter (remove t) sending)"
+    }
+   ]
+  },
+  {
+   "name": "texts stay when it fails",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "Fun.protect fn ~finally:(fun () ->\n      Mutex.protect t.lock (fun () -> List.iter (remove t) sending))",
+     "new": "let result = fn () in\n    Mutex.protect t.lock (fun () -> List.iter (remove t) sending);\n    result"
+    }
+   ]
+  },
+  {
+   "name": "small texts count",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "String.length text >= least",
+     "new": "String.length text >= 0"
+    }
+   ]
+  },
+  {
+   "name": "the least one does not count",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "String.length text >= least",
+     "new": "String.length text > least"
+    }
+   ]
+  },
+  {
+   "name": "a text is gone with the first who has it",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "if one.times = 0 then",
+     "new": "if one.times >= 0 then"
+    }
+   ]
+  },
+  {
+   "name": "texts of the same length are forgotten",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "(one :: others);",
+     "new": "[ one ];"
+    }
+   ]
+  },
+  {
+   "name": "a removed text takes the others with it",
+   "edits": [
+    {
+     "file": "lib/http/unsent.ml",
+     "old": "| others -> Hashtbl.replace t.sending key others",
+     "new": "| _ -> Hashtbl.remove t.sending key"
+    }
+   ]
+  },
+  {
+   "name": "no limit for requests",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "taken < t.max_requests",
+     "new": "taken < max_int"
+    }
+   ]
+  },
+  {
+   "name": "one request more",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "taken < t.max_requests",
+     "new": "taken <= t.max_requests"
+    }
+   ]
+  },
+  {
+   "name": "two domains take one place",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "(Atomic.compare_and_set t.requests taken (taken + 1) || has_taken_place t)",
+     "new": "(Atomic.incr t.requests; true)"
+    }
+   ]
+  },
+  {
+   "name": "both domains go without a place",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "(Atomic.compare_and_set t.requests taken (taken + 1) || has_taken_place t)",
+     "new": "Atomic.compare_and_set t.requests taken (taken + 1)"
+    }
+   ]
+  },
+  {
+   "name": "a place is not given back",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "~finally:(fun () -> Atomic.decr t.requests)",
+     "new": "~finally:ignore"
+    }
+   ]
+  },
+  {
+   "name": "a refused request takes a place",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "else fn (Error (Too_many_requests t.max_requests))",
+     "new": "else begin\n    Atomic.incr t.requests;\n    Fun.protect (fun () -> fn (Error (Too_many_requests t.max_requests)))\n      ~finally:(fun () -> Atomic.decr t.requests)\n  end"
+    }
+   ]
+  },
+  {
+   "name": "room although too much waits",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "if unsent t >= t.max_unsent then",
+     "new": "if false then"
+    }
+   ]
+  },
+  {
+   "name": "room at the limit",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "if unsent t >= t.max_unsent then",
+     "new": "if unsent t > t.max_unsent then"
+    }
+   ]
+  },
+  {
+   "name": "responses that wait are not counted",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "  Atomic.incr t.waiting;\n  Fun.protect\n    (fun () -> while_kept t texts fn)\n    ~finally:(fun () -> Atomic.decr t.waiting)",
+     "new": "  while_kept t texts fn"
+    }
+   ]
+  },
+  {
+   "name": "responses wait for ever",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "~finally:(fun () -> Atomic.decr t.waiting)",
+     "new": "~finally:ignore"
+    }
+   ]
+  },
+  {
+   "name": "only bytes make pressure",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "(share (waiting t) t.max_requests)",
+     "new": "0."
+    }
+   ]
+  },
+  {
+   "name": "only the number makes pressure",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "(share (unsent t) t.max_unsent)",
+     "new": "0."
+    }
+   ]
+  },
+  {
+   "name": "pressure without an end",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "Float.min 1. (",
+     "new": "Float.min infinity ("
+    }
+   ]
+  },
+  {
+   "name": "never swamped",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "let is_swamped t = waiting t >= t.max_requests",
+     "new": "let is_swamped _ = false"
+    }
+   ]
+  },
+  {
+   "name": "swamped one too late",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "waiting t >= t.max_requests",
+     "new": "waiting t > t.max_requests"
+    }
+   ]
+  },
+  {
+   "name": "pressure from the beginning",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "let rises_from = 0.25",
+     "new": "let rises_from = 0."
+    }
+   ]
+  },
+  {
+   "name": "all of it only at the end",
+   "edits": [
+    {
+     "file": "lib/http/load.ml",
+     "old": "let is_highest_at = 0.5",
+     "new": "let is_highest_at = 1."
+    }
+   ]
+  },
+  {
+   "name": "the time goes down at once",
+   "edits": [
+    {
+     "file": "lib/http/transport.ml",
+     "old": "time := Float.max wanted (!time /. 2.);",
+     "new": "time := wanted;"
+    }
+   ]
+  },
+  {
+   "name": "the time never comes back",
+   "edits": [
+    {
+     "file": "lib/http/transport.ml",
+     "old": "time := Float.max wanted (!time /. 2.);",
+     "new": "time := Float.min !time (Float.max wanted (!time /. 2.));"
+    }
+   ]
+  },
+  {
+   "name": "the time does not go down",
+   "edits": [
+    {
+     "file": "lib/http/transport.ml",
+     "old": "if write = infinity then Fun.const 0. else shrink",
+     "new": "ignore shrink; Fun.const 0."
+    }
+   ]
+  },
+  {
+   "name": "no limit gets shorter too",
+   "edits": [
+    {
+     "file": "lib/http/transport.ml",
+     "old": "if write = infinity then Fun.const 0. else shrink",
+     "new": "shrink"
+    }
+   ]
+  },
+  {
+   "name": "less time than close",
+   "edits": [
+    {
+     "file": "lib/http/transport.ml",
+     "old": "Float.max 0. (write -. close)",
+     "new": "write"
+    }
+   ]
+  },
+  {
+   "name": "what is sent does not count",
+   "edits": [
+    {
+     "file": "lib/http/output.ml",
+     "old": "while_sent t pieces (fun () -> with_slice",
+     "new": "Fun.id (with_slice"
+    }
+   ]
+  },
+  {
+   "name": "what is kept does not count",
+   "edits": [
+    {
+     "file": "lib/http/output.ml",
+     "old": "| Some load -> Load.while_kept load texts fn",
+     "new": "| Some _ -> ignore texts; fn ()"
+    }
+   ]
+  },
+  {
+   "name": "a send in another domain",
+   "edits": [
+    {
+     "file": "lib/http/output.ml",
+     "old": "  Timers.check_domain t.timers;\n  while_sent",
+     "new": "  while_sent"
+    }
+   ]
+  },
+  {
+   "name": "a text that waits for the request does not count",
+   "edits": [
+    {
+     "file": "lib/http/http1.ml",
+     "old": "settle ?text c answer body",
+     "new": "settle c answer body"
+    }
+   ]
+  },
+  {
+   "name": "a handler runs without room",
+   "edits": [
+    {
+     "file": "lib/http/answer.ml",
+     "old": "  | Error why -> Error (Application.Full why)\n  | Ok () -> (",
+     "new": "  | Error _ | Ok () -> ("
+    }
+   ]
+  },
+  {
+   "name": "a swamped server takes streams",
+   "edits": [
+    {
+     "file": "lib/http/streams.ml",
+     "old": "\n  || Load.is_swamped t.transport.shared.load",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the head waits for the turn",
+   "edits": [
+    {
+     "file": "lib/http/streams.ml",
+     "old": "    if not (!has_begun || Outbox.is_its_turn stream.out) then send_head ~ends:false;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the head never waits",
+   "edits": [
+    {
+     "file": "lib/http/streams.ml",
+     "old": "if not (!has_begun || Outbox.is_its_turn stream.out) then",
+     "new": "if not !has_begun then"
+    }
+   ]
+  },
+  {
+   "name": "nobody waits for a turn",
+   "edits": [
+    {
+     "file": "lib/http/streams.ml",
+     "old": "    Outbox.await_turn stream.out\n",
+     "new": "    ()\n"
+    }
+   ]
+  },
+  {
+   "name": "any number of turns",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "if t.turns < most_turns && not",
+     "new": "if not"
+    }
+   ]
+  },
+  {
+   "name": "one turn more",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "if t.turns < most_turns && not",
+     "new": "if t.turns <= most_turns && not"
+    }
+   ]
+  },
+  {
+   "name": "turns on a lost connection",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": " && not (Eio.Promise.is_resolved t.failed) then",
+     "new": " then"
+    }
+   ]
+  },
+  {
+   "name": "turns are not counted",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "      t.turns <- t.turns + 1;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a turn does not end",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  if Option.is_some stream.item && Option.is_none stream.place then end_turn stream;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a stopped stream keeps its turn",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "Option.is_none stream.place then end_turn stream",
+     "new": "Option.is_none stream.place && is_open then end_turn stream"
+    }
+   ]
+  },
+  {
+   "name": "only a stopped stream gives it back",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "Option.is_none stream.place then end_turn stream",
+     "new": "Option.is_none stream.place && not is_open then end_turn stream"
+    }
+   ]
+  },
+  {
+   "name": "a closed stream keeps its turn",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  stream.item <- None;\n  end_turn stream;\n  update stream\n",
+     "new": "  stream.item <- None;\n  update stream\n"
+    }
+   ]
+  },
+  {
+   "name": "a cancelled send keeps its turn",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "    stream.item <- None;\n    end_turn stream;\n",
+     "new": "    stream.item <- None;\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody follows",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  give_turns t;\n  update_connection t",
+     "new": "  update_connection t"
+    }
+   ]
+  },
+  {
+   "name": "who asked last goes first",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "Lwt_dllist.take_opt_l t.askers",
+     "new": "Lwt_dllist.take_opt_r t.askers"
+    }
+   ]
+  },
+  {
+   "name": "a second turn for the same stream",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "if not stream.has_turn then wait_for",
+     "new": "wait_for"
+    }
+   ]
+  },
+  {
+   "name": "no time limit for who asks",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "(Option.is_some line && not is_open)",
+     "new": "(Option.is_some line && (not is_open)\n     && not (match stream.item with Some { asks; _ } -> asks | None -> false))"
+    }
+   ]
+  },
+  {
+   "name": "who asks does not count",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  Output.while_sent stream.owner.output [] @@ fun () ->\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "data of a stream do not count",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "stream.owner.output [ data ]",
+     "new": "stream.owner.output []"
+    }
+   ]
+  },
+  {
+   "name": "a turn in another domain",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  Timers.check_domain stream.owner.timers;\n  Output.while_sent stream.owner.output [] @@",
+     "new": "  Output.while_sent stream.owner.output [] @@"
+    }
+   ]
+  },
+  {
+   "name": "a head in another domain",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "  Timers.check_domain stream.owner.timers;\n  check stream.failure;\n  let block",
+     "new": "  check stream.failure;\n  let block"
+    }
+   ]
+  },
+  {
+   "name": "its turn although all are taken",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "(Window.is_open stream.own_window && stream.owner.turns < most_turns)",
+     "new": "Window.is_open stream.own_window"
+    }
+   ]
+  },
+  {
+   "name": "its turn although it is stopped",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "(Window.is_open stream.own_window && stream.owner.turns < most_turns)",
+     "new": "stream.owner.turns < most_turns"
+    }
+   ]
+  },
+  {
+   "name": "a file does not wait for its turn",
+   "edits": [
+    {
+     "file": "lib/disk.ml",
+     "old": "      await_turn ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "more than was read",
+   "edits": [
+    {
+     "file": "lib/disk.ml",
+     "old": "if n = Bytes.length block then block else Bytes.sub block 0 n",
+     "new": "block"
+    }
+   ]
+  },
+  {
+   "name": "a part does not wait for its turn",
+   "edits": [
+    {
+     "file": "lib/representation.ml",
+     "old": "      body.await_turn ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "messages behind another one do not count",
+   "edits": [
+    {
+     "file": "lib/websocket.ml",
+     "old": "  Output.while_kept t.connection.output [ payload ] @@ fun () ->\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the metrics are mixed up",
+   "edits": [
+    {
+     "file": "lib/server_metrics.ml",
+     "old": "(of_all Load.waiting)",
+     "new": "(of_all Load.unsent)"
+    }
+   ]
+  },
+  {
+   "name": "the metrics know one server",
+   "edits": [
+    {
+     "file": "lib/server_metrics.ml",
+     "old": "(fun sum load -> sum + read load)",
+     "new": "(fun _ load -> read load)"
+    }
+   ]
+  }
+ ]
+}
