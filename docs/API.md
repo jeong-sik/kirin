@@ -517,7 +517,9 @@ let app owner =
   connection. Leave files outside: over HTTP/2 only a few responses at a time get their next
   piece, and one that waits for the owner would keep the others waiting.
 - `Request.background` and `Request.fork` begin their function at the owner, at once. Nobody
-  comes in between there either.
+  comes in between there either, nor around a middleware that looks at the response.
+- An `on_exception` of the router outside is called in the domain of the connection, also for
+  an exception of a handler at the owner. It gets the request of there.
 - A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
   that needs the state; around it, `Kirin.Owner.handler` is a 500.
 
@@ -667,6 +669,15 @@ Every line that is written while a request is served has its id: in a view, in t
 of a stream, in `Request.fork` and `Request.background`. The response has it as
 `X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
 or it is the one that a [proxy](#behind-a-proxy) has given.
+
+What a handler raises is there as an error. OCaml does not record where that was, unless the
+program asks for it. Then the log says it too, in all `domains` of the server:
+
+```ocaml
+let () = Printexc.record_backtrace true
+```
+
+Before OCaml 5.5, a domain that the program starts itself has to ask for it again.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That

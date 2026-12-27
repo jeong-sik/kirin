@@ -62,6 +62,7 @@ Source-incompatible changes and their migrations are listed in
 - **Request id**: `Request.id` comes from a random source, or from the field that `behind_proxies ~id` names. Before, the logger made it from the time in hundredths of a second, so requests of the same moment had the same. (#179)
 
 ### Fixed
+- **Server**: what a handler raises is in the log with its backtrace in all `domains`, when the program has called `Printexc.record_backtrace true`. Before OCaml 5.5 a new domain does not record any because of that call, so the log had them for one domain only. (#197)
 - **Server**: a stop that comes while the server looks up its address ends `run` as usual. Before, `run` raised `Invalid_argument`. (#183)
 - **Redirects**: an address with spaces or with characters such as `가` is percent-encoded. Before, `redirect_local` sent the decoded path of a query as it was. (#184)
 - **Solid**, **Svelte**: a page that redirects with 303, 307 or 308 does so. Before, the response had the status 200, and the browser stayed where it was. (#184)
