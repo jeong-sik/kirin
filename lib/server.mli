@@ -145,7 +145,8 @@ val start :
 
     Until [run] returns, threads write the {!Logger}'s lines. A domain does not end before
     its threads, so when [run] is called in another one than the first, and nobody reads the
-    log, that domain has to wait for somebody who does.
+    log, that domain has to wait for somebody who does. So has the domain that waits for its
+    end, with all of its fibers.
 
     A program that opens the port again and again, until nobody else has it, can
     call [run] in a loop: between two calls the signals do what they did before.

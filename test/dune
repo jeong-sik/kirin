@@ -341,10 +341,10 @@
  (modules test_server_metrics)
  (libraries kirin alcotest test_client test_frames test_served unix))
 
-(test
- (name test_owner)
+(tests
+ (names test_owner test_owner_requests)
  (package kirin)
- (modules test_owner stream_body)
+ (modules owner_support stream_body test_owner test_owner_requests)
  (libraries kirin kirin.http alcotest eio eio.unix eio_main test_observed test_responses
   unix))
 
