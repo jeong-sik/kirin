@@ -175,7 +175,13 @@ val stop : t -> string -> unit
 (** [client t] is a new client on this network. *)
 val client : t -> Kirin_client.t
 
-(** [visitor t] is a new client that keeps cookies, as a browser does. *)
+(** [visitor t] is a new client that keeps cookies as a browser does, see
+    {!Kirin_client.with_cookies}: also the ones that it does not send after a redirect of
+    another site, because they are [SameSite=Strict].
+
+    In everything else it is a program. It sends no [Origin] and no [Sec-Fetch-Site] of its
+    own (see {!from_the_site_itself}), asks for no compression, speaks HTTP/1.1 and has no
+    cache. *)
 val visitor : t -> Kirin_client.t
 
 (** [from address t] is [t] for clients at another address than 127.0.0.1:
@@ -197,17 +203,29 @@ val in_pieces : int -> t -> t
     @raise Failure for an [Error], with its text. *)
 val ok : ('a, Kirin_client.Error.t) result -> 'a
 
-(** What a browser adds to a form that a page of another site has sent, to see whether an
-    application protects itself, for example with {!Kirin.Cross_origin}:
+(** [from_another_site visitor url] is what a browser adds to a form that a page of another
+    site has sent to [url], to see whether an application protects itself, for example with
+    {!Kirin.Cross_origin}:
 
     {[
-      let forged = Client.post ann url ~body ~headers:T.from_another_site in
-      assert ((T.ok forged).status = `Forbidden)
+      let headers = T.from_another_site ann url in
+      let forged = T.ok (Client.post ann url ~headers ~body) in
+      assert (forged.status = `Forbidden)
     ]}
 
-    The cookies of [ann] go with it. A browser would leave out those that are [SameSite],
-    so this shows what protects apart from them. *)
-val from_another_site : (string * string) list
+    All cookies that [visitor] has for [url] are among them, in a [Cookie] field. A browser
+    leaves out the ones that are [SameSite=Strict] or [SameSite=Lax]. Without them the
+    application would not know the visitor, and refuse the request for that reason alone. So
+    this shows what else protects: [SameSite] does not help against a page on another host of
+    the same site, for example.
+    @raise Invalid_argument if [url] is none. *)
+val from_another_site : Kirin_client.t -> string -> (string * string) list
+
+(** [from_the_site_itself url] is what a browser adds to a form that the site of [url] has
+    sent to itself, for a test that such a form still arrives. This is how it does it for
+    [https] and for [localhost]; other sites without TLS get the [Origin] only.
+    @raise Invalid_argument if [url] is none. *)
+val from_the_site_itself : string -> (string * string) list
 
 (** {1 For the application} *)
 
@@ -249,15 +267,19 @@ module Websocket : sig
     | Text of string
     | Binary of string
 
-  (** The server has answered something else, such as a 403. *)
+  (** The server has answered something else, such as a 403. Or its answer is a 101 with
+      which a browser would not open the WebSocket; then [body] says why, because a 101 has
+      none of its own. *)
   exception Refused of string Kirin_client.response
 
   (** [connect t url] opens a WebSocket at [url], such as ["ws://localhost/chat"].
 
-      @param visitor whose cookies go with the request.
+      @param visitor whose cookies go with the request, and who keeps those of the answer.
       @param headers are sent too. A browser always sends the [Origin] of the page: it is
-      the one of [url], unless there is another one here.
-      @param protocols the subprotocols that the client speaks.
+      the one of [url], unless there is another one here. Then this is a page of another
+      site, and still all cookies of [visitor] go along, as with {!from_another_site}.
+      @param protocols the subprotocols that the page speaks. The server has to choose one of
+      them, and may name none when there are none.
       @raise Refused if the server does not agree.
       @raise Failure if there is no server. *)
   val connect :
@@ -274,10 +296,13 @@ module Websocket : sig
   (** @raise Failure if the connection has ended. *)
   val send : t -> message -> unit
 
-  (** [receive ws] waits for the next message. [None] is the end of the connection. *)
+  (** [receive ws] waits for the next message. [None] is the end of the connection. What the
+      server has sent before that is still there after {!close}, when a browser gives its
+      page nothing any more. *)
   val receive : t -> message option
 
-  (** [close ws] says goodbye, and waits until the server has done so too. *)
+  (** [close ws] says goodbye, and waits for the end of the connection. {!closed} says
+      whether the server has said goodbye too. *)
   val close : ?code:int -> ?reason:string -> t -> unit
 
   (** [closed ws] waits for the end of the connection. It is the code and the reason that a
@@ -314,7 +339,8 @@ module Connection : sig
 
   (** [flow c] is the end of the client for a library that reads and writes by itself, to
       speak another protocol with the server for example. The functions below go on
-      telling what has happened. *)
+      telling what has happened. [Eio.Resource.close (flow c)] is a client that closes its
+      socket: the server can read the rest, and not write any more. *)
   val flow : t -> [ `Generic ] Eio.Net.stream_socket_ty Eio.Resource.t
 
   (** {2 What the client does} *)
@@ -329,7 +355,8 @@ module Connection : sig
       writes arrives. *)
   val leave : t -> unit
 
-  (** The connection breaks: for the server, reading and writing fail from now on. *)
+  (** The connection breaks: for the server, writing fails from now on, and reading when it
+      has read what was sent before. *)
   val reset : t -> unit
 
   (** [take_only c n]: the client takes [n] more bytes, and then no more, until the next

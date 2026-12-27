@@ -115,10 +115,5 @@ let ok = function
   | Ok value -> value
   | Error error -> failwith (Client.Error.to_string error)
 
-let from_another_site =
-  [
-    "Origin", "https://another-site.example";
-    "Sec-Fetch-Site", "cross-site";
-    "Sec-Fetch-Mode", "navigate";
-    "Sec-Fetch-Dest", "document";
-  ]
+let from_another_site = Browser.from_another_site
+let from_the_site_itself = Browser.from_the_site_itself

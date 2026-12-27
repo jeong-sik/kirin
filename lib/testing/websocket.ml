@@ -135,29 +135,52 @@ let vanish t = ignore (Eio.Promise.try_resolve t.set_vanished () : bool)
 let key = "dGhlIHNhbXBsZSBub25jZQ=="
 let answer = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 
-let request (url : Client.Url.t) ~cookies ~protocols headers =
-  let is_there name =
-    List.exists (fun (other, _) -> String.lowercase_ascii other = name) headers
+let protocol_field = "Sec-WebSocket-Protocol"
+let is_field name (other, _) = String.lowercase_ascii other = String.lowercase_ascii name
+
+(* What the test has not written itself in [headers] is what a browser writes. *)
+let fields (url : Client.Url.t) ~cookie ~protocols headers =
+  let offer =
+    if protocols = [] then [] else [ protocol_field, String.concat ", " protocols ]
   in
-  let unless_there name value =
-    if value = "" || is_there (String.lowercase_ascii name) then [] else [ name, value ]
-  in
-  let cookies = List.map (fun (name, value) -> name ^ "=" ^ value) cookies in
-  let fields =
-    [
-      "Host", Client.Url.authority url;
-      "Upgrade", "websocket";
-      "Connection", "Upgrade";
-      "Sec-WebSocket-Version", "13";
-      "Sec-WebSocket-Key", key;
-    ]
-    @ unless_there "Sec-WebSocket-Protocol" (String.concat ", " protocols)
-    @ unless_there "Origin" (Origin.to_string url)
-    @ unless_there "Cookie" (String.concat "; " cookies)
-    @ headers
-  in
+  let is_missing (name, _) = not (List.exists (is_field name) headers) in
+  [
+    "Host", Client.Url.authority url;
+    "Upgrade", "websocket";
+    "Connection", "Upgrade";
+    "Sec-WebSocket-Version", "13";
+    "Sec-WebSocket-Key", key;
+  ]
+  @ List.filter is_missing (offer @ (("Origin", Origin.to_string url) :: cookie))
+  @ headers
+
+let request url fields =
   let lines = List.map (fun (name, value) -> Printf.sprintf "%s: %s\r\n" name value) fields in
   Printf.sprintf "GET %s HTTP/1.1\r\n%s\r\n" (Client.Url.target url) (String.concat "" lines)
+
+(* The subprotocols that a request with these fields asks for. *)
+let offered fields =
+  List.filter (is_field protocol_field) fields
+  |> List.concat_map (fun (_, value) -> String.split_on_char ',' value)
+  |> List.map String.trim
+  |> List.filter (fun protocol -> protocol <> "")
+
+(* Not every 101 opens a WebSocket. This is the subprotocol, or why a browser ends the
+   connection: RFC 6455 §4.1, and for a server that chooses none although some were offered,
+   "establish a WebSocket connection" in the standard of the WHATWG. *)
+let agreement headers ~offered =
+  let refuse format = Printf.ksprintf Result.error format in
+  match offered, Http.Header.get_multi headers protocol_field with
+  | _ when Http.Header.get headers "Sec-WebSocket-Accept" <> Some answer ->
+    refuse "A browser goes away: this is not the answer to the key of the handshake"
+  | [], [] -> Ok None
+  | _ :: _, [ chosen ] when List.mem chosen offered -> Ok (Some chosen)
+  | _ :: _, [] ->
+    refuse "A browser goes away: the server speaks none of the subprotocols that were offered (%s)"
+      (String.concat ", " offered)
+  | ([] | _ :: _), (_ :: _ as chosen) ->
+    refuse "A browser goes away: the subprotocol %s is not one that was offered"
+      (String.concat ", " chosen)
 
 (* "ws" is to "http" what "wss" is to "https". *)
 let url_of text =
@@ -202,6 +225,34 @@ let body_of input head =
     Body.to_string (Body.of_connection input framing ~ensure ~limit:max_size)
   | Ok With_connection -> Body.to_string (Body.until_end input ~ensure ~limit:max_size)
 
+let page hosts flow input ~protocol ~hang_up =
+  let closed, set_closed = Eio.Promise.create () in
+  let vanished, set_vanished = Eio.Promise.create () in
+  let t =
+    {
+      flow;
+      input;
+      assembler = Assembler.create Client;
+      protocol;
+      turn = Eio.Mutex.create ();
+      inbox = Eio.Stream.create max_int;
+      has_said_goodbye = false;
+      closed;
+      set_vanished;
+    }
+  in
+  Eio.Fiber.fork_daemon ~sw:(Hosts.switch hosts) (fun () ->
+    Eio.Fiber.first
+      (fun () ->
+        let goodbye = read t in
+        t.has_said_goodbye <- true;
+        hang_up ();
+        Eio.Promise.resolve set_closed goodbye;
+        Eio.Stream.add t.inbox None)
+      (fun () -> Eio.Promise.await vanished);
+    `Stop_daemon);
+  t
+
 let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   let url = url_of text in
   let failed why =
@@ -209,47 +260,24 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   in
   let client, server = Wire.pair ~portion:(Hosts.portion hosts) in
   if not (Hosts.arrive hosts url server) then failed "nobody is there";
-  let sw = Hosts.switch hosts in
-  Eio.Switch.on_release sw (fun () -> Eio.Resource.close client);
+  let hang_up () = Eio.Resource.close client in
+  Eio.Switch.on_release (Hosts.switch hosts) hang_up;
   let flow = with_tls url client in
   let input = Input.create ~max_size flow in
-  let cookies =
-    Option.fold visitor ~none:[] ~some:(fun visitor -> Client.cookies visitor url)
-  in
-  Eio.Flow.copy_string (request url ~cookies ~protocols headers) flow;
+  let cookie = Option.fold visitor ~none:[] ~some:(fun visitor -> Browser.cookie visitor url) in
+  let fields = fields url ~cookie ~protocols headers in
+  Eio.Flow.copy_string (request url fields) flow;
   match Response_head.read input with
   | exception End_of_file -> failed "the server has ended the connection without an answer"
   | Error error -> failed (Format.asprintf "%a" Response_head.pp_error error)
-  | Ok { status; headers; _ }
-    when status = `Switching_protocols
-         && Http.Header.get headers "sec-websocket-accept" = Some answer ->
-    let closed, set_closed = Eio.Promise.create () in
-    let vanished, set_vanished = Eio.Promise.create () in
-    let t =
-      {
-        flow;
-        input;
-        assembler = Assembler.create Client;
-        protocol = Http.Header.get headers "sec-websocket-protocol";
-        turn = Eio.Mutex.create ();
-        inbox = Eio.Stream.create max_int;
-        has_said_goodbye = false;
-        closed;
-        set_vanished;
-      }
+  | Ok ({ status; headers; _ } as head) -> (
+    Option.iter (fun visitor -> Client.keep_cookies visitor url headers) visitor;
+    let agreement =
+      if status = `Switching_protocols then agreement headers ~offered:(offered fields)
+      else Error (body_of input head)
     in
-    Eio.Fiber.fork_daemon ~sw (fun () ->
-      Eio.Fiber.first
-        (fun () ->
-          let goodbye = read t in
-          t.has_said_goodbye <- true;
-          Eio.Resource.close client;
-          Eio.Promise.resolve set_closed goodbye;
-          Eio.Stream.add t.inbox None)
-        (fun () -> Eio.Promise.await vanished);
-      `Stop_daemon);
-    t
-  | Ok ({ status; headers; _ } as head) ->
-    let body = body_of input head in
-    Eio.Resource.close client;
-    raise (Refused { status; headers; url; body })
+    match agreement with
+    | Ok protocol -> page hosts flow input ~protocol ~hang_up
+    | Error body ->
+      hang_up ();
+      raise (Refused { status; headers; url; body }))
