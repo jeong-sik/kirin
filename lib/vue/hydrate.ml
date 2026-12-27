@@ -161,16 +161,16 @@ let streaming_placeholder ~id =
 let streaming_replacement ~id ~html =
   Printf.sprintf {|<script>
 (function(){
-  var t = document.getElementById('%s');
+  var t = document.getElementById(%s);
   if(t) {
     var d = document.createElement('div');
-    d.innerHTML = '%s';
+    d.innerHTML = %s;
     t.replaceWith(...d.childNodes);
   }
 })();
 </script>|}
-    id
-    (Str.global_replace (Str.regexp "'") "\\'" html)
+    (Data.serialize (`String id))
+    (Data.serialize (`String html))
 
 (** {1 Island Hydration} *)
 

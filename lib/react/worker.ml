@@ -164,4 +164,4 @@ end
 let placeholder_render ~url ~props =
   let props_json = Yojson.Safe.to_string props in
   Printf.sprintf {|<div id="root" data-url="%s" data-props='%s'>Loading...</div>|}
-    url props_json
+    (Meta.escape_html url) (Meta.escape_html props_json)

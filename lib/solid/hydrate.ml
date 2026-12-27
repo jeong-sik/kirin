@@ -144,14 +144,14 @@ let with_vite ~title ~manifest ~entry ?dev_mode () =
 let island ~component_name ~props_json content =
   Printf.sprintf {|<solid-island data-component="%s" data-props='%s'>%s</solid-island>|}
     component_name
-    (Data.serialize props_json)
+    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))
     content
 
 (** Generate lazy island (loads component on demand) *)
 let lazy_island ~component_path ~props_json =
   Printf.sprintf {|<solid-island data-import="%s" data-props='%s'></solid-island>|}
     component_path
-    (Data.serialize props_json)
+    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))
 
 (** {1 Streaming Placeholders} *)
 
@@ -163,7 +163,7 @@ let streaming_placeholder ~id ~fallback =
 let streaming_replacement ~id content =
   Printf.sprintf {|<script>
 (function(){
-  var t=document.getElementById("solid-stream-%s");
+  var t=document.getElementById(%s);
   if(t){var r=document.createRange();r.setStartAfter(t);r.insertNode(r.createContextualFragment(%s));t.remove();}
 })();
-</script>|} id (Printf.sprintf "'%s'" (Data.serialize (`String content)))
+</script>|} (Data.serialize (`String ("solid-stream-" ^ id))) (Data.serialize (`String content))

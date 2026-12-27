@@ -106,7 +106,7 @@ Dream.router [
 Kirin.router [
   Kirin.get "/users/:id" (fun req ->
     let id = Kirin.param "id" req in  (* 순서 다름! *)
-    Kirin.html ("User: " ^ Kirin.Template.html_escape id));
+    Kirin.page (Kirin.Html.textf "User: %s" id));
 
   Kirin.post "/users" (fun req ->
     let body = Kirin.Request.body req in  (* let%lwt 불필요 *)
@@ -203,6 +203,32 @@ Kirin.json (`Assoc [])
 Kirin.redirect "/login"
 Kirin.empty `Not_found
 ```
+
+## HTML
+
+### Dream
+```ocaml
+(* hello.eml.ml *)
+let render name =
+  <html><body><h1>Hello, <%s name %>!</h1></body></html>
+
+let hello req = Dream.html (render (Dream.param req "name"))
+```
+
+### Kirin
+```ocaml
+open Kirin.Html
+
+let render name = html [] [ body [] [ h1 [] [ textf "Hello, %s!" name ] ] ]
+
+let hello req = Kirin.page (render (Kirin.param "name" req))
+```
+
+**차이점:**
+- 전처리기가 없습니다. 원소와 속성마다 함수가 있습니다. 속성 이름은 `a_class`처럼 `a_`로 시작합니다.
+- HTML은 `string`이 아닌 타입입니다. 문자열은 `text`나 속성값으로만 들어가고, 거기서 이스케이프됩니다. `<%s! html %>`에 해당하는 것은 `raw html`입니다.
+- 주소는 `Kirin.Url.path [ "users"; id ]`로 만듭니다. `id`에 `/`나 `..`이 있어도 다른 곳으로 가지 않습니다.
+- 글에 빈칸을 둔 템플릿은 `Kirin.Template.parse_exn`으로 만듭니다.
 
 ## 미들웨어
 
@@ -334,7 +360,7 @@ Kirin.post "/submit" (fun req ->
   | Error e -> Kirin.text ~status:`Request_entity_too_large (Kirin.Urlencoded.error_message e)
   | Ok fields ->
     match List.assoc_opt "name" fields with
-    | Some name -> Kirin.html ("Hello " ^ Kirin.Template.html_escape name)
+    | Some name -> Kirin.page (Kirin.Html.textf "Hello %s" name)
     | None -> Kirin.bad_request ())
 ```
 
@@ -380,7 +406,7 @@ let () =
 
     Kirin.get "/account"
       (Auth.require ~login:"/login" (Session.check logins) (fun user _req ->
-        Kirin.html (Kirin.Template.html_escape user)));
+        Kirin.page (Kirin.Html.text user)));
   ]
 ```
 

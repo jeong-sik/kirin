@@ -107,11 +107,13 @@ let object_prop ?(default = []) name =
 
 (** {1 Code Generation} *)
 
+(* A name may be a string in an object literal, and as one it cannot end the literal. *)
+let member name value =
+  Kirin.Json.for_script (`String name) ^ ": " ^ Kirin.Json.for_script value
+
 (** Generate x-data object literal *)
 let to_x_data component =
-  let props = component.properties |> List.map (fun p ->
-    Printf.sprintf "%s: %s" p.prop_name (Yojson.Safe.to_string p.prop_default)
-  ) in
+  let props = component.properties |> List.map (fun p -> member p.prop_name p.prop_default) in
   let methods = component.methods |> List.map (fun m ->
     let params = String.concat ", " m.method_params in
     Printf.sprintf "%s(%s) { %s }" m.method_name params m.method_body
@@ -132,7 +134,8 @@ let to_x_data component =
 
 (** Generate Alpine.data() registration *)
 let to_alpine_data component =
-  Printf.sprintf "Alpine.data('%s', () => (%s))" component.name (to_x_data component)
+  Printf.sprintf "Alpine.data(%s, () => (%s))"
+    (Kirin.Json.for_script (`String component.name)) (to_x_data component)
 
 (** Generate x-data with component name *)
 let to_x_data_ref component =
@@ -140,10 +143,8 @@ let to_x_data_ref component =
 
 (** Generate x-data with initial props override *)
 let to_x_data_with_props component props =
-  let overrides = props |> List.map (fun (k, v) ->
-    Printf.sprintf "%s: %s" k (Yojson.Safe.to_string v)
-  ) |> String.concat ", " in
-  Printf.sprintf "x-data=\"%s({ %s })\"" component.name overrides
+  let overrides = props |> List.map (fun (k, v) -> member k v) |> String.concat ", " in
+  Directive.to_attribute (Directive.data (Printf.sprintf "%s({ %s })" component.name overrides))
 
 (** {1 SSR Data Injection} *)
 
@@ -163,7 +164,7 @@ let inline_data ~data component =
       | Some v -> v
       | None -> p.prop_default
     in
-    Printf.sprintf "%s: %s" p.prop_name (Yojson.Safe.to_string value)
+    member p.prop_name value
   ) in
   let methods = component.methods |> List.map (fun m ->
     let params = String.concat ", " m.method_params in

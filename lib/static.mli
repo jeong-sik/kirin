@@ -142,7 +142,8 @@ val load_exn :
 
     {b Uploads.} A page or an SVG that a user uploads can run scripts, and they may
     do what every page of its host may do. So show uploads on a host of their own,
-    or as downloads, with {!Response.attachment}. *)
+    or as downloads, with {!Response.attachment}. htmx puts a download into the page,
+    where it runs as well, unless [Kirin_htmx.only_html] is around the router. *)
 val live :
   ?types:Media_type.table ->
   ?cache:(string -> Cache_control.t) ->

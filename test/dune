@@ -87,7 +87,21 @@
  (name test_json)
  (package kirin)
  (modules test_json)
- (libraries kirin alcotest fmt qcheck-core qcheck-alcotest yojson))
+ (libraries kirin alcotest fmt qcheck-core qcheck-alcotest str yojson))
+
+; HTML from functions. markup reads it back like a browser.
+
+(tests
+ (names test_html test_html_names test_url)
+ (package kirin)
+ (modules test_html test_html_names test_url)
+ (libraries kirin kirin.http test_markup alcotest qcheck-core qcheck-alcotest yojson))
+
+(test
+ (name test_html_examples)
+ (package kirin)
+ (modules test_html_examples)
+ (libraries kirin kirin.htmx test_markup alcotest yojson))
 
 (test
  (name test_urlencoded)
@@ -111,13 +125,20 @@
  (name test_react)
  (package kirin)
  (modules test_react temp_files)
- (libraries kirin kirin.react alcotest str unix))
+ (libraries kirin kirin.react test_markup alcotest str unix yojson))
+
+; The pages of examples/shopping_list.
+(test
+ (name test_shopping_list)
+ (package kirin)
+ (modules test_shopping_list)
+ (libraries http kirin shopping_list test_markup alcotest))
 
 (test
  (name test_htmx)
  (package kirin)
  (modules test_htmx)
- (libraries kirin kirin.htmx alcotest str))
+ (libraries http kirin kirin.htmx test_markup alcotest str yojson))
 
 (test
  (name test_trpc)
@@ -190,6 +211,15 @@
  (package kirin)
  (modules test_remix)
  (libraries kirin kirin.remix alcotest str unix))
+
+; What the adapters for frontends write into pages for scripts.
+(test
+ (name test_script_data)
+ (package kirin)
+ (modules test_script_data)
+ (libraries kirin kirin.alpine kirin.angular kirin.astro kirin.lit kirin.preact
+  kirin.qwik kirin.react kirin.remix kirin.solid kirin.svelte kirin.tanstack
+  kirin.vue test_markup test_responses alcotest yojson))
 
 (test
  (name test_streaming)

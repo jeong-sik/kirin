@@ -20,6 +20,9 @@ let test_response_json () =
   let json = `Assoc [("status", `String "ok"); ("count", `Int 42)] in
   let resp = Kirin.json json in
   check string "json body" {|{"status":"ok","count":42}|} (response_body_to_string (Kirin.Response.body resp));
+  (* Whoever reads it as HTML finds no tag. *)
+  check string "a text with a tag" {|"\u003cb\u003e \u0026"|}
+    (Kirin.Response.body_to_string (Kirin.json (`String "<b> &")));
   check (option string) "content-type" (Some "application/json; charset=utf-8")
     (Kirin.Response.header "content-type" resp)
 

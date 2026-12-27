@@ -58,7 +58,10 @@ const anotherBeginning = 'http2/3.5 Sends invalid connection preface';
 
 async function h2spec(port, expected, ...options) {
   const report = join(directory, `h2spec-${port}.xml`);
-  const args = ['--strict', '--host', 'localhost', '--port', port, '--junit-report', report];
+  const args = [
+    '--strict', '--host', 'localhost', '--port', port, '--path', '/h2spec',
+    '--junit-report', report,
+  ];
   const output = await new Promise((resolve, reject) => {
     execFile(process.env.H2SPEC, [...args, ...options], (error, stdout) => {
       // It ends with 1 when a case has failed.

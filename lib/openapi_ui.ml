@@ -20,7 +20,7 @@ let swagger_ui_html ~spec_url ~title =
   <script>
     window.onload = function() {
       SwaggerUIBundle({
-        url: "%s",
+        url: %s,
         dom_id: '#swagger-ui',
         presets: [
           SwaggerUIBundle.presets.apis,
@@ -31,7 +31,7 @@ let swagger_ui_html ~spec_url ~title =
     };
   </script>
 </body>
-</html>|} title spec_url
+</html>|} (Html_text.escape title) (Json.for_script (`String spec_url))
 
 (** ReDoc HTML page. *)
 let redoc_html ~spec_url ~title =
@@ -48,4 +48,4 @@ let redoc_html ~spec_url ~title =
   <redoc spec-url="%s"></redoc>
   <script src="https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"></script>
 </body>
-</html>|} title spec_url
+</html>|} (Html_text.escape title) (Html_text.escape spec_url)

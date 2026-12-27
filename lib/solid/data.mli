@@ -1,4 +1,3 @@
-val escape_for_js : string -> string
 val serialize : Yojson.Safe.t -> string
 val script_tag : ?var:string -> Yojson.Safe.t -> string
 val route_data_tag : route_id:string -> Yojson.Safe.t -> string
