@@ -1,5 +1,7 @@
 module Extension = X509.Extension
 module Algorithms = Kirin_tls.Algorithms
+module Flow = Kirin_tls.Flow
+module Secure = Kirin_http.Secure
 
 type t = {
   key : X509.Private_key.t;
@@ -37,7 +39,7 @@ let create () =
   in
   { key; certificate = sign ~signer:key ~extensions name key }
 
-let server t host =
+let shown_by t host =
   let key = X509.Private_key.generate `P256 in
   let names =
     match Ipaddr.of_string host with
@@ -51,9 +53,25 @@ let server t host =
       |> add Key_usage (true, [ `Digital_signature ])
       |> add Ext_key_usage (false, [ `Server_auth ]))
   in
-  let certificate = sign ~signer:t.key ~extensions (called "Server of a test") key in
-  get
-    (Tls.Config.server ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
-       ~alpn_protocols:[ "http/1.1" ]
-       ~certificates:(`Single ([ certificate; t.certificate ], key))
-       ())
+  [ sign ~signer:t.key ~extensions (called "Server of a test") key; t.certificate ], key
+
+let failure : Flow.error -> Secure.failure = function
+  | Not_tls -> Not_secure
+  | Ended -> Ended
+  | Failed _ as error -> Refused (Format.asprintf "%a" Flow.pp_error error)
+
+let server t host : Secure.t =
+  let certificates = `Single (shown_by t host) in
+  let agree ~protocols =
+    let config =
+      get
+        (Tls.Config.server ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups
+           ~alpn_protocols:protocols ~certificates ())
+    in
+    fun transport ->
+      match Flow.server config transport with
+      | Ok tls -> Ok { Secure.flow = Flow.flow tls; protocol = Flow.protocol tls }
+      | Error error -> Error (failure error)
+  in
+  (* Nobody has to look for a new certificate: this one does not end. *)
+  { agree; watch = (fun ~clock:_ ~on_problem:_ -> ()) }

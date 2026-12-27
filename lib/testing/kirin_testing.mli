@@ -101,11 +101,10 @@ val sleep : t -> float -> unit
     Any host can be named, and nobody else exists: a request for another one is the error
     [Unknown_host], and nothing gets out of the program.
 
-    With [https] the server has a certificate that the clients of [t] trust, and the scheme
-    of its requests is [`Https].
+    With [https] the server does TLS, with a certificate that the clients of [t] trust.
 
     @param config as for {!Kirin.Server.serve} (default: {!Kirin.Server.default_config}
-    without the line in the log about each request).
+    without the line in the log about each request). [origin] decides about its [tls].
     @param address of the host, for a test of what a client is allowed to reach. The
     default is 127.0.0.1 for [localhost], and something public for the others.
     @raise Invalid_argument if [origin] is none, or somebody is there already. *)

@@ -177,8 +177,8 @@ let https () =
   let c = T.Connection.connect t bank in
   T.Connection.send c "GET / HTTP/1.1\r\nHost: bank.example\r\n\r\n";
   ignore (T.Connection.await_closed c : float);
-  Alcotest.(check bool) "somebody without TLS" false
-    (String.starts_with ~prefix:"HTTP/" (T.Connection.received c));
+  Alcotest.(check bool) "somebody without TLS" true
+    (String.starts_with ~prefix:"HTTP/1.1 400 " (T.Connection.received c));
   check_page "and the server goes on" (200, "https") (get client bank)
 
 (* {1 The server's side} *)

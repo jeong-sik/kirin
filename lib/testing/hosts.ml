@@ -1,10 +1,8 @@
 module Url = Kirin_client.Url
-module Tls_flow = Kirin_tls.Flow
 
 type address = Eio.Net.Ipaddr.v4v6
 
 type server = {
-  tls : Tls.Config.server option;
   (* Who has come and was not accepted yet. *)
   arrivals : (Wire.socket * Eio.Net.Sockaddr.stream) Eio.Stream.t;
   stopping : unit Eio.Promise.t;
@@ -82,28 +80,10 @@ let next_peer t =
   incr t.clients;
   `Tcp (t.here, port)
 
-(* [flow], which closes [transport] when it is closed. *)
-let closing transport (Eio.Resource.T (flow, handler)) : Wire.socket =
-  let close _ = Eio.Resource.close transport in
-  let bindings = Eio.Resource.H (Eio.Resource.Close, close) :: Eio.Resource.bindings handler in
-  Eio.Resource.T (flow, Eio.Resource.handler bindings)
-
 (* A new connection, which waits until the server accepts it. *)
 let knock t server socket =
-  let peer = next_peer t in
-  let wait_for_the_server flow =
-    if Eio.Promise.is_resolved server.stopping then Eio.Resource.close flow
-    else Eio.Stream.add server.arrivals (flow, peer)
-  in
-  match server.tls with
-  | None -> wait_for_the_server socket
-  | Some config ->
-    (* A server accepts one after the other, and must not wait for this one. *)
-    Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-      (match Tls_flow.server config socket with
-       | Ok tls -> wait_for_the_server (closing socket (Tls_flow.flow tls))
-       | Error _ | (exception Eio.Io _) -> Eio.Resource.close socket);
-      `Stop_daemon)
+  if Eio.Promise.is_resolved server.stopping then Eio.Resource.close socket
+  else Eio.Stream.add server.arrivals (socket, next_peer t)
 
 let arrive t url socket =
   match find t url with
@@ -158,7 +138,7 @@ let rec hang_up arrivals =
     Eio.Resource.close socket;
     hang_up arrivals
 
-let start t ~tls ~(config : Kirin.Server.config) handler =
+let start t ~(config : Kirin.Server.config) handler =
   let arrivals = Eio.Stream.create max_int in
   let stopping, set_stopping = Eio.Promise.create () in
   let ended, set_ended = Eio.Promise.create () in
@@ -186,9 +166,9 @@ let start t ~tls ~(config : Kirin.Server.config) handler =
     hang_up arrivals;
     Eio.Promise.await ended
   in
-  { tls; arrivals; stopping; stop }
+  { arrivals; stopping; stop }
 
-let serve t (url : Url.t) ~config ~address handler =
+let serve t (url : Url.t) ~(config : Kirin.Server.config) ~address handler =
   let address =
     match url.host, address with
     | Address address, None | Name _, Some address -> address
@@ -206,14 +186,12 @@ let serve t (url : Url.t) ~config ~address handler =
       Hashtbl.replace t.addresses name address;
       name
   in
-  let tls, handler =
+  let tls =
     match url.scheme with
-    | `Http -> None, handler
-    | `Https ->
-      ( Some (Authority.server (Lazy.force t.authority) host),
-        fun req -> handler (Kirin.Request.sent_by ~scheme:`Https req) )
+    | `Http -> None
+    | `Https -> Some (Authority.server (Lazy.force t.authority) host)
   in
-  Hashtbl.add t.servers place (start t ~tls ~config handler)
+  Hashtbl.add t.servers place (start t ~config:{ config with tls } handler)
 
 let stop t url =
   match find t url with
