@@ -388,7 +388,7 @@
 (tests
  (names test_owner test_owner_requests)
  (package kirin)
- (modules owner_support stream_body test_owner test_owner_requests)
+ (modules hanging_disk owner_support stream_body temp_files test_owner test_owner_requests)
  (libraries kirin kirin.http alcotest eio eio.unix eio_main test_observed test_responses
   unix))
 
