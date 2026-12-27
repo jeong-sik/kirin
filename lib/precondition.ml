@@ -9,6 +9,11 @@ let versions headers name =
   | [ value ] when String.trim value = "*" -> Some Any
   | values -> Some (One_of (List.concat_map Etag.parse_list values))
 
+let is_known headers =
+  match versions headers "if-none-match" with
+  | Some (One_of tags) -> fun etag -> List.exists (Etag.equal_weak etag) tags
+  | Some Any | None -> Fun.const false
+
 let date headers name =
   match Http.Header.get_multi headers name with
   | [ value ] -> Http_date.parse (String.trim value)

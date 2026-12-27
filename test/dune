@@ -217,7 +217,7 @@
 (test
  (name test_compress)
  (modules test_compress)
- (libraries kirin alcotest eio eio.mock eio_main http test_responses))
+ (libraries kirin alcotest eio eio.mock eio_main http test_responses test_served unix))
 
 (tests
  (names test_static test_file)

@@ -56,16 +56,23 @@ val error_to_string : error -> string
 (** [load ~at dir] reads the files in [dir] and in the directories below it. They
     are for the URLs below [at], such as ["/assets"] or ["/"].
 
-    {b Memory.} At most [memory] bytes (default: 64 MiB) stay in memory: first each
-    text with gzip, for the clients that take it, then the texts as they are, then
-    the other files. The small ones come first. What does not fit is read from the
-    disk while it is sent, and a text for which there was no room has no form with
-    gzip. The log says so, once. When a file on the disk is not the same as at the
-    start any more, the request fails, because its URL promises the old content. The
-    error is in the log.
+    {b Compressed forms.} Each text also has a form in every one of [codings] (default:
+    [[ Compress.gzip ]]) that makes it smaller. A client gets the one that it likes best,
+    as {!Compress.accepted} says. One that has another of them already, or the text as it is,
+    from the time before you added a coding, gets a 304 for that.
 
-    {b Time.} This takes as long as reading, hashing and compressing the files, so
-    call it before the server starts.
+    {b Memory.} At most [memory] bytes (default: 64 MiB) stay in memory: first all texts
+    in the first coding, then in the next one, then the texts as they are, then the other
+    files. The small ones come first. What does not fit is read from the disk while it is
+    sent, and a text for which there was no room has no such form. The log says so, once.
+    When a file on the disk is not the same as at the start any more, the request fails,
+    because its URL promises the old content. The error is in the log.
+
+    {b Time.} This returns when all files are read and hashed, and all texts compressed, one
+    after the other. For each coding they are read once more. So the program starts later by
+    the time that your codings take: with zstd and brotli that depends on the level, and the
+    highest ones are slow. With [~codings:[]] nothing is compressed. Call it before the
+    server starts.
 
     @param types the media types (default: {!Media_type.default})
     @param cache what a browser may do with the URL without the hash, for the name
@@ -84,12 +91,14 @@ val error_to_string : error -> string
       is the one of {!Cache_control.for_one_user}. See {!val-middleware}.
     @param hidden names such as [".well-known"] that are shown although they
       start with a dot
-    @raise Invalid_argument if [at] is not a path that starts with a slash. *)
+    @raise Invalid_argument if [at] is not a path that starts with a slash, or if two of
+    [codings] have the same name. What the function of a coding raises goes through. *)
 val load :
   ?types:Media_type.table ->
   ?cache:(string -> Cache_control.t) ->
   ?for_one_user:bool ->
   ?hidden:string list ->
+  ?codings:Compress.coding list ->
   ?memory:int ->
   at:string ->
   string ->
@@ -102,6 +111,7 @@ val load_exn :
   ?cache:(string -> Cache_control.t) ->
   ?for_one_user:bool ->
   ?hidden:string list ->
+  ?codings:Compress.coding list ->
   ?memory:int ->
   at:string ->
   string ->
@@ -137,7 +147,7 @@ val load_exn :
     A file up to 64 KiB is read at once, and its version is its content. A larger one
     is read while it is sent, and its version is its size and its times on this
     machine. If another file takes its place just before it is sent, the request
-    fails. There are no forms with gzip here. {!Kirin.compress} around it compresses
+    fails. There are no compressed forms here. {!Kirin.compress} around it compresses
     the small texts for each request.
 
     {b Uploads.} A page or an SVG that a user uploads can run scripts, and they may

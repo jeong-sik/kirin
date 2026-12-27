@@ -14,3 +14,7 @@ type verdict =
     A date that is malformed or there twice counts as missing. *)
 val check :
   ?etag:Etag.t -> ?last_modified:float -> Http.Method.t -> Http.Header.t -> verdict
+
+(** [is_known headers etag] is [true] when [If-None-Match] names [etag]: the client has this
+    version. *)
+val is_known : Http.Header.t -> Etag.t -> bool
