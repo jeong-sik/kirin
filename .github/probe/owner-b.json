@@ -1,0 +1,562 @@
+{
+ "programs": {
+  "lib/calls.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/owner.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/provided.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/background.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/crossing.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/server.ml": [
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/span.ml": [
+   [
+    "test/test_trace.exe"
+   ],
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ]
+  ],
+  "lib/hosts.ml": [
+   [
+    "test/test_hosts.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "a failure is there without its place",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "Logger.error ~backtrace \"Failed",
+     "new": "ignore backtrace; Logger.error \"Failed"
+    }
+   ]
+  },
+  {
+   "name": "nobody says that it is not finished",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "     | Eio.Cancel.Cancelled (Calls.Let_go Not_held) when Eio.Fiber.is_cancelled () ->\n       Logger.error \"Not finished in the background: the server has already stopped\"\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "each one that is cancelled is a failure",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "     | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "nobody says that it has not begun",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "  if not (hold (logged fn)) then\n    Logger.error \"Not done in the background: %s has already stopped\" held_by",
+     "new": "  ignore held_by; ignore (hold (logged fn) : bool)"
+    }
+   ]
+  },
+  {
+   "name": "what it raises goes on",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "hold (logged fn)",
+     "new": "hold fn"
+    }
+   ]
+  },
+  {
+   "name": "pieces after the end are lost",
+   "edits": [
+    {
+     "file": "lib/crossing.ml",
+     "old": "    if !has_ended then Kirin_http.Response.too_late_to_send ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "pieces from another domain",
+   "edits": [
+    {
+     "file": "lib/crossing.ml",
+     "old": "let send text = there (fun () -> streamed.send text)",
+     "new": "let send text = streamed.send text"
+    }
+   ]
+  },
+  {
+   "name": "turns from another domain",
+   "edits": [
+    {
+     "file": "lib/crossing.ml",
+     "old": "and await_turn () = there streamed.await_turn in",
+     "new": "and await_turn () = streamed.await_turn () in"
+    }
+   ]
+  },
+  {
+   "name": "the clock of the server in a stream",
+   "edits": [
+    {
+     "file": "lib/crossing.ml",
+     "old": "timers = timers streamed.timers }",
+     "new": "timers = (ignore timers; streamed.timers) }"
+    }
+   ]
+  },
+  {
+   "name": "the writer runs where the connection is",
+   "edits": [
+    {
+     "file": "lib/crossing.ml",
+     "old": "  Calls.run calls @@ fun () ->\n",
+     "new": "  (fun fn -> ignore calls; fn ()) @@ fun () ->\n"
+    }
+   ]
+  },
+  {
+   "name": "the clock of the server in a handler",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "let timers = timers t (Request.timers req) in",
+     "new": "let timers = Request.timers req in"
+    }
+   ]
+  },
+  {
+   "name": "a new clock each time",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "if Option.is_none t.timers then t.timers <- Some",
+     "new": "t.timers <- Some"
+    },
+    {
+     "file": "lib/owner.ml",
+     "old": "  if Option.is_none t.timers then\n    (* They",
+     "new": "  if true then\n    (* They"
+    }
+   ]
+  },
+  {
+   "name": "the clock keeps the first request",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "Calls.apart t.calls",
+     "new": "Calls.run t.calls"
+    }
+   ]
+  },
+  {
+   "name": "the body is not read before",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "  ignore (Request.body req : string);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "at home it goes the long way",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "  if Calls.is_here t.calls then handle req else elsewhere t handle req",
+     "new": "  elsewhere t handle req"
+    }
+   ]
+  },
+  {
+   "name": "a response runs in the wrong domain",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "  | response -> from_there response\n",
+     "new": "  | response -> response\n"
+    }
+   ]
+  },
+  {
+   "name": "so does the one to an exception",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "Request.Private.set_failure (Some (exn, from_there response)) req",
+     "new": "ignore response"
+    }
+   ]
+  },
+  {
+   "name": "a limit is set from another domain",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "Calls.send before (fun () -> !time.set seconds)",
+     "new": "!time.set seconds"
+    }
+   ]
+  },
+  {
+   "name": "a limit waits for home",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "Calls.send before (fun () -> !time.set seconds)",
+     "new": "Calls.run before (fun () -> !time.set seconds)"
+    }
+   ]
+  },
+  {
+   "name": "any domain sets a limit",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "          Calls.check_here owner;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the inner limit is that of outside",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "fn (time_there inner)",
+     "new": "fn (time_there time)"
+    }
+   ]
+  },
+  {
+   "name": "the inner limit is set from another domain",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "fn (time_there inner)",
+     "new": "fn !inner"
+    }
+   ]
+  },
+  {
+   "name": "a limit around it counts nothing",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "            ignore (!time.inside (fun time -> inner := time; wait ()) : (unit, _) result)\n",
+     "new": "            wait ()\n"
+    }
+   ]
+  },
+  {
+   "name": "the server does not wait for the background",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "ignore (hold_server (Background.logged wait) : bool)",
+     "new": "wait ()"
+    }
+   ]
+  },
+  {
+   "name": "an owner that ends takes the server along",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "hold_server (Background.logged wait)",
+     "new": "hold_server wait"
+    }
+   ]
+  },
+  {
+   "name": "the request does not wait for a fork",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "ignore (t.fork wait : unit Eio.Promise.or_exn)",
+     "new": "wait ()"
+    }
+   ]
+  },
+  {
+   "name": "a fork without a home is an exception",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "| None -> Eio.Promise.create_resolved (Error Calls.Gone)",
+     "new": "| None -> raise Calls.Gone"
+    }
+   ]
+  },
+  {
+   "name": "the background is that of the connection",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "server = { t.server with background };",
+     "new": "server = (ignore background; t.server);"
+    }
+   ]
+  },
+  {
+   "name": "a fork is that of the connection",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "        fork;\n        timers;\n        home",
+     "new": "        fork = (ignore fork; t.fork);\n        timers;\n        home"
+    }
+   ]
+  },
+  {
+   "name": "an exception outside is answered here",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "routing = { t.routing with on_exception = Option.map on_exception t.routing.on_exception };",
+     "new": "routing = (ignore on_exception; t.routing);"
+    }
+   ]
+  },
+  {
+   "name": "and its response runs here",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "Crossing.from before ~timers:(fun _ -> t.timers) (there exn backtrace)",
+     "new": "there exn backtrace"
+    }
+   ]
+  },
+  {
+   "name": "an owner in another one goes to the server",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "home = Some { calls = owner; hold_server };",
+     "new": "home = t.home;"
+    }
+   ]
+  },
+  {
+   "name": "nobody counts what is in the background",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "    Atomic.incr in_the_background;\n    Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)",
+     "new": "    ignore in_the_background; fn ()"
+    }
+   ]
+  },
+  {
+   "name": "the server says that it holds what it does not",
+   "edits": [
+    {
+     "file": "lib/server.ml",
+     "old": "  if is_there then Eio.Fiber.fork ~sw run;\n  is_there",
+     "new": "  if is_there then Eio.Fiber.fork ~sw run;\n  true"
+    }
+   ]
+  },
+  {
+   "name": "an outer value comes instead of the inner one",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "List.fold_left around fn keys in",
+     "new": "List.fold_left around fn (List.rev keys) in"
+    }
+   ]
+  },
+  {
+   "name": "what is provided goes one step",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "    fun () -> Eio.Fiber.with_binding all keys fn\n",
+     "new": "    fn\n"
+    }
+   ]
+  },
+  {
+   "name": "what is taken away is there again",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "| None -> fun () -> Eio.Fiber.without_binding key fn",
+     "new": "| None -> fn"
+    }
+   ]
+  },
+  {
+   "name": "attributes of two domains are lost",
+   "edits": [
+    {
+     "file": "lib/span.ml",
+     "old": "  if not (Atomic.compare_and_set running.attributes before after) then add_to running attributes\n",
+     "new": "  Atomic.set running.attributes after\n"
+    }
+   ]
+  },
+  {
+   "name": "an attribute is there twice",
+   "edits": [
+    {
+     "file": "lib/span.ml",
+     "old": "(name, value) :: List.remove_assoc name all in",
+     "new": "(name, value) :: all in"
+    }
+   ]
+  },
+  {
+   "name": "an address of IPv6 is compared as a text",
+   "edits": [
+    {
+     "file": "lib/hosts.ml",
+     "old": "Option.fold (Ip.parse address) ~none:name ~some:(fun ip -> \"[\" ^ Ip.to_string ip ^ \"]\")",
+     "new": "ignore address; name"
+    }
+   ]
+  },
+  {
+   "name": "a name of the program stays as it is written",
+   "edits": [
+    {
+     "file": "lib/hosts.ml",
+     "old": "Origin.loopback_names else [ plain name ]",
+     "new": "Origin.loopback_names else [ name ]"
+    }
+   ]
+  },
+  {
+   "name": "a name of the client stays as it is written",
+   "edits": [
+    {
+     "file": "lib/hosts.ml",
+     "old": "List.mem (plain (Origin.host_name (String.lowercase_ascii host))) names",
+     "new": "List.mem (Origin.host_name (String.lowercase_ascii host)) names"
+    }
+   ]
+  },
+  {
+   "name": "capital letters are another host",
+   "edits": [
+    {
+     "file": "lib/hosts.ml",
+     "old": "plain (Origin.host_name (String.lowercase_ascii host))",
+     "new": "plain (Origin.host_name host)"
+    }
+   ]
+  },
+  {
+   "name": "no hint for a name with other letters",
+   "edits": [
+    {
+     "file": "lib/hosts.ml",
+     "old": "(if is_ascii then \"\" else ",
+     "new": "(if true then \"\" else "
+    }
+   ]
+  }
+ ]
+}

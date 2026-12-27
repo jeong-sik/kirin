@@ -1,0 +1,557 @@
+{
+ "programs": {
+  "lib/calls.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/owner.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/provided.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/background.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/crossing.ml": [
+   [
+    "test/test_owner.exe",
+    "test/test_owner_requests.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_provide.exe"
+   ],
+   [
+    "test/test_kirin.exe",
+    "test/test_trace.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/server.ml": [
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/span.ml": [
+   [
+    "test/test_trace.exe"
+   ],
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ]
+  ],
+  "lib/hosts.ml": [
+   [
+    "test/test_hosts.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "a call that nobody takes waits for ever",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "if not (add t { begins; refuse }) then refuse ();",
+     "new": "ignore (add t { begins; refuse } : bool);"
+    }
+   ]
+  },
+  {
+   "name": "who waits at the end is forgotten",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "List.iter (fun { refuse; _ } -> refuse ()) left",
+     "new": "ignore left"
+    }
+   ]
+  },
+  {
+   "name": "the end is not noted",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "      t.is_gone <- true;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "one call in each turn",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        Queue.transfer t.waiting calls;\n",
+     "new": "        Queue.add (Queue.pop t.waiting) calls;\n"
+    }
+   ]
+  },
+  {
+   "name": "no turn for the other fibers",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Fiber.yield ();\n  serve t ~sw\n",
+     "new": "  serve t ~sw\n"
+    }
+   ]
+  },
+  {
+   "name": "calls get lost when many wait",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        Queue.transfer t.waiting calls;\n",
+     "new": "        Queue.add (Queue.pop t.waiting) calls; Queue.clear t.waiting;\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody hears of a new call",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if is_taken then Eio.Condition.broadcast t.more;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a switch at its end begins nothing, and does not say so",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "if Option.is_none (Eio.Switch.get_error sw) then Eio.Fiber.fork ~sw begins else refuse ()",
+     "new": "ignore refuse; Eio.Fiber.fork ~sw begins"
+    }
+   ]
+  },
+  {
+   "name": "an owner in a switch that is over",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Switch.check sw;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a thread counts as its domain",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Thread.id (Thread.self ())",
+     "new": "(Domain.self () :> int)"
+    }
+   ]
+  },
+  {
+   "name": "the way back ends too early",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    Eio.Cancel.protect @@ fun () ->\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a call that was taken back keeps its function",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Atomic.compare_and_set work.state waiting state -> Some fn",
+     "new": "Atomic.compare_and_set work.state waiting waiting -> Some fn"
+    }
+   ]
+  },
+  {
+   "name": "a call that was refused runs all the same",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Option.is_some (leaves_the_line work ~as_:Refused)",
+     "new": "(match Atomic.get work.state with Waiting _ -> true | Running | Refused -> false)"
+    }
+   ]
+  },
+  {
+   "name": "a refusal is not told",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if is_in_time then Eio.Promise.resolve_error work.set_outcome Gone;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "nobody can cancel what runs",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "        work.context <- Some own;\n",
+     "new": "        ignore own;\n"
+    }
+   ]
+  },
+  {
+   "name": "the end of the owner looks like a cancelled caller",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "     | Error (Eio.Cancel.Cancelled _) when Eio.Fiber.is_cancelled () -> Error Gone\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the place of an exception is lost",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "      work.backtrace <- Some (Printexc.get_raw_backtrace ());\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the function does not hear that its caller has gone",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    if not (refuse work) then cancel t work Caller_cancelled;\n",
+     "new": "    ignore (refuse work : bool); ignore t;\n"
+    }
+   ]
+  },
+  {
+   "name": "who is not there yet runs all the same",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    if not (refuse work) then cancel t work Caller_cancelled;\n",
+     "new": "    cancel t work Caller_cancelled;\n"
+    }
+   ]
+  },
+  {
+   "name": "a result in spite of it is lost",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  | Ok value -> value\n  | Error exn ->",
+     "new": "  | Ok value -> Eio.Fiber.check (); value\n  | Error exn ->"
+    }
+   ]
+  },
+  {
+   "name": "the caller does not wait for the end",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    Eio.Cancel.protect (fun () -> Eio.Promise.await work.outcome)\n",
+     "new": "    Error Gone\n"
+    }
+   ]
+  },
+  {
+   "name": "a cancelled caller hears something else",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "     | Eio.Cancel.Cancelled _ | Gone -> Eio.Fiber.check ()\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the request does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Provided.carried (Span.carried (Exchange.carried fn))",
+     "new": "Provided.carried (Span.carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "the span does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Provided.carried (Span.carried (Exchange.carried fn))",
+     "new": "Provided.carried (Exchange.carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "what is provided does not go along",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "Provided.carried (Span.carried (Exchange.carried fn))",
+     "new": "Span.carried (Exchange.carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "a thread without a loop",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Fiber.check ();\n  let work = work (Waiting fn) in",
+     "new": "  let work = work (Waiting fn) in"
+    }
+   ]
+  },
+  {
+   "name": "a call at the owner goes the long way",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "let run t fn = if is_here t then fn () else apart t (carried fn)",
+     "new": "let run t fn = apart t (carried fn)"
+    }
+   ]
+  },
+  {
+   "name": "a message at the owner waits for its turn",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if is_here t then fn () else ignore (add t { begins = fn; refuse = ignore } : bool)",
+     "new": "  ignore (add t { begins = fn; refuse = ignore } : bool)"
+    }
+   ]
+  },
+  {
+   "name": "any domain begins work for the handler",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if not (is_here t) then\n    invalid_arg \"Kirin: this belongs",
+     "new": "  if false && is_here t then\n    invalid_arg \"Kirin: this belongs"
+    }
+   ]
+  },
+  {
+   "name": "home does not hold what begins",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    hold (fun () -> is_held := true; wait ());\n",
+     "new": "    is_held := true; ignore hold; ignore wait;\n"
+    }
+   ]
+  },
+  {
+   "name": "what home does not hold goes on",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    if not !is_held then let_go ()\n",
+     "new": "    ignore is_held\n"
+    }
+   ]
+  },
+  {
+   "name": "home knows nothing of the request that asks",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "begins = carried begins; refuse = let_go",
+     "new": "begins; refuse = let_go"
+    }
+   ]
+  },
+  {
+   "name": "home is gone, and the work goes on",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "begins = carried begins; refuse = let_go",
+     "new": "begins = carried begins; refuse = ignore"
+    }
+   ]
+  },
+  {
+   "name": "the work begins in the next turn",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    Eio.Fiber.fork ~sw (fun () -> carry_out work fn);\n",
+     "new": "    Eio.Fiber.fork ~sw (fun () -> Eio.Fiber.yield (); carry_out work fn);\n"
+    }
+   ]
+  },
+  {
+   "name": "work without a home begins",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "&& ask t work ~held_by ~wait hold then begin",
+     "new": "&& (ignore (ask t work ~held_by ~wait hold : bool); true) then begin"
+    }
+   ]
+  },
+  {
+   "name": "work begins although the owner is at its end",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if Option.is_none (Eio.Switch.get_error sw) && ask t work",
+     "new": "  if ask t work"
+    }
+   ]
+  },
+  {
+   "name": "the last step is let go too early",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    | Ok _ | Error _ -> let_them_begin held_by\n",
+     "new": "    | Ok _ | Error _ -> if false then let_them_begin held_by\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody waits for the line",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if add t { begins = pass; refuse = pass } then Eio.Promise.await have_begun",
+     "new": "  ignore (add t { begins = pass; refuse = pass } : bool); ignore have_begun"
+    }
+   ]
+  },
+  {
+   "name": "nobody hears that the owner has gone",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    | Error Gone -> raise Gone\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a limit without a server",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  if not (ask t work ~held_by ~wait hold) then raise Gone;\n",
+     "new": "  ignore (ask t work ~held_by ~wait hold : bool);\n"
+    }
+   ]
+  },
+  {
+   "name": "the other domain does not hear of the end",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  Eio.Promise.resolve_ok work.set_outcome ();\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "the time is over, and that is an exception",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  | Error _, Some Caller_cancelled when not (Eio.Fiber.is_cancelled ()) -> None\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an answer that comes late is lost",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  | Ok value, _ -> Some value\n",
+     "new": "  | Ok value, None -> Some value\n  | Ok _, Some _ -> None\n"
+    }
+   ]
+  },
+  {
+   "name": "a failure is not in the log",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "     | _ -> Logger.error ~backtrace \"Failed in the background: %s\" (Printexc.to_string exn));",
+     "new": "     | _ -> ignore backtrace);"
+    }
+   ]
+  }
+ ]
+}
