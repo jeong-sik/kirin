@@ -6,10 +6,11 @@ type client = {
   secure : Secure.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   mono_clock : Eio.Time.Mono.ty Eio.Resource.t;
+  random : float -> float;
   cookies : Cookies.t option;
 }
 
-let client ~sw ~clock ~mono_clock ~trust ~allow network =
+let client ~sw ~clock ~mono_clock ~random ~trust ~allow network =
   let fibers = Fibers.create ~sw in
   {
     fibers;
@@ -17,6 +18,7 @@ let client ~sw ~clock ~mono_clock ~trust ~allow network =
     secure = Secure.create fibers trust ~clock;
     clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
     mono_clock = (mono_clock :> Eio.Time.Mono.ty Eio.Resource.t);
+    random;
     cookies = None;
   }
 
@@ -58,7 +60,7 @@ let try_until_it_counts client message ~sw ~(limits : Limits.t) ~redirects ~retr
   let pause ~tries ~at_least =
     if tries > retries then None
     else
-      let seconds = Float.max at_least (Retry.pause ~tries) in
+      let seconds = Float.max at_least (Retry.pause ~random:client.random ~tries) in
       if Timers.now timers +. seconds < deadline then Some seconds else None
   in
   let asked_for headers =

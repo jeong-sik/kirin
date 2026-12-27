@@ -45,7 +45,10 @@ type t
     @param allow is asked about each address before a connection to it is opened, when
     the name of the host has been looked up. A program that opens URLs of its users
     gives {!Address.is_public} here.
-    @param network another way to the servers than the operating system has. *)
+    @param network another way to the servers than the operating system has.
+    @param random chooses a part of the pauses before another try: [random limit] is a number
+    between 0 and [limit]. Every domain that uses the client calls it. By default nobody
+    knows the numbers before. *)
 val create :
   sw:Eio.Switch.t ->
   env:
@@ -57,6 +60,7 @@ val create :
   ?trust:Trust.t ->
   ?allow:(Eio.Net.Ipaddr.v4v6 -> bool) ->
   ?network:Network.t ->
+  ?random:(float -> float) ->
   unit ->
   t
 

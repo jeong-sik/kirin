@@ -13,14 +13,14 @@ type t = {
 }
 
 let create ~sw ~env ?(limits = Limits.default) ?(trust = Trust.system) ?(allow = fun _ -> true)
-    ?network () =
+    ?network ?(random = Retry.by_chance) () =
   let network =
     match network with
     | Some network -> network
     | None -> Network.system (Eio.Stdenv.net env)
   in
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  { client = Call.client ~sw ~clock ~mono_clock ~trust ~allow network; limits }
+  { client = Call.client ~sw ~clock ~mono_clock ~random ~trust ~allow network; limits }
 
 let with_cookies t = { t with client = Call.with_cookies t.client }
 let cookies t url = Call.cookies t.client ~from:Same_site url

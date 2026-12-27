@@ -7,6 +7,7 @@ val client :
   sw:Eio.Switch.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->
+  random:(float -> float) ->
   trust:Trust.t ->
   allow:(Eio.Net.Ipaddr.v4v6 -> bool) ->
   Network.t ->
