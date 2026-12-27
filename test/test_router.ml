@@ -318,6 +318,22 @@ let the_parameters_of_a_prefix () =
   check app ~meth:`OPTIONS "/teams/i" "204 allow: GET, HEAD, OPTIONS";
   Alcotest.(check (list string)) "the teams" [ "a"; "b"; "e"; "g"; "i" ] (List.rev !seen)
 
+(* Each of them has its own value, also when no route is found, or only for other methods. *)
+let several_parameters_of_a_prefix () =
+  let seen = ref [] in
+  let note handler req =
+    seen := (Kirin.param "shop" req ^ " " ^ Kirin.param "team" req) :: !seen;
+    handler req
+  in
+  let prefix = "/:shop/teams/:team" in
+  let app =
+    Kirin.router (Kirin.scope prefix [ note ] [ get "/" ] @ Kirin.scope prefix [] [ post "/" ])
+  in
+  check app "/a/teams/b" "200 GET / shop=a team=b";
+  check app "/c/teams/d/nothing" "404";
+  check app ~meth:`PUT "/e/teams/f" "405 allow: GET, HEAD, OPTIONS, POST";
+  Alcotest.(check (list string)) "shop and team" [ "a b"; "c d"; "e f" ] (List.rev !seen)
+
 (* One that looks up what a route is about gets requests without a route, too. *)
 let the_parameters_of_a_route () =
   let failures = ref 0 in
@@ -872,6 +888,7 @@ let () =
           test_case "nothing past a scope" nothing_past_a_scope;
           test_case "other methods of several scopes" other_methods_of_several_scopes;
           test_case "the parameters of a prefix" the_parameters_of_a_prefix;
+          test_case "several parameters of a prefix" several_parameters_of_a_prefix;
           test_case "the parameters of a route" the_parameters_of_a_route;
           test_case "through" through;
           test_case "preflights" preflights;

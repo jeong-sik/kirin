@@ -54,7 +54,8 @@ let with_listener ?(slots = 1000) ?(limits = Limits.default) ?(report = ignore_t
   let slots = Listener.slots slots in
   let share sw =
     let application = { (C.application (respond ~sleep)) with report } in
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2:false
+    Connection.share ~sw ~limits ~load:(C.any_load ()) ~leaving ~clock ~mono_clock ?secure
+      ~http2:false
       (fun ~peer:_ serve -> serve application)
   in
   let context = ref None in
@@ -346,7 +347,8 @@ let with_server ?(limits = Limits.default) respond fn =
   let socket = Eio.Net.listen ~reuse_addr:true ~backlog:128 ~sw net any_port in
   let stop, set_stop = Eio.Promise.create () in
   let share sw =
-    Connection.share ~sw ~limits ~leaving:stop ~clock ~mono_clock ~http2:false
+    Connection.share ~sw ~limits ~load:(C.any_load ()) ~leaving:stop ~clock ~mono_clock
+      ~http2:false
       (fun ~peer:_ serve -> serve (C.application respond))
   in
   let on_event, events, _ = watch () in

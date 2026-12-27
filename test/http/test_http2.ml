@@ -99,8 +99,8 @@ let begun ?(limits = Limits.default) ?(settings = []) c =
 
 let agreed = C.agreed (Some "h2")
 
-let with_client ?limits ?settings ?before respond fn =
-  C.with_client ?limits ~on_failure:sorry ?before ~secure:agreed respond (fun c ->
+let with_client ?limits ?load ?settings ?before respond fn =
+  C.with_client ?limits ?load ~on_failure:sorry ?before ~secure:agreed respond (fun c ->
     fn (begun ?limits ?settings c))
 
 (* How the requests have ended, when the server is done with the connection. *)

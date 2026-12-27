@@ -32,6 +32,7 @@ let () = Kirin.start ~port:8000
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
 - **Several cores** - `domains = 4` runs handlers on four cores of one process
+- **Limits** - For each client, and for all of them together: who reads nothing has to go before anybody is refused
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant

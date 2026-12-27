@@ -3,8 +3,9 @@
 (** What the connections of one domain share. *)
 type shared
 
-(** [share ~sw ~limits ~leaving ~clock ~mono_clock ~http2 for_request] is for
-    connections that run in the domain of [sw].
+(** [share ~sw ~limits ~load ~leaving ~clock ~mono_clock ~http2 for_request] is for
+    connections that run in the domain of [sw]. All domains of a server have the same
+    [load].
 
     [for_request ~peer serve] is called for each request, when its first byte is
     there, and has to call [serve application] once. Everything for this request
@@ -24,6 +25,7 @@ type shared
 val share :
   sw:Eio.Switch.t ->
   limits:Limits.t ->
+  load:Load.t ->
   leaving:unit Eio.Promise.t ->
   clock:_ Eio.Time.clock ->
   mono_clock:_ Eio.Time.Mono.t ->

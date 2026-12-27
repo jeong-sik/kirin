@@ -28,7 +28,8 @@ type t = {
   write : float;
       (** Until the operating system has taken the next 64 KiB of a response.
           It takes more after the client has read a part of what is
-          buffered. *)
+          buffered. When much waits for other clients too, the time goes down as far as
+          [close], see {!Load.pressure}. [infinity] is no limit, whatever waits. *)
   unread : int;
       (** What a handler left of the request body is read and dropped up to this
           size. If more is left, the connection closes after the response. With HTTP/2 the
@@ -36,7 +37,8 @@ type t = {
   close : float;
       (** Reading what a client still sends when the server is done with it. To
           close at once would make the operating system discard the
-          response. *)
+          response. It is also the least that is left of [write] when the server has too
+          much to do. *)
   streams : int;
       (** How many requests a client may have open at the same time on one connection
           with HTTP/2. *)

@@ -22,6 +22,7 @@ type failure =
   | Slow_head
   | Bad_body of Body.error
   | Slow_handler
+  | Full of Load.full
   | Raised of exn * Printexc.raw_backtrace
   | Bad_response of string
 
@@ -31,6 +32,7 @@ let pp_failure ppf = function
   | Slow_head -> Format.pp_print_string ppf "the head of the request did not arrive in time"
   | Bad_body e -> Body.pp_error ppf e
   | Slow_handler -> Format.pp_print_string ppf "the handler took too long"
+  | Full why -> Load.pp_full ppf why
   | Raised (exn, _) -> Format.pp_print_string ppf (Printexc.to_string exn)
   | Bad_response why -> Format.fprintf ppf "the response cannot be sent: %s" why
 
@@ -40,6 +42,7 @@ let failure_status : failure -> Http.Status.t = function
   | Slow_head -> `Request_timeout
   | Bad_body e -> Body.error_status e
   | Slow_handler -> `Gateway_timeout
+  | Full _ -> `Service_unavailable
   | Raised _ | Bad_response _ -> `Internal_server_error
 
 type trouble =

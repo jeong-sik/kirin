@@ -46,6 +46,8 @@ type failure =
       (** The handler let {!Body.Failed} through, or the writer of a streamed
           response before it sent something. *)
   | Slow_handler
+  | Full of Load.full
+      (** The server has too much to do. The handler was not called. *)
   | Raised of exn * Printexc.raw_backtrace  (** Any other exception of these. *)
   | Bad_response of string  (** It cannot be sent, see {!Response.problem}. *)
 

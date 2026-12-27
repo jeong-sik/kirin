@@ -95,6 +95,7 @@ let told t =
    nothing could follow half a frame. When it is cancelled before its turn,
    nothing is sent. *)
 let send_frame t opcode payload =
+  Output.while_kept t.connection.output [ payload ] @@ fun () ->
   Eio.Mutex.lock t.turn;
   let is_over =
     match t.phase with

@@ -10,8 +10,13 @@ type t
 
 (** [create ~sw ~tick clock] is a group of limits. The fiber that looks at them
     runs in [sw], and only in the domain of [sw] can they be used: to begin a
-    limit elsewhere raises [Invalid_argument]. *)
-val create : sw:Eio.Switch.t -> tick:float -> _ Eio.Time.Mono.t -> t
+    limit elsewhere raises [Invalid_argument].
+
+    Each time that fiber asks [shrink_by ()] for a number of seconds. The limits that
+    were made with [~shrinks:true] end so much earlier, as long as it stays like that.
+    [infinity] remains no limit. *)
+val create :
+  sw:Eio.Switch.t -> tick:float -> ?shrink_by:(unit -> float) -> _ Eio.Time.Mono.t -> t
 
 (** Seconds on the clock of the group. *)
 val now : t -> float
@@ -29,11 +34,11 @@ type limit
     exception from [fn] passes through, but not when the limit has ended:
     code that is cancelled may turn [Cancelled] into an exception of its
     own. *)
-val within : t -> float -> (limit -> 'a) -> ('a, [> `Timeout ]) result
+val within : ?shrinks:bool -> t -> float -> (limit -> 'a) -> ('a, [> `Timeout ]) result
 
 (** [after t seconds fn] is a limit that calls [fn] when it ends. [fn] must not
     wait. *)
-val after : t -> float -> (unit -> unit) -> limit
+val after : ?shrinks:bool -> t -> float -> (unit -> unit) -> limit
 
 (** These do nothing to a limit that has ended or was cancelled. *)
 

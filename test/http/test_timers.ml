@@ -3,12 +3,12 @@ module Timers = Kirin_http.Timers
 let tick = 0.2
 
 (* Runs [fn] on a clock that moves on when everybody waits. *)
-let with_timers fn =
+let with_timers ?shrink_by fn =
   Eio_mock.Backend.run_full @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let clock = Eio.Stdenv.mono_clock env in
   let now () = Int64.to_float (Mtime.to_uint64_ns (Eio.Time.Mono.now clock)) /. 1e9 in
-  fn ~now ~sleep:(Eio.Time.Mono.sleep clock) (Timers.create ~sw ~tick clock)
+  fn ~now ~sleep:(Eio.Time.Mono.sleep clock) (Timers.create ~sw ~tick ?shrink_by clock)
 
 let outcome = Alcotest.(result string (of_pp (fun ppf `Timeout -> Fmt.string ppf "Timeout")))
 
@@ -172,6 +172,27 @@ let after () =
     (List.map fst ended);
   List.iter2 (fun (name, took) expected -> check_took name expected took) ended [ 0.; 1.; 3. ]
 
+(* Some limits end earlier, as long as there is a reason for it. *)
+let shrinking () =
+  let earlier = ref 0. in
+  with_timers ~shrink_by:(fun () -> !earlier) @@ fun ~now ~sleep t ->
+  let check name ?shrinks ?(limit = 10.) expected fn =
+    earlier := 0.;
+    ignore
+      (timed ~now name expected (fun () ->
+         Timers.within ?shrinks t limit (fun _ -> fn (); sleep 100.)))
+  in
+  check "one that stays as it is" 10. (fun () -> earlier := 7.);
+  check "one that shrinks" ~shrinks:true 3. (fun () -> earlier := 7.);
+  check "one without a reason" ~shrinks:true 10. ignore;
+  check "a reason to end at once" ~shrinks:true 0. (fun () -> earlier := 50.);
+  check "a reason that comes late" ~shrinks:true 8. (fun () -> sleep 8.; earlier := 7.);
+  check "a reason that goes away" ~shrinks:true 10. (fun () ->
+    earlier := 5.;
+    sleep 4.;
+    earlier := 0.);
+  check "no limit" ~shrinks:true ~limit:infinity 100. (fun () -> earlier := infinity)
+
 (* Without a limit the fiber that looks at them sleeps, instead of waking up
    for nothing. The mock clock would go on for ever otherwise. *)
 let rests () =
@@ -207,6 +228,7 @@ let tests =
     Alcotest.test_case "paused" `Quick paused;
     Alcotest.test_case "inside" `Quick inside;
     Alcotest.test_case "after" `Quick after;
+    Alcotest.test_case "shrinking" `Quick shrinking;
     Alcotest.test_case "rests without limits" `Quick rests;
     QCheck_alcotest.to_alcotest many_at_once;
   ]

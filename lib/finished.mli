@@ -28,8 +28,9 @@ type t = {
   route : string option;  (** The {!Request.route}. *)
   status : Http.Status.t option;  (** [None] when there was no time for a response. *)
   refused : string option;
-      (** What the client has done wrong, if Kirin has found it: ["the body is longer than
-          64 bytes"]. An error that the application returns says nothing here. *)
+      (** Why Kirin has refused the request: what the client has done wrong, such as ["the
+          body is longer than 64 bytes"], or that the server had too much to do. An error
+          that the application returns says nothing here. *)
   sent : int;
       (** Bytes: the response with its head, and what a WebSocket has sent. *)
   seconds : float;

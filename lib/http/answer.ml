@@ -1,6 +1,7 @@
 type t = {
   transport : Transport.t;
   application : Application.t;
+  room : (unit, Load.full) result;  (* Whether the server can take on the request. *)
   head : Head.t option;
   failure : unit -> Output.failure option;
   (* The status of the response, when a part of it may have left. *)
@@ -11,11 +12,13 @@ type t = {
   mutable waited : float;  (* seconds, for the body *)
 }
 
-let run transport (application : Application.t) ~head ~start ~sent ~failure fn =
+let run (transport : Transport.t) (application : Application.t) ~head ~start ~sent ~failure fn =
+  Load.during_request transport.shared.load @@ fun room ->
   let t =
     {
       transport;
       application;
+      room;
       head;
       failure;
       status = None;
@@ -146,10 +149,13 @@ let call t ~sw ~body head target =
         timers = Some timers;
       }
   in
-  match Timers.within timers limits.handler respond with
-  | Ok response -> Ok response
-  | Error `Timeout -> Error Application.Slow_handler
-  | exception exn -> Error (own_failure exn)
+  match t.room with
+  | Error why -> Error (Application.Full why)
+  | Ok () -> (
+      match Timers.within timers limits.handler respond with
+      | Ok response -> Ok response
+      | Error `Timeout -> Error Application.Slow_handler
+      | exception exn -> Error (own_failure exn))
 
 let respond t ~sw ~body (head : Head.t) =
   match head.target with
@@ -171,7 +177,7 @@ let () =
 
 (* A fiber may outlive the writer and still hold [send]: its bytes would land
    inside the next response. *)
-let write_body t ~length write send =
+let write_body t ~length ~await_turn write send =
   let { Transport.timers; _ } as shared = t.transport.shared in
   let written = ref 0 and ended = ref false in
   let require condition =
@@ -190,7 +196,7 @@ let write_body t ~length write send =
   Transport.told_to_stop shared (Eio.Promise.resolve stop) (fun () ->
     Fun.protect
       ~finally:(fun () -> ended := true)
-      (fun () -> write { Response.send; stopping; timers = Some timers }));
+      (fun () -> write { Response.send; await_turn; stopping; timers = Some timers }));
   require (fun declared -> !written = declared)
 
 (* Whether [exn] only follows from a client that takes nothing. An upgraded protocol goes

@@ -23,8 +23,8 @@ val inside : t -> (unit -> 'a) -> 'a
     loop. *)
 val current : unit -> t option
 
-(** [refused t why] writes down what the client has done wrong, for the line about its
-    request. The beginning of a long text is kept. *)
+(** [refused t why] writes down for the line about the request what the client has done
+    wrong, or that the server had too much to do. The beginning of a long text is kept. *)
 val refused : t option -> string -> unit
 
 (** Whether somebody else may choose this id for a request. It goes into a header and

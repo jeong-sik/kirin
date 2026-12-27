@@ -3,6 +3,7 @@
 module Connection = Kirin_http.Connection
 module Limits = Kirin_http.Limits
 module Listener = Kirin_http.Listener
+module Load = Kirin_http.Load
 module Secure = Kirin_http.Secure
 
 type http2 = [ `Never | `With_tls | `Always ]
@@ -16,6 +17,8 @@ type config = {
   reuse_port : bool;
   domains : int;
   max_connections : int;
+  max_requests : int;
+  max_unsent : int;
   limits : Limits.t;
   notice : float;
   grace : float;
@@ -24,6 +27,8 @@ type config = {
   metrics : Metrics.t option;
   tracer : Trace.t option;
 }
+
+let mebibyte = 1024 * 1024
 
 let default_config =
   {
@@ -35,6 +40,8 @@ let default_config =
     reuse_port = false;
     domains = 1;
     max_connections = 1000;
+    max_requests = 10_000;
+    max_unsent = 256 * mebibyte;
     limits = Limits.default;
     notice = 0.;
     grace = 8.;
@@ -50,6 +57,8 @@ let check config =
   refuse_if (config.backlog < 1) "backlog < 1";
   refuse_if (config.domains < 1) "domains < 1";
   refuse_if (config.max_connections < 1) "max_connections < 1";
+  refuse_if (config.max_requests < 1) "max_requests < 1";
+  refuse_if (config.max_unsent < 1) "max_unsent < 1";
   (* This way round, NaN is refused too. *)
   refuse_if (not (config.notice >= 0.)) "notice < 0";
   refuse_if (not (config.grace >= 0.)) "grace < 0";
@@ -73,19 +82,21 @@ let on_failure head failure =
 (* What all domains of a server share. *)
 type counts = {
   slots : Listener.slots;
+  load : Load.t;
   in_the_background : int Atomic.t;
   observer : Observer.t;
 }
 
-let counts { max_connections; on_finished; metrics; tracer; _ } =
+let counts { max_connections; max_requests; max_unsent; on_finished; metrics; tracer; _ } =
   {
     slots = Listener.slots max_connections;
+    load = Load.create ~requests:max_requests ~unsent:max_unsent;
     in_the_background = Atomic.make 0;
     observer = Observer.create ~on_finished ~metrics ~tracer;
   }
 
-let while_open { observer; _ } { max_connections; _ } fn =
-  Observer.while_open observer ~max_connections fn
+let while_open { observer; load; _ } { max_connections; _ } fn =
+  Observer.while_open observer ~max_connections ~load fn
 
 let what_is_left { slots; in_the_background; _ } =
   Printf.sprintf "Open connections: %d, work in the background: %d"
@@ -115,7 +126,7 @@ let background ~sw { in_the_background; observer; _ } fn =
 (* Serves the connections of one domain. *)
 let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
-  let { slots; observer; _ } = counts and { limits; tls; http2; _ } = config in
+  let { slots; load; observer; _ } = counts and { limits; tls; http2; _ } = config in
   let http2 =
     match http2 with
     | `Never -> false
@@ -128,7 +139,7 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
       let req = Request.of_connection ~server ~exchange request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
-    Connection.share ~sw ~limits ~leaving ~clock ~mono_clock ?secure:tls ~http2
+    Connection.share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure:tls ~http2
       (Observer.for_request observer ~clock:(Span.clock ~clock ~mono_clock) ~respond ~on_failure)
   in
   Listener.run share socket ~stop ~slots ~mono_clock ~on_event:(Observer.on_event observer)

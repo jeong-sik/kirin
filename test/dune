@@ -328,6 +328,12 @@
  (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
+ (name test_server_load)
+ (modules test_server_load)
+ (libraries kirin kirin_client alcotest eio eio_main fmt http test_client test_responses
+  test_served))
+
+(test
  (name test_server_tls)
  (modules test_server_tls)
  (libraries kirin kirin_http alcotest eio test_client test_responses test_served yojson))

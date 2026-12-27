@@ -35,6 +35,8 @@ There are limits where there were none: 75 seconds for a connection between two
 requests, 10 seconds and 64 KiB for the head of a request, 20 seconds and one
 more for every 500 bytes for its body, 1,000 open connections
 (`config.max_connections`). A client that uploads slower than that gets a 408.
+With 10,000 requests at the same time (`config.max_requests`), or 256 MiB of responses
+that wait for their clients (`config.max_unsent`), the next request gets a 503.
 Behind a load balancer, `limits.idle` has to be longer than the time the
 balancer keeps its connections.
 
