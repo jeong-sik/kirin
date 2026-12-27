@@ -29,7 +29,9 @@
     the client has reached the wrong server.
 
     ["localhost"] also stands for [127.0.0.1] and [[::1]]. Upper and lower case mean the
-    same.
+    same, and so do the ways to write an address of IPv6. A name with other letters than
+    those of ASCII has to be here as browsers send it: ["xn--mller-kva.example"] for
+    [müller.example].
 
     Put it around everything else, but inside of {!Proxies.trust} when that reads the
     host from a field. Some clients ask for the address of the machine, such as the

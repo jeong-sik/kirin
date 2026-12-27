@@ -22,14 +22,22 @@
             Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/rooms/:name" room ])))
     ]}
     What comes back from the owner is used in two domains. So it has to be a value that
-    nobody changes any more, and not the table itself.
+    nobody changes any more, and not the table itself. Nor may it look into the table later,
+    as a [Seq.t] or a function can, or the writer of a {!Response.stream}: for that one there
+    is {!handler}.
+
+    The health check above does not wait for the owner, as long as the server has a free
+    connection. Requests that do wait keep theirs. When these can be many, give the probes a
+    server of their own, see {!Health.live_handler}.
 
     @since 3.0.0
     @status stable *)
 
 type t
 
-(** [here ~sw] is the domain that calls it, until [sw] ends. It does not keep [sw] open.
+(** [here ~sw] is the domain that calls it, until [sw] ends. It does not keep [sw] open, but
+    each function that runs does, and as long as one runs, others begin too. So the server
+    has to end first, as in the example: a stream can go on for as long as its client likes.
     @raise Invalid_argument if [sw] belongs to another domain. *)
 val here : sw:Eio.Switch.t -> t
 
@@ -41,10 +49,22 @@ val here : sw:Eio.Switch.t -> t
       fibers of the domain, go on meanwhile. As long as none of them waits, none can
       come in between, so a few lines without Eio need no lock.
     - When the caller is cancelled, because its client has left or its time is over, then so
-      is [fn], and [run] returns when it has ended. When it has not begun yet, it never
-      does, and [run] returns at once.
+      is [fn], and [run] ends when it has ended. When it has not begun yet, it never does,
+      and [run] raises [Eio.Cancel.Cancelled] at once.
     - The log knows for which request [fn] runs, a {!Trace.span} in it is a part of the one
       of the caller, and what {!Middleware.provide} has provided is there.
+
+    So it does nothing for a caller that is cancelled already, such as a [finally] that gives
+    back what a client had who has left. That one needs [Eio.Cancel.protect]:
+    {[
+      let watch owner room =
+        Kirin.stream (fun send ->
+          Kirin.Owner.run owner (fun () -> join room);
+          Fun.protect
+            (fun () -> pass_on room send)
+            ~finally:(fun () ->
+              Eio.Cancel.protect (fun () -> Kirin.Owner.run owner (fun () -> leave room))))
+    ]}
 
     @raise Gone when the switch of [t] has ended, or ends before [fn].
     @raise Effect.Unhandled in a thread without an event loop, such as those of
@@ -62,11 +82,17 @@ exception Gone
     ]}
     - The body is read before, because only the domain of the connection can do that. So a
       body that is too long is a 413 before [handle] is called, and
-      {!Request.set_body_limit} has to be outside.
+      {!Request.set_body_limit} has to be outside. CORS and {!Middleware.on_problem} belong
+      there too, for they have to see this 413, and so does a login: here it would only be
+      asked for when the whole body has come.
     - The function of a streamed response runs in the domain of [t] too. Each piece goes
       to the domain of the connection, and [send] returns when the client's connection has
-      taken it.
-    - {!Request.background} and {!Request.fork} run their function there as well.
+      taken it. Leave files outside. With HTTP/2 only a few responses at a time get their next
+      piece, and a file that has to wait for the owner would keep the others waiting.
+    - {!Request.background} and {!Request.fork} begin their function there. They do not wait
+      for the other domain, and neither does {!Request.set_time_limit}: also around one of
+      these a few lines need no lock. When the request or the server turns out to be over, the
+      function has begun already, and is cancelled.
     - A response that takes over the connection, such as a {!Websocket}, raises
       [Invalid_argument]: its messages are read and written in the domain of the connection.
       Keep its route out of here, and call {!run} for what it needs. *)

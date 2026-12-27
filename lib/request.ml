@@ -14,6 +14,13 @@ type server = {
 
 type scheme = [ `Http | `Https ]
 
+(* The domain of the connection, for a handler that runs in another one. *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> unit;  (* It stays open as long as the function runs. *)
+  hold_request : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;  (* It goes on as long. *)
+}
+
 (* What is found out about a request on its way, for all copies of it. *)
 type shared = {
   exchange : Exchange.t;
@@ -33,7 +40,7 @@ type t = {
   time : Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
-  home : Calls.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -91,6 +98,12 @@ let of_connection ?(server = no_server) ?exchange ?home (r : Application.request
   let request =
     create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
       ~body:r.body r.head.meth r.target
+  in
+  let home =
+    Option.map
+      (fun calls ->
+        { calls; hold_server = server.background; hold_request = (fun fn -> r.fork fn) })
+      home
   in
   { request with fork = (fun fn -> r.fork fn); timers = r.timers; home }
 
@@ -180,6 +193,9 @@ let param name t =
   | None -> raise (No_parameter { name; route = route t })
 
 module Private = struct
+  let not_in_the_background () =
+    Logger.error "Not done in the background: the server has already stopped"
+
   let passed_on t = { t with scheme = None }
 
   let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
@@ -196,29 +212,32 @@ module Private = struct
     let on_exception exn backtrace = on_exception t exn backtrace in
     { t with routing = { t.routing with on_exception = Some on_exception } }
 
-  (* The limits, the connection and the server stay at home, and call from there what the
-     handler gives them. *)
-  let moved ~to_:owner ~timers t =
+  (* The limits, the connection and the server stay at home. Where the handler was, none of
+     this let another fiber in between, except for [inside], which calls a handler. So the
+     functions of the handler begin where it is, at once, and home only hears of them. *)
+  let moved ~sw ~to_:owner ~timers t =
     match t.home with
     | None -> t
     | Some home ->
-      let there fn = Calls.run owner fn and back fn = Calls.run home fn in
       let rec time_there (time : Application.time) : Application.time =
-        {
-          set = (fun seconds -> back (fun () -> time.set seconds));
-          inside =
-            (fun fn ->
-              back (fun () -> time.inside (fun inner -> there (fun () -> fn (time_there inner)))));
-        }
+        let set seconds = Calls.send home.calls (fun () -> time.set seconds)
+        and inside fn =
+          Calls.run home.calls (fun () ->
+            time.inside (fun inner -> Calls.run owner (fun () -> fn (time_there inner))))
+        in
+        { set; inside }
       in
-      let background fn = back (fun () -> t.server.background (fun () -> there fn)) in
-      {
-        t with
-        server = { t.server with background };
-        time = time_there t.time;
-        fork = (fun fn -> back (fun () -> t.fork (fun () -> there fn)));
-        timers;
-      }
+      let start fn hold = Calls.start ~sw owner fn ~held_by:home.calls hold in
+      let background fn =
+        if Option.is_none (start fn home.hold_server) then not_in_the_background ()
+      in
+      let fork fn =
+        let hold wait = ignore (home.hold_request wait : _ Eio.Promise.or_exn) in
+        match start fn hold with
+        | Some result -> result
+        | None -> Eio.Promise.create_resolved (Error Calls.Gone)
+      in
+      { t with server = { t.server with background }; time = time_there t.time; fork; timers }
 
   let failure t = t.routing.shared.failure
   let set_failure failure t = t.routing.shared.failure <- failure

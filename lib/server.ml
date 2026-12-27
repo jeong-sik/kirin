@@ -109,8 +109,7 @@ let background ~sw { in_the_background; observer; _ } fn =
     Atomic.incr in_the_background;
     Fun.protect fn ~finally:(fun () -> Atomic.decr in_the_background)
   in
-  if Option.is_some (Eio.Switch.get_error sw) then
-    Logger.error "Not done in the background: the server has already stopped"
+  if Option.is_some (Eio.Switch.get_error sw) then Request.Private.not_in_the_background ()
   else
     Eio.Fiber.fork ~sw (fun () ->
       try run ()
