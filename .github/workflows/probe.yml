@@ -1,0 +1,21 @@
+name: Probe
+on:
+  push:
+    branches: [ probe/coverage ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.2'
+    - name: Install dependencies
+      run: opam install . --deps-only --with-test --with-dev-setup -y
+    - name: Run coverage
+      run: opam exec -- make coverage
+    - name: Files that are empty
+      if: always()
+      run: find . -name '*.coverage' -size 0
