@@ -10,7 +10,7 @@ val explain : Kirin_http.Application.failure -> string * Printexc.raw_backtrace 
 (** [response ~line failure] is the answer to [failure]. The client learns what it did
     wrong, and only that something is wrong with the server. The log gets a line about
     that. What the client did wrong comes into the line that there is about every request,
-    see {!Exchange.refused}. *)
+    see {!Exchange.refused}, and so does that the server had too much to do. *)
 val response : line:string -> Kirin_http.Application.failure -> Response.t
 
 (** {1 Exceptions}

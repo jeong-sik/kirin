@@ -162,6 +162,11 @@ let written_and_read () =
   Alcotest.(check bool) "in words" true
     (String.ends_with ~suffix:"half a setting"
        (written (fun out -> Frame.going_away out ~last:5 ~why:"half a setting" Protocol_error)));
+  let long =
+    written (fun out -> Frame.going_away out ~last:5 ~why:(String.make 70_000 'x') No_error)
+  in
+  Alcotest.(check int) "a length of more than two bytes" (String.length long - Frame.header_size)
+    (Frame.header (Cstruct.of_string long)).length;
   check "window" (fun out -> Frame.window out ~stream:5 1000) "5: window 1000";
   check "fields"
     (fun out -> Frame.fields out ~stream:7 ~ends_stream:false "abc")

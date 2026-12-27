@@ -2,6 +2,7 @@
 
 type streamed = Kirin_http.Response.streamed = {
   send : string -> unit;
+  await_turn : unit -> unit;
   stopping : unit Eio.Promise.t;
   timers : Kirin_http.Timers.t option;
 }
@@ -73,7 +74,12 @@ let body_to_string t =
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
     write
-      { send = Buffer.add_string buf; stopping = fst (Eio.Promise.create ()); timers = None };
+      {
+        send = Buffer.add_string buf;
+        await_turn = ignore;
+        stopping = fst (Eio.Promise.create ());
+        timers = None;
+      };
     Buffer.contents buf
 
 (** Get a specific header by name *)

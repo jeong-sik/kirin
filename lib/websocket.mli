@@ -63,8 +63,8 @@
     slowest of them. Let every connection send for itself what is published in a
     {!Hub}: its documentation has a chat room as an example.
 
-    An open connection counts in [max_connections] of the server. When there are
-    as many as that, nobody else gets an answer.
+    An open connection counts in [max_connections] and in [max_requests] of the server. When
+    there are as many as that, nobody else gets an answer.
 
     Compression (permessage-deflate) is not supported.
 

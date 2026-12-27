@@ -10,8 +10,8 @@ type t
 val create :
   on_finished:(Finished.t -> unit) -> metrics:Metrics.t option -> tracer:Trace.t option -> t
 
-(** [while_open t ~max_connections fn] is around the whole life of the server. *)
-val while_open : t -> max_connections:int -> (unit -> 'a) -> 'a
+(** [while_open t ~max_connections ~load fn] is around the whole life of the server. *)
+val while_open : t -> max_connections:int -> load:Kirin_http.Load.t -> (unit -> 'a) -> 'a
 
 (** [for_request t ~clock ~respond ~on_failure] is for {!Connection.share}. It knows of
     each request what the others find out about it, see {!Exchange}, and puts the id into

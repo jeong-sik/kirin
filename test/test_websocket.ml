@@ -14,13 +14,13 @@ let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_co
 
 (* [connect run fn] calls [fn] with a client that has sent a handshake, and
    [run] with the server's side of its connection. *)
-let connect ?limits ?secure ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run
+let connect ?limits ?load ?secure ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run
     fn =
   let respond ~sleep =
     serve (fun req ->
       Ws.upgrade ?origins ?protocols ?max_message ?ping_every req (run ~sleep))
   in
-  C.with_client ?limits ?secure respond @@ fun c ->
+  C.with_client ?limits ?load ?secure respond @@ fun c ->
   C.send c (ask fields);
   fn c
 
@@ -666,6 +666,23 @@ let no_pings () =
   Alcotest.(check bool) "open" false (C.is_closed c);
   check_seen "nothing was sent" [] c
 
+(* Until the next ping is due, an hour later, nothing else would let go of it. *)
+let a_connection_that_has_ended () =
+  let kept = Weak.create 1 in
+  let run ~sleep:_ ws =
+    Weak.set kept 0 (Some ws);
+    Ws.iter ignore ws
+  in
+  connect ~ping_every:3600. run @@ fun c ->
+  c.sleep 1.;
+  Gc.full_major ();
+  Alcotest.(check bool) "it is there" true (Weak.check kept 0);
+  C.send c (frame Close "");
+  ignore (C.await_closed c : float);
+  c.sleep 1.;
+  Gc.full_major ();
+  Alcotest.(check bool) "and is forgotten" false (Weak.check kept 0)
+
 (* The function neither sends nor receives. *)
 let busy_functions () =
   connect (fun ~sleep _ -> sleep 1000.) @@ fun c ->
@@ -1047,6 +1064,31 @@ let clients_that_take_nothing () =
   check_troubles "no defect" [] c;
   Alcotest.(check (list string)) "the end" [ "GET / 101 stalled" ] (C.endings c)
 
+(* Messages that wait for their client count with the responses that do, also those that can
+   only follow when it has taken another one. *)
+let messages_that_wait () =
+  let load = C.any_load () in
+  let check name ~waiting ~unsent =
+    Alcotest.(check (triple int int int)) name (1, waiting, unsent)
+      (C.Load.requests load, C.Load.waiting load, C.Load.unsent load)
+  in
+  let another = String.make 200_000 'y' in
+  let run ~sleep:_ ws =
+    Eio.Fiber.all
+      (List.map (fun message () -> Ws.send ws (Ws.Text message)) [ big; another; big ]);
+    Ws.iter ignore ws
+  in
+  connect ~load run @@ fun c ->
+  C.take_only c 1000;
+  c.sleep 1.;
+  check "the client has taken none" ~waiting:1 ~unsent:(300_000 + 200_000);
+  C.take c 550_000;
+  c.sleep 1.;
+  check "it has two of them" ~waiting:1 ~unsent:300_000;
+  C.take c max_int;
+  c.sleep 1.;
+  check "it has all, and the connection goes on" ~waiting:0 ~unsent:0
+
 (* -- a room ----------------------------------------------------------------- *)
 
 (* The example of {!Kirin.Hub}. *)
@@ -1134,6 +1176,7 @@ let tests =
         Alcotest.test_case "silent clients" `Quick silent_clients;
         Alcotest.test_case "slow clients" `Quick slow_clients;
         Alcotest.test_case "no pings" `Quick no_pings;
+        Alcotest.test_case "a connection that has ended" `Quick a_connection_that_has_ended;
         Alcotest.test_case "busy functions" `Quick busy_functions;
       ] );
     ( "bounds",
@@ -1158,6 +1201,7 @@ let tests =
         Alcotest.test_case "another domain" `Quick another_domain;
         Alcotest.test_case "clients that take nothing" `Quick clients_that_take_nothing;
         Alcotest.test_case "a goodbye that nobody takes" `Quick a_goodbye_that_nobody_takes;
+        Alcotest.test_case "messages that wait" `Quick messages_that_wait;
       ] );
     "several clients", [ Alcotest.test_case "a room" `Quick a_room ];
   ]

@@ -10,10 +10,10 @@ type shared = {
 let http1_protocol = "http/1.1"
 let http2_protocol = "h2"
 
-let share ~sw ~limits ~leaving ~clock ~mono_clock ?secure ~http2 for_request =
+let share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure ~http2 for_request =
   let protocols = if http2 then [ http2_protocol; http1_protocol ] else [ http1_protocol ] in
   {
-    transports = Transport.share ~sw ~limits ~leaving ~clock ~mono_clock for_request;
+    transports = Transport.share ~sw ~limits ~load ~leaving ~clock ~mono_clock for_request;
     agree = Option.map (fun (secure : Secure.t) -> secure.agree ~protocols) secure;
     http2;
   }

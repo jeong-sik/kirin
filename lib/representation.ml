@@ -16,6 +16,7 @@ let send_part text (part : Byte_range.part) (body : Response.streamed) =
   let rec from first left =
     if left > 0 then begin
       let length = min left Kirin_http.Output.slice_size in
+      body.await_turn ();
       body.send (String.sub text first length);
       from (first + length) (left - length)
     end

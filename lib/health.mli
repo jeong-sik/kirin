@@ -62,8 +62,13 @@ val check : t -> Request.t -> status * (string * status) list
     - [/health], [/healthz]: {!handler} *)
 val routes : t -> Router.route list
 
-(** Always 200. A process that cannot answer has to be started again. A database
-    that is gone is no reason for that. *)
+(** 200, whatever the checks say. A process that cannot answer has to be started again. A
+    database that is gone is no reason for that.
+
+    To have much to do is no reason either. But a server with as many requests as it may
+    have refuses this one like all others, see {!Server.config}, and Kubernetes would
+    start the program again. So let a second {!Server.run} answer such questions on a port
+    of its own: it has limits of its own. *)
 val live_handler : Request.t -> Response.t
 
 (** 200, or 503 when the server should get no requests:

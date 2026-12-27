@@ -19,17 +19,19 @@ type t = {
   sink : Eio.Flow.sink_ty Eio.Resource.t;
   timers : Timers.t;
   slices : Slices.t;
+  load : Load.t option;
   limit : float;
   lock : Eio.Mutex.t;
   mutable failure : failure option;
   mutable sent : int;  (* bytes *)
 }
 
-let create ~timers ~slices ~limit sink =
+let create ~timers ~slices ?load ~limit sink =
   {
     sink = (sink :> Eio.Flow.sink_ty Eio.Resource.t);
     timers;
     slices;
+    load;
     limit;
     lock = Eio.Mutex.create ();
     failure = None;
@@ -53,7 +55,7 @@ let attempt t fn =
     let result = fn t.sink in
     result, Eio.Fiber.is_cancelled ()
   in
-  match Timers.within t.timers t.limit step with
+  match Timers.within ~shrinks:true t.timers t.limit step with
   | Ok (_, true) when not (Eio.Fiber.is_cancelled ()) -> fail Stalled
   | Ok (result, _) -> result
   | Error `Timeout -> fail Stalled
@@ -109,7 +111,20 @@ let with_slice t fn =
         t.failure <- Some Interrupted;
         raise exn))
 
-let send t pieces = with_slice t (fun slice -> send_through t slice pieces)
+let while_sent t texts fn =
+  match t.load with
+  | Some load -> Load.while_sent load texts fn
+  | None -> fn ()
+
+let while_kept t texts fn =
+  match t.load with
+  | Some load -> Load.while_kept load texts fn
+  | None -> fn ()
+
+let send t pieces =
+  (* The slices belong to a domain. *)
+  Timers.check_domain t.timers;
+  while_sent t pieces (fun () -> with_slice t (fun slice -> send_through t slice pieces))
 
 let send_slice t fill =
   with_slice t (fun slice ->

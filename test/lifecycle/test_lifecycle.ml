@@ -321,6 +321,22 @@ let streams () =
     followers;
   ends app ~saying:good_end "exit 0"
 
+(* The domain of the first request is held. It can have taken one more client by then, but
+   not two. *)
+let several_domains () =
+  with_app [ "domains=2" ] @@ fun app ->
+  let port = port app in
+  let ask_for_company () =
+    let socket = connect_exn port in
+    ask socket "/meet";
+    socket
+  in
+  let first = ask_for_company () in
+  says app "working";
+  let others = List.init 2 (fun _ -> ask_for_company ()) in
+  check_response "another domain works too" (200, "together") (response first);
+  List.iter Unix.close (first :: others)
+
 let background () =
   with_app [] @@ fun app ->
   let port = port app in
@@ -403,6 +419,16 @@ let hanging mode () =
   signal app Sys.sigterm;
   ends app ~saying:[ "stopped"; "hanging" ] "SIGALRM"
 
+(* The server cannot even begin to stop. *)
+let hanging_handler () =
+  with_app [ "grace=0.2"; "cleanup=0.2" ] @@ fun app ->
+  let socket = connect_exn (port app) in
+  ask socket "/hang";
+  says app "hanging";
+  signal app Sys.sigterm;
+  ends app "SIGALRM";
+  Unix.close socket
+
 (* As the first process of a container, which Linux protects from signals. *)
 let hanging_in_a_container () =
   if Sys.getenv_opt "KIRIN_TEST_NAMESPACES" = None then Alcotest.skip ();
@@ -420,6 +446,14 @@ let two_servers () =
   let ports = [ first; port app ] in
   List.iter (fun port -> check_response "it answers" (200, "ok") (get port "/")) ports;
   signal app Sys.sigterm;
+  ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
+
+(* The program has as much time as the one that needs the most. *)
+let hurried_and_patient () =
+  with_app ~mode:"hurried-and-patient" [ "cleanup=0.1" ] @@ fun app ->
+  ignore (port app : int);
+  let _, socket = stopped_at_work app "/slower" in
+  check_response "the whole response" ~closes:true (200, "done") (response socket);
   ends app ~saying:[ "stopped"; "stopped" ] "exit 0"
 
 (* A run goes on to its end, alone in a domain or next to a server that has stopped. *)
@@ -562,6 +596,7 @@ let () =
           case "ports" ports;
           case "a shared port" shared_port;
           case "hosts" hosts;
+          case "several domains" several_domains;
         ] );
       ( "stopping",
         [
@@ -580,8 +615,10 @@ let () =
           case "in a hurry" in_a_hurry;
           case "a cleanup that hangs" (hanging "hang");
           case "a switch that hangs" (hanging "hang-at-close");
+          case "a handler that hangs" hanging_handler;
           case "a cleanup that hangs in a container" hanging_in_a_container;
           case "two servers" two_servers;
+          case "a hurried server and a patient one" hurried_and_patient;
           case "a schedule" schedule;
           case "a run that does not end" endless_schedule;
           case "a server that could not begin" no_server;

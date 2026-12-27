@@ -387,19 +387,31 @@ let more_than_has_room () =
   if lost <= 0 || lost > count / 4 then Alcotest.failf "%d lines are lost" lost;
   (count - lost, lost)
 
-let check_what_is_missing name lost lines =
-  let note = Printf.sprintf " WARN  %d lines are missing here: nobody has read the log" lost in
-  check_lines name [ note; " INFO  after" ] lines
+(* Short lines still have room there. How many they are: the next one is lost. *)
+let fill_what_is_left () =
+  let before = Logger.lost () in
+  let rec go count = Logger.info "x"; if Logger.lost () = before then go (count + 1) else count in
+  go 0
+
+let missing lost = Printf.sprintf " WARN  %d lines are missing here: nobody has read the log" lost
+
+(* What there is when somebody reads a log that was full. *)
+let check_what_is_there read ~there ~lost ~short =
+  check_lines "the first ones" (padded there) (read there);
+  check_lines "how many are missing, where they are"
+    (missing lost :: List.init short (fun _ -> " INFO  x"))
+    (read (1 + short));
+  Logger.info "after";
+  check_lines "also at the end" [ missing 1; " INFO  after" ] (read 2)
 
 let nobody_reads () =
   with_pipe @@ fun ~input:_ ~output:_ read ->
   while_a_thread_writes @@ fun () ->
   let before = Logger.lost () in
   let there, lost = more_than_has_room () in
-  check_lines "the first ones" (padded there) (read there);
-  Logger.info "after";
-  check_what_is_missing "how many are missing, where they are" lost (read 2);
-  check Alcotest.int "nothing else is lost" lost (Logger.lost () - before)
+  let short = fill_what_is_left () in
+  check_what_is_there read ~there ~lost ~short;
+  check Alcotest.int "nothing else is lost" (lost + 1) (Logger.lost () - before)
 
 (* The errors have a channel of their own, and somebody reads that one. *)
 let nobody_reads_one_of_two () =
@@ -408,11 +420,11 @@ let nobody_reads_one_of_two () =
   Logger.configure ~output ~errors ();
   while_a_thread_writes @@ fun () ->
   let there, lost = more_than_has_room () in
+  (* So that the error, which is as short, would have no room among them. *)
+  let short = fill_what_is_left () in
   Logger.error "a";
   check_lines "an error arrives" [ " ERROR a" ] (read_errors 1);
-  check_lines "the others wait" (padded there) (read there);
-  Logger.info "after";
-  check_what_is_missing "what is missing there" lost (read 2);
+  check_what_is_there read ~there ~lost ~short;
   Logger.error "b";
   check_lines "and only there" [ " ERROR b" ] (read_errors 1)
 
