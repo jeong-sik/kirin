@@ -1,5 +1,6 @@
 type streamed = {
   send : string -> unit;
+  await_turn : unit -> unit;
   stopping : unit Eio.Promise.t;
   timers : Timers.t option;
 }

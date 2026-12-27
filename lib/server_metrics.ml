@@ -136,11 +136,13 @@ let create =
   List.iter
     (fun full -> Metrics.inc server.refused full ~by:0)
     Load.[ Too_many_requests 0; Too_much_unsent 0 ];
-  Metrics.gauge_of metrics "kirin_unsent_response_bytes"
-    (fun () ->
-      let unsent = List.fold_left (fun sum load -> sum + Load.unsent load) 0 in
-      float_of_int (unsent (Atomic.get server.loads)))
+  let of_all read () =
+    float_of_int (List.fold_left (fun sum load -> sum + read load) 0 (Atomic.get server.loads))
+  in
+  Metrics.gauge_of metrics "kirin_unsent_responses" (of_all Load.waiting)
     ~help:"Responses that wait for their clients.";
+  Metrics.gauge_of metrics "kirin_unsent_response_bytes" (of_all Load.unsent)
+    ~help:"What is in the memory for them.";
   Metrics.counter_of metrics "kirin_log_lines_lost_total"
     (fun () -> float_of_int (Logger.lost ()))
     ~help:"Lines of the log that nobody has read in time.";

@@ -9,7 +9,6 @@ type shared = private {
   load : Load.t;
   timers : Timers.t;
   slices : Slices.t;
-  unsent : Unsent.t;
   date : Date.clock;
   leaving : unit Eio.Promise.t;
   mutable is_finishing : bool;

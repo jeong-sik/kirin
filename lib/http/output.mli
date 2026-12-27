@@ -28,9 +28,9 @@ val slices : unit -> Slices.t
 
 (** [create ~timers ~slices ~limit sink]. The client has [limit] seconds to
     make room for each slice, or less when [timers] says so. What waits meanwhile
-    counts in [unsent]. *)
+    counts in [load]. *)
 val create :
-  timers:Timers.t -> slices:Slices.t -> ?unsent:Unsent.t -> limit:float -> _ Eio.Flow.sink -> t
+  timers:Timers.t -> slices:Slices.t -> ?load:Load.t -> limit:float -> _ Eio.Flow.sink -> t
 
 (** [send t pieces] sends the strings one after another, in slices. The pieces
     of one call stay together when several fibers send.
@@ -38,9 +38,14 @@ val create :
     [Cancelled], the later ones [Failed Interrupted]. *)
 val send : t -> string list -> unit
 
-(** [while_unsent t texts fn] is [fn ()]. Meanwhile [texts] count as the pieces of a
-    {!send} do: for a sender that has a way of its own to pass them on. *)
-val while_unsent : t -> string list -> (unit -> 'a) -> 'a
+(** [while_sent t texts fn] is [fn ()]. Meanwhile [texts] count as the pieces of a
+    {!send} do: for a sender that has a way of its own to pass them on. See
+    {!Load.while_sent}. *)
+val while_sent : t -> string list -> (unit -> 'a) -> 'a
+
+(** [while_kept t texts fn] is [fn ()]. Meanwhile [texts] count, because they are ready but
+    have to wait for something else than the client. See {!Load.while_kept}. *)
+val while_kept : t -> string list -> (unit -> 'a) -> 'a
 
 (** [send_slice t fill] lends a buffer of {!slice_size} bytes to [fill], and sends the
     first ones of them, as many as [fill] says. It fails as {!send} does. *)

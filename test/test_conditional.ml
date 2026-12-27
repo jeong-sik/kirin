@@ -340,7 +340,7 @@ let test_part_of_a_long_text () =
   (match Response.body answer with
    | Stream { length; write = _ } -> check (option int) "its length is known" (Some 999_999) length
    | String _ | Upgrade _ | Problem _ -> fail "a copy");
-  let blocks = Stream_body.blocks answer in
+  let blocks = Stream_body.blocks_in_turns answer in
   check bool "in slices" true (List.for_all (fun block -> String.length block <= 65536) blocks);
   check bool "all of the part" true
     (String.equal (String.sub long 1 999_999) (String.concat "" blocks))

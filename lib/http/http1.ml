@@ -24,16 +24,19 @@ let ensure_body { transport = { input; output; _ }; _ } answer ~begins_at n =
       (fun () -> Input.ensure input n)
 
 (* Reads what is left of the request body, so that the next request can be
-   read. The result is [false] when the connection has to end instead. *)
-let settle { transport = { shared = { timers; limits; _ }; _ }; _ } answer body =
+   read. The result is [false] when the connection has to end instead. Meanwhile the
+   text of the response may have to wait. *)
+let settle ?text { transport = { shared = { timers; limits; load; _ }; _ }; _ } answer body =
   match Body.left body with
   | Some 0 -> true
   | Some _ | None ->
+    let discard _ = Body.discard body ~at_most:limits.unread in
     (* A client that was not told to go on may send the body or not: nobody
        can say what its next bytes are. *)
     (not (Answer.asks_for_go_ahead answer))
     && (match
-          Timers.within timers limits.close (fun _ -> Body.discard body ~at_most:limits.unread)
+          Load.while_kept load (Option.to_list text) (fun () ->
+            Timers.within timers limits.close discard)
         with
         | Ok ended -> ended
         | Error `Timeout -> false)
@@ -72,7 +75,7 @@ let send_whole c answer head ~closes (response : Response.t) =
    | Nothing -> send []
    | Bytes s -> send [ s ]
    | Pieces { length; write } ->
-     Answer.write_body answer ~length write (fun piece ->
+     Answer.write_body answer ~length ~await_turn:ignore write (fun piece ->
        (* A chunk without bytes would be the last one. *)
        if is_chunked && piece <> "" then
          send [ Printf.sprintf "%x\r\n" (String.length piece); piece; "\r\n" ]
@@ -166,8 +169,13 @@ let send_response c answer version (head : Head.t) ~body ~on_upgrade (response :
     (* The writer of a streamed body may still read the body of the request. For
        any other response this is the time to find out whether the connection
        can go on, because the head says so. *)
-    let streams = match content with Pieces _ -> true | Nothing | Bytes _ -> false in
-    let goes_on = could_go_on && (streams || settle c answer body) in
+    let streams, text =
+      match content with
+      | Pieces _ -> (true, None)
+      | Nothing -> (false, None)
+      | Bytes text -> (false, Some text)
+    in
+    let goes_on = could_go_on && (streams || settle ?text c answer body) in
     send_whole c answer (Some (version, head)) ~closes:(not goes_on) response;
     Answer.ends answer;
     if goes_on && ((not streams) || settle c answer body) then Next_request
