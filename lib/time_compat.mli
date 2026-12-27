@@ -10,6 +10,10 @@ val set_clock : float Eio.Time.clock_ty Eio.Resource.t -> unit
 val clear_clock : unit -> unit
 val has_clock : unit -> bool
 
+(** [restoring_clock fn] is [fn ()]. When it is over, the clock is the one that was there
+    before, or none, whatever has been set meanwhile. *)
+val restoring_clock : (unit -> 'a) -> 'a
+
 (** Seconds since 1970, by the clock or, when none is set, by
     [Unix.gettimeofday]. *)
 val now : unit -> float
