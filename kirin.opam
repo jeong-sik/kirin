@@ -32,7 +32,7 @@ depends: [
   "yojson" {>= "3.0"}
   "uri" {>= "4.0"}
   "cstruct" {>= "6.0"}
-  "base64" {>= "3.0"}
+  "base64" {>= "3.4"}
   "digestif" {>= "1.0"}
   "eqaf" {>= "0.9"}
   "decompress" {>= "1.5"}

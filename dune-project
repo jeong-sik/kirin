@@ -21,8 +21,7 @@
  (name kirin)
  (synopsis "OCaml 5.x Eio-native web framework")
  (description
-  "
-A handler is a function from a request to a response, without promises or monads.
+  "A handler is a function from a request to a response, without promises or monads.
 
 - HTTP/1.1, HTTP/2, WebSockets and Server-Sent Events
 - Routes, and typed input from JSON, forms and query strings
@@ -43,7 +42,7 @@ kirin-webrtc and kirin-browser.")
   (yojson (>= "3.0"))
   (uri (>= "4.0"))
   (cstruct (>= "6.0"))
-  (base64 (>= "3.0"))
+  (base64 (>= "3.4"))
   (digestif (>= "1.0"))
   (eqaf (>= "0.9"))
   (decompress (>= "1.5"))
@@ -122,7 +121,7 @@ kirin-webrtc and kirin-browser.")
   (kirin (= :version))
   (eio (>= "1.0"))
   (yojson (>= "3.0"))
-  (base64 (>= "3.0"))
+  (base64 (>= "3.4"))
   (digestif (>= "1.0"))
   (mirage-crypto-pk (>= "1.0"))
   (mirage-crypto-ec (>= "1.0"))
@@ -197,7 +196,7 @@ kirin-webrtc and kirin-browser.")
   (graphql_parser (>= "0.14.0"))
   (http (>= "6.0.0"))
   (yojson (>= "3.0"))
-  (base64 (>= "3.0"))
+  (base64 (>= "3.4"))
   (alcotest (and (>= "1.7.0") :with-test))
   (bigstringaf :with-test)
   (decompress :with-test)

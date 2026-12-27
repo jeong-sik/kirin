@@ -66,8 +66,8 @@ let () = Kirin.start ~port:8000
 opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 ```
 
-That is a server for OCaml 5.2 or newer. It brings no database, no TLS and nothing that has
-to be compiled from C libraries of the system.
+That is a server for OCaml 5.2 or newer. It brings no database and no TLS, and nothing in it
+asks for a C library of the system.
 
 What needs more libraries is a package of its own. For those, let opam know all packages of
 the repository, and install the ones that you use:

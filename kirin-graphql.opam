@@ -18,7 +18,7 @@ depends: [
   "graphql_parser" {>= "0.14.0"}
   "http" {>= "6.0.0"}
   "yojson" {>= "3.0"}
-  "base64" {>= "3.0"}
+  "base64" {>= "3.4"}
   "alcotest" {>= "1.7.0" & with-test}
   "bigstringaf" {with-test}
   "decompress" {with-test}

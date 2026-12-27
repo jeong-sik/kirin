@@ -213,7 +213,7 @@ jobs:
       run: |
         opam install kirin -y
         for package in caqti graphql grpc-direct js_of_ocaml ocaml-webrtc tls zarith; do
-          if opam list --installed --silent "$package"; then
+          if opam list --check --installed "$package"; then
             echo "::error::kirin brings $package"
             exit 1
           fi
@@ -222,11 +222,10 @@ jobs:
     - name: Build the examples that need no more
       run: |
         cp -r examples "$RUNNER_TEMP/programs"
-        cd "$RUNNER_TEMP/programs"
-        echo '(lang dune 3.16)' > dune-project
+        echo '(lang dune 3.16)' > "$RUNNER_TEMP/programs/dune-project"
         # The others name a package such as kirin-tls.
-        grep -rl 'kirin-' --include=dune . | xargs rm
-        opam exec -- dune build --root .
+        grep -rl 'kirin-' --include=dune "$RUNNER_TEMP/programs" | xargs rm
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
 
     - name: Ask one of them for a page
       run: |
@@ -241,8 +240,70 @@ jobs:
     - name: Build all examples
       run: |
         cp -r examples/. "$RUNNER_TEMP/programs"
-        cd "$RUNNER_TEMP/programs"
-        opam exec -- dune build --root .
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+  # Each opam file names the libraries that the dune files of its package use. This tool
+  # needs an older dune than the other jobs have, so it is installed together with it.
+  opam-files:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install dependencies
+      run: opam install . opam-dune-lint --deps-only --with-test -y
+
+    - name: Compare the libraries of dune with the opam files
+      run: |
+        opam install opam-dune-lint -y
+        opam exec -- opam-dune-lint
+
+  # The other jobs take the newest versions of all libraries. An application may be held at
+  # older ones, so this job takes the oldest that the opam files allow.
+  oldest-versions:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !github.event.pull_request.draft }}
+    env:
+      OPAMCRITERIA: +removed,+count[version-lag,solution]
+      OPAMFIXUPCRITERIA: +removed,+count[version-lag,solution]
+      OPAMUPGRADECRITERIA: +removed,+count[version-lag,solution]
+      # Without kirin-grpc and kirin-webrtc: what they need does not say which versions of
+      # its own libraries are too old.
+      PACKAGES: kirin,kirin-tls,kirin-client,kirin-oauth,kirin-db,kirin-postgresql,kirin-graphql,kirin-browser
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.2'
+
+    - name: Install dependencies
+      run: |
+        opam install ./kirin{,-tls,-client,-oauth,-db,-postgresql,-graphql,-browser}.opam --deps-only --with-test -y
+        opam list --installed --columns=name,version
+
+    - name: Build
+      run: opam exec -- dune build -p "$PACKAGES" @install
+
+    - name: Start PostgreSQL for the tests
+      run: |
+        sudo systemctl start postgresql.service
+        sudo -u postgres createuser "$(whoami)"
+        sudo -u postgres createdb --owner="$(whoami)" kirin_test
+        echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
+
+    - name: Run tests
+      run: opam exec -- dune runtest -p "$PACKAGES"
 
   coverage:
     runs-on: ubuntu-latest
