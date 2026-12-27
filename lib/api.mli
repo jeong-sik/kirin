@@ -126,7 +126,8 @@ val custom :
 (** What a route answers with one status. *)
 type answer
 
-(** JSON. The schema can be the one that also reads such values. *)
+(** JSON. The schema can be the one that also reads such values. Then a field with a default
+    is one that may be missing in the answer, too, for those who read the document. *)
 val answer : ?description:string -> Http.Status.t -> 'a Schema.t -> answer
 
 (** No body, as in {!Response.empty} and {!Response.redirect}. *)

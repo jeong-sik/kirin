@@ -1405,6 +1405,9 @@ let app =
 - `rename` is a route like all others. It goes into `router`, `scope` and `through`, next to
   routes that say nothing. Those are not in the document.
 - `Api.document` needs the list that the router gets. So it knows the prefixes of scopes.
+- Everybody who can read the document sees all of these routes, also those for admins. When
+  that is not for everybody, its handler needs a check like any other, as in
+  `Auth.require admin (fun _admin -> document)`.
 - A declaration that cannot be right stops the program when it starts
   (`Invalid_argument`), and the text names the route. Examples are a parameter of the
   pattern that nothing reads, a GET with a body, and two routes with the same id.
