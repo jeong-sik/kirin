@@ -1,3 +1,4 @@
+(* with module Layout : sig val page : 'a end *)
 (** Middleware module - Handler composition and built-in middlewares.
 
     @since 1.0.0

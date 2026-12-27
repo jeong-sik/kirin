@@ -1,3 +1,4 @@
+(* with type post = { revision : int } *)
 (** The name of one version of a response (RFC 9110, 8.8.3).
 
     A client that keeps a response sends its tag back later, and gets a 304

@@ -14,7 +14,7 @@
           and+ tags = field ~default:[] "tags" (list (string ())) in
           { name; age; tags })
 
-      let from_json json = Schema.(decode (obj user) json)
+      let from_json json = Schema.decode (Schema.obj user) json
       let from_form pairs = Schema.decode_pairs user pairs
     ]}
 

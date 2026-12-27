@@ -1,3 +1,4 @@
+(* with module Posts : sig val find : 'a end *)
 (** Values that are kept in the memory of this process.
 
     {[

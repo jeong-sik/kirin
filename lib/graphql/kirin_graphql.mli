@@ -1,3 +1,4 @@
+(* with val schema : 'context Kirin_graphql.Schema.schema *)
 (** Kirin GraphQL Integration
 
     Provides GraphQL API support for Kirin applications using

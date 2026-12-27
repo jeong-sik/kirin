@@ -1,3 +1,6 @@
+(* with
+   exception Out_of_stock
+   module Alarm : sig val ring : exn -> unit end *)
 (** Routes: which handler answers a request.
 
     {[
