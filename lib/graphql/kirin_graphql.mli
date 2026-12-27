@@ -46,9 +46,9 @@ val error : ?code:string -> ?extensions:(string * Yojson.Safe.t) list -> string 
 (** A type of the schema for values that are an ['a], see the functions below. Each type can
     be null, until {!non_null} says that it is not:
     {v
-string                      String       string option
-non_null string             String!      string
-list (non_null string)      [String!]    string list option
+    string                      String       string option
+    non_null string             String!      string
+    list (non_null string)      [String!]    string list option
     v}
 
     ['ctx] is what all resolvers know about a request, see {!routes}.
@@ -255,7 +255,7 @@ val obj : ?doc:string -> string -> fields:('ctx, 'src) field list -> ('ctx, 'src
 (** {1 One of several objects}
 
     The value of a field can be one of several objects. Then the type is a {!union}, or an
-    {!interface} when they have fields in common. {!add_type} says which objects they are:
+    {!val-interface} when they have fields in common. {!add_type} says which objects they are:
     {[
       let pet : (_, [ `Pet ]) abstract_typ =
         interface "Pet" ~fields:(fun _ ->

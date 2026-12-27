@@ -3986,8 +3986,10 @@ let api = routes "/graphql" schema ~limits ~context:(fun _ -> pool)
 | `nesting` | 200 | Fields and fragments inside each other |
 | `batch` | 0 | Requests in one array, see [below](#http) |
 
-The arguments of an operation have at most 1,000,000 values, and a variable counts each time
-that it is used. The body of a request has the [limit of all bodies](#limits).
+The arguments of an operation have at most 1,000,000 values, inside of at most 64 lists and
+objects. A variable counts each time that it is used. The body of a request has the
+[limit of all bodies](#limits). Two more limits stop documents that no client needs: very long
+names for thousands of fields, and thousands of fields that share their names in the answer.
 
 What a field costs, only the schema knows. A client can ask for an expensive one 5,000 times,
 under different names. Lists inside of lists multiply: `friends { friends { friends { name } } }`
