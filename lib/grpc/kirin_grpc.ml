@@ -92,29 +92,19 @@ let with_interceptor interceptor server =
 
 (** {1 Interceptors} *)
 
-(** Create a gRPC interceptor from a name and function.
-
-    Example:
-    {[
-      let timing_interceptor = Kirin_grpc.make_interceptor "timing"
-        (fun ctx next ->
-          let start = Unix.gettimeofday () in
-          let result = next ctx in
-          let elapsed = Unix.gettimeofday () -. start in
-          Printf.printf "RPC %s took %.3fs\n" ctx.method_ elapsed;
-          result)
-    ]}
-*)
+(** Create a gRPC interceptor from a name and function. *)
 let make_interceptor name f =
   Interceptor.make ~name f
+
+(* By a clock that nobody sets, unlike the one that tells the time of the day. *)
+let milliseconds_since start = Mtime.Span.to_float_ns (Mtime_clock.count start) /. 1e6
 
 (** Writes a line about each unary call to the log, when it is over *)
 let logging_interceptor () =
   make_interceptor "kirin-logger" (fun ctx next ->
-    let start = Unix.gettimeofday () in
+    let start = Mtime_clock.counter () in
     let say why =
-      let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
-      Kirin.Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ elapsed why
+      Kirin.Logger.info "gRPC %s %.1fms%s" ctx.Interceptor.method_ (milliseconds_since start) why
     in
     match next ctx with
     | result -> say ""; result
@@ -129,11 +119,10 @@ let logging_interceptor () =
 (** Create a timing interceptor that adds timing info *)
 let timing_interceptor () =
   make_interceptor "kirin-timing" (fun ctx next ->
-    let start = Unix.gettimeofday () in
+    let start = Mtime_clock.counter () in
     let result = next ctx in
-    let elapsed = (Unix.gettimeofday () -. start) *. 1000.0 in
     let trailers =
-      ("x-response-time-ms", Printf.sprintf "%.2f" elapsed)
+      ("x-response-time-ms", Printf.sprintf "%.2f" (milliseconds_since start))
       :: result.Interceptor.trailers
     in
     { result with trailers })

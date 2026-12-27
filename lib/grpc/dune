@@ -2,5 +2,5 @@
 (library
  (name kirin_grpc)
  (public_name kirin-grpc)
- (libraries kirin grpc-direct grpc-direct-core eio unix)
+ (libraries kirin grpc-direct grpc-direct-core eio mtime mtime.clock.os unix)
  (instrumentation (backend bisect_ppx)))
