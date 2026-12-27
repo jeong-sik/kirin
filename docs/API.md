@@ -102,7 +102,7 @@ val start :
 ```
 
 ```ocaml
-let () = Kirin.start ~port:3000 @@ Kirin.router [...]
+let () = Kirin.start ~port:3000 @@ Kirin.router routes
 ```
 
 `host`, `port` and `tls` replace those of `config`. `on_ready` gets the address when
@@ -879,7 +879,7 @@ Kirin.get "/users/:name" (fun req ->
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
   let segments = Kirin.rest req in              (* ["css"; "a b.css"] *)
-  (* ... *))
+  asset segments)
 ```
 
 Both are decoded, so they can hold any character, also `<` and `/`. A parameter is
@@ -891,9 +891,11 @@ have: that is a mistake in the program, and no client can bring it about.
 ```ocaml
 (** Get the first value of a query parameter *)
 val query : string -> Request.t -> string option
+```
 
+```ocaml
 (** Get every value of a query parameter in the order sent, [] if not found *)
-val Kirin.Request.query_all : string -> Request.t -> string list
+val Request.query_all : string -> Request.t -> string list
 ```
 
 **Example:**
@@ -939,11 +941,11 @@ val form_body : Request.t -> ((string * string) list, Kirin.Urlencoded.error) re
 let raw = Kirin.body req
 
 match Kirin.json_body req with
-| Ok json -> (* ... *)
+| Ok json -> save json
 | Error e -> Kirin.bad_request ~detail:(Kirin.Json.error_message e) ()
 
 match Kirin.form_body req with
-| Ok form -> let email = List.assoc_opt "email" form in (* ... *)
+| Ok form -> subscribe (List.assoc_opt "email" form)
 | Error e ->
   Kirin.problem `Request_entity_too_large ~detail:(Kirin.Urlencoded.error_message e)
 ```
@@ -1034,14 +1036,16 @@ the program starts.
 
 ```ocaml
 (* Whole requests *)
-val Kirin.Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
-val Kirin.Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
-val Kirin.Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Input.json  : 'a Schema.t -> Request.t -> ('a, Input.error) result
+val Input.query : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+val Input.form  : 'a Schema.fields -> Request.t -> ('a, Input.error) result
+```
 
+```ocaml
 (* Values that you have already *)
-val Kirin.Schema.decode :
+val Schema.decode :
   ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) result
-val Kirin.Schema.decode_pairs :
+val Schema.decode_pairs :
   ?max_errors:int -> ?files:(string * Multipart.file) list ->
   'a fields -> (string * string) list -> ('a, Error.t list) result
 ```
@@ -1097,7 +1101,9 @@ let album =
     and+ photos = field "photos" (list ~min_items:1 ~max_items:10 file) in
     { title; photos })
 
-let create_album = Kirin.validated_form album (fun album _req -> ...)
+let create_album = Kirin.validated_form album (fun { title; photos } _req ->
+  save title photos;
+  Kirin.redirect "/albums")
 
 (* Of up to 50 MB, instead of the 10 MiB that the server allows by default *)
 let create_large_album req =
@@ -1119,19 +1125,17 @@ has schemas of its own.
 
 ### Response Type
 
-```ocaml
-module Response : sig
-  type body =
-    | String of string
-    | Stream of { length : int option; write : (string -> unit) -> unit }
-    | Upgrade of (Eio.Flow.two_way_ty Eio.Resource.t -> unit)
+`Kirin.Response` has the types:
 
-  type t = {
-    status : Http.Status.t;
-    headers : Http.Header.t;
-    body : body;
-  }
-end
+<!-- interface of Response -->
+```ocaml
+type body =
+  | String of string
+  | Stream of { length : int option; write : streamed -> unit }  (* while it is sent *)
+  | Upgrade of (upgraded -> unit)  (* the connection, for another protocol *)
+  | Problem of Problem.t           (* an error whose text is not written yet *)
+
+type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 ```
 
 The server writes Content-Length, Transfer-Encoding, Connection and Date.
@@ -2086,7 +2090,9 @@ val Cookie.Signed.make :
   ?domain:string -> ?path:string -> ?max_age:int -> ?secure:bool ->
   ?http_only:bool -> ?same_site:[ `Strict | `Lax | `None ] ->
   key:Cookie.Signed.key -> valid_for:int -> string -> Cookie.Signed.t
+```
 
+```ocaml
 val cookie_signed :
   ?clock:_ Eio.Time.clock -> Cookie.Signed.t -> Request.t ->
   (string, [ `Missing | `Invalid | `Expired ]) result
@@ -3552,9 +3558,11 @@ give servers that do not trust each other two clients.
 
 ### Bodies as They Come
 
+<!-- interface of Kirin_client -->
 ```ocaml
 val with_response :
-  (* the arguments of [request] *) ->
+  ?limits:Limits.t -> ?redirects:int -> ?retries:int -> ?query:(string * string) list ->
+  ?headers:(string * string) list -> ?body:content ->
   t -> Http.Method.t -> string -> (Body.t response -> 'a) -> ('a, Error.t) result
 ```
 
@@ -4230,7 +4238,9 @@ val etag : middleware
 
 (** Names the version of a page *)
 val with_etag : Etag.t -> Response.t -> Response.t
+```
 
+```ocaml
 (** Decides before the page is made *)
 val Conditional.respond :
   ?etag:Etag.t -> ?last_modified:float -> ?headers:(string * string) list ->
