@@ -547,8 +547,8 @@ let after_the_server () =
     let app = Kirin.router (Kirin.through [ Owner.handler owner ] [ Kirin.get "/" stream ]) in
     with_server ~env app (fun address -> ignore (ask ~env address (get "/") : T.response));
     let req, send = Option.get !kept in
-    (match Kirin.time_limit patience (fun _ -> Kirin.text "") req with
-     | (_ : Response.t) -> Alcotest.fail "nobody looks at this limit"
+    (match Request.Private.within_its_time ignore req with
+     | Ok () | Error `Timeout -> Alcotest.fail "nobody looks at this limit"
      | exception Owner.Gone -> ());
     Request.set_time_limit patience req;
     Request.background req run;
