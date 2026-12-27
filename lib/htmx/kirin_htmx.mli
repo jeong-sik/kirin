@@ -155,7 +155,12 @@ val delete : string -> attribute
 (** [trigger "input changed delay:300ms"] is when the element makes its request, in the
     {{:https://htmx.org/attributes/hx-trigger/}language of htmx}. This is a part of the
     program: what stands in brackets is JavaScript, and a comma begins another trigger. So
-    nothing that a user has typed may be in it. *)
+    nothing that a user has typed may be in it.
+
+    An element that asks again whenever something has changed should stay on the page, and
+    only what is in it change. While it waits for an answer, htmx keeps the next request for
+    later. But when the answer takes the place of the element ([`Outer_html]), nobody makes
+    that request any more, and the page does not show the last change. *)
 val trigger : string -> attribute
 
 (** [boost true] makes htmx load what the links and forms inside of the element lead to, and put

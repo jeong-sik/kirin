@@ -31,4 +31,17 @@ await withBrowser([], async ({ open }) => {
 
   await first.run(`document.querySelector('form[action="/tasks/done"]').requestSubmit()`);
   await eventually('the other page also sees that it is done', tasks(second), ['S Water the plants']);
+
+  // The second change comes while the page asks because of the first one. The answer to that
+  // question may be too old for it.
+  await second.run(`{
+    window.story = [];
+    const tell = (type, what) =>
+      document.body.addEventListener(type, () => story.push(what), { capture: true });
+    tell('changed', 'a change');
+    tell('htmx:beforeRequest', 'a question');
+    htmx.trigger('#tasks', 'changed');
+    htmx.trigger('#tasks', 'changed');
+  }`);
+  await eventually('after the last change, the page asks', () => second.run('story.at(-1)'), 'a question');
 });
