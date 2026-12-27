@@ -235,13 +235,19 @@ jobs:
         kill $!
         wait $!
 
+    # One of the examples has tests, and they need Alcotest.
     - name: Install the other packages
-      run: opam install . -y
+      run: opam install . alcotest -y
 
     - name: Build all examples
       run: |
         cp -r examples/. "$RUNNER_TEMP/programs"
+        # In this repository a test belongs to a package. Here there is none.
+        sed -i '/^ (package kirin-testing)$/d' "$RUNNER_TEMP/programs/http_client/dune"
         opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+    - name: Run the tests of an example
+      run: opam exec -- dune runtest --root "$RUNNER_TEMP/programs"
 
   # Each opam file names the libraries that the dune files of its package use. This tool
   # needs an older dune than the other jobs have, so it is installed together with it.
