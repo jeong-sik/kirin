@@ -98,20 +98,13 @@ let seconds text =
   in
   if is_digits digits then Some (float_of_string text) else None
 
-(* Many servers write "Wed, 21-Oct-2026 07:28:00 GMT", which is none of the formats of
-   HTTP. *)
-let date text =
-  match Date.parse text with
-  | Some _ as time -> time
-  | None -> Date.parse (String.map (function '-' -> ' ' | other -> other) text)
-
 let longest_life = 400. *. 86_400.
 
 let end_of attributes ~now =
   let first wanted read =
     List.find_map (fun (name, value) -> if name = wanted then read value else None) attributes
   in
-  match first "max-age" seconds, first "expires" date with
+  match first "max-age" seconds, first "expires" Cookie_date.parse with
   | Some seconds, _ -> now +. Float.min seconds longest_life
   | None, Some time -> Float.min time (now +. longest_life)
   | None, None -> infinity
