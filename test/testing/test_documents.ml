@@ -86,17 +86,17 @@ end
 module New_user = struct
   module My_app = struct
     let create_tables db =
-      let table = Kirin.Db.exec_req "CREATE TABLE users (name TEXT NOT NULL)" in
-      Result.get_ok (Kirin.Db.use db (fun (module C) -> C.exec table ()))
+      let table = Kirin_db.exec_req "CREATE TABLE users (name TEXT NOT NULL)" in
+      Result.get_ok (Kirin_db.use db (fun (module C) -> C.exec table ()))
 
     let insert_user =
-      Kirin.Db.Infix.(Kirin.Db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
+      Kirin_db.Infix.(Kirin_db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
 
     let routes db =
       let add_user name _req =
-        match Kirin.Db.use db (fun (module C) -> C.exec insert_user name) with
+        match Kirin_db.use db (fun (module C) -> C.exec insert_user name) with
         | Ok () -> Kirin.empty `Created
-        | Error error -> failwith (Kirin.Db.error_to_string error)
+        | Error error -> failwith (Kirin_db.error_to_string error)
       in
       let name = Kirin.Schema.(field "name" (string ())) in
       Kirin.router [ Kirin.post "/users" (Kirin.validated_form name add_user) ]
@@ -105,7 +105,7 @@ module New_user = struct
   let a_new_user () =
     Eio_main.run @@ fun env ->
     Eio.Switch.run @@ fun sw ->
-    let db = Result.get_ok (Kirin.Db.connect ~sw ~env "sqlite3::memory:") in
+    let db = Result.get_ok (Kirin_db.connect ~sw ~env "sqlite3::memory:") in
     My_app.create_tables db;
     let t = T.create ~sw ~env () in
     T.serve t "http://localhost" (My_app.routes db);

@@ -18,6 +18,10 @@ type t
 val create :
   sw:Eio.Switch.t -> tick:float -> ?shrink_by:(unit -> float) -> _ Eio.Time.Mono.t -> t
 
+(** [beside ~sw t] is another group with the clock and the tick of [t], for the domain of
+    [sw]. *)
+val beside : sw:Eio.Switch.t -> t -> t
+
 (** Seconds on the clock of the group. *)
 val now : t -> float
 
@@ -42,7 +46,8 @@ val after : ?shrinks:bool -> t -> float -> (unit -> unit) -> limit
 
 (** These do nothing to a limit that has ended or was cancelled. *)
 
-(** [set limit seconds] lets it end [seconds] from now. *)
+(** [set limit seconds] lets it end [seconds] from now.
+    @raise Invalid_argument in another domain. *)
 val set : limit -> float -> unit
 
 (** [expire limit] ends it now. *)

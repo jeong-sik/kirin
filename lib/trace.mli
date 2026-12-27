@@ -22,8 +22,8 @@
     another one. A server that has a [tracer] in its {!Server.config} makes one for each
     request, and {!span} makes those inside of it. It finds by itself which one it is a part
     of: in a view, in the function of a stream, in {!Request.fork} and
-    {!Request.background}. Only code that runs in another domain, or in a thread of its
-    own, does not know it.
+    {!Request.background}. Only code in a thread of its own, or in another domain without
+    {!Owner}, does not know it.
 
     A line of the {!Logger} that is written meanwhile has the ids of both.
 
@@ -128,7 +128,7 @@ val lost : unit -> int
     says who has made them. [service.name] has to be there. Others are
     [service.version] and [deployment.environment.name].
 
-    With the library [kirin.client], whose module [Kirin_client] is [Client] here:
+    With the library [kirin-client], whose module [Kirin_client] is [Client] here:
     {[
       let export client spans =
         let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in

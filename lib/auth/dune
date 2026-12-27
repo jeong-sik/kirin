@@ -3,13 +3,10 @@
  (public_name kirin.auth)
  (libraries
   kirin
-  kirin_http       ; names and values of header fields
+  kirin.http       ; names and values of header fields
   http             ; HTTP types
-  digestif         ; SHA-256, HMAC
-  eqaf             ; constant-time comparison
+  digestif         ; SHA-256
   base64
   yojson
-  mirage-crypto-pk ; RS256
-  mirage-crypto-ec ; ES256
   eio)
  (instrumentation (backend bisect_ppx)))

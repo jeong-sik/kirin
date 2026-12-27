@@ -9,12 +9,6 @@ let () =
     ("Handler", Test_router_suite.handler_tests);
     ("Cookie", Test_cookie_suite.tests);
     ("Template", Test_template_suite.tests);
-    ("gRPC", Test_grpc_suite.tests);
-    ("GraphQL", Test_graphql_suite.graphql_tests);
-    ("Introspection", Test_graphql_suite.introspection_tests);
-    ("WebRTC", Test_webrtc_suite.tests);
     ("Secure_random", Test_secure_random_suite.tests);
     ("Query", Test_query_suite.query_tests);
-    ("Migrate", Test_query_suite.migrate_tests);
-    ("Db", Test_query_suite.db_tests);
   ]

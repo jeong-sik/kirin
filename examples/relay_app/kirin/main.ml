@@ -1,7 +1,7 @@
 (** Kirin + Relay Example (Backend) *)
 
-open Kirin.Graphql
-open Kirin.Graphql_relay
+open Kirin_graphql
+open Kirin_graphql.Relay
 
 type user = { id : string; name : string }
 
@@ -41,7 +41,7 @@ let schema = schema [
      array of the response instead of failing the whole request. *)
   io_field "users"
     ~typ:(non_null user_connection)
-    ~args:(Kirin.Graphql_relay.args ())
+    ~args:(Kirin_graphql.Relay.args ())
     ~resolve:(fun _ () first after last before ->
       let args = get_args first after last before in
       let nodes = List.map (fun u -> User u) users_db in
@@ -56,5 +56,5 @@ let routes = Kirin.router [
 
 let () = Kirin.start ~port:9000
   @@ Kirin.cors `Any
-  @@ Kirin.Graphql.middleware schema ~context:ignore
+  @@ Kirin_graphql.middleware schema ~context:ignore
   @@ routes

@@ -30,7 +30,7 @@ type t = {
   cancel : unit -> unit;  (* cancels it, so that it finishes nothing *)
 }
 
-(* [net] is a network of kirin.testing. It has no servers here, only the clocks. *)
+(* [net] is a network of kirin-testing. It has no servers here, only the clocks. *)
 let create ?(server_leaves = ignore) ?(finish = ignore) ?(cancel = ignore) net =
   let raw, flow = Raw.pair net in
   {

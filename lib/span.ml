@@ -176,6 +176,11 @@ let here () =
 
 let within tracer ~clock fn = Eio.Fiber.with_binding key { tracer; clock; span = None } fn
 
+let carried fn =
+  match here () with
+  | None -> fn
+  | Some place -> fun () -> Eio.Fiber.with_binding key place fn
+
 let why_it_failed = function
   | Eio.Cancel.Cancelled _ -> "cancelled"
   | exn -> Printexc.to_string exn

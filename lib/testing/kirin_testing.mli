@@ -68,7 +68,7 @@ val run : ?now:float -> (t -> 'a) -> 'a
       let a_new_user () =
         Eio_main.run @@ fun env ->
         Eio.Switch.run @@ fun sw ->
-        let db = Result.get_ok (Kirin.Db.connect ~sw ~env "sqlite3::memory:") in
+        let db = Result.get_ok (Kirin_db.connect ~sw ~env "sqlite3::memory:") in
         My_app.create_tables db;
         let t = T.create ~sw ~env () in
         T.serve t "http://localhost" (My_app.routes db);

@@ -4,6 +4,7 @@ Complete API documentation for the Kirin OCaml web framework.
 
 ## Table of Contents
 
+- [Packages](#packages)
 - [Core Types](#core-types)
 - [Server](#server)
 - [Logs, Metrics and Traces](#logs-metrics-and-traces)
@@ -29,6 +30,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [HTTP Client](#http-client)
 - [Model Context Protocol](#model-context-protocol)
 - [WebRTC](#webrtc)
+- [gRPC](#grpc)
 - [GraphQL](#graphql)
 - [Multipart Forms](#multipart-forms)
 - [Caching](#caching)
@@ -38,6 +40,35 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Background Work](#background-work)
 - [Testing](#testing)
 - [React Integration](#react-integration)
+
+---
+
+## Packages
+
+A server needs the package `kirin` and nothing else of this table. Each of the others brings
+libraries that not every server uses. The name of the package is also the name that goes
+into `libraries` in the `dune` file, and the module has the same name with an underscore.
+
+| Package | Module | For |
+|---|---|---|
+| `kirin` | `Kirin` | the server, and everything below that names no other package |
+| `kirin-tls` | `Kirin_tls` | [HTTPS](#https) |
+| `kirin-client` | `Kirin_client` | [requests to other servers](#http-client) |
+| `kirin-oauth` | `Kirin_oauth` | [logins at other sites](#login-with-another-site), [JSON Web Tokens](#json-web-tokens) |
+| `kirin-db` | `Kirin_db` | [PostgreSQL and SQLite](#database), migrations, [sessions in a table](#stores) |
+| `kirin-postgresql` | `Kirin_postgresql` | the driver for PostgreSQL, and the codes of its errors |
+| `kirin-graphql` | `Kirin_graphql` | [GraphQL](#graphql) |
+| `kirin-grpc` | `Kirin_grpc` | [gRPC](#grpc), on a port of its own |
+| `kirin-webrtc` | `Kirin_webrtc` | [an end of a WebRTC connection](#an-end-in-ocaml), for experiments |
+| `kirin-browser` | `Kirin_browser` | what a page written in OCaml needs of the browser |
+
+The package `kirin` has more than one library. A program links those that it names:
+
+| Library | Module | For |
+|---|---|---|
+| `kirin.auth` | `Kirin_auth` | [sessions](#sessions), [checks](#access), [passwords](#passwords) |
+| `kirin.mcp` | `Kirin_mcp` | the [Model Context Protocol](#model-context-protocol) |
+| `kirin.http` | `Kirin_http` | the server below the handlers, which `Kirin.run` starts |
 
 ---
 
@@ -84,8 +115,8 @@ The same, inside a program that has more to do than to serve:
 let () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
-  match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
-  | Error e -> failwith (Kirin.Db.error_to_string e)
+  match Kirin_db.connect ~sw ~env "sqlite3:app.db" with
+  | Error e -> failwith (Kirin_db.error_to_string e)
   | Ok db ->
     Kirin.run ~sw ~env (routes db);
     print_endline "The server has stopped"
@@ -137,7 +168,8 @@ val default_config : config
   error, `Kirin.Server.Cannot_listen`.
 - `domains`: how many cores run handlers. With more than one, two handlers can run
   at the very same time, and what they share needs a lock, every `ref` and
-  `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
+  `Hashtbl` included. `Kirin_db`, `Kirin.Pool` and `Kirin.Hub` may be shared. See
+  [Several Domains](#several-domains).
 - `max_connections`: at the limit new clients wait. For many WebSockets or event streams,
   `max_requests` has to go up with it.
 - `max_requests` and `max_unsent`: see [Too Much to Do](#too-much-to-do).
@@ -171,12 +203,15 @@ Fatal error: exception Settings in the environment are missing or wrong:
   DATABASE_URL is required
 ```
 
+The message of a function of your own, in `Schema.map`, does stand there. Let it say how the
+setting has to look, and not what it is.
+
 ### HTTPS
 
-The library `kirin.tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
+The package `kirin-tls` has TLS 1.2 and 1.3. A program without it does not carry the code.
 
 ```ocaml
-(* (libraries kirin kirin.tls) *)
+(* (libraries kirin kirin-tls) *)
 let () =
   match
     Kirin_tls.Certificate.load ~chain:"/etc/ssl/example.com/fullchain.pem"
@@ -248,7 +283,7 @@ protocol of each request.
 | `` `Never `` | HTTP/1.1 only |
 
 A browser opens a WebSocket on a connection of its own, with HTTP/1.1. Trailers after a
-response, such as gRPC needs them, are not there: `Kirin.Grpc` has its own server.
+response, such as [gRPC](#grpc) needs them, are not there: `Kirin_grpc` has its own server.
 
 A client that opens streams and gives them up at once makes work for nothing. So do some
 other orders. Each connection may give 100 of them in a second, and 1,000 at once. A
@@ -314,7 +349,7 @@ let sign_up req =
 ### Health
 
 ```ocaml
-let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ]
+let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ]
 let app = Kirin.router (Kirin.Health.routes health @ routes)
 ```
 
@@ -356,7 +391,7 @@ A [metric](#metrics) can say the same:
 
 ```ocaml
 let build = [ ("version", "1.4.2"); ("commit", "b1946ac") ]
-let health = Kirin.Health.create ~build [ ("database", Kirin.Db.health_check db) ]
+let health = Kirin.Health.create ~build [ ("database", Kirin_db.health_check db) ]
 let () = Kirin.Metrics.info metrics "app_build_info" ~help:"What runs here." build
 ```
 
@@ -398,6 +433,68 @@ let serve () =
 
 With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
 process with several `domains` has one set of numbers and needs none of this.
+
+### Several Domains
+
+A domain of OCaml has one core. Its handlers take turns, so a `ref` or a `Hashtbl` that they
+share needs no lock, but while one of them computes, all others wait. Within one process there
+are two ways to use more cores.
+
+With `domains` above 1, several of them take connections and run handlers. That is for a
+program whose state is in its database, or has locks:
+
+```ocaml
+let () = Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes
+```
+
+`Kirin.Owner` is for a program with state that belongs to one domain, such as a game, or
+something with a queue and timers of its own. The state stays where it is, the server runs in
+another domain, and handlers send there what needs the state:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let owner = Kirin.Owner.here ~sw in
+  let rooms = Hashtbl.create 16 in
+  let room req =
+    let name = Kirin.param "name" req in
+    match Kirin.Owner.run owner (fun () -> Hashtbl.find_opt rooms name) with
+    | Some people -> Kirin.json (`Int people)
+    | None -> Kirin.not_found ()
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () -> count_people rooms);
+  Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+    Eio.Switch.run (fun sw ->
+      Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/rooms/:name" room; health ])))
+```
+
+While `count_people` computes, a question about a room waits, and the health check does not.
+
+- `run owner fn` returns what `fn` returns, and raises what it raises. `fn` has a fiber of its
+  own at the owner, so it may wait there, and others go on meanwhile. Nobody comes in between
+  as long as it does not wait, so a few lines without Eio need no lock.
+- What comes back is used in two domains. It has to be a value that nobody changes any more,
+  and not the table itself.
+- When the client leaves, or the time of the request is over, `fn` is cancelled. If it has not
+  begun, it never does.
+- Every call wakes the other domain. One that gets all that a request needs costs less than
+  ten.
+
+`Kirin.Owner.handler` sends whole handlers there, for routes that use the state everywhere:
+
+```ocaml
+let app owner =
+  Kirin.router
+    (Kirin.get "/assets/*" assets
+     :: Kirin.through [ Kirin.Owner.handler owner ] routes_with_state)
+```
+
+- The body is read before, so all of it is in memory.
+- A stream runs at the owner too, and its pieces go to the client through the domain of the
+  connection.
+- A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
+  that needs the state; around it, `Kirin.Owner.handler` is a 500.
 
 ### Limits
 
@@ -548,7 +645,7 @@ or it is the one that a [proxy](#behind-a-proxy) has given.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
-is so while a server runs. A program without one, or with `Kirin.Grpc.Server.serve`, calls
+is so while a server runs. A program without one, or with `Kirin_grpc.Server.serve`, calls
 `Kirin.Logger.start sw` for it.
 
 ```ocaml
@@ -1292,7 +1389,7 @@ Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
 val status : t -> Http.Status.t
 val status_code : t -> int
 
-(** The first header with this name *)
+(** The header with this name, and the last one if there are several *)
 val header : string -> t -> string option
 
 (** A text, a stream, an upgrade or a problem *)
@@ -1594,7 +1691,8 @@ let app = Kirin.provide language language_of @@ Kirin.router routes
 ```
 
 The value is there in handlers, in the function of a stream or an upgrade, in
-`Request.fork` and in `Request.background`. It is not there in another domain.
+`Request.fork` and in `Request.background`. In another domain it is there inside of
+[`Kirin.Owner`](#several-domains) only.
 `Eio.Fiber.get` works only inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
@@ -2192,21 +2290,21 @@ let log_out req =
 ### Stores
 
 `Session_store.memory` keeps the sessions in the process. They end with it, and other
-processes do not know them. `Session_store.database` keeps them in PostgreSQL or SQLite.
+processes do not know them. `Kirin_db.Session_store` keeps them in PostgreSQL or SQLite.
 All programs with this database share its table, so also between them no two kinds of
 sessions may have the same purpose. The table is one of the [migrations](#migrations) of the
 application:
 
 ```ocaml
-let migrations = [ Session_store.migration ~version:1 ]
+let migrations = [ Kirin_db.Session_store.migration ~version:1 ]
 
-(* [db] comes from [Kirin.Db.connect], [migrate] is the function below "Migrations",
+(* [db] comes from [Kirin_db.connect], [migrate] is the function below "Migrations",
    and [app] makes the routes. *)
 let serve ~sw ~env db =
   migrate db;
   let sessions =
     Session.create
-      ~store:(Session_store.database db)
+      ~store:(Kirin_db.Session_store.create db)
       ~idle:(30 * 60) ~lifetime:(12 * 60 * 60) ~to_json schema "login"
   in
   Kirin.run ~sw ~env (app sessions)
@@ -2337,10 +2435,13 @@ let log_in ~pool user password =
 
 ## JSON Web Tokens
 
-`Kirin_auth.Jwt` is for claims that one program signs and another one checks, such as the
-token of an API:
+`Jwt`, in the package `kirin-oauth`, is for claims that one program signs and another one
+checks, such as the token of an API:
 
 ```ocaml
+open Kirin_auth
+open Kirin_oauth
+
 let key = Jwt.hs256 (Sys.getenv "JWT_KEY")
 let issuer = "https://example.com"
 let audience = "https://example.com/api"
@@ -2374,10 +2475,13 @@ let by_token =
 
 ## Login with Another Site
 
-`Kirin_auth.Oauth2` logs people in with an account at Google, Microsoft, GitHub, Discord,
-or any provider of OpenID Connect or OAuth 2.0. It takes two routes:
+`Oauth2`, in the package `kirin-oauth`, logs people in with an account at Google, Microsoft,
+GitHub, Discord, or any provider of OpenID Connect or OAuth 2.0. It takes two routes:
 
 ```ocaml
+open Kirin_auth
+open Kirin_oauth
+
 let google =
   Oauth2.google
     { id = Sys.getenv "GOOGLE_ID";
@@ -3067,7 +3171,7 @@ Every open stream counts in `max_connections` and in `max_requests`.
 
 ## HTTP Client
 
-`Kirin_client`, in the library `kirin.client`: HTTP/1.1, and TLS for `https`. It does
+`Kirin_client`, in the package `kirin-client`: HTTP/1.1, and TLS for `https`. It does
 not need the rest of Kirin, so a program that only asks other servers links no
 framework.
 
@@ -3557,12 +3661,20 @@ only the function of `Mcp.access` can, before anything runs. Kirin has no MCP cl
 
 ### Signaling
 
-`Kirin.WebRTC.Signaling` lets the browsers in a room find each other. After that they
+`Kirin.Signaling` lets the browsers in a room find each other. After that they
 talk directly, without the server. The interface file has the details, and
 `examples/webrtc_chat` is a page that uses it.
 
 ```ocaml
 type t
+
+(** STUN tells a browser its own address, TURN passes its data on. *)
+type ice_server = {
+  urls : string list;                        (* ["stun:stun.example.com:3478"] *)
+  username : string option;
+  credential : string option;
+}
+
 val create : ?max_peers:int -> unit -> t   (* as many as like *)
 
 (** The response that brings the client into the room, for as long as its
@@ -3570,7 +3682,7 @@ val create : ?max_peers:int -> unit -> t   (* as many as like *)
 val join :
   ?origins:Websocket.origins ->              (* `Same_host *)
   ?about:Yojson.Safe.t ->                    (* what the others learn about it *)
-  ?ice_servers:Kirin.WebRTC.ice_servers ->   (* none *)
+  ?ice_servers:ice_server list ->            (* none *)
   t -> room:string -> Request.t -> Response.t
 
 val rooms : t -> (string * int) list         (* how many are in each *)
@@ -3579,13 +3691,13 @@ val rooms : t -> (string * int) list         (* how many are in each *)
 `join` is the last step of a handler. Who may come is decided before it:
 
 ```ocaml
-let relay = Kirin.WebRTC.Signaling.create ~max_peers:8 ()
+let relay = Kirin.Signaling.create ~max_peers:8 ()
 
 let call req =
   match user_of req with
   | None -> Kirin.problem `Unauthorized
   | Some user ->
-    Kirin.WebRTC.Signaling.join relay req
+    Kirin.Signaling.join relay req
       ~room:(Kirin.param "room" req)
       ~about:(`Assoc [ ("name", `String user.name) ])
       ~ice_servers:(turn_servers_for user)
@@ -3616,21 +3728,51 @@ from it. A room is in the memory of one process.
 
 ### An End in OCaml
 
-`Kirin.WebRTC.Peer` wraps `ocaml-webrtc`, for a program that is one of the two ends
-itself. It is for experiments: it has no certificate, and does not check that of the
+`Kirin_webrtc.Peer`, in the package `kirin-webrtc`, wraps `ocaml-webrtc`, for a program that
+is one of the two ends itself. It is for experiments: it has no certificate, and does not check that of the
 other end. Whoever is on the way between the two can read and change everything, and
 browsers refuse the connection.
 
 ---
 
+## gRPC
+
+`Kirin_grpc`, in the package `kirin-grpc`, is a thin layer on top of
+[grpc-direct](https://github.com/jeong-sik/grpc-direct). Its server is not the one that
+serves the pages, so a program with both has two ports:
+
+```ocaml
+let greeter =
+  Kirin_grpc.(
+    service "helloworld.Greeter"
+    |> unary "SayHello" (fun request -> "Hello, " ^ request))
+
+let grpc =
+  Kirin_grpc.(
+    grpc_server () |> add_service greeter |> with_interceptor (logging_interceptor ()))
+
+let () =
+  Eio_main.run @@ fun env ->
+  (* A signal stops the pages, and then the service has to stop too. *)
+  Eio.Fiber.first
+    (fun () -> Eio.Switch.run (fun sw -> Kirin.run ~sw ~env ~port:8000 pages))
+    (fun () -> Eio.Switch.run (fun sw -> Kirin_grpc.Server.serve ~sw ~env grpc))
+```
+
+A handler gets the bytes of the message and returns those of the answer. A library for
+Protocol Buffers, such as `ocaml-protoc`, reads and writes them. `examples/grpc_hello` is
+the whole program.
+
+---
+
 ## GraphQL
 
-`Kirin.Graphql` serves a schema of the library
+`Kirin_graphql`, in the package `kirin-graphql`, serves a schema of the library
 [graphql](https://github.com/andreas/ocaml-graphql-server). `~context` finds out what
 the resolvers have to know about a request, such as its user:
 
 ```ocaml
-open Kirin.Graphql
+open Kirin_graphql
 
 let schema =
   schema
@@ -4073,15 +4215,19 @@ A limit of one keeps work apart that several visitors ask for at the same time:
 let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
 
 let team req =
-  let id = Kirin.param "id" req in
-  (match Kirin.Ratelimit.take refreshes id with
-   | Ok _ -> Kirin.Request.background req (fun () -> read_scores id)
-   | Error _ -> ());
-  show_team id
+  match find_team (Kirin.param "id" req) with
+  | None -> Kirin.not_found ()
+  | Some team ->
+    (match Kirin.Ratelimit.take refreshes team.id with
+     | Ok _ -> Kirin.Request.background req (fun () -> read_scores team)
+     | Error _ -> ());
+    show_team team
 ```
 
 The scores of a team are read ten minutes after the last time at the earliest, and only
-when somebody looks at them.
+when somebody looks at them. The limit counts teams that exist. If it counted whatever is in
+the address, a client could make up a new name for each request, and each would start the
+work once more.
 
 ---
 
@@ -4121,16 +4267,16 @@ let etag = Kirin.Etag.generate "content"
 
 ## Database
 
-`Kirin.Db` runs statements on PostgreSQL and SQLite through
+`Kirin_db`, in the package `kirin-db`, runs statements on PostgreSQL and SQLite through
 [Caqti](https://github.com/paurkedal/ocaml-caqti).
 
-kirin links no database driver. Add the one you need to your executable and to
+It links no database driver. Add the one you need to your executable and to
 your opam file:
 
 ```dune
 (executable
  (name main)
- (libraries kirin caqti-driver-postgresql)) ; or caqti-driver-sqlite3
+ (libraries kirin kirin-db kirin-postgresql)) ; or caqti-driver-sqlite3
 ```
 
 ### Connect
@@ -4141,8 +4287,8 @@ Connect once, when the program starts, and pass the database to the handlers:
 let () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
-  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
-  | Error error -> failwith (Kirin.Db.error_to_string error)
+  match Kirin_db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  | Error error -> failwith (Kirin_db.error_to_string error)
   | Ok db ->
     migrate db;
     Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/users/:id" (user db) ])
@@ -4156,7 +4302,7 @@ Special characters in the user name and the password have to be percent-encoded.
 `connect` refuses an address in which a part of the password would be read as a
 host, a port or a path.
 
-| Field of `Db.config` | Default | Meaning |
+| Field of `Kirin_db.config` | Default | Meaning |
 |---|---|---|
 | `max_size` | 10 | The most connections open at one time |
 | `idle_timeout` | 300 s | A connection that nobody used for this long is closed |
@@ -4181,7 +4327,7 @@ connect in the function that every worker runs, and not before `Cluster.start`.
 SQLite gets one connection that stays open, so `"sqlite3::memory:"` keeps its
 data until `sw` ends. `statement_timeout` is then the time a statement waits for
 another process that has locked the file. SQLite checks foreign keys only after
-`PRAGMA foreign_keys = ON`, which you send with `Db.use` after `connect`.
+`PRAGMA foreign_keys = ON`, which you send with `Kirin_db.use` after `connect`.
 
 ### Statements
 
@@ -4190,15 +4336,15 @@ Define it once, outside of the handler:
 
 ```ocaml
 let user_name =
-  Kirin.Db.find_opt_req Kirin.Db.Type.int Kirin.Db.Type.string
+  Kirin_db.find_opt_req Kirin_db.Type.int Kirin_db.Type.string
     "SELECT name FROM users WHERE id = ?"
 
 let unavailable error =
-  Kirin.Logger.error "%s" (Kirin.Db.error_to_string error);
-  Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
+  Kirin.Logger.error "%s" (Kirin_db.error_to_string error);
+  Kirin.problem `Service_unavailable ~detail:(Kirin_db.public_message error)
 
 let show_user db id =
-  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  match Kirin_db.use db (fun (module C) -> C.find_opt user_name id) with
   | Ok (Some name) -> Kirin.text name
   | Ok None -> Kirin.not_found ()
   | Error error -> unavailable error
@@ -4217,10 +4363,10 @@ response.
 
 ```ocaml
 let insert_user =
-  Kirin.Db.Infix.(Kirin.Db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
+  Kirin_db.Infix.(Kirin_db.Type.(string ->. unit)) "INSERT INTO users (name) VALUES (?)"
 
 let register db name =
-  match Kirin.Db.use db (fun (module C) -> C.exec insert_user name) with
+  match Kirin_db.use db (fun (module C) -> C.exec insert_user name) with
   | Ok () -> Kirin.text "Welcome"
   | Error ((`Request_failed _ | `Response_failed _) as error)
     when Caqti_error.cause error = `Unique_violation ->
@@ -4239,15 +4385,15 @@ The cancellation takes effect before the next statement.
 ```ocaml
 (* Takes the amount only if it is there. *)
 let withdraw =
-  Kirin.Db.(find_opt_req Type.(t3 int int int) Type.int)
+  Kirin_db.(find_opt_req Type.(t3 int int int) Type.int)
     "UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ? RETURNING id"
 
 let deposit =
-  Kirin.Db.Infix.(Kirin.Db.Type.(t2 int int ->. unit))
+  Kirin_db.Infix.(Kirin_db.Type.(t2 int int ->. unit))
     "UPDATE accounts SET balance = balance + ? WHERE id = ?"
 
 let transfer db ~from ~into amount =
-  Kirin.Db.transaction db (fun (module C) ->
+  Kirin_db.transaction db (fun (module C) ->
     match C.find_opt withdraw (amount, from, amount) with
     | Error error -> Error error
     | Ok None -> Error `Not_enough_money
@@ -4258,19 +4404,19 @@ let pay db ~from ~into amount =
   | Ok () -> Kirin.text "Paid"
   | Error `Not_enough_money ->
     Kirin.problem `Conflict ~detail:"Not enough money"
-  | Error (#Kirin.Db.error as error) -> unavailable error
+  | Error (#Kirin_db.error as error) -> unavailable error
 ```
 
 `Ok` commits. An `Error`, an exception and a cancellation roll back. The function
 may return errors of its own, here `` `Not_enough_money ``, next to the ones of
-`Db.error`, which `#Kirin.Db.error` stands for in a pattern.
+`Kirin_db.error`, which `#Kirin_db.error` stands for in a pattern.
 
 A middleware can put each request into a transaction. When the handler raises, takes
 too long or loses its client, that is an exception for the middleware as well. An
 error that the handler returns is not one, so this middleware looks at the status:
 
 ```ocaml
-let connection : Kirin.Db.connection Hmap.key = Hmap.Key.create ()
+let connection : Kirin_db.connection Hmap.key = Hmap.Key.create ()
 
 let in_transaction db handler req =
   let respond c =
@@ -4279,12 +4425,12 @@ let in_transaction db handler req =
     if Kirin.Response.status_code response < 400 then Ok response
     else Error (`Refused response)
   in
-  match Kirin.Db.transaction db respond with
+  match Kirin_db.transaction db respond with
   | Ok response | Error (`Refused response) -> response
-  | Error (#Kirin.Db.error as error) -> unavailable error
+  | Error (#Kirin_db.error as error) -> unavailable error
 
 let sign_up req =
-  let (module C : Kirin.Db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
+  let (module C : Kirin_db.CONNECTION) = Hmap.get connection (Kirin.Request.ctx req) in
   match C.exec insert_user (Kirin.param "name" req) with
   | Ok () -> Kirin.text "Welcome"
   | Error error -> unavailable error
@@ -4293,15 +4439,15 @@ let users db =
   Kirin.through [ in_transaction db ] [ Kirin.post "/users/:name" sign_up ]
 ```
 
-`~isolation:Kirin.Db.Serializable` sets the isolation level on PostgreSQL. SQLite
+`~isolation:Kirin_db.Serializable` sets the isolation level on PostgreSQL. SQLite
 runs every transaction like that. PostgreSQL may refuse such a transaction
-because of another one, and the app has to run it again. `Kirin_postgresql` in the
-library `kirin.postgresql` tells these errors from others. The pauses give the
+because of another one, and the app has to run it again. `Kirin_postgresql`, which
+comes with the driver, tells these errors from others. The pauses give the
 other transaction time to end. Until then PostgreSQL would refuse this one again:
 
 ```ocaml
 let rec serializable ?(pause = 0.01) db f =
-  match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
+  match Kirin_db.transaction db ~isolation:Kirin_db.Serializable f with
   | Error error
     when pause < 1.
          && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->
@@ -4312,12 +4458,12 @@ let rec serializable ?(pause = 0.01) db f =
 
 ### Migrations
 
-`Kirin.Migrate` makes each change to the schema once, in the order of the
+`Kirin_db.Migrate` makes each change to the schema once, in the order of the
 versions, and records it in the table `_kirin_migrations`:
 
 ```ocaml
 let migrations =
-  Kirin.Migrate.[
+  Kirin_db.Migrate.[
     migration ~version:1 ~name:"create_users"
       ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
            CREATE INDEX users_by_name ON users (name);"
@@ -4328,14 +4474,14 @@ let migrations =
   ]
 
 let migrate db =
-  match Kirin.Migrate.up db migrations with
+  match Kirin_db.Migrate.up db migrations with
   | Ok versions -> Kirin.Logger.info "%d migrations applied" (List.length versions)
   | Error { error = Newer_version version; _ } ->
     Kirin.Logger.warn "The database is at version %d already" version
-  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+  | Error failure -> failwith (Kirin_db.Migrate.failure_to_string failure)
 ```
 
-Call it after `Db.connect` and before `Kirin.run`.
+Call it after `Kirin_db.connect` and before `Kirin.run`.
 
 - A script and its record are one transaction. A script that fails leaves nothing
   behind, and the next `up` starts with it again.
@@ -4364,7 +4510,7 @@ Call it after `Db.connect` and before `Kirin.run`.
 
 ```ocaml
 let index_email =
-  Kirin.Migrate.(
+  Kirin_db.Migrate.(
     without_transaction
       (migration ~version:3 ~name:"index_email"
          ~up:"DROP INDEX CONCURRENTLY IF EXISTS users_by_email;
@@ -4412,11 +4558,11 @@ in the log.
 ### Again and Again
 
 ```ocaml
-let old_sessions = Kirin.Db.exec_req "DELETE FROM sessions WHERE expires < now()"
+let old_sessions = Kirin_db.exec_req "DELETE FROM sessions WHERE expires < now()"
 
 let delete_old_sessions db () =
-  Kirin.Db.use db (fun (module C) -> C.exec old_sessions ())
-  |> Result.map_error Kirin.Db.error_to_string
+  Kirin_db.use db (fun (module C) -> C.exec old_sessions ())
+  |> Result.map_error Kirin_db.error_to_string
 
 let schedule db =
   [
@@ -4463,11 +4609,11 @@ CREATE TABLE last_runs (name text PRIMARY KEY, began timestamptz NOT NULL);
 
 ```ocaml
 let lock =
-  Kirin.Db.(find_req Type.string Type.bool)
+  Kirin_db.(find_req Type.string Type.bool)
     "SELECT pg_try_advisory_xact_lock(hashtext(?))"
 
 let begin_if_due =
-  Kirin.Db.(find_opt_req Type.(t2 string float) Type.int)
+  Kirin_db.(find_opt_req Type.(t2 string float) Type.int)
     "INSERT INTO last_runs (name, began) VALUES (?, now())
      ON CONFLICT (name) DO UPDATE SET began = now()
      WHERE last_runs.began < now() - make_interval(secs => ?)
@@ -4475,18 +4621,18 @@ let begin_if_due =
 
 let in_one_process db name ~at_most_every work () =
   let ( let* ) = Result.bind in
-  let work_if_due (module C : Kirin.Db.CONNECTION) =
+  let work_if_due (module C : Kirin_db.CONNECTION) =
     let* is_alone = C.find lock name in
     let* begun = if is_alone then C.find_opt begin_if_due (name, at_most_every) else Ok None in
     match begun with
     | None -> Ok ()
-    | Some _ -> work (module C : Kirin.Db.CONNECTION)
+    | Some _ -> work (module C : Kirin_db.CONNECTION)
   in
-  Result.map_error Kirin.Db.error_to_string (Kirin.Db.transaction db work_if_due)
+  Result.map_error Kirin_db.error_to_string (Kirin_db.transaction db work_if_due)
 ```
 
 ```ocaml
-let read_scores (module C : Kirin.Db.CONNECTION) = C.exec insert_score (ask_for_score ())
+let read_scores (module C : Kirin_db.CONNECTION) = C.exec insert_score (ask_for_score ())
 
 let schedule db =
   [
@@ -4562,7 +4708,8 @@ let sales ~env orders _ =
   `Domain.recommended_domain_count ()`. OCaml stops all domains at once to clean up memory,
   and one that has no core of its own keeps the others waiting.
 - Give the computation values, not the request, a connection or a switch: those belong to
-  the domain of the handler.
+  the domain of the handler. When it needs state that all handlers use, it is the server that
+  can go elsewhere, see [Several Domains](#several-domains).
 - Each call starts a domain and ends it, which took 0.2 to 1.2 milliseconds on the same
   machines. So leave a shorter computation where it is. If there are many of them,
   `Eio.Executor_pool` has domains that stay. In it a computation goes on to its end when
@@ -4955,7 +5102,7 @@ let download = Kirin.file "huge.csv"
 (* BAD: New connection per request *)
 let handler env req =
   Eio.Switch.run @@ fun sw ->
-  match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  match Kirin_db.connect ~sw ~env "postgresql://app@db.internal/shop" with
   | Ok db -> user db req
   | Error error -> unavailable error
 

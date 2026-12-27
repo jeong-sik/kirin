@@ -55,10 +55,12 @@ type upgraded = Kirin_http.Response.upgraded = {
     for its first chunk, such as an event stream, starts with it.
 
     When [write] raises before its first [send], the client gets an error
-    response, as if the handler had raised. After that the server logs the
-    exception and closes the connection before the promised end of the body, or
-    with HTTP/2 resets the stream. So the client sees a failed transfer instead
-    of a short body that looks complete.
+    response instead. The middlewares have returned by then, so it has nothing
+    from them, such as the headers of {!Cors}. Whoever wants these looks for
+    what can fail before returning the response. After the first [send] the
+    server logs the exception and closes the connection before the promised end
+    of the body, or with HTTP/2 resets the stream. So the client sees a failed
+    transfer instead of a short body that looks complete.
 
     A [send] that is cancelled, by a timeout around it for example, may leave
     a part of its chunk behind, and nothing can follow that. Every later
@@ -136,7 +138,8 @@ val body : t -> body
     upgrade has no body, and a problem is JSON. *)
 val body_to_string : t -> string
 
-(** [header name t] returns the value of header [name]. *)
+(** [header name t] is the value of the header [name], and that of the last one if there are
+    several. *)
 val header : string -> t -> string option
 
 (** [status_code t] returns the status as an integer. *)

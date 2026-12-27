@@ -33,6 +33,7 @@ type t = {
   time : Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
+  home : Calls.t option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -75,13 +76,14 @@ let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
     time;
     fork = run_now;
     timers = None;
+    home = None;
     params = [];
     rest = [];
     ctx = Hmap.empty;
     routing = not_yet_routed exchange;
   }
 
-let of_connection ?(server = no_server) ?exchange (r : Application.request) =
+let of_connection ?(server = no_server) ?exchange ?home (r : Application.request) =
   let exchange =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
@@ -90,7 +92,7 @@ let of_connection ?(server = no_server) ?exchange (r : Application.request) =
     create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
       ~body:r.body r.head.meth r.target
   in
-  { request with fork = (fun fn -> r.fork fn); timers = r.timers }
+  { request with fork = (fun fn -> r.fork fn); timers = r.timers; home }
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
@@ -193,6 +195,30 @@ module Private = struct
   let with_on_exception on_exception t =
     let on_exception exn backtrace = on_exception t exn backtrace in
     { t with routing = { t.routing with on_exception = Some on_exception } }
+
+  (* The limits, the connection and the server stay at home, and call from there what the
+     handler gives them. *)
+  let moved ~to_:owner ~timers t =
+    match t.home with
+    | None -> t
+    | Some home ->
+      let there fn = Calls.run owner fn and back fn = Calls.run home fn in
+      let rec time_there (time : Application.time) : Application.time =
+        {
+          set = (fun seconds -> back (fun () -> time.set seconds));
+          inside =
+            (fun fn ->
+              back (fun () -> time.inside (fun inner -> there (fun () -> fn (time_there inner)))));
+        }
+      in
+      let background fn = back (fun () -> t.server.background (fun () -> there fn)) in
+      {
+        t with
+        server = { t.server with background };
+        time = time_there t.time;
+        fork = (fun fn -> back (fun () -> t.fork (fun () -> there fn)));
+        timers;
+      }
 
   let failure t = t.routing.shared.failure
   let set_failure failure t = t.routing.shared.failure <- failure

@@ -3,7 +3,7 @@
 module Logger = Kirin.Logger
 module M = Kirin.Metrics
 module Response = Kirin.Response
-module S = Test_served
+module S = Test_observed
 
 let check = Alcotest.check
 let number = Alcotest.float 0.

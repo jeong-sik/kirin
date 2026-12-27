@@ -129,7 +129,7 @@ let hash ~pool ?(iterations = default_iterations) password =
 let verify ~pool password stored =
   Result.map
     (fun { scheme; iterations; salt; hash } ->
-      run_on pool (fun () -> Eqaf.equal hash (derive scheme ~password ~salt ~iterations)))
+      run_on pool (fun () -> Kirin.Secret.equal hash (derive scheme ~password ~salt ~iterations)))
     (parse stored)
 
 let needs_rehash ?(iterations = default_iterations) stored =

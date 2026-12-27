@@ -1,0 +1,5 @@
+; What Kirin says about itself. It needs kirin alone, so a test that uses it can stay in
+; the package kirin, or in one that has nothing to do with kirin-testing.
+(library
+ (name test_observed)
+ (libraries kirin))

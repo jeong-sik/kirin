@@ -9,8 +9,9 @@ type t
     host, with the port if it is not the usual one, such as
     ["https://example.com"] and ["http://localhost:8000"]; or ["null"], which a
     page without an origin of its own sends, one in a sandboxed frame for
-    example. [None] for anything else, such as the address of a page, or
-    ["https://*.example.com"]: there are no wildcards.
+    example. [None] for anything else, such as the address of a page,
+    ["https://*.example.com"] (there are no wildcards) or
+    ["https://a.example,b.example"].
 
     Upper and lower case mean the same, and so do ["https://example.com:443"]
     and ["https://example.com"]. *)
@@ -24,6 +25,10 @@ val null : t
 val named : by:string -> string -> t
 
 val equal : t -> t -> bool
+
+(** [is_host text] is [true] when [text], in lower case, can be the name or the address of a
+    server, with or without a port. ["*.example.com"] and ["a.example,b.example"] cannot. *)
+val is_host : string -> bool
 
 (** [without_usual_port scheme host] is [host] without the port that a browser leaves
     out: [":80"] for ["http:"], and [":443"] for ["https:"]. *)

@@ -46,7 +46,8 @@ val ( >> ) : t -> t -> t
     goes on.
 
     When the time of the handler is over, [change] gets the 504. When the client has
-    left, it gets nothing.
+    left, it gets nothing. It has seen the response already when a streamed body fails
+    while it is sent.
 
     All middlewares of Kirin that add something to a response are made with this. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> t
@@ -93,8 +94,8 @@ val time_limit : float -> t
     ]}
     The value is there in the handler, in the function of a streamed body or of an
     upgrade, which runs when the handler has returned, in {!Request.fork} and in
-    {!Request.background}. It is not there in the middlewares outside of this one, and not
-    in another domain.
+    {!Request.background}. It is not there in the middlewares outside of this one, and in
+    another domain only through {!Owner}.
 
     A value that is gone when the handler has returned, such as a connection that somebody
     lends it, does not belong here. And what a handler needs itself is easier to find in

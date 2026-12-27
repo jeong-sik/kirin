@@ -1,189 +1,217 @@
+; A test belongs to the package that needs the most. test_client, test_served and
+; test_frames use kirin-testing, so a test with one of them belongs to that package. kirin
+; cannot need it, not even for its tests: opam would have to install each before the other.
+; test_observed, test_responses and test_socket need no more than kirin.
+
 (test
  (name test_kirin)
+ (package kirin)
  (modules test_kirin test_helpers
           test_response_suite test_router_suite test_cookie_suite
-          test_template_suite test_grpc_suite
-          test_graphql_suite test_webrtc_suite test_query_suite test_secure_random_suite)
- (libraries kirin alcotest grpc-direct-core eio eio.mock eio_main str test_served unix))
+          test_template_suite test_query_suite test_secure_random_suite)
+ (libraries kirin alcotest eio eio.mock eio_main str unix))
 
 (test
  (name test_health)
+ (package kirin)
  (modules test_health)
  (libraries kirin alcotest eio eio.mock))
 
 (test
  (name test_cluster)
+ (package kirin)
  (modules test_cluster)
  (libraries kirin alcotest eio test_responses unix))
 
-; Who sends a request, and whether they may. auth_support.ml is shared.
+; Who sends a request, and whether they may. auth_support.ml and cookie_jar.ml are for the
+; tests of other packages too.
 
 (tests
- (names test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin)
- (modules test_auth test_session test_oauth2 test_jwt test_signed test_cross_origin
-          auth_support cookie_jar jwt_tokens)
- (libraries kirin kirin.auth test_responses test_served alcotest base64 digestif eio eio.mock
+ (names test_auth test_session test_signed)
+ (package kirin)
+ (modules test_auth test_session test_signed auth_support cookie_jar)
+ (libraries kirin kirin.auth test_responses alcotest base64 digestif eio eio.mock
   fmt http qcheck-core qcheck-alcotest yojson))
 
 (test
- (name test_login)
- (modules test_login auth_support cookie_jar)
- (libraries kirin kirin.auth test_client test_responses alcotest eio eio.mock http yojson))
+ (name test_cross_origin)
+ (package kirin-testing)
+ (modules test_cross_origin auth_support)
+ (libraries kirin test_responses test_served alcotest eio eio.mock http))
 
 (test
  (name test_password)
+ (package kirin)
  (modules test_password)
  (libraries kirin.auth base64 alcotest eio eio_main))
 
 (tests
- (names test_mcp test_mcp_requests test_mcp_http test_mcp_stdio)
- (modules mcp_messages mcp_client test_mcp test_mcp_requests test_mcp_http
-  test_mcp_stdio)
+ (names test_mcp test_mcp_requests test_mcp_stdio)
+ (package kirin)
+ (modules mcp_messages mcp_client test_mcp test_mcp_requests test_mcp_stdio)
  (libraries kirin kirin.auth kirin.mcp alcotest cstruct eio eio.mock eio.unix
-  eio_main fmt http mtime test_client test_responses test_served test_socket unix yojson))
+  eio_main fmt http mtime test_responses yojson))
+
+(test
+ (name test_mcp_http)
+ (package kirin-testing)
+ (modules mcp_messages test_mcp_http)
+ (libraries kirin kirin.mcp alcotest eio eio_main fmt test_client test_responses test_served
+  test_socket unix yojson))
 
 (test
  (name test_openapi)
+ (package kirin)
  (modules test_openapi)
  (libraries kirin alcotest str))
 
 (test
  (name test_i18n)
+ (package kirin)
  (modules test_i18n)
  (libraries kirin alcotest eio eio.mock))
 
 (test
  (name test_i18n_files)
+ (package kirin)
  (modules test_i18n_files)
  (libraries kirin alcotest eio eio_main))
 
 (test
  (name test_i18n_intl)
+ (package kirin)
  (modules test_i18n_intl intl_tables)
  (libraries kirin alcotest))
 
 (test
  (name test_json)
+ (package kirin)
  (modules test_json)
  (libraries kirin alcotest fmt qcheck-core qcheck-alcotest yojson))
 
 (test
  (name test_urlencoded)
+ (package kirin)
  (modules test_urlencoded)
  (libraries kirin alcotest fmt))
 
 (test
  (name test_multipart)
+ (package kirin)
  (modules test_multipart)
- (libraries kirin kirin_http alcotest cstruct eio fmt http))
+ (libraries kirin kirin.http alcotest cstruct eio fmt http))
 
 (test
  (name test_schema)
+ (package kirin-testing)
  (modules test_schema)
- (libraries kirin kirin_http test_client alcotest fmt http yojson))
+ (libraries kirin kirin.http test_client alcotest fmt http yojson))
 
 (test
  (name test_react)
+ (package kirin)
  (modules test_react temp_files)
  (libraries kirin kirin.react alcotest str unix))
 
 (test
  (name test_htmx)
+ (package kirin)
  (modules test_htmx)
  (libraries kirin kirin.htmx alcotest str))
 
 (test
  (name test_trpc)
+ (package kirin)
  (modules test_trpc)
  (libraries kirin kirin.trpc alcotest str unix eio_main))
 
 (test
  (name test_tanstack)
+ (package kirin)
  (modules test_tanstack)
  (libraries kirin kirin.tanstack alcotest str unix))
 
 (test
  (name test_solid)
+ (package kirin)
  (modules test_solid)
  (libraries kirin kirin.solid alcotest str unix))
 
 (test
  (name test_svelte)
+ (package kirin)
  (modules test_svelte)
  (libraries kirin kirin.svelte alcotest str unix eio_main))
 
 (test
  (name test_vue)
+ (package kirin)
  (modules test_vue)
  (libraries kirin kirin.vue alcotest str unix eio_main))
 
 (test
  (name test_angular)
+ (package kirin)
  (modules test_angular temp_files)
  (libraries kirin kirin.angular alcotest str unix))
 
 (test
  (name test_qwik)
+ (package kirin)
  (modules test_qwik temp_files)
  (libraries kirin kirin.qwik alcotest str unix))
 
 (test
  (name test_astro)
+ (package kirin)
  (modules test_astro temp_files)
  (libraries kirin kirin.astro alcotest str unix))
 
 (test
  (name test_preact)
+ (package kirin)
  (modules test_preact)
  (libraries kirin kirin.preact alcotest str unix))
 
 (test
  (name test_lit)
+ (package kirin)
  (modules test_lit)
  (libraries kirin kirin.lit alcotest str unix))
 
 (test
  (name test_alpine)
+ (package kirin)
  (modules test_alpine)
  (libraries kirin kirin.alpine alcotest str unix))
 
 (test
  (name test_remix)
+ (package kirin)
  (modules test_remix)
  (libraries kirin kirin.remix alcotest str unix))
 
 (test
- (name test_graphql_http)
- (modules test_graphql_http)
- (libraries kirin alcotest test_responses yojson))
-
-(test
- (name test_graphql_limits)
- (modules test_graphql_limits)
- (libraries kirin alcotest eio_main yojson))
-
-(test
- (name test_graphql_relay)
- (modules test_graphql_relay)
- (libraries kirin alcotest))
-
-(test
  (name test_streaming)
+ (package kirin)
  (modules test_streaming stream_body)
  (libraries kirin alcotest cstruct eio http))
 
 (test
  (name test_header_injection)
+ (package kirin)
  (modules test_header_injection)
  (libraries kirin alcotest eio test_socket))
 
 (test
  (name test_request_peer)
+ (package kirin)
  (modules test_request_peer)
  (libraries kirin alcotest eio str test_socket))
 
 (test
  (name test_fs_compat)
+ (package kirin)
  (modules test_fs_compat temp_files)
  (libraries kirin alcotest eio eio_main unix))
 
@@ -191,246 +219,266 @@
 
 (test
  (name test_media_type)
+ (package kirin)
  (modules test_media_type)
  (libraries kirin alcotest))
 
 (test
  (name test_cache_control)
+ (package kirin)
  (modules test_cache_control)
  (libraries kirin alcotest http))
 
 (test
  (name test_etag)
+ (package kirin)
  (modules test_etag)
  (libraries kirin alcotest digestif fmt http))
 
 (test
  (name test_conditional)
+ (package kirin)
  (modules test_conditional logged stream_body)
  (libraries kirin alcotest eio http test_responses))
 
 (test
  (name test_compress)
+ (package kirin)
  (modules test_compress)
  (libraries kirin alcotest eio eio.mock eio_main http test_responses))
 
 (tests
  (names test_static test_file)
+ (package kirin)
  (modules test_static test_file logged stream_body temp_files)
  (libraries kirin alcotest eio eio_main http test_responses test_socket unix))
 
 (test
  (name test_trace)
+ (package kirin-testing)
  (modules test_trace)
  (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_frames test_responses
             test_served unix yojson))
 
 (test
  (name test_observability_examples)
+ (package kirin-testing)
  (modules test_observability_examples)
  (libraries kirin alcotest eio eio.mock eio_main mtime test_client test_responses test_served
             yojson))
 
 (test
  (name test_trace_context)
+ (package kirin-testing)
  (modules test_trace_context)
  (libraries kirin alcotest test_client test_responses test_served))
 
 (test
  (name test_no_shell_node_worker)
+ (package kirin)
  (modules test_no_shell_node_worker)
  (deps ../lib/react/node_worker.ml)
  (action (run %{exe:test_no_shell_node_worker.exe} %{dep:../lib/react/node_worker.ml})))
 
 (tests
  (names test_cache test_cache_qcheck)
+ (package kirin)
  (modules test_cache test_cache_qcheck hand_clock)
  (libraries kirin alcotest eio eio.mock eio_main mtime qcheck-core qcheck-alcotest))
 
-; The databases of these tests are described in db_support.ml.
-
-(tests
- (names test_db test_db_cluster test_db_connect test_db_examples test_migrate
-  test_schedule_db)
- (modules test_db test_db_cluster test_db_connect test_db_examples test_migrate
-  test_schedule_db db_support)
- (deps
-  (env_var KIRIN_TEST_POSTGRES)
-  (env_var KIRIN_TEST_PGBOUNCER))
- (libraries kirin kirin.postgresql alcotest caqti caqti-eio caqti-driver-sqlite3
-  caqti-driver-postgresql cstruct hmap postgresql eio eio.mock eio_main mtime
-  unix uri))
-
-(test
- (name test_session_store)
- (modules test_session_store auth_support cookie_jar db_support)
- (deps
-  (env_var KIRIN_TEST_POSTGRES)
-  (env_var KIRIN_TEST_PGBOUNCER))
- (libraries kirin kirin.auth test_responses alcotest caqti caqti-eio
-  caqti-driver-sqlite3 caqti-driver-postgresql cstruct fmt http postgresql eio eio.mock
-  eio_main mtime unix uri))
-
-(test
- (name test_sql_script)
- (modules test_sql_script)
- (libraries kirin_sql_script alcotest fmt qcheck-core qcheck-alcotest))
-
 (test
  (name test_pool)
+ (package kirin)
  (modules test_pool)
  (libraries kirin alcotest eio eio.mock eio_main mtime str unix))
 
 (test
  (name test_websocket)
+ (package kirin-testing)
  (modules test_websocket)
  (libraries kirin alcotest base64 eio fmt test_client test_frames test_responses))
 
 (test
- (name test_webrtc_signaling)
- (modules test_webrtc_signaling)
+ (name test_signaling)
+ (package kirin-testing)
+ (modules test_signaling)
  (libraries kirin alcotest eio eio_main fmt qcheck-core qcheck-alcotest str test_client
   test_frames yojson))
 
 (test
  (name test_hub)
+ (package kirin)
  (modules test_hub)
  (libraries kirin alcotest eio eio.mock eio_main fmt qcheck-core qcheck-alcotest))
 
 (test
  (name test_sse)
+ (package kirin-testing)
  (modules test_sse)
  (libraries kirin alcotest eio fmt qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
  (name test_router)
+ (package kirin-testing)
  (modules test_router)
  (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
 
 (test
  (name test_finished)
+ (package kirin-testing)
  (modules test_finished)
  (libraries kirin alcotest eio test_client test_frames test_responses test_served yojson))
 
 (test
  (name test_metrics)
+ (package kirin)
  (modules test_metrics)
- (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_served))
+ (libraries kirin alcotest eio eio.mock qcheck-core qcheck-alcotest test_observed))
 
 (test
  (name test_server_metrics)
+ (package kirin-testing)
  (modules test_server_metrics)
  (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
+ (name test_owner)
+ (package kirin)
+ (modules test_owner stream_body)
+ (libraries kirin kirin.http alcotest eio eio.unix eio_main test_observed test_responses
+  unix))
+
+(test
  (name test_server_load)
+ (package kirin-testing)
  (modules test_server_load)
- (libraries kirin kirin_client alcotest eio eio_main fmt http test_client test_responses
+ (libraries kirin kirin-client alcotest eio eio_main fmt http test_client test_responses
   test_served))
 
 (test
  (name test_server_tls)
+ (package kirin-testing)
  (modules test_server_tls)
- (libraries kirin kirin_http alcotest eio test_client test_responses test_served yojson))
+ (libraries kirin kirin.http alcotest eio test_client test_responses test_served yojson))
 
 (test
  (name test_https)
+ (package kirin-testing)
  (modules test_https)
- (libraries kirin kirin_client kirin_tls alcotest domain-name eio eio_main fmt http ptime
+ (libraries kirin kirin-client kirin-tls alcotest domain-name eio eio_main fmt http ptime
   ptime.clock.os test_frames test_responses test_served tls uri x509))
 
 (test
  (name test_provide)
+ (package kirin-testing)
  (modules test_provide)
  (libraries kirin alcotest eio test_client test_served))
 
 (test
  (name test_request_id)
+ (package kirin-testing)
  (modules test_request_id)
  (libraries kirin alcotest eio http test_client test_responses test_served unix))
 
 (test
  (name test_proxies)
+ (package kirin)
  (modules test_proxies)
  (libraries kirin alcotest eio qcheck-core qcheck-alcotest str))
 
 (test
  (name test_schedule)
+ (package kirin)
  (modules test_schedule)
  (libraries kirin alcotest eio eio.mock eio_main mtime unix))
 
 (test
  (name test_heavy_work)
+ (package kirin)
  (modules test_heavy_work)
  (libraries kirin alcotest eio eio.unix eio_main unix))
 
 (test
  (name test_hosts)
+ (package kirin-testing)
  (modules test_hosts)
  (libraries kirin alcotest test_responses test_served))
 
 (test
  (name test_settings)
+ (package kirin)
  (modules test_settings)
  (libraries kirin alcotest unix))
 
 (test
  (name test_xml)
+ (package kirin)
  (modules test_xml)
  (libraries kirin alcotest qcheck-core qcheck-alcotest))
 
 (test
  (name test_ratelimit)
+ (package kirin)
  (modules test_ratelimit)
  (libraries kirin alcotest digestif eio qcheck-core qcheck-alcotest))
 
 (test
  (name test_logger)
+ (package kirin)
  (modules test_logger)
  (libraries kirin alcotest eio eio_main fmt logs mtime.clock.os qcheck-core qcheck-alcotest
   test_responses threads.posix unix yojson))
 
 (test
  (name test_cors)
+ (package kirin)
  (modules test_cors)
  (libraries kirin alcotest http test_responses))
 
 (test
  (name test_security_headers)
+ (package kirin)
  (modules test_security_headers)
  (libraries kirin alcotest http))
 
 (test
  (name test_problem)
+ (package kirin)
  (modules test_problem)
- (libraries kirin kirin_http alcotest http test_responses yojson))
+ (libraries kirin kirin.http alcotest http test_responses yojson))
 
 (test
  (name test_middleware)
+ (package kirin)
  (modules test_middleware)
  (libraries kirin alcotest eio eio_main unix))
 
 (test
  (name test_cookie)
+ (package kirin)
  (modules test_cookie cookie_jar test_helpers)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test
  (name test_template_qcheck)
+ (package kirin)
  (modules test_template_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest str yojson))
 
 (test
  (name test_pool_qcheck)
+ (package kirin)
  (modules test_pool_qcheck)
  (libraries kirin alcotest qcheck-core qcheck-alcotest eio eio.mock))
 
 (test
  (name test_server)
+ (package kirin)
  (modules test_server)
- (libraries kirin kirin_http alcotest cstruct eio eio_main test_socket unix uri yojson))
+ (libraries kirin kirin.http alcotest cstruct eio eio_main test_socket unix uri yojson))
 
 (test
  (name test_response_framing)
+ (package kirin)
  (modules test_response_framing)
  (libraries kirin alcotest cstruct eio eio_main test_socket))

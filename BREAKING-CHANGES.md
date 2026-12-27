@@ -4,6 +4,38 @@ This document lists breaking changes and how to migrate.
 
 ## Unreleased
 
+### What needs more libraries is a package of its own
+
+`kirin` brought Caqti, GraphQL, gRPC, WebRTC and TLS with it, whether a program used them or
+not (#68). Each of these parts is a package now, and `kirin` is a server without them (#193).
+The name of a package is also the one of its library. The module has an underscore:
+
+| Before | Package | Now |
+|---|---|---|
+| `Kirin.Db`, `Kirin.Migrate` | `kirin-db` | `Kirin_db`, `Kirin_db.Migrate` |
+| `Kirin.Graphql`, `Kirin.Graphql_relay` | `kirin-graphql` | `Kirin_graphql`, `Kirin_graphql.Relay` |
+| `Kirin.Grpc` | `kirin-grpc` | `Kirin_grpc` |
+| `Kirin.WebRTC` | `kirin-webrtc` | `Kirin_webrtc` |
+| `Kirin.WebRTC.Signaling` | `kirin` | `Kirin.Signaling` |
+| `Kirin_auth.Oauth2`, `Kirin_auth.Jwt` | `kirin-oauth` | `Kirin_oauth.Oauth2`, `Kirin_oauth.Jwt` |
+| the library `kirin.browser` | `kirin-browser` | `Kirin_browser`, as before |
+
+```dune
+; Before
+(libraries kirin caqti-driver-postgresql)
+
+; After
+(libraries kirin kirin-db kirin-postgresql)
+```
+
+A program that uses a module often gives it a short name, such as `module Db = Kirin_db`.
+Where this document says `Db`, `Migrate`, `Graphql`, `Jwt` or `Oauth2`, it is about the
+modules of these packages.
+
+`Grpc.start_unified` is gone, with `unified_config`, `default_unified_config` and
+`bridge_context`. It started the gRPC server and nothing for the HTTP handler that it took.
+A program runs both next to each other, as the [API guide](docs/API.md#grpc) shows.
+
 ### Kirin serves HTTP itself, and its limits are in one place
 
 `cohttp` and `cohttp-eio` are gone (#159). `Kirin.start`, `Kirin.run`,
@@ -151,7 +183,7 @@ other processes before that, or with `Eio.Process`.
 
 `Kirin.tls_config`, `tls_from_pem`, `tls_dev`, `tls_validate` and `tls_error_string` read a
 certificate, and no function of Kirin took what they returned. A server takes `~tls` now,
-which the library `kirin.tls` makes:
+which the package `kirin-tls` makes:
 
 ```ocaml
 (* Before *)
@@ -262,8 +294,9 @@ types. Now there are two functions, whose names say what they do.
 | `redirect_permanent url` | `` redirect ~status:`Permanent_redirect url ``, or `` `Moved_permanently `` as before |
 | `Kirin.response_status`, `Kirin.response_header`, `Kirin.response_body` | `Kirin.Response.status_code`, `header`, `body` |
 | `Kirin.template_parse`, `template_render` and the others | `Kirin.Template.parse`, `render`, ... |
+| `Kirin.template_context_empty` | `Kirin.Template.empty_context` |
 | `Kirin.html_escape` | `Kirin.Template.html_escape` |
-| `Kirin.webrtc_connection_state` | `Kirin.WebRTC.connection_state` |
+| `Kirin.webrtc_connection_state` | `Kirin_webrtc.connection_state` |
 
 **`redirect` sends 303 instead of 302.** A browser gets the next page with GET then. After
 a 302 it does so for a POST only: a script that had sent a DELETE sent another DELETE to
@@ -272,7 +305,8 @@ whoever asks for a directory without the slash at its end.
 
 **`redirect` takes the five statuses of a redirect only.** With any other status it did not
 lead anywhere, and now it does not compile. `Response.redirection_of_int` is for a number
-that comes from elsewhere.
+that comes from elsewhere. It takes the place of `Kirin_tanstack.Handler.redirect_status_of_int`,
+which made a 302 of any other number.
 
 **`redirect` encodes** what no address can contain, such as a space or `가`. An address that
 is encoded already stays as it is.
@@ -544,7 +578,7 @@ let health = Kirin.Health.create () in
 Kirin.Health.register health "database" (Kirin.Db.health_check db);
 
 (* After *)
-let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
@@ -1222,7 +1256,7 @@ The server ends a session `idle` seconds after its last request, and `lifetime`
 seconds after its start. Before, it had no end, unless the application called
 `cleanup` or passed `~expires_in`.
 
-`Session_store.memory` keeps 100,000 sessions at most. `Session_store.database`
+`Session_store.memory` keeps 100,000 sessions at most. `Kirin_db.Session_store`
 keeps them in PostgreSQL or SQLite and comes with its migration. A store of your own
 is a record of four functions, `Session_store.t`, which gets a hash of the id.
 
@@ -1430,7 +1464,7 @@ let user_of token =
 Kirin 2 sent the browser to the provider and left the rest to the application.
 `Oauth2.finish` exchanges the code, checks the `id_token`, asks who the user is, and
 gives an `identity` (#168). It needs an HTTP client, which is a function that sends a
-request: `docs/API.md` has it for the library `kirin.client`. `Oauth2.refresh` gets new
+request: `docs/API.md` has it for the package `kirin-client`. `Oauth2.refresh` gets new
 tokens.
 
 - `Oauth2.google`, `github`, `discord`, `microsoft`, `openid` and `custom` make a
@@ -1733,18 +1767,18 @@ the list and not one small item.
 **`Sync`** passed requests on to two functions of the application, and counted the changes
 since the program had started. Clients compared that number with the one of the database, so
 after a restart they were told nothing for a long time. A route for the changes of a client
-and one for what is new are ordinary handlers with `Kirin.Db.transaction`, and a hub says that
+and one for what is new are ordinary handlers with `Kirin_db.transaction`, and a hub says that
 there is something new:
 
 ```ocaml
 let changes : unit Kirin.Hub.t = Kirin.Hub.create ()
 
 let push db req =
-  match Kirin.Db.transaction db (apply_mutations (Kirin.body req)) with
+  match Kirin_db.transaction db (apply_mutations (Kirin.body req)) with
   | Ok () ->
     Kirin.Hub.publish changes ();
     Kirin.empty `No_content
-  | Error error -> Kirin.problem `Service_unavailable ~detail:(Kirin.Db.public_message error)
+  | Error error -> Kirin.problem `Service_unavailable ~detail:(Kirin_db.public_message error)
 
 let poke req =
   let something_new = Kirin.Sse.event "poke" "" in
@@ -1821,7 +1855,7 @@ let pool =
 `Db.connect` returns a `Db.t`, which replaces the Caqti pool that `with_pool`
 handed out (#165). `use`, `transaction` and `health_check` take it.
 
-- `~env` is what `Eio_main.run` gives, without `(env :> Caqti_eio.stdenv)`. kirin
+- `~env` is what `Eio_main.run` gives, without `(env :> Caqti_eio.stdenv)`. Kirin
   needs its `domain_mgr` too, because it opens PostgreSQL connections in a domain
   of its own.
 - `Db.error` is ``[ Caqti_error.t | `Pool_timeout | `Pool_closed ]``. Before, its
@@ -1859,7 +1893,7 @@ the old `connect`, which opened one connection without a pool (call
 `Connection_failed`, `Query_failed`, `Transaction_failed`, `Pool_exhausted`,
 `Timeout` and `Invalid_uri`.
 
-kirin requires `caqti` and `caqti-eio` 2.2.4 or later, and below 3.0.
+`kirin-db` needs `caqti` and `caqti-eio` 2.2.4 or later, and below 3.0.
 
 #### Migration
 
@@ -1877,16 +1911,16 @@ let main env sw =
 
 (* After *)
 let show_user db id =
-  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name id) with
+  match Kirin_db.use db (fun (module C) -> C.find_opt user_name id) with
   | Ok (Some name) -> Kirin.text name
   | Ok None -> Kirin.not_found ()
   | Error error ->
-    Kirin.Logger.error "show_user: %s" (Kirin.Db.error_to_string error);
-    Kirin.server_error ~detail:(Kirin.Db.public_message error) ()
+    Kirin.Logger.error "show_user: %s" (Kirin_db.error_to_string error);
+    Kirin.server_error ~detail:(Kirin_db.public_message error) ()
 
 let main env sw =
-  let config = { Kirin.Db.default_config with max_size = 20 } in
-  Result.map serve (Kirin.Db.connect ~config ~sw ~env uri)
+  let config = { Kirin_db.default_config with max_size = 20 } in
+  Result.map serve (Kirin_db.connect ~config ~sw ~env uri)
 ```
 
 A function for `transaction` returns the errors of its statements as they are:
@@ -1902,7 +1936,7 @@ let rename pool id name =
 
 (* After *)
 let rename db id name =
-  Kirin.Db.transaction db (fun (module C) ->
+  Kirin_db.transaction db (fun (module C) ->
     match C.exec rename_user (name, id) with
     | Error error -> Error error
     | Ok () -> C.exec log_change id)
@@ -1978,11 +2012,11 @@ let undo_two pool uri =
 
 (* After *)
 let migrate db =
-  match Kirin.Migrate.up db migrations with
+  match Kirin_db.Migrate.up db migrations with
   | Ok versions -> Kirin.Logger.info "%d applied" (List.length versions)
-  | Error failure -> failwith (Kirin.Migrate.failure_to_string failure)
+  | Error failure -> failwith (Kirin_db.Migrate.failure_to_string failure)
 
-let undo_two db = Kirin.Migrate.down db migrations (Kirin.Migrate.Last 2)
+let undo_two db = Kirin_db.Migrate.down db migrations (Kirin_db.Migrate.Last 2)
 ```
 
 If `up` returns `Changed_script` for a script whose text changed without a
@@ -1990,7 +2024,7 @@ different effect, give the recorded checksum, which is in the table:
 
 ```ocaml
 let create_users =
-  Kirin.Migrate.migration_with_checksum ~version:1 ~name:"create_users"
+  Kirin_db.Migrate.migration_with_checksum ~version:1 ~name:"create_users"
     ~up:"CREATE TABLE users (id INTEGER PRIMARY KEY) -- the accounts"
     ~down:"DROP TABLE users" ~checksum:"3499613a544f76f9dd4a717c6e6ea122"
 ```
@@ -2009,11 +2043,11 @@ let tell pool id = Kirin.Db_events.notify pool "orders" (string_of_int id)
 
 (* After. It returns a number, because Caqti cannot read what pg_notify returns. *)
 let notify =
-  Kirin.Db.find_req Kirin.Db.Type.(t2 string string) Kirin.Db.Type.int
+  Kirin_db.find_req Kirin_db.Type.(t2 string string) Kirin_db.Type.int
     "SELECT 1 FROM pg_notify(?, ?)"
 
 let tell db id =
-  Kirin.Db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
+  Kirin_db.use db (fun (module C) -> C.find notify ("orders", string_of_int id))
 ```
 
 ### `Cluster.start` stops its workers, and gives up after repeated fast crashes
@@ -2344,7 +2378,7 @@ Some forms are judged differently:
 - A file name has no directories: `C:\Users\me\photo.jpg` is `photo.jpg`.
 - A file input that was left empty is not in `files`.
 
-### `WebRTC.Signaling` passes on what browsers send
+### `Signaling` passes on what browsers send
 
 `Kirin.WebRTC.signaling_handler` answered the handshake of a WebSocket and read
 nothing after it, so no two browsers ever found each other through it (#138). It is
@@ -2353,7 +2387,7 @@ had for applications that did the rest themselves: `create_server`, `join_room`,
 `leave_room`, `get_peers`, `room_exists`, `get_or_create_room`, `message`,
 `encode_message` and `decode_message`.
 
-`WebRTC.Signaling.join` does all of it in a route of the application, which so decides
+`Kirin.Signaling.join` does all of it in a route of the application, which so decides
 who may come:
 
 #### Migration
@@ -2363,12 +2397,12 @@ who may come:
 let routes = Kirin.WebRTC.routes ()
 
 (* After *)
-let relay = Kirin.WebRTC.Signaling.create ()
+let relay = Kirin.Signaling.create ()
 
 let join req =
-  Kirin.WebRTC.Signaling.join relay req
+  Kirin.Signaling.join relay req
     ~room:(Kirin.param "room" req)
-    ~ice_servers:Kirin.WebRTC.default_ice_servers
+    ~ice_servers:[ { urls = [ "stun:stun.example.com:3478" ]; username = None; credential = None } ]
 
 let routes = [ Kirin.get "/webrtc/:room" join ]
 ```
@@ -2596,9 +2630,9 @@ field "users" ~typ:(non_null user_connection)
 
 (* After *)
 io_field "users" ~typ:(non_null user_connection)
-  ~args:(Graphql_relay.args ())
+  ~args:(Relay.args ())
   ~resolve:(fun _ () first after last before ->
-    Graphql_relay.(
+    Relay.(
       connection_from_list users (get_args first after last before)
       |> Result.map_error connection_error_message))
 ```
@@ -2620,7 +2654,7 @@ Kirin.router
     Kirin.get "/graphql" (Kirin.Graphql.introspection_handler schema) ]
 
 (* After *)
-let answer = Kirin.Graphql.handler schema ~context:ignore in
+let answer = Kirin_graphql.handler schema ~context:ignore in
 Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
 ```
 
@@ -2652,7 +2686,7 @@ those for both methods.
 
 ### A POST of JSON has to say that it is JSON
 
-`Kirin.validated`, `Kirin.Input.json`, `Kirin.Graphql` and `Kirin_trpc` look at the
+`Kirin.validated`, `Kirin.Input.json`, `Kirin_graphql` and `Kirin_trpc` look at the
 `Content-Type`, and answer 415 when it is something else or missing (#174). GraphQL and tRPC
 take `application/json`, the others also types that end in `+json`. A form on another site can
 send a text that is JSON, with the cookies of a user, but it cannot send this type.
