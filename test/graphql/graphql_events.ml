@@ -46,12 +46,15 @@ let check_list = Alcotest.(check (list (pair string string)))
 let check name expected client = check_list name expected (stream_of client).events
 let check_ended name client = Alcotest.(check bool) name true (stream_of client).has_ended
 
-(* One more client of [server], which subscribes with [document]. *)
+(* One more client of [server], which subscribes with [document]. Like every browser, it
+   takes gzip. *)
 let subscribe (server : Test_served.t) document =
   let client = server.connect () in
   C.send client
     (C.request "/graphql" ~meth:"POST"
-       ~headers:[ ("Content-Type", "application/json"); ("Accept", "text/event-stream") ]
+       ~headers:
+         [ ("Content-Type", "application/json"); ("Accept", "text/event-stream");
+           ("Accept-Encoding", "gzip, deflate, br") ]
        ~body:(Yojson.Safe.to_string (`Assoc [ ("query", `String document) ])));
   server.sleep 0.1;
   client

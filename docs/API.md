@@ -4735,6 +4735,12 @@ An answer has `<`, `>` and `&` as escapes, like those of `Kirin.json`. Whoever r
 the same value. A page with [htmx](#htmx) takes every answer for HTML, and finds no element in
 these.
 
+Behind [`compress`](#compression), long answers arrive compressed. Events do not, so each of
+them arrives when it is sent. An answer has names that the client has chosen, such as `guess`
+for `{ guess: me { key } }`, and the client can be a link on another site. Then the length of a
+compressed answer can give its secrets away, as the chapter about compression says. Where
+answers have secrets, take only POST: `Kirin.post "/graphql" (handler schema ~context)`.
+
 Some clients put several requests into an array. No specification has this, so the server
 takes none until `batch` says how many. The answer is an array with each answer in its place,
 always `application/json` with 200. The requests run one after the other, and `~context` is

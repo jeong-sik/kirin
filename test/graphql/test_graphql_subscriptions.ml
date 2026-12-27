@@ -38,9 +38,9 @@ let check_headers name headers =
   check "content-type" "text/event-stream";
   check "vary" "accept"
 
-(* Somebody subscribes, and [fn] is what happens then. *)
-let subscribe ?(selection = "items { number }") source fn =
-  Test_served.with_server (fun ~sleep -> app (source ~sleep)) @@ fun server ->
+(* Somebody subscribes, and [fn] is what happens then. [around] is a middleware. *)
+let subscribe ?(selection = "items { number }") ?(around = Fun.id) source fn =
+  Test_served.with_server (fun ~sleep -> around (app (source ~sleep))) @@ fun server ->
   fn server (E.subscribe server (Printf.sprintf "subscription { %s }" selection))
 
 (* -- what comes ---------------------------------------------------------------------------- *)
@@ -76,6 +76,22 @@ let nothing_happens () =
   subscribe (fun ~sleep _ _ -> sleep 40.; Ok ()) @@ fun server client ->
   server.sleep 35.;
   E.check "a proxy sees that somebody is there" [ E.heartbeat; E.heartbeat ] client
+
+let rec count ~sleep number send =
+  send (Some number);
+  sleep 10.;
+  count ~sleep (number + 1) send
+
+(* All that can be compressed is compressed here, however short it is. To do that with events,
+   it would have to wait for the last one. *)
+let behind_compress () =
+  subscribe count ~around:(Kirin.compress ~min_size:1) @@ fun server client ->
+  let { E.headers; _ } = E.stream_of client in
+  check_headers "the head" headers;
+  Alcotest.(check (option string)) "no coding" None (List.assoc_opt "content-encoding" headers);
+  E.check "an event comes when it is sent" [ numbered 1 ] client;
+  server.sleep 10.;
+  E.check "and so does the next one" [ numbered 1; numbered 2 ] client
 
 (* -- how it ends --------------------------------------------------------------------------- *)
 
@@ -120,11 +136,6 @@ let the_source_fails () =
       failwith "a secret")
     (internal path)
     [ {|GraphQL: Subscription.items failed: Failure("a secret")|} ]
-
-let rec count ~sleep number send =
-  send (Some number);
-  sleep 10.;
-  count ~sleep (number + 1) send
 
 (* A client that has got [complete] does not come back. *)
 let the_server_stops () =
@@ -251,8 +262,8 @@ let only_one_field () =
 let () =
   Alcotest.run "GraphQL, subscriptions"
     [ ( "events",
-        [ case "one after the other" one_after_the_other; case "nothing happens" nothing_happens ]
-      );
+        [ case "one after the other" one_after_the_other; case "nothing happens" nothing_happens;
+          case "behind compress" behind_compress ] );
       ( "the end",
         [ case "the client leaves" the_client_leaves;
           case "the source fails" the_source_fails;

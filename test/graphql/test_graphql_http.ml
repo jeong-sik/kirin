@@ -345,6 +345,24 @@ let no_elements () =
   Alcotest.(check bool) "and there is no element in it" false
     (String.exists (String.contains "<>&") (Kirin.Response.body_to_string answer))
 
+(* The routes are inside of [Kirin.compress], and what a client gets depends on two of its
+   headers then. *)
+let behind_compress () =
+  let app = Kirin.compress (app ()).ask in
+  let whom = repeat 200 "0123456789" in
+  let document = Printf.sprintf "{ hello(name: %s) }" (quoted whom) in
+  let expected = data (Printf.sprintf {|{"hello": "nobody says hello to %s"}|} whom) in
+  List.iter
+    (fun media_type ->
+      let headers = ("Accept-Encoding", "gzip") :: accept media_type in
+      let response = app (post document ~headers) in
+      check_header media_type "content-encoding" "gzip" response;
+      check_header media_type "vary" "accept, Accept-Encoding" response;
+      check_json media_type expected
+        (Yojson.Safe.from_string
+           (Test_responses.gunzip (Kirin.Response.body_to_string response))))
+    [ json; graphql ]
+
 exception Not_logged_in
 
 (* An application may refuse a request here, so this is no error of a field. *)
@@ -366,7 +384,8 @@ let () =
   Alcotest.run "GraphQL over HTTP"
     [ ( "answers",
         [ case "GET and POST" get_and_post; case "nothing" nothing; case "statuses" statuses;
-          case "media types" media_types; case "no elements" no_elements ] );
+          case "media types" media_types; case "no elements" no_elements;
+          case "behind compress" behind_compress ] );
       ( "refused",
         [ case "wrong parameters" wrong_parameters;
           case "other characters" other_characters ] );
