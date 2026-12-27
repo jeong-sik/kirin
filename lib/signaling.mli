@@ -23,7 +23,7 @@
     {2 What a browser sees}
 
     All messages are JSON texts. The first one is
-    {[
+    {@json[
       {"type": "welcome", "id": "…",
        "peers": [{"id": "…", "about": …}],
        "iceServers": […]}

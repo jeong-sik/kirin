@@ -1,6 +1,7 @@
 # Breaking Changes
 
-This document lists breaking changes and how to migrate.
+This document lists breaking changes and how to migrate. When the compiler does not know a
+name any more, look for it here, or for its module.
 
 ## Unreleased
 
@@ -575,11 +576,11 @@ did not answer kept a probe waiting until it gave up.
 
 ```ocaml
 (* Before *)
-let health = Kirin.Health.create () in
-Kirin.Health.register health "database" (Kirin.Db.health_check db);
+let health = Kirin.Health.create ()
+let () = Kirin.Health.register health "database" (Kirin.Db.health_check db)
 
 (* After *)
-let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
+let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ]
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
@@ -654,7 +655,7 @@ match Kirin.form_body req with
 | Ok form ->
   let comment = List.assoc_opt "comment" form in
   let tags = List.filter_map (fun (name, value) -> if name = "tag" then Some value else None) form in
-  ...
+  Kirin.html (page comment tags)
 ```
 
 ### `query_all` returns a list of every value
@@ -711,9 +712,9 @@ let user =
     and+ age = optional_field "age" (int ~minimum:0 ()) in
     { name; age })
 
-let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> ...)
-let search = Kirin.validated_query paging (fun paging req -> ...)
-let submit = Kirin.validated_form user (fun user _req -> ...)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> save user)
+let submit = Kirin.validated_form user (fun user _req -> save user)
+let search = Kirin.validated_query paging (fun paging _req -> show (find_users paging))
 ```
 
 | `Validation` | `Schema` |
@@ -2346,7 +2347,7 @@ match Kirin.Multipart.from_request req with
 | Some form ->
   let title = Kirin.Multipart.field "title" form in
   let document = Kirin.Multipart.file "document" form in
-  ...
+  save title document
 | None -> Kirin.bad_request ()
 
 (* After *)
@@ -2354,7 +2355,7 @@ match Kirin.Multipart.read req with
 | Ok { fields; files } ->
   let title = List.assoc_opt "title" fields in
   let document = List.assoc_opt "document" files in
-  ...
+  save title document
 | Error error ->
   Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
@@ -2874,9 +2875,10 @@ match Graphql.execute schema ~ctx ~query () with
 | Ok _ -> ...
 
 (* After: every Error is a response object; send it, or read its errors *)
-match Graphql.execute schema ~ctx ~query () with
-| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
-| Ok _ -> ...
+match Kirin_graphql.execute schema ~ctx ~query () with
+| Ok (`Response answer) -> Kirin.json (Kirin_graphql.basic_to_safe answer)
+| Error answer -> Kirin.json ~status:`Bad_request (Kirin_graphql.basic_to_safe answer)
+| Ok (`Stream _) -> Kirin.problem `Bad_request ~detail:"Subscriptions are not for this page."
 ```
 
 ## v1.x to v2.0.0

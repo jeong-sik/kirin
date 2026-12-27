@@ -81,7 +81,7 @@ val redirect : string -> Kirin.Request.t -> Kirin.Response.t
 
 (** [only_html handler] belongs around everything that a page with htmx can reach:
 
-    {[ Kirin.start @@ Kirin.compress @@ Hx.only_html @@ Kirin.router [ ... ] ]}
+    {[ Kirin.start @@ Kirin.compress @@ Hx.only_html @@ Kirin.router routes ]}
 
     With {!boost}, a click on a link to a download puts the file into the page. If somebody
     has uploaded it, that is a program of theirs on this site, although nothing happens

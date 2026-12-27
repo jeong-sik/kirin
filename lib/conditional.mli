@@ -59,8 +59,11 @@
     [If-None-Match: *] may create it, which is a 412 when it is there:
     {[
       let put db req =
-        let current = Documents.find db (Kirin.param "id" req) in
-        Conditional.respond req ?etag:(Option.map version current) (fun () -> ...)
+        let id = Kirin.param "id" req in
+        let current = find_document db id in
+        Conditional.respond req ?etag:(Option.map version current) (fun () ->
+          write_document db id (Request.body req);
+          Response.empty `No_content)
     ]}
 
     Ask first whether the client may see it at all: a 304 tells that it is there.
