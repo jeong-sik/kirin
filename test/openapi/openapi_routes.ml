@@ -106,6 +106,8 @@ let books =
           form
             Schema.(
               let+ _ = field "picture" file
+              and+ _ = field "languages" (list (string ~min_length:2 ()))
+              and+ _ = optional_field "scale" (any_of [ map (fun _ -> Ok 1.) (const (`String "full")); float () ])
               and+ _ = optional_field "others" (list file)
               and+ _ = optional_field "places" (list (obj (field "page" (int ()))))
               and+ _ = optional_field "size" (obj (field "width" (int ()))) in
@@ -120,6 +122,14 @@ let books =
 
 let others =
   [
+    Api.get "/authors/:name"
+      Api.(
+        let+ _ = path Schema.(field "name" (string ()))
+        and+ _ = query Schema.(field "shown" (list (enum [ ("email", ()); ("site", ()) ]))) in
+        ())
+      ~answers:
+        [ Api.answer `OK author; Api.answer `Bad_request Schema.(list (string ())); Api.empty `Unauthorized ]
+      no_content;
     Api.post "/login"
       (Api.form
          Schema.(

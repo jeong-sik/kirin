@@ -19,11 +19,15 @@ type parameter = {
   written : written;
 }
 
-type form_field = { name : string; schema : any; carried : Schema.Private.carried }
+type form_field = {
+  name : string;
+  schema : any;
+  is_required : bool;
+  description : string option;
+  carried : Schema.Private.carried;
+}
 
-type body =
-  | Json_body of any
-  | Form_body of { schema : any;  (** The object with all fields. *) fields : form_field list }
+type body = Json_body of any | Form_body of form_field list
 
 (** See {!Api.credentials}. *)
 type credentials = Authorization of string | Header of string | Cookie of string
@@ -56,6 +60,13 @@ val media_type : content -> string option
 
 (** Whether a {!Response.problem} can have the status. *)
 val is_error : Http.Status.t -> bool
+
+(** The JSON of a {!Response.problem}, with the errors of {!Input.response}. *)
+val problem_schema : unit Schema.t
+
+(** ["text/html"], the type of a problem for a client that asks for a page, see
+    {!Response.to_http}. *)
+val problem_page_type : string
 
 (** {1 All of it} *)
 

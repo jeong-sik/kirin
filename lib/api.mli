@@ -70,7 +70,10 @@ val nothing : unit input
     program itself is wrong, and the answer says where. *)
 val path : 'a Schema.fields -> 'a input
 
-(** The query string, see {!Input.query}. *)
+(** The query string, see {!Input.query}. A list is its name once for each item, here and in
+    a {!form}, so an empty one is not there at all. One that may be empty needs a default,
+    or is an {!Schema.optional_field}. Of any other the document says that it has at least
+    one item. *)
 val query : 'a Schema.fields -> 'a input
 
 (** Header fields. Their names ignore case. *)
@@ -140,7 +143,9 @@ val empty : ?description:string -> Http.Status.t -> answer
 val data : ?description:string -> content_type:string -> Http.Status.t -> answer
 
 (** An error that the reader should know about. The document says for each route that there
-    can be a {!Response.problem}, so none of them has to be listed. *)
+    can be a {!Response.problem}, so none of them has to be listed. It says that also of a
+    status from 400 on that is declared in another way, because Kirin itself answers a
+    request that does not fit, before the handler runs. *)
 val problem : ?description:string -> Http.Status.t -> answer
 
 (** {1 Routes} *)
@@ -151,7 +156,8 @@ val problem : ?description:string -> Http.Status.t -> answer
     [summary] is a few words, and [description] may be long. A viewer groups the routes by
     [tags]. [id] is the name for programs that make a client out of the document. Without
     one it is made of the method and the pattern: [put_users_by_id] for PUT and
-    ["/users/:id"].
+    ["/users/:id"]. Two patterns can give the same, as ["/blog/posts"] and ["/blog-posts"]
+    do, and then {!document} asks for an [id] of one of them.
 
     @raise Invalid_argument for a {{!section:mistakes}mistake} in the declaration. *)
 type 'a declaration =
@@ -191,9 +197,17 @@ val route :
     Kirin has no page that shows the document to people. Swagger UI, Redoc, Scalar and the
     like open its address, and [docs/API.md] has a route with one of them.
 
-    {b What is not in it:} what a {!Schema.map} checks, what a middleware around the route
-    asks for or answers, how a {!Middleware.on_problem} writes errors, and the headers of
-    answers.
+    {b What is not in it:}
+    - what {!Schema.json_schema} cannot say, such as what a {!Schema.map} checks, and the
+      default of a field;
+    - what a middleware around the route asks for or answers, how a {!Middleware.on_problem}
+      writes errors, and the headers of answers;
+    - the limits of the server, such as the length of a body and the number of its fields;
+    - that a login is optional: a route with [credentials] asks for one of them;
+    - how a text is read, in a path, a query, a header or a form. [2.0] is no whole number
+      there, and an empty text counts as missing for a field that may be missing, see
+      {!Schema.decode_pairs}. In a path a text cannot be [.] or [..], and in a form a file
+      needs a file name.
 
     @raise Invalid_argument for a {{!section:mistakes}mistake} in one of the routes. *)
 val document :
@@ -216,8 +230,10 @@ val to_json :
 (** {1 In tests} *)
 
 (** [differs routes req response] says in words what [response] has that the route of [req]
-    has not declared, and is [None] when there is nothing. Around the router of a test, every
-    request of the test checks the document:
+    has not declared, and is [None] when there is nothing. [routes] is the list that the
+    router gets, as for {!document}: the route is found by its whole pattern, with the
+    prefixes of its scopes. Around the router of a test, every request of the test checks
+    the document:
     {[
       let as_declared handler req =
         let response = handler req in
@@ -230,13 +246,15 @@ val to_json :
     It compares the status, the type of the content, and a body of JSON with its schema.
     What a middleware of the route has answered counts as well: a client gets it from this
     route. These are no differences:
-    - any {!Response.problem}, because the document says that there can be one;
+    - a {!Response.problem}, or a page of HTML, with a status from 400 on, because the
+      document says of every error that there can be one. The [errors] of a problem have to
+      look like those of {!Schema.Error.to_json};
     - a HEAD without a body, which the router sends to the route for GET;
     - a 304 or a 206, which {!Conditional} makes of a 200 when a request asks for it.
 
     A body that is written while it is sent is not looked at, because it may have no end, nor
     is one that is compressed. For a request without a route, and for a route that has
-    declared nothing, there is nothing to compare. *)
+    declared nothing or is not in [routes], there is nothing to compare. *)
 val differs : Router.route list -> Request.t -> Response.t -> string option
 
 (** {1:mistakes Mistakes}
@@ -248,7 +266,7 @@ val differs : Router.route list -> Request.t -> Response.t -> string option
     - a second body, and any body for GET, HEAD and TRACE;
     - a parameter that is read twice;
     - no answers at all, two with the same status, and one that cannot be sent: a body with a
-      204, or a {!problem} with a status below 400;
+      204, a {!problem} with a status below 400, or a 1xx other than 101;
     - a pattern with a star at the end. OpenAPI has nothing for it: such a route is made with
       {!Router.get}, and is not in the document;
     - a field that OpenAPI cannot describe in its place. A {!Schema.file} can only be in a
@@ -264,6 +282,6 @@ val differs : Router.route list -> Request.t -> Response.t -> string option
 
     {b {!document}} does it for
     - two routes with one id;
-    - two schemas with one name;
+    - two schemas with one name. The one of all errors is [ProblemDetails];
     - two patterns that differ only in the names of their parameters, as ["/users/:id"] and
       ["/users/:user"] do. OpenAPI takes them for the same path. *)

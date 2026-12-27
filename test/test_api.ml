@@ -98,9 +98,14 @@ let a_form () =
   let part name more content =
     Printf.sprintf "--b\r\nContent-Disposition: form-data; name=\"%s\"%s\r\n\r\n%s\r\n" name more content
   in
-  let body = part "title" "" "A cat" ^ part "photo" "; filename=\"cat.png\"" "bytes" ^ "--b--\r\n" in
-  check_text "a file" "A cat: bytes"
-    (ask app `POST "/" ~sends:([ ("content-type", "multipart/form-data; boundary=b") ], body));
+  let send parts =
+    let body = String.concat "" parts ^ "--b--\r\n" in
+    ask app `POST "/" ~sends:([ ("content-type", "multipart/form-data; boundary=b") ], body)
+  in
+  let photo = part "photo" "; filename=\"cat.png\"" "bytes" in
+  check_text "a file" "A cat: bytes" (send [ part "title" "" "A cat"; photo ]);
+  check_text "a script that gives each part a type" "A cat: bytes"
+    (send [ part "title" "; filename=\"blob\"\r\nContent-Type: text/plain" "A cat"; photo ]);
   check_refused "a form without files" [ "photo required_field" ]
     (ask app `POST "/" ~sends:([ ("content-type", "application/x-www-form-urlencoded") ], "title=A+cat"));
   check int "another type" 415 (Response.status_code (ask app `POST "/" ~sends:(sends "{}")))
@@ -218,7 +223,13 @@ let answers_that_differ () =
   check_difference "a problem and something else"
     [ Api.problem `Conflict ]
     (Kirin.json ~status:`Conflict (`Assoc []))
-    "409 with application/json, and has declared application/problem+json"
+    "409 with application/json, and has declared application/problem+json";
+  check_difference "a problem with errors of its own" as_user
+    (Kirin.problem `Conflict ~members:[ ("errors", `String "seat") ])
+    "409 with a body that does not fit its schema: errors must be a list";
+  check_difference "a problem that a middleware has written" as_user
+    (Kirin.data ~status:`Conflict ~content_type:"application/problem+json" {|{"status":409}|})
+    "409 with a body that does not fit its schema: title is required"
 
 let answers_that_do_not () =
   let as_user = [ Api.answer `OK user ] in
@@ -232,6 +243,9 @@ let answers_that_do_not () =
   check_none "a problem" (difference as_user (Kirin.not_found ()));
   check_none "a problem in the place of another error"
     (difference [ Api.answer `Conflict user ] (Kirin.problem `Conflict));
+  check_none "a problem with the errors of an input"
+    (difference as_user (Kirin.Input.response (Invalid (Result.get_error (Schema.decode user `Null)))));
+  check_none "a page for people who meet an error" (difference as_user (Kirin.html ~status:`Conflict "<p>Taken.</p>"));
   check_none "an error of its own" (difference [ Api.answer `Conflict user ] (Kirin.json ~status:`Conflict ann));
   check_none "a stream" (difference as_user (Kirin.stream ~headers:[ ("content-type", "application/json") ] (fun send -> send "{")));
   check_none "a compressed body"
@@ -241,6 +255,8 @@ let answers_that_do_not () =
    less than a 200. *)
 let answers_of_the_library () =
   check (option string) "HEAD" None (difference ~meth:`HEAD in_text (Kirin.empty `OK));
+  check (option string) "HEAD of an error" None
+    (difference ~meth:`HEAD in_text (Kirin.data ~status:`Conflict ~content_type:"application/problem+json" ""));
   check (option string) "HEAD with another status"
     (Some (has_answered ^ "202, and has declared only 200"))
     (difference ~meth:`HEAD in_text (Kirin.empty `Accepted));
@@ -275,6 +291,12 @@ let which_route () =
     (differs `HEAD "/a");
   check (option string) "one that has declared nothing" None (differs `GET "/plain");
   check (option string) "none" None (differs `GET "/nothing");
+  let below = Kirin.scope "/v1" [] routes in
+  let req = Request.make `GET "/v1/a" in
+  let response = Kirin.router below req in
+  check (option string) "the list that the router gets" (Some {|GET "/v1/a" has answered 200, and has declared only 204|})
+    (Api.differs below req response);
+  check (option string) "a list without the prefix does not have the route" None (Api.differs routes req response);
   let refuses _handler _req = Kirin.text ~status:`Forbidden "No." in
   check (option string) "a middleware of the route"
     (Some (has_answered ^ "403 with text/plain, and has declared application/problem+json"))

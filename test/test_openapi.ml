@@ -147,6 +147,39 @@ let parameters () =
     {|[{"name":"a","in":"query","schema":{"type":"integer"}}]|};
   check_one "a list is the name several times" Api.(query Schema.(optional_field "a" (list (int ()))))
     {|[{"name":"a","in":"query","style":"form","explode":true,"schema":{"type":"array","items":{"type":"integer"}}}]|};
+  (* An empty list is a name that is not there. *)
+  let check_list what schema expected =
+    check_one what
+      (Api.query (Schema.field "a" schema))
+      (Printf.sprintf {|[{"name":"a","in":"query","required":true,"style":"form","explode":true,"schema":%s}]|} expected)
+  in
+  check_list "a list that has to be there" Schema.(list bool)
+    {|{"type":"array","items":{"type":"boolean"},"minItems":1}|};
+  check_list "a list that says it may be empty" Schema.(list ~min_items:0 bool)
+    {|{"type":"array","items":{"type":"boolean"},"minItems":1}|};
+  check_list "a list of two" Schema.(list ~min_items:2 bool)
+    {|{"type":"array","items":{"type":"boolean"},"minItems":2}|};
+  check_list "a list with a name" Schema.(named "Answers" (list bool))
+    {|{"$ref":"#/components/schemas/Answers","minItems":1}|};
+  (* An empty text in a path is no segment, and the request goes to another route. *)
+  let check_text what schema expected =
+    in_path what
+      (Api.path (Schema.field "a" schema))
+      (Printf.sprintf {|[{"name":"a","in":"path","required":true,"schema":%s}]|} expected)
+  in
+  check_text "a text in the path" Schema.(string ()) {|{"type":"string","minLength":1}|};
+  check_text "one that says it may be empty" Schema.(string ~min_length:0 ~max_length:9 ())
+    {|{"type":"string","maxLength":9,"minLength":1}|};
+  check_text "one of two characters" Schema.(string ~min_length:2 ()) {|{"type":"string","minLength":2}|};
+  check_text "one that cannot be empty" Schema.(string ~pattern:"^a" ()) {|{"type":"string","pattern":"^a"}|};
+  check_text "one of some texts" Schema.(enum [ ("a", ()) ]) {|{"type":"string","enum":["a"]}|};
+  check_text "an empty one of some texts" Schema.(enum [ ("a", ()); ("", ()) ])
+    {|{"type":"string","enum":["a",""],"minLength":1}|};
+  check_text "one with a name" Schema.(named "Name" (string ())) {|{"$ref":"#/components/schemas/Name","minLength":1}|};
+  check_text "a text or a number" Schema.(any_of [ map (fun _ -> Ok "") (int ()); string () ])
+    {|{"anyOf":[{"type":"integer"},{"type":"string"}],"minLength":1}|};
+  check_one "an empty text in the query" Api.(query Schema.(field "a" (string ())))
+    {|[{"name":"a","in":"query","required":true,"schema":{"type":"string"}}]|};
   check_one "an object is JSON" Api.(query Schema.(optional_field "a" (obj (field "b" bool))))
     {|[{"name":"a","in":"query","content":{"application/json":{"schema":
          {"type":"object","properties":{"b":{"type":"boolean"}},"required":["b"]}}}}]|};
@@ -180,7 +213,23 @@ let bodies () =
   check_body "a file has only one of them" Api.(form Schema.(field "a" file))
     {|{"required":true,"content":{
         "multipart/form-data":{"schema":{"type":"object",
-          "properties":{"a":{"contentMediaType":"application/octet-stream"}},"required":["a"]}}}}|}
+          "properties":{"a":{"contentMediaType":"application/octet-stream"}},"required":["a"]}}}}|};
+  let lists =
+    Schema.(
+      let+ _ = field "files" ~description:"All of them" (list file)
+      and+ _ = field "more" ~default:[] (list bool) in
+      ())
+  in
+  check_body "a list that has to be there has an item" (Api.form lists)
+    {|{"required":true,"content":{
+        "multipart/form-data":{"schema":{"type":"object",
+          "properties":{
+            "files":{"type":"array","items":{"contentMediaType":"application/octet-stream"},"minItems":1,"description":"All of them"},
+            "more":{"type":"array","items":{"type":"boolean"}}},
+          "required":["files"]}}}}|};
+  check_body "in JSON it can be empty" Api.(json Schema.(obj (field "a" (list bool))))
+    {|{"required":true,"content":{"application/json":{"schema":{"type":"object",
+        "properties":{"a":{"type":"array","items":{"type":"boolean"}}},"required":["a"]}}}}|}
 
 (* How a field of a form is written, where that is not what OpenAPI takes it for. *)
 let encodings () =
@@ -210,9 +259,17 @@ let encodings () =
     Schema.(field "a" (list (obj (field "b" text))))
     ~urlencoded:None
     ~multipart:(Some {|{"a":{"contentType":"application/json"}}|});
-  check_encoding "a constant is no file"
-    Schema.(field "a" (const (`String "yes")))
+  check_encoding "a constant has a type" Schema.(field "a" (const (`String "yes"))) ~urlencoded:None ~multipart:None;
+  check_encoding "and so has a text with a name"
+    Schema.(field "a" (named "Name" (string ())))
+    ~urlencoded:None ~multipart:None;
+  let union = Schema.(any_of [ const (`Int 1); const (`String "one") ]) in
+  check_encoding "a union has none, and is no file" (Schema.field "a" union)
     ~urlencoded:(Some {|{"a":{"contentType":"text/plain"}}|})
+    ~multipart:(Some {|{"a":{"contentType":"text/plain"}}|});
+  check_encoding "a list of them"
+    Schema.(field "a" (named "Ones" (list (named "One" union))))
+    ~urlencoded:(Some {|{"a":{"style":"form","explode":true}}|})
     ~multipart:(Some {|{"a":{"contentType":"text/plain"}}|})
 
 (* {1 Who asks} *)
@@ -263,13 +320,24 @@ let answers () =
   check_answer "in other words" (Api.problem ~description:"There is no such book." `Not_found) "404"
     {|{"$ref":"#/components/responses/Problem","description":"There is no such book."}|};
   check_answer "a status without a name" (Api.empty (`Code 299)) "299" {|{"description":"299"}|};
+  (* Kirin answers with a problem itself, whatever a route has for the same status. *)
+  check_answer "an error in JSON" (Api.answer `Bad_request (Schema.int ())) "400"
+    {|{"description":"Bad Request","content":{
+        "application/json":{"schema":{"type":"integer"}},
+        "application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}},
+        "text/html":{"schema":{"type":"string"}}}}|};
+  check_answer "an error as a page" (Api.data ~content_type:"text/html" `Not_found) "404"
+    {|{"description":"Not Found","content":{
+        "text/html":{},
+        "application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}}|};
+  check_answer "an error without a body" (Api.empty `Unauthorized) "401"
+    {|{"$ref":"#/components/responses/Problem","description":"Unauthorized"}|};
   check_answer "any other error" (Api.empty `No_content) "default" {|{"$ref":"#/components/responses/Problem"}|}
 
 (* The document has one schema for all errors. *)
 let problems () =
-  let schema =
-    at [ "components"; "responses"; "Problem"; "content"; "application/problem+json"; "schema" ] (document [])
-  in
+  let types = at [ "components"; "responses"; "Problem"; "content" ] (document []) in
+  let schema = at [ "application/problem+json"; "schema" ] types in
   let check_problem what expected (response : Response.t) =
     match response.body with
     | Problem problem ->
@@ -288,7 +356,18 @@ let problems () =
        ~members:[ ("by", `Assoc [ ("id", `Int 1) ]) ]);
   check_problem "of an input" true (errors Schema.(list (obj (field "a" bool))) {|[{"a":1},{}]|});
   check_problem "of a whole input" true (errors Schema.bool "1");
-  check_problem "with other errors" false (Kirin.problem `Bad_request ~members:[ ("errors", `Assoc []) ])
+  check_problem "with other errors" false (Kirin.problem `Bad_request ~members:[ ("errors", `Assoc []) ]);
+  List.iter
+    (fun accept ->
+      let sent = Response.to_http ~accept (Kirin.problem `Not_found) in
+      let media_type =
+        match Http.Header.get sent.headers "content-type" with
+        | Some value -> List.hd (String.split_on_char ';' value)
+        | None -> "none"
+      in
+      check bool (Printf.sprintf "%s for a client that asks for %s" media_type accept) true
+        (Option.is_some (Json_schema.find media_type types)))
+    [ "application/json"; "text/html" ]
 
 (* {1 Schemas with names} *)
 
@@ -306,9 +385,12 @@ let names () =
   in
   let document = document routes in
   let check_at what path expected = check json what (Yojson.Safe.from_string expected) (at path document) in
-  check_at "each of them once" [ "components"; "schemas" ]
-    {|{"Author":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]},
-       "Tree":{"type":"object","properties":{"below":{"type":"array","items":{"$ref":"#/components/schemas/Tree"}}}}}|};
+  check (list string) "each of them once, next to the one of all errors" [ "Author"; "ProblemDetails"; "Tree" ]
+    (List.map fst (Yojson.Safe.Util.to_assoc (at [ "components"; "schemas" ] document)));
+  check_at "an object" [ "components"; "schemas"; "Author" ]
+    {|{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}|};
+  check_at "one that contains itself" [ "components"; "schemas"; "Tree" ]
+    {|{"type":"object","properties":{"below":{"type":"array","items":{"$ref":"#/components/schemas/Tree"}}}}|};
   check_at "in an answer"
     [ "paths"; "/"; "get"; "responses"; "200"; "content"; "application/json"; "schema" ]
     {|{"type":"array","items":{"$ref":"#/components/schemas/Author"}}|};
@@ -327,7 +409,7 @@ let everything () =
       (fun (path, methods) -> List.map (fun meth -> (path, meth, at [ "paths"; path; meth ] document)) methods)
       (paths_of document)
   in
-  check int "routes" 11 (List.length operations);
+  check int "routes" 12 (List.length operations);
   List.iter
     (fun (name, value) ->
       match name, value with

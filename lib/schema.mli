@@ -273,13 +273,18 @@ val decode : ?max_errors:int -> 'a t -> Yojson.Safe.t -> ('a, Error.t list) resu
     - {!bool}: [true], [1], [yes], [on], or [false], [0], [no], [off], in upper
       or lower case;
     - {!const}: as the text, the whole number or the boolean that it is;
-    - {!list}: an item for each time that the name is there. With any other
-      schema a repeated name is an error;
+    - {!list}: an item for each time that the name is there. Without the name
+      the field is missing, so a list that may be empty needs a default. With
+      any other schema a repeated name is an error;
     - {!nullable}: the empty text is [None];
     - {!file}: not at all, it has to be in [files];
     - {!map}, {!any_of}, {!recursive}: as the schemas inside them;
-    - {!obj}, {!tagged}, {!json}, and a list inside a list: JSON text. A script
-      that sends it as a [Blob] sends it as a file, so it may be in [files] too.
+    - {!obj}, {!tagged}, {!json}, and a list inside a list: JSON text.
+
+    A script gives a part of a form a type by sending a [Blob], and then it is in
+    [files]. So a field that has no {!file} in its schema is read from there too:
+    JSON whatever its type is, and every other value when the type is
+    [text/plain].
 
     A browser sends an empty text for an input that nobody filled in. So the
     empty text counts as missing for an {!optional_field} and for a {!field}
@@ -327,9 +332,16 @@ module Private : sig
   (** In the order of the declaration. *)
   val fields : 'a fields -> field list
 
-  (** What {!decode_pairs} takes for a value: the text itself, a text that is JSON, or a
-      file. *)
-  type single = Plain | Json_text | Upload
+  (** What {!decode_pairs} takes for a value. *)
+  type single =
+    | Plain of { has_type : bool }
+        (** The text itself. JSON Schema says no [type] of a union, and then OpenAPI takes it
+            for a file unless it is told that it is a text. *)
+    | Json_text
+    | Upload
+
+  (** The [Content-Type] of a part that is {!Plain}. *)
+  val plain_type : string
 
   (** One of them, or one for each item of a list. *)
   type carried = One of single | Each of single
@@ -344,11 +356,18 @@ module Private : sig
   (** Whether a {!file} can be somewhere in a value. *)
   val has_file : 'a t -> bool
 
+  (** Whether an empty text or an empty list is a value of the schema. *)
+  val has_empty : 'a t -> bool
+
   (** The schemas with a name in one document. *)
   type definitions
 
   (** [definitions place] is empty. A reference to one of them is [place] and its name. *)
   val definitions : string -> definitions
+
+  (** [used_by user definitions] is the same table, for the schemas of [user], such as a
+      route. The error about two schemas with one name says where the two are. *)
+  val used_by : string -> definitions -> definitions
 
   (** [describe definitions schema] is the keywords of [schema]. What has a name in it goes
       into [definitions].

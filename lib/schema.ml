@@ -20,6 +20,7 @@ module Private = struct
   type definitions = Schema_json.definitions
 
   let definitions = Schema_json.definitions
+  let used_by = Schema_json.used_by
   let describe = Schema_json.describe
   let defined = Schema_json.defined
 end

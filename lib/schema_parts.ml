@@ -32,8 +32,15 @@ let fields { shape; names = _ } = fields_of shape
 
     What {!Schema_decode.pairs} takes for a value. *)
 
-(** The text itself, a text that is JSON, or a file. *)
-type single = Plain | Json_text | Upload
+type single =
+  | Plain of { has_type : bool }
+      (** The text itself. JSON Schema says no [type] of a union, and then OpenAPI takes it
+          for a file unless it is told that it is a text. *)
+  | Json_text
+  | Upload
+
+(** The [Content-Type] of a part that is {!Plain}. *)
+let plain_type = "text/plain"
 
 (** One of them, or one for each item of a list. *)
 type carried = One of single | Each of single
@@ -48,15 +55,20 @@ let common = function
   | first :: rest when List.for_all (( = ) first) rest -> first
   | branches -> if List.mem (Error Null) branches then Error Null else Error Mixed
 
+let in_union = function
+  | Plain _ -> Plain { has_type = false }
+  | (Json_text | Upload) as single -> single
+
 (* This ends for a recursive schema, too: only through a list or an object can it
    come back to itself, and here both are the end. *)
 let rec single : type a. a t -> (single, obstacle) result = function
-  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ -> Ok Plain
+  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ -> Ok (Plain { has_type = true })
   | Raw | Record _ | Tagged _ | List _ -> Ok Json_text
   | File -> Ok Upload
   | Nullable _ -> Error Null
   | Map (_, schema) -> single schema
-  | Any_of { schemas; recursive = _ } -> common (List.map single schemas)
+  | Any_of { schemas; recursive = _ } ->
+    common (List.map (fun schema -> Result.map in_union (single schema)) schemas)
   | Recursive node -> single (body_of node)
 
 let rec carried : type a. a t -> (carried, obstacle) result =
@@ -64,7 +76,13 @@ let rec carried : type a. a t -> (carried, obstacle) result =
   match schema with
   | List { item; counts = _; distinct = _ } -> Result.map (fun item -> Each item) (single item)
   | Map (_, schema) -> carried schema
-  | Any_of { schemas; recursive = _ } -> common (List.map carried schemas)
+  | Any_of { schemas; recursive = _ } ->
+    let branch schema =
+      Result.map
+        (function One value -> One (in_union value) | Each item -> Each (in_union item))
+        (carried schema)
+    in
+    common (List.map branch schemas)
   | Recursive node -> carried (body_of node)
   | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | Record _ | Tagged _ | File | Nullable _ ->
     Result.map (fun value -> One value) (single schema)
@@ -78,6 +96,19 @@ let rec has_null : type a. a t -> bool = function
   | Any_of { schemas; _ } -> List.exists has_null schemas
   | Recursive node -> has_null (body_of node)
   | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
+
+(** Whether an empty text or an empty list is a value of the schema. *)
+let rec has_empty : type a. a t -> bool = function
+  | Text rules -> List.for_all (fun rule -> rule.holds "") rules
+  | Enum { allowed; by_name = _ } -> List.mem "" allowed
+  | Constant constant -> constant = `String ""
+  | List { counts; item = _; distinct = _ } -> List.for_all (fun rule -> rule.holds 0) counts
+  | Raw -> true
+  | Nullable schema -> has_empty schema
+  | Map (_, schema) -> has_empty schema
+  | Any_of { schemas; recursive = _ } -> List.exists has_empty schemas
+  | Recursive node -> has_empty (body_of node)
+  | Int _ | Float _ | Bool | File | Record _ | Tagged _ -> false
 
 (** Whether a file can be somewhere in a value. *)
 let has_file schema =

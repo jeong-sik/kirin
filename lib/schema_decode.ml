@@ -248,11 +248,27 @@ let only_known mode names members =
       end)
     true members
 
-(* What was sent for a field that may be missing. A browser sends an empty text
-   for an input that nobody filled in. That is the [null] of a schema that has
-   one, and nothing for any other. *)
-let filled_in name schema found =
+let as_text = function
+  | Upload { content_type = Some content_type; content; filename = _ }
+    when String.equal (Header_value.main content_type) Schema_parts.plain_type ->
+    Text content
+  | single -> single
+
+(* What was sent for a field. A script can say that a part of a form is a text only
+   with a [Blob], and a part that is one has the name of a file. So it is a text where
+   the schema has no place for a file. *)
+let sent name schema found =
+  let is_upload = function Upload _ -> true | Text _ | Value _ -> false in
   match Names.find_opt name found with
+  | Some (Entries entries) when List.exists is_upload entries && not (Schema_parts.has_file schema) ->
+    Some (Entries (List.map as_text entries))
+  | sent -> sent
+
+(* The same for a field that may be missing. A browser sends an empty text for an
+   input that nobody filled in. That is the [null] of a schema that has one, and
+   nothing for any other. *)
+let filled_in name schema found =
+  match sent name schema found with
   | Some (Entries [ Text "" ]) when not (Schema_parts.has_null schema) -> None
   | sent -> sent
 
@@ -364,7 +380,7 @@ and read_fields : type a. mode -> a shape -> input Names.t -> a option =
   match shape with
   | Return value -> Some value
   | Field { name; schema; default = None; description = _ } ->
-    (match Names.find_opt name found with
+    (match sent name schema found with
      | None -> fail (enter (Name name) mode) Required
      | Some input -> read (enter (Name name) mode) schema input)
   | Field { name; schema; default = Some default; description = _ } ->

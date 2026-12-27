@@ -11,11 +11,15 @@ type parameter = {
   written : written;
 }
 
-type form_field = { name : string; schema : any; carried : Schema.Private.carried }
+type form_field = {
+  name : string;
+  schema : any;
+  is_required : bool;
+  description : string option;
+  carried : Schema.Private.carried;
+}
 
-type body =
-  | Json_body of any
-  | Form_body of { schema : any; fields : form_field list }
+type body = Json_body of any | Form_body of form_field list
 
 type credentials = Authorization of string | Header of string | Cookie of string
 
@@ -56,6 +60,32 @@ let media_type = function
 
 let is_error status = Http.Status.to_int status >= Http.Status.to_int `Bad_request
 
+let problem_schema =
+  let open Schema in
+  let mistake =
+    let+ _ = field "path" ~description:"The field, such as items.0.name, or root." (string ())
+    and+ _ = field "message" ~description:"For people." (string ())
+    and+ _ = field "code" ~description:"For programs, such as required_field." (string ()) in
+    ()
+  in
+  named "ProblemDetails"
+    (obj
+       (let+ _ =
+          optional_field "type" (string ())
+            ~description:"A URI for this kind of problem. Without it, the status says all."
+        and+ _ = field "title" (string ()) ~description:"The kind of problem, in a few words."
+        and+ _ = field "status" (int ~minimum:400 ~maximum:599 ())
+        and+ _ =
+          optional_field "detail" (string ())
+            ~description:"What is wrong with this request, for people."
+        and+ _ =
+          optional_field "errors" (list (obj mistake))
+            ~description:"Everything that is wrong with what the request has sent."
+        in
+        ()))
+
+let problem_page_type = "text/html"
+
 let refuse (meth : meth) pattern why =
   let meth = Http.Method.to_string (meth :> Http.Method.t) in
   invalid_arg (Printf.sprintf "Kirin.Api: %s %S %s" meth pattern why)
@@ -80,10 +110,10 @@ let written place schema =
   if Schema.Private.has_file schema then Error only_forms_have_files
   else
     match Schema.Private.carried schema, place with
-    | Ok (One Plain), (In_path | In_query | In_header) -> Ok As_text
+    | Ok (One (Plain _)), (In_path | In_query | In_header) -> Ok As_text
     | Ok (One Json_text), (In_path | In_query | In_header) -> Ok As_json
-    | Ok (Each Plain), In_query -> Ok As_items
-    | Ok (Each Plain), (In_path | In_header) -> Error "is a list, and this place has one value"
+    | Ok (Each (Plain _)), In_query -> Ok As_items
+    | Ok (Each (Plain _)), (In_path | In_header) -> Error "is a list, and this place has one value"
     | Ok (Each Json_text), (In_path | In_query | In_header) ->
       Error "is a list of values that are JSON, and only a form can have one"
     | Ok (One Upload | Each Upload), (In_path | In_query | In_header) -> Error only_forms_have_files
@@ -153,17 +183,16 @@ let make meth ~pattern ?summary ?description ?(tags = []) ?id parts (answers : a
   Option.iter
     (fun (place, name) -> refuse (Printf.sprintf "reads %s twice" (in_words place name)))
     (first_twice (List.map place_and_name parameters));
-  let form_field { Schema.Private.name; schema = Any schema; _ } =
+  let form_field { Schema.Private.name; schema = Any schema; is_required; description } =
     let what = Printf.sprintf "the field %S of the form" name in
-    { name; schema = Any schema; carried = or_refuse what (carried_in_form schema) }
+    let carried = or_refuse what (carried_in_form schema) in
+    { name; schema = Any schema; is_required; description; carried }
   in
   let body_of = function
     | Json schema ->
       check_json "the body" (Any schema);
       Some (Json_body (Any schema))
-    | Form fields ->
-      let schema = Any (Schema.obj fields) in
-      Some (Form_body { schema; fields = List.map form_field (Schema.Private.fields fields) })
+    | Form fields -> Some (Form_body (List.map form_field (Schema.Private.fields fields)))
     | Parameters _ | One_of _ -> None
   in
   let body =
@@ -178,6 +207,8 @@ let make meth ~pattern ?summary ?description ?(tags = []) ?id parts (answers : a
     let code = Http.Status.to_int status in
     if code < 100 || code > 599 then
       refuse (Printf.sprintf "answers with %d, which is no status" code);
+    if code < Http.Status.to_int `OK && code <> Http.Status.to_int `Switching_protocols then
+      refuse (Printf.sprintf "answers with %d, and that is not the status of a final response" code);
     match content with
     | Nothing -> ()
     | (Json_content _ | Other_content _ | Problem)

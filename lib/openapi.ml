@@ -58,15 +58,15 @@ let entry (route, (operation : Operation.t)) =
     id = Option.value operation.id ~default:(default_id meth segments);
   }
 
+let in_words { route; _ } =
+  Printf.sprintf "%s %S" (Http.Method.to_string (Router.meth route)) (Router.pattern route)
+
 let rec refuse_pairs same why = function
   | [] -> ()
   | one :: others ->
-    let describe { route; _ } =
-      Printf.sprintf "%s %S" (Http.Method.to_string (Router.meth route)) (Router.pattern route)
-    in
     Option.iter
       (fun other ->
-        invalid_arg (Printf.sprintf "Kirin.Api: %s and %s %s" (describe one) (describe other) why))
+        invalid_arg (Printf.sprintf "Kirin.Api: %s and %s %s" (in_words one) (in_words other) why))
       (List.find_opt (same one) others);
     refuse_pairs same why others
 
@@ -80,12 +80,25 @@ let check entries =
 
 (* What a route reads *)
 
-let schema definitions (Operation.Any schema) : json =
-  `Assoc (Schema.Private.describe definitions schema)
-
+let keywords definitions (Operation.Any schema) = Schema.Private.describe definitions schema
+let schema definitions described : json = `Assoc (keywords definitions described)
 let content content_type members = member "content" (`Assoc [ (content_type, `Assoc members) ])
 
-(* A list as [name=1&name=2]. *)
+(* The keywords of a schema for a place that has nothing for an empty value. [rule] counts
+   what is in one. *)
+let with_at_least_one rule definitions (Operation.Any schema as described) =
+  let keywords = keywords definitions described in
+  if Schema.Private.has_empty schema then List.remove_assoc rule keywords @ member rule (`Int 1)
+  else keywords
+
+(* An empty segment is no parameter, so the request would go to another route. *)
+let segment = with_at_least_one "minLength"
+
+(* A list as its name once for each item: an empty one is a name that is not there. *)
+let items ~is_required definitions described =
+  if is_required then with_at_least_one "minItems" definitions described
+  else keywords definitions described
+
 let as_name_and_value = member "style" (text "form") @ member "explode" (`Bool true)
 
 let place_name : Operation.place -> string = function
@@ -95,55 +108,71 @@ let place_name : Operation.place -> string = function
 
 let parameter definitions (parameter : Operation.parameter) : json =
   let { Operation.place; name; schema = described; is_required; description; written } = parameter in
-  let as_schema = member "schema" (schema definitions described) in
+  let as_schema keywords = member "schema" (`Assoc keywords) in
   `Assoc
     (List.concat
        [ member "name" (text name);
          member "in" (text (place_name place));
          optional "description" description;
          (if is_required then member "required" (`Bool true) else []);
-         (match written with
-          | As_text -> as_schema
-          | As_items -> as_name_and_value @ as_schema
-          | As_json -> content Operation.json_type as_schema) ])
-
-(* Whether the keywords say of which type a value is, or an item of a list. *)
-let rec has_type keywords =
-  match List.assoc_opt "items" keywords with
-  | Some (`Assoc item) -> has_type item
-  | Some _ | None -> List.mem_assoc "type" keywords
+         (match written, place with
+          | As_text, In_path -> as_schema (segment definitions described)
+          | As_text, (In_query | In_header) -> as_schema (keywords definitions described)
+          | As_items, (In_path | In_query | In_header) ->
+            as_name_and_value @ as_schema (items ~is_required definitions described)
+          | As_json, (In_path | In_query | In_header) ->
+            content Operation.json_type (as_schema (keywords definitions described))) ])
 
 (* https://spec.openapis.org/oas/v3.1.1.html#encoding-object: only for a field that would be
-   taken for something else without it. One that has no type would be binary. *)
-let encoding definitions media_type ({ name; schema = Any schema; carried } : Operation.form_field) =
+   taken for something else without it. *)
+let encoding media_type ({ name; carried; _ } : Operation.form_field) =
   object_unless_empty name
     (match carried with
      | One Upload | Each Upload -> []
      | One Json_text | Each Json_text -> member "contentType" (text Operation.json_type)
      (* In a part of a [multipart] body, it would put a [%20] in the place of each space. *)
-     | Each Plain when media_type = form_type -> as_name_and_value
-     | One Plain | Each Plain ->
-       if has_type (Schema.Private.describe definitions schema) then []
-       else member "contentType" (text "text/plain"))
+     | Each (Plain _) when media_type = form_type -> as_name_and_value
+     | One (Plain { has_type = true }) | Each (Plain { has_type = true }) -> []
+     | One (Plain { has_type = false }) | Each (Plain { has_type = false }) ->
+       member "contentType" (text Schema.Private.plain_type))
 
 (* A file has no place in the other type of a form, and OpenAPI does not say how it has a
    list of objects. *)
 let needs_multipart ({ carried; _ } : Operation.form_field) =
   match carried with
   | One Upload | Each (Upload | Json_text) -> true
-  | One (Plain | Json_text) | Each Plain -> false
+  | One (Plain _ | Json_text) | Each (Plain _) -> false
+
+(* The fields of a form as the members of an object. *)
+let form_schema definitions fields : json =
+  let property ({ name; schema; is_required; description; carried } : Operation.form_field) =
+    let keywords =
+      match carried with
+      | Each _ -> items ~is_required definitions schema
+      | One _ -> keywords definitions schema
+    in
+    (name, `Assoc (keywords @ optional "description" description))
+  in
+  let required =
+    List.filter (fun (field : Operation.form_field) -> field.is_required) fields
+    |> List.map (fun (field : Operation.form_field) -> text field.name)
+  in
+  `Assoc
+    (List.concat
+       [ member "type" (text "object");
+         member "properties" (`Assoc (List.map property fields));
+         list_unless_empty "required" required ])
 
 let body definitions (body : Operation.body) =
   let content =
     match body with
     | Json_body described -> content Operation.json_type (member "schema" (schema definitions described))
-    | Form_body { schema = described; fields } ->
+    | Form_body fields ->
       let form media_type =
         ( media_type,
           `Assoc
-            (member "schema" (schema definitions described)
-             @ object_unless_empty "encoding"
-                 (List.concat_map (encoding definitions media_type) fields)) )
+            (member "schema" (form_schema definitions fields)
+             @ object_unless_empty "encoding" (List.concat_map (encoding media_type) fields)) )
       in
       let types =
         if List.exists needs_multipart fields then [ multipart_type ]
@@ -191,33 +220,20 @@ let security credentials =
 let problem_name = "Problem"
 let problem_reference = member "$ref" (text ("#/components/responses/" ^ problem_name))
 
-(* What {!Problem} and {!Input.response} write. *)
-let problem_schema =
-  let open Schema in
-  let mistake =
-    let+ _ = field "path" ~description:"The field, such as items.0.name, or root." (string ())
-    and+ _ = field "message" ~description:"For people." (string ())
-    and+ _ = field "code" ~description:"For programs, such as required_field." (string ()) in
-    ()
-  in
-  obj
-    (let+ _ =
-       optional_field "type" (string ())
-         ~description:"A URI for this kind of problem. Without it, the status says all."
-     and+ _ = field "title" (string ()) ~description:"The kind of problem, in a few words."
-     and+ _ = field "status" (int ~minimum:400 ~maximum:599 ())
-     and+ _ =
-       optional_field "detail" (string ()) ~description:"What is wrong with this request, for people."
-     and+ _ =
-       optional_field "errors" (list (obj mistake))
-         ~description:"Everything that is wrong with what the request has sent."
-     in
-     ())
+(* The two types in which {!Response.to_http} writes one. The page has a schema, too: a
+   program that makes a client takes content without one for anything, and then no error
+   would have a type. *)
+let problem_types definitions : members =
+  let as_json = schema definitions (Operation.Any Operation.problem_schema) in
+  [
+    (Problem.json_type, `Assoc (member "schema" as_json));
+    (Operation.problem_page_type, `Assoc (member "schema" (`Assoc (member "type" (text "string")))));
+  ]
 
 let problem definitions : json =
   `Assoc
     (member "description" (text "An error, as RFC 9457 describes it.")
-     @ content Problem.json_type (member "schema" (schema definitions (Operation.Any problem_schema))))
+     @ member "content" (`Assoc (problem_types definitions)))
 
 let answer definitions ({ status; description; content = declared } : Operation.answer) =
   let code = string_of_int (Http.Status.to_int status) in
@@ -226,22 +242,33 @@ let answer definitions ({ status; description; content = declared } : Operation.
     | Some words, _ | None, Some words -> words
     | None, None -> code
   in
-  let description = member "description" (text words) in
-  ( code,
-    `Assoc
-      (match declared with
-       | Nothing -> description
-       | Json_content described ->
-         description @ content Operation.json_type (member "schema" (schema definitions described))
-       | Other_content content_type -> description @ content content_type []
-       | Problem -> problem_reference @ description) )
+  let declared : members =
+    match declared with
+    | Nothing | Problem -> []
+    | Json_content described ->
+      [ (Operation.json_type, `Assoc (member "schema" (schema definitions described))) ]
+    | Other_content content_type -> [ (content_type, `Assoc []) ]
+  in
+  let content =
+    match declared, Operation.is_error status with
+    | [], false -> []
+    | _ :: _, false -> member "content" (`Assoc declared)
+    | [], true -> problem_reference
+    (* Kirin answers with a problem before the handler runs, whatever a route has declared
+       for the same status. *)
+    | _ :: _, true ->
+      let is_new (name, _) = not (List.mem_assoc name declared) in
+      member "content" (`Assoc (declared @ List.filter is_new (problem_types definitions)))
+  in
+  (code, `Assoc (member "description" (text words) @ content))
 
 let responses definitions answers : json =
   `Assoc (List.map (answer definitions) answers @ [ ("default", `Assoc problem_reference) ])
 
 (* All of it *)
 
-let operation definitions { operation; id; _ } : json =
+let operation definitions ({ operation; id; _ } as entry) : json =
+  let definitions = Schema.Private.used_by (in_words entry) definitions in
   `Assoc
     (List.concat
        [ optional "summary" operation.summary;
@@ -273,14 +300,15 @@ let document ?description ?(servers = []) ~title ~version routes : json =
   let entries = List.map entry (Router.Private.described routes) in
   check entries;
   let definitions = Schema.Private.definitions "#/components/schemas/" in
+  let problem = problem (Schema.Private.used_by "the errors of all routes" definitions) in
   let paths = paths definitions entries in
   let info =
     member "title" (text title) @ optional "description" description @ member "version" (text version)
   in
   let components =
     List.concat
-      [ object_unless_empty "schemas" (Schema.Private.defined definitions);
-        member "responses" (`Assoc [ (problem_name, problem definitions) ]);
+      [ member "schemas" (`Assoc (Schema.Private.defined definitions));
+        member "responses" (`Assoc [ (problem_name, problem) ]);
         object_unless_empty "securitySchemes" (schemes entries) ]
   in
   let server url : json = `Assoc [ ("url", text url) ] in

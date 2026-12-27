@@ -124,26 +124,33 @@ let is_in declared media_type =
   | [ kind; name ], [ sent_kind; sent_name ] -> fits kind sent_kind && fits name sent_name
   | _, _ -> false
 
-let refused_json (Any schema) text =
-  match Json.parse text with
-  | Error error -> Some (" with a body that is not JSON: " ^ Json.error_message error)
-  | Ok json ->
-    (match Schema.decode schema json with
-     | Ok _ -> None
-     | Error errors ->
-       let in_words error = Schema.Error.summary [ error ] in
-       Some
-         (" with a body that does not fit its schema: "
-          ^ String.concat ", " (List.map in_words errors)))
+let value_differs schema json =
+  match Schema.decode schema json with
+  | Ok _ -> None
+  | Error errors ->
+    let in_words error = Schema.Error.summary [ error ] in
+    Some
+      (" with a body that does not fit its schema: "
+       ^ String.concat ", " (List.map in_words errors))
 
-let body_differs content (response : Response.t) =
+let text_differs schema (response : Response.t) text =
+  if Http.Header.mem response.headers "content-encoding" then None
+  else
+    match Json.parse text with
+    | Error error -> Some (" with a body that is not JSON: " ^ Json.error_message error)
+    | Ok json -> value_differs schema json
+
+let body_differs (content : content) (response : Response.t) =
   match content, response.body with
   | Nothing, (String "" | Upgrade _) -> None
   | Nothing, (String _ | Stream _ | Problem _) -> Some " with a body, and has declared none"
-  | Json_content schema, String text when not (Http.Header.mem response.headers "content-encoding")
-    ->
-    refused_json schema text
-  | (Json_content _ | Other_content _ | Problem), (String _ | Stream _ | Upgrade _ | Problem _) ->
+  | Json_content (Any schema), String text -> text_differs schema response text
+  | Problem, String text -> text_differs problem_schema response text
+  | Problem, Problem problem ->
+    value_differs problem_schema (Problem.to_json ~status:response.status problem)
+  | Other_content _, (String _ | Stream _ | Upgrade _ | Problem _)
+  | (Json_content _ | Problem), (Stream _ | Upgrade _)
+  | Json_content _, Problem _ ->
     None
 
 let content_differs content response =
@@ -168,13 +175,16 @@ let answer_differs { answers; _ } req (response : Response.t) =
       answers
   in
   let is_error = is_error response.status in
+  let sends_an_error_as media_type = is_error && sent_type response = Some media_type in
   match declared with
-  | _ when is_error && sent_type response = Some Problem.json_type -> None
   | None when is_for_a_condition response.status -> None
   | None when not is_error ->
     let codes = List.map (fun { status; _ } -> string_of_int (Http.Status.to_int status)) answers in
     Some (", and has declared only " ^ String.concat ", " codes)
   | Some _ | None when Request.meth req = `HEAD -> None
+  (* The document has these two types for every error. *)
+  | Some _ | None when sends_an_error_as Problem.json_type -> body_differs Problem response
+  | Some _ | None when sends_an_error_as problem_page_type -> None
   | Some content -> content_differs content response
   | None -> content_differs Problem response
 

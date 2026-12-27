@@ -91,6 +91,9 @@ let answers () =
         route [ Api.empty `Not_found; Api.empty `OK; Api.problem `Not_found ] );
       ("no status", "answers with 600, which is no status", route [ Api.empty (`Code 600) ]);
       ("no status either", "answers with 99, which is no status", route [ Api.empty (`Code 99) ]);
+      ( "a status before the real one",
+        "answers with 103, and that is not the status of a final response",
+        route [ Api.empty `OK; Api.empty (`Code 103) ] );
       ("a body for 204", "a body and the status 204, which has none", route [ Api.answer `No_content Schema.bool ]);
       ( "a problem that is none",
         "a problem and the status 302, which is no error",
@@ -100,7 +103,7 @@ let answers () =
         "the answer with 200 has a file in it",
         route [ Api.answer `OK (Schema.nullable Schema.file) ] );
     ];
-  route [ Api.empty `Not_modified; Api.problem `Bad_request; Api.empty (`Code 599) ] ()
+  route [ Api.empty `Switching_protocols; Api.empty `Not_modified; Api.problem `Bad_request; Api.empty (`Code 599) ] ()
 
 (* Only with the prefixes of its scopes a pattern is complete, so these are the first to know. *)
 let paths () =
@@ -125,11 +128,29 @@ let documents () =
     Api.get ?id pattern (Api.path (Schema.field name Schema.bool)) ~answers:nothing no_content
   in
   let document routes () = ignore (Api.document ~title:"" ~version:"" routes : Kirin.handler) in
+  let plain pattern = Api.get pattern Api.nothing ~answers:nothing no_content in
+  (* The first and the last one of these have two schemas with this name. *)
+  let with_two_named name =
+    let answers_with pattern schema =
+      Api.get pattern Api.nothing ~answers:[ Api.answer `OK (Schema.list schema) ] no_content
+    in
+    let one = Schema.named name Schema.bool in
+    [ answers_with "/books" one; answers_with "/books/new" one; answers_with "/books/old" (Schema.named name Schema.bool) ]
+  in
   List.iter check_mistake
     [
       ( "one id for two",
         {|GET "/books/:a" and GET "/books/:a/x" have the same id|},
         document [ route "/books/:a" "a" ~id:"book"; route "/books/:a/x" "a" ~id:"book" ] );
+      ( "one id for two that say nothing about it",
+        {|GET "/books/new" and GET "/books-new" have the same id. Give one of them another ~id|},
+        document [ plain "/books/new"; plain "/books-new" ] );
+      ( "one name for two schemas",
+        {|two schemas have the name "Book", in GET "/books" and in GET "/books/old"|},
+        document (with_two_named "Book") );
+      ( "the name of the schema of all errors",
+        {|two schemas have the name "ProblemDetails", in the errors of all routes and in GET "/books"|},
+        document (with_two_named "ProblemDetails") );
       ( "one path for two",
         {|GET "/books/:a" and DELETE "/books/:b" have one path|},
         document
@@ -138,14 +159,7 @@ let documents () =
             Api.delete "/books/:b" (Api.path (Schema.field "b" Schema.bool)) ~answers:nothing no_content;
           ] );
     ];
-  (* A schema does not know where it is used. *)
-  let answers_with pattern schema =
-    Api.get pattern Api.nothing ~answers:[ Api.answer `OK (Schema.named "Book" schema) ] no_content
-  in
-  match document [ answers_with "/a" Schema.bool; answers_with "/b" Schema.bool ] () with
-  | () -> fail "two schemas with one name"
-  | exception Invalid_argument message ->
-    check bool message true (Test_responses.contains message {|two schemas have the name "Book"|})
+  document [ plain "/books/new"; Api.get "/books-new" ~id:"new_books" Api.nothing ~answers:nothing no_content ] ()
 
 let credentials () =
   List.iter
