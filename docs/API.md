@@ -4662,9 +4662,10 @@ operation of the document that does not run, and whether two different objects h
 the same type under one name (a part of 5.3.2), as in
 `... on Cat { x: lives } ... on Dog { x: name }`.
 
-What GraphQL has and this server does not: `\u` in the texts of a document (variables have
-it), integers of more than 63 bits outside of variables, directives of your own and those at
-the definition of a variable, `@specifiedBy`, `@oneOf`, and `locations` in errors.
+What GraphQL has and this server does not: `\u` in a text of the document, and `\"""` in one
+between three quotes (a variable can have every text); a byte order mark in front of the
+document; integers of more than 63 bits outside of variables; directives of your own, and
+those at the definition of a variable; `@specifiedBy` and `@oneOf`; and `locations` in errors.
 
 ### How Large an Operation May Be
 

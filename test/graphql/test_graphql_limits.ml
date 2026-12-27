@@ -165,6 +165,10 @@ let unreadable () =
   check "a number that is too large" cannot (query (take "99999999999999999999"));
   check "a text that does not end" cannot (query (take {|"a|}));
   check "an unknown escape sequence" cannot (query (take {|"\q"|}));
+  (* GraphQL has these three. *)
+  check "a character by its number" cannot (query (take {|"\u0041"|}));
+  check "three quotes between three quotes" cannot (query (take {|"""a \""" b"""|}));
+  check "a byte order mark" {|Line 1 col 2: Unexpected char: \239|} "\xef\xbb\xbf{ id }";
   check "bytes that are no character" "The document is not valid UTF-8" "{ id } # \xff";
   let with_comment bytes = "{ id } #" ^ String.make (bytes - 8) 'a' in
   check "a megabyte" runs (with_comment 1_000_000);
