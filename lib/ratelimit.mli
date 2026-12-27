@@ -76,7 +76,7 @@ val too_many : retry_after:float -> Response.t
     such as the user of a session: whoever can make up a new key for every request
     has no limit.
 
-    The questions of a load balancer should not count, see {!Health.routes}. *)
+    The questions of a load balancer should not count, see {!Health.val-routes}. *)
 val middleware : ?key:(Request.t -> string) -> t -> Middleware.t
 
 (** [client req] is the address in {!Request.client}. Behind a reverse proxy it needs

@@ -3936,7 +3936,8 @@ Content-Encoding, and responses with `Cache-Control: no-transform`.
 
 The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
 does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
-`etag`. The files of `Kirin.static` have their gzip form already, so they stay outside.
+`etag`. The files of `Kirin.static` have their compressed forms already, so they stay
+outside.
 
 `Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
 Without a pool it does so in steps, and other requests go on in between.
@@ -4356,14 +4357,15 @@ that failed.
 
 What a visitor should not have to wait for:
 
-- [after a response](#after-a-response): `Kirin.Request.background`
-- [after a response, but once for all who ask](#once-for-each-key): with a `Kirin.Cache`
+- [after a response](#after-a-response): `Kirin.Request.background`, and with a
+  `Kirin.Cache` [once for all who ask](#once-for-each-key)
 - [every so many seconds, or once a day](#again-and-again): `Kirin.Schedule`
 - [a long computation, a function that blocks, another program](#heavy-work): Eio, with
   a limit
 - [what a restart must not lose](#work-that-must-not-get-lost): a table in the database
 
-`examples/background_work` has the first three in one program.
+`examples/background_work` has work after a response, a schedule and heavy work in one
+program.
 
 ### After a Response
 
