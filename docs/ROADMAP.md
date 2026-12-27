@@ -389,7 +389,7 @@ lib/
 - [x] A clock that goes on when everybody waits
 - [x] Clients of `kirin.client`, and visitors that keep cookies
 - [x] WebSockets
-- [x] Connections on which a test writes byte by byte
+- [x] Connections on which a test writes byte by byte, as a client and as a server
 - [x] The same network in an event loop with files and databases
 
 ---
@@ -838,7 +838,7 @@ dune exec examples/background_work/main.exe
 | 14 | OpenAPI | 32 |
 | 15 | i18n | 36 |
 | 16 | Typed input | 25 |
-| 17 | Testing | 62 |
+| 17 | Testing | 70 |
 | 18 | React | 59 |
 | 19 | HTMX+ | 38 |
 | 20 | tRPC | 74 |
@@ -848,7 +848,7 @@ dune exec examples/background_work/main.exe
 | 24 | Vue/Nuxt SSR | 70 |
 | 25 | Angular Universal SSR | 47 |
 | 26 | Qwik Resumable SSR | 54 |
-| **Total** | | **1077** |
+| **Total** | | **1085** |
 
 ---
 

@@ -72,6 +72,15 @@ module Login = struct
     assert ((log_in ()).status = `Bad_gateway);
     T.stop t "https://accounts.example";
     assert ((log_in ()).status = `Bad_gateway)
+
+  let half_a_name () =
+    T.run @@ fun t ->
+    T.serve_by_hand t "https://accounts.example" (fun flow ->
+      Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nan" flow);
+    T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+    let fields = Client.form [ "name", "ann" ] in
+    let page = T.ok (Client.post (T.client t) "http://localhost/login" ~body:fields) in
+    assert (page.status = `Bad_gateway)
 end
 
 module New_user = struct
@@ -172,14 +181,35 @@ let half_a_request () =
   assert (T.Connection.await_closed c >= start +. Kirin.Limits.default.head);
   assert (String.starts_with ~prefix:"HTTP/1.1 408 " (T.Connection.received c))
 
+let on_a_real_port () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let address, set_address = Eio.Promise.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  let server () =
+    Kirin.run app ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env
+  in
+  let test () =
+    match Eio.Promise.await address with
+    | `Unix _ -> assert false
+    | `Tcp (_, port) ->
+      let url = Printf.sprintf "http://localhost:%d/users/7" port in
+      let page = T.ok (Client.get (Client.create ~sw ~env ()) url) in
+      assert (page.body = "user 7");
+      Eio.Promise.resolve set_stop ()
+  in
+  Eio.Fiber.both server test
+
 let tests =
   [
     "a login", `Quick, Login.a_login;
     "accounts that fail", `Quick, Login.accounts_that_fail;
+    "half a name", `Quick, Login.half_a_name;
     "a new user", `Quick, New_user.a_new_user;
     "a profile", `Quick, Profile.a_profile;
     "a page", `Quick, a_page;
     "a mail", `Quick, a_mail;
     "an echo", `Quick, an_echo;
     "half a request", `Quick, half_a_request;
+    "on a real port", `Quick, on_a_real_port;
   ]

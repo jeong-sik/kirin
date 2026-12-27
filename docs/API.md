@@ -4700,8 +4700,26 @@ let accounts_that_fail () =
 For this the application takes its client as an argument, as `My_app.routes` does.
 [`examples/http_client`](../examples/http_client/test.ml) is a program with such tests.
 
-`stop` ends a server as a signal does. When it returns, nothing of the server runs any
-more, so a test can look at what it did last, or start it anew.
+A handler always speaks HTTP. With `serve_by_hand` the test writes the bytes itself, so an
+answer can also be cut, be nonsense, or never come:
+
+```ocaml
+let half_a_name () =
+  T.run @@ fun t ->
+  T.serve_by_hand t "https://accounts.example" (fun flow ->
+    Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nan" flow);
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let fields = Client.form [ "name", "ann" ] in
+  let page = T.ok (Client.post (T.client t) "http://localhost/login" ~body:fields) in
+  assert (page.status = `Bad_gateway)
+```
+
+The function gets every connection, below HTTP and inside of TLS, and the connection is
+closed when it returns. `fun _ -> Eio.Fiber.await_cancel ()` is a server that never
+answers.
+
+`stop` ends a server as a signal does, and one by hand at once. When it returns, nothing of
+the server runs any more, so a test can look at what it did last, or start it anew.
 
 ### WebSockets
 
@@ -4740,7 +4758,8 @@ thousand more bytes and then no more.
 
 ### With Files and Databases
 
-In `run`, Eio has no files, sockets, processes and threads. `create` is the same network in
+In `run`, Eio has no files, sockets, processes and threads. A call that needs them raises
+`Effect.Unhandled`, which is a 500 when a handler does it. `create` is the same network in
 an event loop that has them:
 
 ```ocaml
@@ -4758,6 +4777,32 @@ let a_new_user () =
 
 The time is the real one there: a limit of a minute takes a minute, and nobody ends a test
 that waits for ever.
+
+### On a Real Port
+
+A browser or `curl` cannot come into a network in memory. For them the server of a test
+listens as in production. With port 0 it gets a free one, and `on_ready` says which:
+
+```ocaml
+let on_a_real_port () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let address, set_address = Eio.Promise.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  let server () =
+    Kirin.run app ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env
+  in
+  let test () =
+    match Eio.Promise.await address with
+    | `Unix _ -> assert false
+    | `Tcp (_, port) ->
+      let url = Printf.sprintf "http://localhost:%d/users/7" port in
+      let page = T.ok (Client.get (Client.create ~sw ~env ()) url) in
+      assert (page.body = "user 7");
+      Eio.Promise.resolve set_stop ()
+  in
+  Eio.Fiber.both server test
+```
 
 ### What Is Different from Production
 
