@@ -24,6 +24,15 @@ let names () =
       "example.com." ];
   Alcotest.(check int) "a client of HTTP/1.0 may say none" 421 (status app)
 
+(* An address is the same however somebody writes it, here and in the request. *)
+let ways_to_write_an_address () =
+  let short = "[2001:db8::7]" and long = "[2001:0db8:0:0:0:0:0:7]" in
+  List.iter
+    (fun name -> check (Kirin.hosts [ name ] ok) 200 [ short; long; "[2001:DB8:0::7]:8000" ])
+    [ short; long ];
+  check (Kirin.hosts [ "localhost" ] ok) 200 [ "[0:0:0:0:0:0:0:1]" ];
+  check (Kirin.hosts [ short ] ok) 421 [ "[2001:db8::7:0]"; "[2001:db8:7]"; "2001:db8::7" ]
+
 let the_own_machine () =
   let app = Kirin.hosts [ "localhost" ] ok in
   check app 200 [ "localhost"; "localhost:8000"; "127.0.0.1:8000"; "[::1]"; "[::1]:8000" ];
@@ -99,7 +108,11 @@ let names_that_are_none () =
     (fun name -> refused [ "example.com"; name ])
     [ ""; "https://example.com"; "example.com:8000"; "example.com:"; "*.example.com"; "*"; "exa mple.com";
       "user@example.com"; "example.com/"; "::1"; "[::1"; "[::1]:80"; "a.example,b.example";
-      "a.example;b.example"; "ex%61mple.com" ]
+      "a.example;b.example"; "ex%61mple.com" ];
+  match Kirin.hosts [ "m\u{fc}ller.example" ] with
+  | exception Invalid_argument why ->
+    if not (T.contains why "xn--") then Alcotest.failf "it does not say what to write: %s" why
+  | (_ : Kirin.Middleware.t) -> Alcotest.fail "accepted: letters that no client sends"
 
 let () =
   let test name fn = Alcotest.test_case name `Quick fn in
@@ -107,6 +120,7 @@ let () =
     [
       ( "names",
         [ test "of the server, and others" names;
+          test "ways to write an address" ways_to_write_an_address;
           test "of the own machine" the_own_machine;
           test "that are none" names_that_are_none ] );
       ( "requests",

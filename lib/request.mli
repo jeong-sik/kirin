@@ -17,6 +17,9 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
+(** The domain of the connection, see {!Private.moved}. *)
+type home
+
 type scheme = [ `Http | `Https ]
 
 (** A request. Copies made by the [with_] functions share its body, whose bytes
@@ -34,7 +37,7 @@ type t = private {
   time : Kirin_http.Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
-  home : Calls.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -321,10 +324,16 @@ module Private : sig
       first is nothing that an application should notice. *)
   val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
 
-  (** [moved ~to_:owner ~timers req] is [req] for a handler in the domain of [owner], when
-      its body has been read. [timers] are those of this domain. Nothing of a request of
-      {!make} belongs to a domain, so that one stays as it is. *)
-  val moved : to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
+  (** [moved ~sw ~to_:owner ~timers req] is [req] for a handler in the domain of [owner],
+      when its body has been read. [timers] are those of this domain, and what the handler
+      gives to {!background} and {!fork} runs in [sw]. Nothing of a request of {!make} belongs
+      to a domain, so that one stays as it is. *)
+  val moved :
+    sw:Eio.Switch.t -> to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
+
+  (** Says in the log that a function for {!background} was not called, because there is no
+      server any more. *)
+  val not_in_the_background : unit -> unit
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

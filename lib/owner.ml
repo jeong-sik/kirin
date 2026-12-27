@@ -28,13 +28,15 @@ let timers t of_connection =
 let write_there t write (streamed : Response.streamed) =
   Calls.with_here @@ fun back ->
   run t @@ fun () ->
-  write
-    {
-      streamed with
-      send = (fun text -> Calls.run back (fun () -> streamed.send text));
-      await_turn = (fun () -> Calls.run back streamed.await_turn);
-      timers = timers t streamed.timers;
-    }
+  let has_ended = ref false in
+  let send text =
+    if !has_ended then Kirin_http.Response.too_late_to_send ();
+    Calls.run back (fun () -> streamed.send text)
+  in
+  let await_turn () = Calls.run back streamed.await_turn in
+  Fun.protect
+    (fun () -> write { streamed with send; await_turn; timers = timers t streamed.timers })
+    ~finally:(fun () -> has_ended := true)
 
 let handler t handle req =
   if Calls.is_here t.calls then handle req
@@ -42,7 +44,8 @@ let handler t handle req =
     ignore (Request.body req : string);
     let response : Response.t =
       run t @@ fun () ->
-      handle (Request.Private.moved ~to_:t.calls ~timers:(timers t (Request.timers req)) req)
+      let timers = timers t (Request.timers req) in
+      handle (Request.Private.moved ~sw:t.sw ~to_:t.calls ~timers req)
     in
     match response.body with
     | String _ | Problem _ -> response

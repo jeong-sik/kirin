@@ -263,8 +263,10 @@ so it does not belong into a repository.
 - The handshake has to be over within `limits.head`.
 - `Request.scheme` is `` Some `Https ``.
 - Keys are made from random numbers of the operating system. A program that chooses
-  another generator of `mirage-crypto-rng` itself must not take Fortuna when `domains` is
-  more than 1: it has no lock, so two connections could get the same numbers.
+  another generator of `mirage-crypto-rng` itself must not take Fortuna when several domains
+  use it: it has no lock, so two connections could get the same numbers. That can also be a
+  server and [the domain with the state](#several-domains), which asks another server
+  something.
 - There are no certificates of clients, and there is one certificate for all names: a
   server that needs more of TLS stands behind a proxy that has it.
 
@@ -468,17 +470,34 @@ let () =
       Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/rooms/:name" room; health ])))
 ```
 
-While `count_people` computes, a question about a room waits, and the health check does not.
+While `count_people` computes, a question about a room waits, and the health check does not,
+as long as there is a free connection. Requests that wait keep theirs. When these can be many,
+give the probes [a server of their own](#health).
 
 - `run owner fn` returns what `fn` returns, and raises what it raises. `fn` has a fiber of its
   own at the owner, so it may wait there, and others go on meanwhile. Nobody comes in between
   as long as it does not wait, so a few lines without Eio need no lock.
 - What comes back is used in two domains. It has to be a value that nobody changes any more,
-  and not the table itself.
+  and not the table itself, or something that looks into it later, such as a `Seq.t`.
 - When the client leaves, or the time of the request is over, `fn` is cancelled. If it has not
   begun, it never does.
 - Every call wakes the other domain. One that gets all that a request needs costs less than
   ten.
+- `here` ends with its switch, but not before the functions that run. So let the server end
+  first, as above: a stream can go on for as long as its client likes.
+
+A handler whose client has left cannot call the owner any more. What has to happen in any case
+needs `Eio.Cancel.protect`:
+
+```ocaml
+let watch owner room =
+  Kirin.stream (fun send ->
+    Kirin.Owner.run owner (fun () -> join room);
+    Fun.protect
+      (fun () -> pass_on room send)
+      ~finally:(fun () ->
+        Eio.Cancel.protect (fun () -> Kirin.Owner.run owner (fun () -> leave room))))
+```
 
 `Kirin.Owner.handler` sends whole handlers there, for routes that use the state everywhere:
 
@@ -489,9 +508,13 @@ let app owner =
      :: Kirin.through [ Kirin.Owner.handler owner ] routes_with_state)
 ```
 
-- The body is read before, so all of it is in memory.
+- The body is read before, so all of it is in memory. A login, CORS and `on_problem` belong
+  outside of the owner: there they come before the body, and see a 413 too.
 - A stream runs at the owner too, and its pieces go to the client through the domain of the
-  connection.
+  connection. Leave files outside: over HTTP/2 only a few responses at a time get their next
+  piece, and one that waits for the owner would keep the others waiting.
+- `Request.background` and `Request.fork` begin their function at the owner, at once. Nobody
+  comes in between there either.
 - A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
   that needs the state; around it, `Kirin.Owner.handler` is a 500.
 
@@ -4247,7 +4270,8 @@ let etag = Kirin.Etag.generate "content"
 ## Database
 
 `Kirin_db`, in the package `kirin-db`, runs statements on PostgreSQL and SQLite through
-[Caqti](https://github.com/paurkedal/ocaml-caqti).
+[Caqti](https://github.com/paurkedal/ocaml-caqti) 2, from 2.2.4 on. In Caqti 3 the modules
+have other names, so a program that needs it cannot use this package.
 
 It links no database driver. Add the one you need to your executable and to
 your opam file:

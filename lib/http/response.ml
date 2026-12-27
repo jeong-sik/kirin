@@ -21,6 +21,8 @@ type body =
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 
+let too_late_to_send () = invalid_arg "Response body: send called after the body ended"
+
 type content =
   | Nothing
   | Bytes of string
