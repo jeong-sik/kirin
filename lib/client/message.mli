@@ -8,6 +8,13 @@ type t = private {
   url : Url.t;
   headers : (string * string) list;  (** The ones that the program has given. *)
   content : content option;
+  from_another_site : bool;
+      (** The [headers] say [Sec-Fetch-Site: cross-site], or a redirect of another site has
+          led here. It stays so for the redirects that follow: a browser looks at the page
+          where all of it began, and Firefox at every address on the way as well. *)
+  for_a_page : bool;
+      (** Unless the [headers] say something else in [Sec-Fetch-Mode] or [Sec-Fetch-Dest],
+          as for a script, a frame or a picture. *)
 }
 
 val make :
@@ -16,6 +23,9 @@ val make :
   headers:(string * string) list ->
   content option ->
   (t, Error.reason) result
+
+(** What has caused [t], for its cookies. *)
+val from : t -> Cookies.from
 
 (** [with_cookies cookies t] is [t] with these names and values in a [Cookie] field,
     unless the program has given such a field itself. *)

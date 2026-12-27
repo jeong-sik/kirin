@@ -5,6 +5,10 @@ let set_clock new_clock = Atomic.set clock (Some new_clock)
 let clear_clock () = Atomic.set clock None
 let has_clock () = Option.is_some (Atomic.get clock)
 
+let restoring_clock fn =
+  let before = Atomic.get clock in
+  Fun.protect fn ~finally:(fun () -> Atomic.set clock before)
+
 let now () =
   match Atomic.get clock with
   | Some clock -> Eio.Time.now clock

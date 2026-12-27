@@ -26,6 +26,14 @@ let files_and_time () =
   let before = Unix.gettimeofday () in
   T.sleep t 0.05;
   Alcotest.(check bool) "sleep takes time" true (Unix.gettimeofday () -. before >= 0.049);
+  let is_done = ref false in
+  Eio.Fiber.fork ~sw (fun () ->
+    Eio.Time.sleep (Eio.Stdenv.clock env) 0.05;
+    is_done := true);
+  T.wait_until t (fun () -> !is_done);
+  (match T.wait_until t ~within:0.05 (fun () -> false) with
+   | () -> Alcotest.fail "this never comes"
+   | exception Failure _ -> ());
   T.stop t home;
   match Client.get (T.client t) home with
   | Error { reason = Cannot_connect _; _ } -> ()

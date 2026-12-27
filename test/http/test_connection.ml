@@ -273,12 +273,14 @@ let echoed () =
 let expect = [ ("Expect", "100-continue") ]
 let go_ahead = "HTTP/1.1 100 Continue\r\n\r\n"
 
-(* The client goes away while it waits for the go-ahead. *)
+(* The client waits for the go-ahead, and does not take it. *)
 let the_go_ahead_is_lost () =
-  C.with_client (with_body Body.to_string) @@ fun c ->
+  (* The time of the handler goes on meanwhile, so this has to be shorter. *)
+  let limits = { Limits.default with write = 5. } in
+  C.with_client ~limits (with_body Body.to_string) @@ fun c ->
+  C.take_only c 0;
   C.send c (announce ~headers:expect 5);
-  C.break c;
-  ignore (C.await_closed c);
+  check_time "the server does not wait for the body too" limits.write (C.await_closed c);
   Alcotest.(check (list string)) "the handler did nothing wrong"
     [ "the connection ended inside the body" ] c.failures
 

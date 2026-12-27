@@ -18,8 +18,14 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
-(** The domain of the connection, see {!Private.moved}. *)
-type home
+(** The domain of a server, for handlers that run in another one. *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+      (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
+          {!background}, and says whether it does. After the end of the server nobody calls
+          [fn]. [fn] raises nothing, unless it is cancelled. *)
+}
 
 type scheme = [ `Http | `Https ]
 
@@ -62,10 +68,9 @@ val make :
   t
 
 (** The request that a connection has read, for the server. [exchange] is what the
-    server has written down about it. [home] leads to the domain of the connection, as long
-    as [server] works there. *)
+    server has written down about it, and [home] is where the server is. *)
 val of_connection :
-  ?server:server -> ?exchange:Exchange.t -> ?home:Calls.t -> Kirin_http.Application.request -> t
+  ?server:server -> ?exchange:Exchange.t -> ?home:home -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -327,14 +332,11 @@ module Private : sig
 
   (** [moved ~sw ~to_:owner ~timers req] is [req] for a handler in the domain of [owner],
       when its body has been read. [timers] are those of this domain, and what the handler
-      gives to {!background} and {!fork} runs in [sw]. Nothing of a request of {!make} belongs
-      to a domain, so that one stays as it is. *)
+      gives to {!background} and {!fork} runs in [sw]. An [on_exception] that [req] has
+      already stays where it is. Nothing of a request of {!make} belongs to a domain, so that
+      one is not changed. *)
   val moved :
     sw:Eio.Switch.t -> to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
-
-  (** Says in the log that a function for {!background} was not called, because there is no
-      server any more. *)
-  val not_in_the_background : unit -> unit
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

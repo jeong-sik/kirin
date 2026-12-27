@@ -204,7 +204,14 @@ let too_late () =
   let c, flow = C.pair t in
   Eio.Resource.close flow;
   C.send c "lost";
-  Alcotest.(check int) "nobody reads it" 0 (C.bytes_read c)
+  Alcotest.(check int) "nobody reads it" 0 (C.bytes_read c);
+  let c, flow = C.pair t in
+  C.send c "the rest";
+  Eio.Resource.close (C.flow c);
+  check_text "of a client that has closed its socket" "the rest" (read flow);
+  match Eio.Flow.copy_string "answer" flow with
+  | () -> Alcotest.fail "nobody listens any more"
+  | exception Eio.Io (Eio.Net.E (Connection_reset _), _) -> ()
 
 (* As with a socket: what is cancelled at once has not begun, and what was woken up is
    done although nobody wants it any more. *)

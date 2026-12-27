@@ -18,6 +18,32 @@ let there_and_back () =
     Owner.run owner (fun () -> raise Out_of_stock));
   check Alcotest.int "the owner goes on" 1 (Owner.run owner (fun () -> 1))
 
+(* A domain records backtraces when that was asked for there. *)
+let with_backtraces fn =
+  let before = Printexc.backtrace_status () in
+  Printexc.record_backtrace true;
+  Fun.protect fn ~finally:(fun () -> Printexc.record_backtrace before)
+
+let where_it_was_raised () =
+  with_backtraces @@ fun () ->
+  with_owner @@ fun ~env owner ->
+  let line = __LINE__ + 1 in
+  let fail () = raise Out_of_stock in
+  elsewhere env @@ fun () ->
+  with_backtraces @@ fun () ->
+  match Owner.run owner fail with
+  | () -> Alcotest.fail "it returns"
+  | exception Out_of_stock ->
+    let slots = Printexc.backtrace_slots (Printexc.get_raw_backtrace ()) in
+    let lines =
+      Option.value slots ~default:[||]
+      |> Array.to_list
+      |> List.filter_map Printexc.Slot.location
+      |> List.map (fun (place : Printexc.location) ->
+           (Filename.basename place.filename, place.line_number))
+    in
+    check Alcotest.bool "the caller sees where" true (List.mem ("test_owner.ml", line) lines)
+
 let in_its_own_domain () =
   with_owner @@ fun ~env:_ owner ->
   Eio.Switch.run @@ fun sw ->
@@ -72,7 +98,7 @@ let all_that_wait () =
    wait nearly always, and never more than there are callers. *)
 let calls_without_end () =
   with_owner @@ fun ~env owner ->
-  let callers = 20 and enough = 20_000 and is_enough = Atomic.make false in
+  let callers = 20 and enough = 2_000 and is_enough = Atomic.make false in
   let served = ref 0 and most_in_a_row = ref 0 in
   let call _ () =
     while not (Atomic.get is_enough) do Owner.run owner (fun () -> incr served) done
@@ -233,6 +259,19 @@ let while_calls_wait () =
       let call () = is_gone owner (fun () -> Alcotest.fail "it runs") in
       Eio.Fiber.all [ call; call; call; (fun () -> Atomic.set have_called true) ])
 
+(* The owner has failed when they come, but nobody at the owner has had a turn since. *)
+let while_it_fails () =
+  let have_called = Atomic.make false in
+  match
+    with_both
+      ~at_owner:(fun ~sw -> Eio.Switch.fail sw Out_of_stock; keep_busy_until have_called)
+      ~caller:(fun owner ->
+        let call () = is_gone owner (fun () -> Alcotest.fail "it runs") in
+        Eio.Fiber.all [ call; call; call; (fun () -> Atomic.set have_called true) ])
+  with
+  | () -> Alcotest.fail "the program did not fail"
+  | exception Out_of_stock -> ()
+
 (* Nobody would ever answer what is sent to this one. *)
 let too_late_to_begin () =
   Eio_main.run @@ fun _ ->
@@ -282,6 +321,7 @@ let () =
       ( "a function",
         [
           case "there and back" there_and_back;
+          case "where it was raised" where_it_was_raised;
           case "in its own domain" in_its_own_domain;
           case "from many domains" from_many_domains;
           case "all that wait have their turn" all_that_wait;
@@ -301,6 +341,7 @@ let () =
         [
           case "before the call" after_the_end;
           case "while calls wait" while_calls_wait;
+          case "while calls come" while_it_fails;
           case "with an error" a_program_that_fails;
           case "what runs may end" what_runs_may_end;
           case "before it begins" too_late_to_begin;

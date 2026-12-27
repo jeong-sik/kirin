@@ -8,13 +8,13 @@ type t = {
 }
 
 let pair hosts =
-  let { Event_loop.clock; _ } = Hosts.time hosts in
+  let { Event_loop.clock; _ } = Hosts.time hosts and portion = Hosts.portion hosts in
   let now () = Eio.Time.now clock in
   let closed, set_closed = Eio.Promise.create () in
   let t =
     {
-      there = Wire.way ~room:max_int;
-      back = Wire.way ~room:max_int;
+      there = Wire.way ~portion ~room:max_int;
+      back = Wire.way ~portion ~room:max_int;
       received = Buffer.create 1000;
       writes = [];
       ended_at = None;
