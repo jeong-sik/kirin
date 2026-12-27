@@ -224,7 +224,10 @@ and that none of them may hold up the others.
    noticing what it says.
 2. **`send` still returns when the operating system has taken the data.** Each
    request has at most one piece that waits to be written. Those that have one take
-   turns, 16 KiB at a time.
+   turns, 16 KiB at a time. A browser may ask for a hundred pictures at once, and the
+   next 64 KiB of each would be a lot of memory. So what has to be read from a file first
+   waits for its turn too. At most four requests of a connection have theirs at the same
+   time, and one whose window is closed gets none.
 3. **Who does not read is found for each request.** The time for a write counts
    while the window of the stream is closed, because only the client can open it. A
    browser may leave one download alone and go on with the others. When it has left
@@ -383,15 +386,21 @@ the bytes that wait:
 
 1. **Who does not read gets less time.** Up to a quarter of the limit a client has the usual
    60 seconds for each slice of 64 KiB. From there on the time goes down, to 2 seconds at half
-   of the limit. So the ones that have waited the longest are cut first, and no more of them
-   than it takes.
-2. **Only when that is not enough, no new work begins.** At the limit a request gets a 503
-   before its handler runs.
-3. **A response that is ready is always sent.** The work is done, and may have changed
+   of the limit. It gets shorter by half at most each time that the server looks at the
+   limits, which is five times in a second. So the ones that have waited the longest are cut
+   first, and no more of them than it takes.
+2. **A small response counts as well.** It needs little memory, but it keeps the place of a
+   request. So the number of responses that wait does the same as their bytes, from a quarter
+   to a half of the requests that there may be.
+3. **Only when that is not enough, no new work begins.** At the limit a request gets a 503
+   before its handler runs. Who is refused takes no place, however long it leaves the 503
+   where it is. When as many responses wait as there may be requests, a 503 is too much as
+   well, and a request over HTTP/2 only gets REFUSED_STREAM.
+4. **A response that is ready is always sent.** The work is done, and may have changed
    something. A client that got a 503 for it would do it again.
-4. **A text counts once, however many responses it is in.** A file, a page from a cache and a
-   message to all subscribers are in the memory once. The server compares addresses, in each
-   domain for itself, so nobody has to mark anything.
+5. **A text counts once, however many responses it is in.** A page from a cache and a message
+   to everybody in a room are in the memory once, also when several domains send them. The
+   server compares addresses, so nobody has to mark anything.
 
 The order matters. A server that refuses work as soon as much of it waits can be stopped by
 one client, which asks for as much as there is room for and reads nothing. Here that client
@@ -399,9 +408,22 @@ would have to make the server produce 128 MiB of text in every second. The examp
 documentation of Envoy have the same order: when its memory gets short, it first shortens
 timeouts and resets the streams that hold the most, and then it stops accepting requests.
 
-Texts under 4 KiB do not count, because a request needs more than that itself. What a program
-reads from requests has no limit of its own. It is bounded by the number of requests and by
-the size of a body.
+Three things are left:
+
+- **A client that reads slowly.** Who takes 64 KiB in every two seconds keeps its text until
+  all of it has left. For 256 texts of one megabyte that is a line of 8 MiB per second, and
+  the server is full. No time limit tells such clients from those with a bad line. The way
+  out is not to have large texts: of a stream only the next piece is in the memory.
+- **What does not count.** A text under 4 KiB, because a request needs more than that itself.
+  And the one buffer of 64 KiB that each connection has while it writes, so the number of
+  connections is a bound for these.
+- **What a program reads from requests** has no limit of its own. It is bounded by the number
+  of requests and by the size of a body.
+
+A server that is full also refuses the question whether it is alive. Kubernetes would start
+the program again for that, and all of its work would be lost. A list of routes that are
+always served would not help, because all connections can be taken as well. So a program
+answers such questions with a second server on a port of its own.
 
 ## 6. Listening and stopping
 
@@ -484,8 +506,8 @@ at the same time. But whatever keeps this domain busy keeps all clients waiting,
 health check with them. With several, every table needs a lock, and one that has none breaks
 silently. For a program that has grown up in one domain that is a long way.
 
-There is a step in between. The server runs in a domain of its own, and the state stays
-where it is. What needs the state goes there:
+There is a step in between. The program calls `Kirin.run` in a domain of its own, and the
+state stays where it is. What needs the state goes there:
 
 ```ocaml
 let owner = Kirin.Owner.here ~sw in
@@ -757,7 +779,7 @@ A bug is fixed together with a test that failed before.
 | 7 | Test client on an in-memory connection | [#186](https://github.com/jeong-sik/kirin/pull/186) |
 | 8 | HTML in the program, htmx | [#185](https://github.com/jeong-sik/kirin/pull/185) |
 | 9 | What a server takes on | [#188](https://github.com/jeong-sik/kirin/pull/188) |
-| 10 | The domain of a handler | |
+| 10 | The domain of a handler | [#189](https://github.com/jeong-sik/kirin/pull/189) |
 | 11 | What a route says about itself | |
 | 12 | One package for each optional part | |
 
