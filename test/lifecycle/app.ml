@@ -6,6 +6,9 @@
 
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 
+(* As in a program whose log shall say where something has failed. *)
+let () = Printexc.record_backtrace true
+
 let print_names = List.iter (fun (span : Kirin.Trace.span) -> say "span %s" span.name)
 
 let config =
@@ -45,7 +48,12 @@ let meet _ =
   let deadline = Unix.gettimeofday () +. 5. in
   while not (Atomic.get have_met) && Unix.gettimeofday () < deadline do Unix.sleepf 0.001 done;
   Atomic.decr at_work;
-  Kirin.text (if Atomic.get have_met then "together" else "alone")
+  Kirin.text
+    (String.concat ", "
+       [
+         (if Atomic.get have_met then "together" else "alone");
+         (if Printexc.backtrace_status () then "with backtraces" else "without backtraces");
+       ])
 
 let health = Kirin.Health.create []
 let news : string Kirin.Hub.t = Kirin.Hub.create ()

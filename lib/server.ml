@@ -281,7 +281,7 @@ let run_until await_stop ~config ~on_ready ~sw ~env handler =
       on_ready address;
       `Stop_daemon);
     let serve_here () = listen ~config ~leaving ~stop:closed ~counts ~env socket handler in
-    let serve_elsewhere () = Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) serve_here in
+    let serve_elsewhere () = Another_domain.run (Eio.Stdenv.domain_mgr env) serve_here in
     Eio.Fiber.all (serve_here :: List.init (config.domains - 1) (fun _ -> serve_elsewhere))
   in
   (* On the switch of the program, so that this function can return although

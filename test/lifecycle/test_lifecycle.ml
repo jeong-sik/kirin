@@ -322,9 +322,9 @@ let streams () =
   ends app ~saying:good_end "exit 0"
 
 (* The domain of the first request is held. It can have taken one more client by then, but
-   not two. *)
+   not two. dune asks every domain for backtraces, and here only the program does. *)
 let several_domains () =
-  with_app [ "domains=2" ] @@ fun app ->
+  with_app ~through:[ "env"; "OCAMLRUNPARAM=" ] [ "domains=2" ] @@ fun app ->
   let port = port app in
   let ask_for_company () =
     let socket = connect_exn port in
@@ -333,9 +333,12 @@ let several_domains () =
   in
   let first = ask_for_company () in
   says app "working";
-  let others = List.init 2 (fun _ -> ask_for_company ()) in
-  check_response "another domain works too" (200, "together") (response first);
-  List.iter Unix.close (first :: others)
+  let all = first :: List.init 2 (fun _ -> ask_for_company ()) in
+  List.iter
+    (fun socket ->
+      check_response "each domain works" (200, "together, with backtraces") (response socket);
+      Unix.close socket)
+    all
 
 let background ?mode () =
   with_app ?mode [] @@ fun app ->

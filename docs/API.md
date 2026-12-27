@@ -667,6 +667,15 @@ of a stream, in `Request.fork` and `Request.background`. The response has it as
 `X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
 or it is the one that a [proxy](#behind-a-proxy) has given.
 
+What a handler raises is there as an error. OCaml does not record where that was, unless the
+program asks for it. Then the log says it too, in all `domains` of the server:
+
+```ocaml
+let () = Printexc.record_backtrace true
+```
+
+Before OCaml 5.5, a domain that the program starts itself has to ask for it again.
+
 A message is one line, whatever a client has put into it. No request waits for the one who
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
 is so while a server runs. A program without one, or with `Kirin_grpc.Server.serve`, calls
