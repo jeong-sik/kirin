@@ -427,7 +427,7 @@ may be `infinity`.
 | `body` | 20 | Waiting for the body of a request, all waits together |
 | `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
 | `body_size` | 10485760 | A longer body is answered with 413 |
-| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504. A file that is read while it is sent has the rest of this time for its first 64 KiB. |
+| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504. A file that is read while it is sent has the rest of this time until its first 64 KiB are there, or until its head has left: with HTTP/2 that is earlier when the response has to wait for its [turn](#too-much-to-do). |
 | `write` | 60 | Until the client has taken the next 64 KiB of a response; less when [many bytes wait](#too-much-to-do) |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |

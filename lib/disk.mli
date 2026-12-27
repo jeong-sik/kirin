@@ -36,9 +36,10 @@ val now : (unit -> file option) -> now
     link changes that one too, and then every request for the file would fail until the
     program starts again.
 
-    The client has got nothing before the first block is there. Until then the time of the
-    handler goes on, and when it is over, the body raises {!Kirin_http.Application.Too_slow}:
-    the client gets a 504. *)
+    The client has got nothing before the first block is there, except for the head when a
+    response of HTTP/2 has to wait for its turn. Until something has left, the time of the
+    handler goes on, and when it is over, the body raises
+    {!Kirin_http.Application.Too_slow}: the client gets a 504. *)
 val content : may_grow:bool -> file -> Representation.content
 
 (** [read file take] gives the whole content of [file] to [take], block by block.
