@@ -28,7 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-        ocaml-compiler: ['5.2', '5.4']
+        # The oldest and the newest. Some of the jobs below have 5.4.
+        ocaml-compiler: ['5.2', '5.5']
 
     runs-on: ${{ matrix.os }}
 
@@ -114,26 +115,26 @@ jobs:
       run: opam exec -- dune build --release @doc
 
     - name: Check WebSockets with the Autobahn test suite
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       run: |
         opam exec -- dune build ./test/autobahn/echo_server.exe
         test/autobahn/run.sh
 
     - name: Set up Node
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/setup-node@v4
       with:
         node-version: 22
 
     - name: Check WebRTC signaling with pages in a browser
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       timeout-minutes: 5
       run: |
         opam exec -- dune build ./examples/webrtc_chat/main.exe
         node test/browser/webrtc_chat.mjs
 
     - name: Check HTTP/2 and TLS with h2spec, Node, curl and OpenSSL
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       timeout-minutes: 10
       env:
         H2SPEC: ${{ runner.temp }}/h2spec
@@ -147,20 +148,20 @@ jobs:
         node test/http2/check.mjs
 
     - name: Keep the report of the test suite
-      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/upload-artifact@v4
       with:
         name: autobahn
         path: _build/autobahn
 
     - name: Check MCP with its conformance suite
-      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       run: |
         opam exec -- dune build ./test/mcp_conformance/everything_server.exe ./examples/mcp_server/main.exe
         test/mcp_conformance/run.sh
 
     - name: Keep the results of the conformance suite
-      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
+      if: always() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
       uses: actions/upload-artifact@v4
       with:
         name: mcp-conformance

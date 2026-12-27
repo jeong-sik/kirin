@@ -420,12 +420,13 @@ let several_programs directory =
   Alcotest.(check (list string)) "all show the one that is kept" (List.init count (Fun.const kept))
     said
 
-(* That program can write nothing into a file, as if the disk was full. *)
+(* That program can write nothing into a file, as if the disk was full. When the tests measure
+   what they reach, it would leave an empty file where the others leave their numbers. *)
 let a_full_disk directory =
   let make () = shown (loaded (Certificate.generate ~directory [ "localhost" ])) in
   let first = make () in
   Alcotest.(check (list string)) "it says so" [ "cannot write kirin-key.pem" ]
-    (other_programs directory ~count:1 ~first:"trap '' XFSZ; ulimit -f 0; ");
+    (other_programs directory ~count:1 ~first:"unset BISECT_FILE; trap '' XFSZ; ulimit -f 0; ");
   same "the files are as they were" first (make ())
 
 let case name fn = Alcotest.test_case name `Quick fn
