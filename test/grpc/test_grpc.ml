@@ -54,8 +54,19 @@ let test_grpc_logging_interceptor () =
     (List.map line entries)
 
 let test_grpc_timing_interceptor () =
-  let _interceptor = Kirin_grpc.timing_interceptor () in
-  check bool "timing interceptor created" true true
+  let module I = Kirin_grpc.Interceptor in
+  let handler _ =
+    Unix.sleepf 0.05;
+    { I.value = "hello"; trailers = [ "x-served-by", "one" ] }
+  in
+  let context = I.empty_context ~method_:"/test.Greeter/SayHello" () in
+  let { I.value; trailers } = I.chain [ Kirin_grpc.timing_interceptor () ] handler context in
+  check string "the answer" "hello" value;
+  check (option string) "the other trailers" (Some "one") (List.assoc_opt "x-served-by" trailers);
+  match Option.bind (List.assoc_opt "x-response-time-ms" trailers) float_of_string_opt with
+  | None -> fail "nothing says how long it took"
+  | Some milliseconds ->
+    if milliseconds < 49. then failf "%g ms, for a handler that sleeps 50" milliseconds
 
 let test_grpc_status_codes () =
   check bool "ok code" true (Kirin_grpc.StatusCode.ok = Grpc_core.Status.OK);

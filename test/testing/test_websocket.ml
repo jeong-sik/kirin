@@ -73,8 +73,11 @@ let goodbye () =
   W.close ws;
   Alcotest.(check (float 0.3)) "close waits for the server" 1. (T.now t -. before)
 
+(* To the key that every page of a test sends. *)
+let answer_to_the_key = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
 (* A server that is not the one of kirin. *)
-let strange_server ?(answer = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") ?(headers = []) run _req =
+let strange_server ?(answer = answer_to_the_key) ?(headers = []) run _req =
   let headers = ("Sec-WebSocket-Accept", answer) :: headers in
   Kirin.Response.upgrade ~protocol:"websocket" ~headers run
 
@@ -161,17 +164,58 @@ let protocols () =
   check "an offer that the test writes itself" (Some "v1")
     (chosen () ~headers:[ String.lowercase_ascii protocol, "v0, v1" ])
 
-(* A server that says 101, and a browser that goes away nevertheless. *)
+(* A server says 101, and a browser goes away nevertheless. *)
+let check_goes_away name connect =
+  match connect () with
+  | (_ : W.t) -> Alcotest.failf "%s: a browser opens nothing" name
+  | exception W.Refused { status; body; _ } ->
+    Alcotest.(check int) name 101 (Http.Status.to_int status);
+    Alcotest.(check bool) (name ^ ": " ^ body) true
+      (String.starts_with ~prefix:"A browser goes away: " body)
+
+(* What RFC 6455 §4.1 wants from the answer, and nothing else. *)
+let upgrade = "Upgrade: websocket"
+let connection = "Connection: Upgrade"
+let accept = "Sec-WebSocket-Accept: " ^ answer_to_the_key
+
+let handshake () =
+  let says t fields =
+    let lines = ("HTTP/1.1 101 Switching Protocols" :: fields) @ [ ""; "" ] in
+    T.serve_by_hand t origin (Eio.Flow.copy_string (String.concat "\r\n" lines))
+  in
+  let refused name ?headers fields =
+    T.run @@ fun t ->
+    says t fields;
+    check_goes_away name (fun () -> W.connect t url ?headers)
+  in
+  let opens name ?headers fields =
+    T.run @@ fun t ->
+    says t fields;
+    check_end name (1006, "") (W.closed (W.connect t url ?headers))
+  in
+  let extension text = "Sec-WebSocket-Extensions: " ^ text in
+  let offer = [ "Sec-WebSocket-Extensions", "x-one, permessage-deflate; client_max_window_bits" ] in
+  opens "all that it takes" [ upgrade; connection; accept ];
+  opens "in other words" [ "upgrade: WebSocket"; "connection: keep-alive, upgrade"; accept ];
+  opens "in two fields" [ upgrade; "Connection: keep-alive"; connection; accept ];
+  opens "an extension of the test" ~headers:offer
+    [ upgrade; connection; accept; extension "permessage-deflate; server_no_context_takeover" ];
+  refused "no upgrade" [ connection; accept ];
+  refused "to another protocol" [ "Upgrade: h2c"; connection; accept ];
+  refused "to two of them" [ "Upgrade: websocket, h2c"; connection; accept ];
+  refused "not for this connection" [ upgrade; accept ];
+  refused "it says something else about it" [ upgrade; "Connection: keep-alive"; accept ];
+  refused "no answer to the key" [ upgrade; connection ];
+  refused "two answers" [ upgrade; connection; accept; accept ];
+  refused "an extension" [ upgrade; connection; accept; extension "permessage-deflate" ];
+  refused "another extension" ~headers:offer
+    [ upgrade; connection; accept; extension "permessage-deflate, x-two" ]
+
 let no_agreement () =
   let refused name ?protocols ?headers handler =
     T.run @@ fun t ->
     T.serve t origin handler;
-    match W.connect t url ?protocols ?headers with
-    | _ -> Alcotest.failf "%s: a browser opens nothing" name
-    | exception W.Refused { status; body; _ } ->
-      Alcotest.(check int) name 101 (Http.Status.to_int status);
-      Alcotest.(check bool) (name ^ ": " ^ body) true
-        (String.starts_with ~prefix:"A browser goes away: " body)
+    check_goes_away name (fun () -> W.connect t url ?protocols ?headers)
   in
   let speaks protocols req = Kirin.Websocket.upgrade req ignore ~protocols in
   let says names = strange_server ignore ~headers:(List.map (fun name -> protocol, name) names) in
@@ -242,6 +286,7 @@ let tests =
     "the request", `Quick, the_request;
     "cookies", `Quick, cookies;
     "subprotocols", `Quick, protocols;
+    "the handshake", `Quick, handshake;
     "no agreement", `Quick, no_agreement;
     "nobody is there", `Quick, nobody;
     "a page that has vanished", `Quick, vanished;

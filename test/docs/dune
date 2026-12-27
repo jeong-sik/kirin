@@ -40,4 +40,4 @@
   kirin.solid kirin.tanstack kirin.trpc
   kirin-browser kirin-client kirin-db kirin-graphql kirin-grpc kirin-oauth
   kirin-postgresql kirin-testing kirin-tls kirin-webrtc eio eio.unix eio_main
-  js_of_ocaml))
+  js_of_ocaml mtime mtime.clock.os))

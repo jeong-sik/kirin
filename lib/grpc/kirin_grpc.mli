@@ -125,7 +125,8 @@ val make_interceptor :
     waits for whoever reads the log. *)
 val logging_interceptor : unit -> string Interceptor.t
 
-(** [timing_interceptor ()] creates a timing interceptor that adds timing info. *)
+(** [timing_interceptor ()] says in the trailer [x-response-time-ms] of each unary response how
+    long the call took. *)
 val timing_interceptor : unit -> string Interceptor.t
 
 (** [catch_interceptor ~on_error ()] creates a catch interceptor for error handling. *)
