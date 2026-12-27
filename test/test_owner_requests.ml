@@ -88,9 +88,13 @@ let what_goes_along () =
     check Alcotest.(option string) "and in which span" (Some inside.span_id) span_id
   | entries -> Alcotest.failf "%d lines" (List.length entries)
 
-(* The application can bind it again for a part of its work, or take it away. *)
+(* The application can bind it again for a part of its work, or take it away. The program at
+   the owner has a name of its own, and that is not for a request. *)
 let what_is_there_now () =
-  with_owner @@ fun ~env owner ->
+  Eio_main.run @@ fun env ->
+  with_patience env @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  let owner = Eio.Fiber.with_binding who "the program" (fun () -> Owner.here ~sw) in
   let seen = ref [] in
   let look () =
     let name = Owner.run owner (fun () -> Eio.Fiber.get who) in
@@ -389,10 +393,11 @@ let a_failure_in_the_background () =
     id := T.header "x-request-id" (ask ~env address (get "/"))
   in
   match entries with
-  | [ { message; request_id; _ } ] ->
+  | [ { message; request_id; backtrace = Some backtrace; _ } ] ->
     check Alcotest.string "what the log says"
       ("Failed in the background: " ^ Printexc.to_string Out_of_stock) message;
-    check Alcotest.(option string) "of which request" !id request_id
+    check Alcotest.(option string) "of which request" !id request_id;
+    check Alcotest.bool backtrace true (T.contains backtrace "test_owner_requests.ml")
   | entries -> Alcotest.failf "%d lines" (List.length entries)
 
 (* The server cancels a stream that goes on for too long. This one has some work left, which
@@ -566,6 +571,7 @@ let after_the_server () =
 
 (* The other way round: the server goes on, but what the owner has begun for it does not. *)
 let an_owner_that_fails () =
+  let id = ref None in
   let work req () =
     Fun.protect Eio.Fiber.await_cancel ~finally:(fun () -> Request.background req ignore)
   in
@@ -587,7 +593,7 @@ let an_owner_that_fails () =
           (Kirin.through [ Owner.handler (Eio.Promise.await owner) ] [ Kirin.get "/" handler ])
       in
       with_server ~env app @@ fun address ->
-      ignore (ask ~env address (get "/") : T.response);
+      id := T.header "x-request-id" (ask ~env address (get "/"));
       Eio.Promise.resolve fail ()
     in
     Eio.Fiber.both
@@ -604,7 +610,11 @@ let an_owner_that_fails () =
       "Not done in the background: the server or the owner has already stopped";
       "Failed in the background: " ^ Printexc.to_string Owner.Gone;
     ]
-    (messages entries)
+    (messages entries);
+  let request_id (e : Kirin.Logger.entry) = e.request_id in
+  check
+    Alcotest.(list (option string))
+    "both say of which request" [ !id; !id ] (List.map request_id entries)
 
 (* What it gives to [background] would run somewhere else than the handler itself. *)
 let called_from_elsewhere () =

@@ -18,6 +18,32 @@ let there_and_back () =
     Owner.run owner (fun () -> raise Out_of_stock));
   check Alcotest.int "the owner goes on" 1 (Owner.run owner (fun () -> 1))
 
+(* A domain records backtraces when that was asked for there. *)
+let with_backtraces fn =
+  let before = Printexc.backtrace_status () in
+  Printexc.record_backtrace true;
+  Fun.protect fn ~finally:(fun () -> Printexc.record_backtrace before)
+
+let where_it_was_raised () =
+  with_backtraces @@ fun () ->
+  with_owner @@ fun ~env owner ->
+  let line = __LINE__ + 1 in
+  let fail () = raise Out_of_stock in
+  elsewhere env @@ fun () ->
+  with_backtraces @@ fun () ->
+  match Owner.run owner fail with
+  | () -> Alcotest.fail "it returns"
+  | exception Out_of_stock ->
+    let slots = Printexc.backtrace_slots (Printexc.get_raw_backtrace ()) in
+    let lines =
+      Option.value slots ~default:[||]
+      |> Array.to_list
+      |> List.filter_map Printexc.Slot.location
+      |> List.map (fun (place : Printexc.location) ->
+           (Filename.basename place.filename, place.line_number))
+    in
+    check Alcotest.bool "the caller sees where" true (List.mem ("test_owner.ml", line) lines)
+
 let in_its_own_domain () =
   with_owner @@ fun ~env:_ owner ->
   Eio.Switch.run @@ fun sw ->
@@ -295,6 +321,7 @@ let () =
       ( "a function",
         [
           case "there and back" there_and_back;
+          case "where it was raised" where_it_was_raised;
           case "in its own domain" in_its_own_domain;
           case "from many domains" from_many_domains;
           case "all that wait have their turn" all_that_wait;

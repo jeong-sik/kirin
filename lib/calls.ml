@@ -205,7 +205,8 @@ let carried fn = Provided.carried (Span.carried (Exchange.carried fn))
 (* -- With a result ---------------------------------------------------------- *)
 
 let apart t fn =
-  (* A thread without an event loop cannot wait. It hears so before anything is done. *)
+  (* A thread without an event loop cannot wait, and a caller that is cancelled does not.
+     They hear so before anything is done. *)
   Eio.Fiber.check ();
   let work = work (Waiting fn) in
   let refuse () = ignore (refuse work : bool) in
@@ -224,8 +225,7 @@ let apart t fn =
 
 let run t fn = if is_here t then fn () else apart t (carried fn)
 
-let send t fn =
-  if is_here t then fn () else ignore (add t { begins = fn; refuse = ignore } : bool)
+let send t fn = ignore (add t { begins = fn; refuse = ignore } : bool)
 
 (* -- Without waiting ---------------------------------------------------------- *)
 
