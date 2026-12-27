@@ -13,7 +13,9 @@ type t = {
 
 and reason =
   | Bad_url of Url.error
-  | Bad_method  (** The method is no word, or is CONNECT. *)
+  | Bad_method
+      (** The method is no word, or is CONNECT, or has a constructor of its own and was
+          given as [`Other "HEAD"]. *)
   | Bad_header of string
       (** The name of a header field that cannot be sent: its name or its value has a
           character that is not allowed, such as a line break, or the client writes
@@ -43,8 +45,11 @@ and bad_response =
   | Chunk
   | Upgrade  (** 101, which nobody has asked for. *)
 
-(** One line for a log. It has nothing of the URL and of the header fields in it,
-    which may contain secrets. *)
+(** One line for a log, without control characters. The path and the query of the URL and
+    the values of header fields may contain secrets, so they are never in it. The address
+    and the port of the server can be. Of a certificate it says only what is wrong: the
+    names in it are the choice of a stranger. To see them all the same there is
+    [X509.Validation.pp_validation_error]. *)
 val to_string : t -> string
 
 (** Raised when a body is read and does not arrive. {!Kirin_client.with_response}

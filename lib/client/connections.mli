@@ -7,17 +7,15 @@
 
 type t
 
-(** [create ~sw ~clock ~allow network] opens its connections in [sw]. *)
+(** [create fibers ~clock ~allow network] has no connection yet. When the client ends it
+    waits for every connection that is lent, so whoever has one has to give it back then
+    ({!Fibers.closing}). *)
 val create :
-  sw:Eio.Switch.t ->
+  Fibers.t ->
   clock:_ Eio.Time.Mono.t ->
   allow:(Eio.Net.Ipaddr.v4v6 -> bool) ->
   Network.t ->
   t
-
-(** Resolved when the switch of [t] ends. It waits then for every connection that is
-    lent, so whoever has one has to give it back. *)
-val closing : t -> unit Eio.Promise.t
 
 (** {1 A new connection} *)
 
@@ -48,8 +46,9 @@ val max_head_size : int
 
 val connection : socket -> Url.t -> Network.flow -> was_cut:(unit -> bool) -> connection
 
-(** [take t url] is an idle connection to the origin of [url] that the server has not
-    closed, and the last one that was used if there are several. *)
+(** [take t url] is an idle connection to the origin of [url], and the last one that was
+    used if there are several. The server has not closed it, and nothing has arrived on it
+    after the last response: this looks, and does not rely on what was read before. *)
 val take : t -> Url.t -> connection option
 
 (** What becomes of a connection after a request. *)
