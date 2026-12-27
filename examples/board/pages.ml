@@ -45,12 +45,10 @@ let task ({ id; text = what; is_done; added_by } : Task.t) =
         send ~to_:"/tasks/done" "Done"
           ~fields:[ input [ a_type "hidden"; a_name "id"; a_value (string_of_int id) ] ] ]
 
-(* What htmx asks for when it hears of a change. The form above it stays as it is, with the
-   text that somebody is writing there. *)
-let tasks all =
-  section
-    [ a_id "tasks"; Hx.get "/"; Hx.trigger "changed"; Hx.target "this"; Hx.swap `Outer_html ]
-    [ (if all = [] then p [] [ text "Nothing to do." ] else ul [] (List.map task all)) ]
+(* What htmx asks for when it hears of a change. *)
+let tasks = function
+  | [] -> p [] [ text "Nothing to do." ]
+  | all -> ul [] (List.map task all)
 
 let board name tasks =
   let scripts =
@@ -64,7 +62,10 @@ let board name tasks =
           [ label []
               [ text "What has to be done? ";
                 input [ a_name "text"; a_required; a_maxlength Task.longest_text ] ] ];
-      tasks;
+      (* This stays, and only what is in it changes. So it hears of the next change while it
+         still asks because of the last one. The form above stays as it is, too, with the
+         text that somebody is writing there. *)
+      section [ a_id "tasks"; Hx.get "/"; Hx.trigger "changed" ] [ tasks ];
       send ~to_:"/tokens" "Make a token for a program";
       send ~to_:"/logout" (Printf.sprintf "Log out, %s" name) ]
 
