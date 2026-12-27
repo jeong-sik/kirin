@@ -35,10 +35,12 @@ let takes_events req = Option.is_some (Request.preferred [ media_type Events ] r
 
 let depends_on_accept = Response.add_header "vary" "accept"
 
+(* As [Kirin.json] does it, with an escape for whatever could be HTML. A page with htmx takes
+   every answer for that, and does not look at the media type. *)
+let text_of = Kirin.Json.for_script
+
 let as_json ?status format json =
-  Response.data ?status
-    ~content_type:(media_type format ^ "; charset=utf-8")
-    (Yojson.Safe.to_string json)
+  Response.data ?status ~content_type:(media_type format ^ "; charset=utf-8") (text_of json)
   |> depends_on_accept
 
 (* A client that knows only JSON looks at the status first, and then has nothing to read. For
@@ -57,7 +59,7 @@ let partial_success = `Code 294
 
 (* -- Server-sent events: the "distinct connections mode" of graphql-sse -------------------- *)
 
-let next json = Sse.event "next" (Yojson.Safe.to_string json)
+let next json = Sse.event "next" (text_of json)
 
 (* Nothing more comes, so the client does not have to ask again. A browser gives no event
    without data to the page, so it has an empty text. *)

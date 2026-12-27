@@ -172,9 +172,9 @@ let ask =
     send (Some from);
     Ok ())
 
-let get ?(accept = "text/event-stream") document =
+let get ?(app = ask) ?(accept = "text/event-stream") document =
   let target = "/graphql?query=" ^ encode document in
-  ask (Kirin.Request.make `GET target ~headers:[ ("Accept", accept) ])
+  app (Kirin.Request.make `GET target ~headers:[ ("Accept", accept) ])
 
 let post body =
   ask
@@ -226,6 +226,13 @@ let only_as_events () =
     (refusal "BAD_REQUEST" "A subscription has many answers, and here is room for only one");
   Alcotest.(check int) "nothing ran" 0 !runs
 
+(* As in the answers without events. *)
+let no_elements () =
+  let app = app (fun _ _ -> Error (G.error "<b> & </b>")) in
+  let why = {|"\u003cb\u003e \u0026 \u003c/b\u003e"|} in
+  let answer = Printf.sprintf {|{"errors":[{"message":%s,"path":["items"]}]}|} why in
+  check_whole "escapes" [ ("next", answer); E.complete ] (get subscription ~app)
+
 let only_one_field () =
   let schema = schema (fun _ _ -> Ok ()) in
   List.iter
@@ -255,4 +262,5 @@ let () =
       ( "requests",
         [ case "one answer" one_answer;
           case "only as events" only_as_events;
+          case "no elements" no_elements;
           case "only one field" only_one_field ] ) ]

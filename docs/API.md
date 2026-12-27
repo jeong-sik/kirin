@@ -4692,6 +4692,10 @@ Only a POST runs a mutation, and it needs its `Content-Type`. Other sites can se
 the cookies of a user, by a link for example, and a form can send a text that is JSON, but not
 with this type. For a page of another origin there is [CORS](#cors).
 
+An answer has `<`, `>` and `&` as escapes, like those of `Kirin.json`. Whoever reads JSON gets
+the same value. A page with [htmx](#htmx) takes every answer for HTML, and finds no element in
+these.
+
 Some clients put several requests into an array. No specification has this, so the server
 takes none until `batch` says how many. The answer is an array with each answer in its place,
 always `application/json` with 200. The requests run one after the other, and `~context` is

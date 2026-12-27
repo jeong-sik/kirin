@@ -333,6 +333,18 @@ let introspection () =
     (200, json, data {|{"hello": "nobody says hello to __schema"}|})
     (off.ask (post {|{ hello(name: "__schema") }|}))
 
+(* Inside of hx-boost a click on a link is enough, and htmx puts the answer into the page. *)
+let no_elements () =
+  let app = app () in
+  let whom = "<img src=x onerror='a && b'>" in
+  let answer = app.ask (query (Printf.sprintf "{ hello(name: %s) }" (quoted whom))) in
+  let greeting = quoted ("nobody says hello to " ^ whom) in
+  check "whoever reads JSON gets the same value"
+    (200, json, data (Printf.sprintf {|{"hello": %s}|} greeting))
+    answer;
+  Alcotest.(check bool) "and there is no element in it" false
+    (String.exists (String.contains "<>&") (Kirin.Response.body_to_string answer))
+
 exception Not_logged_in
 
 (* An application may refuse a request here, so this is no error of a field. *)
@@ -354,7 +366,7 @@ let () =
   Alcotest.run "GraphQL over HTTP"
     [ ( "answers",
         [ case "GET and POST" get_and_post; case "nothing" nothing; case "statuses" statuses;
-          case "media types" media_types ] );
+          case "media types" media_types; case "no elements" no_elements ] );
       ( "refused",
         [ case "wrong parameters" wrong_parameters;
           case "other characters" other_characters ] );
