@@ -1,0 +1,6 @@
+; The package kirin-webrtc.
+(library
+ (name kirin_webrtc)
+ (public_name kirin-webrtc)
+ (libraries kirin ocaml-webrtc)
+ (instrumentation (backend bisect_ppx)))

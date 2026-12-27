@@ -67,7 +67,7 @@ type 'p check
 
 (** [bearer verify] is for a client that sends [Authorization: Bearer <token>]
     (RFC 6750). [verify] gets the token, and returns the principal, or
-    [Error Unknown] if the token is not valid. {!Jwt.verify} reads tokens that
+    [Error Unknown] if the token is not valid. [Kirin_oauth.Jwt.verify] reads tokens that
     are JWTs.
 
     [parameters] go into the [WWW-Authenticate] of a 401 that this check causes,

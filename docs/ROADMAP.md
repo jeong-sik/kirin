@@ -31,11 +31,12 @@ lib/
 ├── Real-time
 │   ├── websocket.ml   - WebSocket (RFC 6455)
 │   ├── sse.ml         - Server-Sent Events
-│   └── webrtc_adapter.ml - WebRTC P2P (Phase 11)
+│   └── signaling.ml   - Rooms in which browsers find each other (WebRTC)
 │
 ├── Protocol Adapters
-│   ├── grpc.ml            - gRPC integration
-│   ├── graphql_adapter.ml - GraphQL integration
+│   ├── grpc/              - gRPC, on top of grpc-direct (package kirin-grpc)
+│   ├── graphql/           - GraphQL and Relay (package kirin-graphql)
+│   ├── webrtc/            - An end of a WebRTC connection (package kirin-webrtc)
 │   └── mcp/               - MCP server, a library of its own (kirin.mcp)
 │
 ├── High-Performance (Phase 9)
@@ -49,8 +50,9 @@ lib/
 │   └── shutdown.ml    - Graceful shutdown
 │
 ├── Database (Phase 12)
-│   ├── db.ml          - PostgreSQL and SQLite through Caqti
-│   ├── migrate.ml     - Version-tracked migrations
+│   ├── db/            - PostgreSQL and SQLite through Caqti, migrations, sessions in a
+│   │                    table (package kirin-db)
+│   ├── postgresql/    - The driver for PostgreSQL (package kirin-postgresql)
 │   └── query.ml       - Type-safe query builder
 │
 ├── API Documentation (Phase 14)
@@ -236,8 +238,7 @@ lib/
 ### Phase 5: gRPC Integration ✅ Complete
 **Goal**: gRPC 서비스 지원
 
-- [x] grpc-direct 통합 (Kirin.Grpc 모듈)
-- [x] Unified middleware/interceptor bridge
+- [x] grpc-direct 통합 (Kirin_grpc 모듈)
 - [x] Streaming RPC support (unary, server, client, bidi)
 - [x] gRPC status codes and helpers
 - [x] Health check and reflection modules
@@ -246,7 +247,7 @@ lib/
 ### Phase 6: GraphQL Support ✅ Complete
 **Goal**: GraphQL API 지원
 
-- [x] Graphql 어댑터 (Kirin.Graphql 모듈)
+- [x] Graphql 어댑터 (Kirin_graphql 모듈)
 - [x] Schema-first development
 - [x] HTTP handler (POST /graphql)
 - [x] GraphQL Playground
@@ -256,7 +257,7 @@ lib/
 ### Phase 7: Browser/WASM ✅ Complete
 **Goal**: 브라우저에서 실행
 
-- [x] js_of_ocaml 기반 브라우저 모듈 (`kirin.browser`)
+- [x] js_of_ocaml 기반 브라우저 모듈 (`kirin-browser`)
 - [x] DOM 조작 (query, create, manipulate, events)
 - [x] Fetch API (GET/POST/PUT/DELETE/PATCH)
 - [x] History API 라우팅 (pushState, popstate)

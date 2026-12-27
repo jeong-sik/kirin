@@ -40,7 +40,7 @@
     ]}
 *)
 
-open Kirin.Graphql
+open Kirin_graphql
 
 (* In-memory data store *)
 type user = {
@@ -115,10 +115,10 @@ let routes = Kirin.router [
     |});
 
   (* GraphQL endpoint (POST) *)
-  Kirin.post "/graphql" (Kirin.Graphql.handler schema ~context:ignore);
+  Kirin.post "/graphql" (Kirin_graphql.handler schema ~context:ignore);
 
   (* GraphQL Playground (GET) *)
-  Kirin.get "/graphql" (Kirin.Graphql.playground_handler);
+  Kirin.get "/graphql" (Kirin_graphql.playground_handler);
 ]
 
 let () =

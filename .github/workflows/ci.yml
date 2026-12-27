@@ -37,7 +37,7 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml ${{ matrix.ocaml-compiler }}
-      uses: ./.github/actions/ocaml
+      uses: ocaml/setup-ocaml@v3
       with:
         ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
@@ -51,8 +51,9 @@ jobs:
       run: |
         opam install . --deps-only --with-test --with-doc -y
 
+    # All packages at once, in the profile in which opam builds them.
     - name: Build
-      run: opam exec -- dune build -p kirin @install
+      run: opam exec -- dune build --release @install
 
     # The image has PostgreSQL and does not start it. Without the variable, the
     # tests that need a server are skipped.
@@ -107,10 +108,10 @@ jobs:
     - name: Run tests
       env:
         EIO_BACKEND: ${{ matrix.ocaml-compiler == '5.2' && 'posix' || '' }}
-      run: opam exec -- dune runtest -p kirin
+      run: opam exec -- dune runtest --release
 
     - name: Build documentation
-      run: opam exec -- dune build -p kirin @doc
+      run: opam exec -- dune build --release @doc
 
     - name: Check WebSockets with the Autobahn test suite
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.4'
@@ -166,7 +167,7 @@ jobs:
         path: _build/mcp_conformance
 
   # The build above uses the release profile, in which a warning is no error, and
-  # leaves out the examples, the benchmark and the library for browsers.
+  # leaves out the examples and the benchmark.
   check:
     runs-on: ubuntu-latest
     steps:
@@ -174,20 +175,135 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml
-      uses: ./.github/actions/ocaml
+      uses: ocaml/setup-ocaml@v3
       with:
         ocaml-compiler: '5.4'
 
-    - name: Lint opam file
-      run: opam lint kirin.opam
+    - name: Lint the opam files
+      run: opam lint ./*.opam
 
     - name: Install dependencies
-      run: |
-        opam install . --deps-only --with-test -y
-        opam install js_of_ocaml js_of_ocaml-ppx -y
+      run: opam install . --deps-only --with-test -y
 
     - name: Check the types of everything
       run: opam exec -- dune build @check
+
+    # dune writes them from dune-project and the templates.
+    - name: Check that the opam files are up to date
+      run: |
+        opam exec -- dune build ./*.opam
+        git diff --exit-code -- '*.opam'
+
+  # What a user gets: the packages as opam installs them, and programs outside of this
+  # repository.
+  install:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install kirin alone
+      run: |
+        opam install kirin -y
+        for package in caqti graphql grpc-direct js_of_ocaml ocaml-webrtc tls zarith; do
+          if opam list --check --installed "$package"; then
+            echo "::error::kirin brings $package"
+            exit 1
+          fi
+        done
+
+    - name: Build the examples that need no more
+      run: |
+        cp -r examples "$RUNNER_TEMP/programs"
+        echo '(lang dune 3.16)' > "$RUNNER_TEMP/programs/dune-project"
+        # The others name a package such as kirin-tls.
+        grep -rl 'kirin-' --include=dune "$RUNNER_TEMP/programs" | xargs rm
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+    - name: Ask one of them for a page
+      run: |
+        "$RUNNER_TEMP/programs/_build/default/hello_world/main.exe" &
+        curl -sSf --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:3000/
+        kill $!
+        wait $!
+
+    - name: Install the other packages
+      run: opam install . -y
+
+    - name: Build all examples
+      run: |
+        cp -r examples/. "$RUNNER_TEMP/programs"
+        opam exec -- dune build --root "$RUNNER_TEMP/programs"
+
+  # Each opam file names the libraries that the dune files of its package use. This tool
+  # needs an older dune than the other jobs have, so it is installed together with it.
+  opam-files:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+
+    - name: Install dependencies
+      run: opam install . opam-dune-lint --deps-only --with-test -y
+
+    - name: Compare the libraries of dune with the opam files
+      run: |
+        opam install opam-dune-lint -y
+        opam exec -- opam-dune-lint
+
+  # The other jobs take the newest versions of all libraries. An application may be held at
+  # older ones, so this job takes the oldest that the opam files allow.
+  oldest-versions:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !github.event.pull_request.draft }}
+    env:
+      OPAMCRITERIA: +removed,+count[version-lag,solution]
+      OPAMFIXUPCRITERIA: +removed,+count[version-lag,solution]
+      OPAMUPGRADECRITERIA: +removed,+count[version-lag,solution]
+      # Without kirin-grpc and kirin-webrtc: what they need does not say which versions of
+      # its own libraries are too old.
+      PACKAGES: kirin,kirin-tls,kirin-client,kirin-oauth,kirin-db,kirin-postgresql,kirin-graphql,kirin-browser
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up OCaml
+      uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.2'
+
+    - name: Install dependencies
+      run: |
+        opam install ./kirin{,-tls,-client,-oauth,-db,-postgresql,-graphql,-browser}.opam --deps-only --with-test -y
+        opam list --installed --columns=name,version
+
+    - name: Build
+      run: opam exec -- dune build -p "$PACKAGES" @install
+
+    - name: Start PostgreSQL for the tests
+      run: |
+        sudo systemctl start postgresql.service
+        sudo -u postgres createuser "$(whoami)"
+        sudo -u postgres createdb --owner="$(whoami)" kirin_test
+        echo "KIRIN_TEST_POSTGRES=postgresql:///kirin_test?host=/var/run/postgresql" >> "$GITHUB_ENV"
+
+    - name: Run tests
+      run: opam exec -- dune runtest -p "$PACKAGES"
 
   coverage:
     runs-on: ubuntu-latest
@@ -198,7 +314,7 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml
-      uses: ./.github/actions/ocaml
+      uses: ocaml/setup-ocaml@v3
       with:
         ocaml-compiler: '5.2'
 
@@ -239,12 +355,12 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up OCaml
-      uses: ./.github/actions/ocaml
+      uses: ocaml/setup-ocaml@v3
       with:
         ocaml-compiler: '5.2'
 
     - name: Install dependencies
-      run: opam install . --deps-only -y
+      run: opam install ./kirin.opam --deps-only -y
 
     - name: Build benchmark
       run: opam exec -- dune build bench/bench_kirin.exe

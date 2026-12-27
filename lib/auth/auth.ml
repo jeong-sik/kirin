@@ -117,7 +117,8 @@ let login_address login req =
   | `GET | `HEAD ->
     let { Kirin_http.Target.path; query; segments = _ } = Request.target req in
     let wanted = path ^ Option.fold query ~none:"" ~some:(fun query -> "?" ^ query) in
-    Address.with_query [ ("next", wanted) ] login
+    let separator = if String.contains login '?' then "&" else "?" in
+    String.concat separator [ login; Kirin.Urlencoded.encode [ ("next", wanted) ] ]
   | _ -> login
 
 let refuse ?login check req = function

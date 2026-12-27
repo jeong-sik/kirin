@@ -1,0 +1,7 @@
+(copy_files# ../test_helpers.ml)
+
+(test
+ (name test_webrtc)
+ (package kirin-webrtc)
+ (modules test_webrtc test_helpers)
+ (libraries kirin kirin-webrtc alcotest eio eio_main))

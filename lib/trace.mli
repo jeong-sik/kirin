@@ -128,7 +128,7 @@ val lost : unit -> int
     says who has made them. [service.name] has to be there. Others are
     [service.version] and [deployment.environment.name].
 
-    With the library [kirin.client], whose module [Kirin_client] is [Client] here:
+    With the library [kirin-client], whose module [Kirin_client] is [Client] here:
     {[
       let export client spans =
         let json = Kirin.Trace.otlp spans ~resource:[ ("service.name", `String "shop") ] in
