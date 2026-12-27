@@ -21,12 +21,3 @@ let sleep seconds =
   match Atomic.get clock with
   | Some clock -> Eio.Time.sleep clock seconds
   | None -> Eio_unix.sleep seconds
-
-let timed fn =
-  let start = now () in
-  let result = fn () in
-  (result, now () -. start)
-
-let timed_ms fn =
-  let result, seconds = timed fn in
-  (result, int_of_float (seconds *. 1e3))

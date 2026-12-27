@@ -32,9 +32,3 @@ val now_us : unit -> Int64.t
 (** [sleep seconds] suspends the fiber, also when no clock is set. Outside of the
     event loop of Eio there is no fiber, and [Unix.sleepf] is what waits there. *)
 val sleep : float -> unit
-
-(** [timed fn] is the result of [fn ()] and the seconds that it took. *)
-val timed : (unit -> 'a) -> 'a * float
-
-(** The same in whole milliseconds. *)
-val timed_ms : (unit -> 'a) -> 'a * int

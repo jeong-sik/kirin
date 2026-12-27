@@ -1779,6 +1779,21 @@ names the revision that it has got as an answer in the header
 fiber of the domain (#167). Now it suspends only the fiber. In a program without the
 event loop of Eio it raises `Effect.Unhandled`: call `Unix.sleepf` there.
 
+### `Time_compat.timed` and `timed_ms` are gone
+
+They took the difference of two times of the day (#204). When the clock of the computer was
+set in between, that was no duration. The library `mtime` has a clock that nobody sets:
+
+```ocaml
+(* Before *)
+let rows, milliseconds = Kirin.Time_compat.timed_ms (fun () -> load_rows db)
+
+(* After *)
+let start = Mtime_clock.counter ()
+let rows = load_rows db
+let milliseconds = Mtime.Span.to_float_ns (Mtime_clock.count start) /. 1e6
+```
+
 ### `Jobs`, `Parallel`, `Backpressure` and `Sync` are gone
 
 Eio and other parts of Kirin do what they did (#178). `Kirin.Schedule` is new, for work that
