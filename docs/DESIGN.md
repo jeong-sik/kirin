@@ -31,7 +31,7 @@ kirin.http   Target  Field  Head  Framing  Body  Response   bytes to values, and
              Input  Output  Inbox  Outbox  Timers           waiting for a client, but not forever
              Answer                                         one request, whatever the version
              Http1  Http2  Connection  Listener             the requests of a client; every client
-kirin.tls    Flow  Certificate                              between the socket and all of the above
+kirin-tls    Flow  Certificate                              between the socket and all of the above
 kirin        Request  Response  Router  Middleware          what an application sees
              Sse  Websocket  Static  Forms  ...             built from the line above
 ```
@@ -71,12 +71,17 @@ not want to install:
   whether it is installed or not.
 - Two of these libraries, `grpc-direct` and `ocaml-webrtc`, are not in the public opam
   repository. Without packages every application has to pin them, also one that has never
-  heard of gRPC.
+  heard of gRPC. The opam file of a package says where such a library comes from
+  (`pin-depends`), so that nobody has to look for it.
 - Optional dependencies of one package (`depopts`) are the other way, and were tried in
   [#70](https://github.com/jeong-sik/kirin/pull/70). Then an application cannot say that it
   needs a part, and `kirin` is built again whenever one of these libraries is installed.
 - A test belongs to the package that needs the most. So the tests of `kirin` need no other
-  package, and no two packages need each other.
+  package, and no two packages need each other. The drivers of both databases are there for
+  the tests of `kirin-db`, and a program chooses one of them.
+- With every pull request CI builds all of them together. Before a merge it also does what a
+  user does: it installs `kirin` alone, looks that none of the libraries above has come
+  along, and builds the examples outside of the repository.
 
 ## 3. The HTTP engine
 
@@ -288,7 +293,7 @@ RFC 9113 calls it deprecated.
 ### Connections with TLS
 
 [ocaml-tls](https://github.com/mirleft/ocaml-tls) does the protocol: it takes bytes and
-gives bytes, and knows nothing of sockets. `kirin.tls` is what lies between that and
+gives bytes, and knows nothing of sockets. `kirin-tls` is what lies between that and
 Eio, for servers and for clients. It is a library of its own, so that a program behind a
 proxy does not carry it.
 
@@ -321,7 +326,7 @@ trusts this one server, and nobody can sign anything else with it.
 
 1. **The core does not know the library for TLS.** A server takes a value with two
    functions: one makes a secure connection of a plain one and says which protocol was
-   agreed on, the other looks after the certificate as long as the server runs. `kirin.tls`
+   agreed on, the other looks after the certificate as long as the server runs. `kirin-tls`
    makes that value.
 2. **A server has one address.** A program that serves HTTPS and sends visitors without it
    to the right place runs two, and one signal stops both. With several addresses in one
@@ -595,8 +600,8 @@ let app =
 - The result is an ordinary route. It goes into scopes and through middlewares, and the document
   has the pattern with all prefixes, because it is made from the list that the router gets.
 - What is answered cannot be checked by the compiler: a handler returns any response. So the
-  tests do it. The testing library compares each response with what its route says, and a test
-  that sees another one fails. In a server nobody pays for that.
+  tests do it. `Api.differs` compares a response with what its route says, and around the
+  router of a test it does so for each request. In a server nobody pays for that.
 - Every error of Kirin is a problem (RFC 9457). The document says so once for each route, and
   not for every status.
 
@@ -789,8 +794,8 @@ A bug is fixed together with a test that failed before.
 | 8 | HTML in the program, htmx | [#185](https://github.com/jeong-sik/kirin/pull/185) |
 | 9 | What a server takes on | [#188](https://github.com/jeong-sik/kirin/pull/188) |
 | 10 | The domain of a handler | [#189](https://github.com/jeong-sik/kirin/pull/189) |
-| 11 | What a route says about itself | |
-| 12 | One package for each optional part | |
+| 11 | What a route says about itself | [#191](https://github.com/jeong-sik/kirin/pull/191) |
+| 12 | One package for each optional part | [#193](https://github.com/jeong-sik/kirin/pull/193) |
 
 Other parts do not depend on the engine and are built next to it: cookies and
 passwords ([#162](https://github.com/jeong-sik/kirin/pull/162)), typed input
@@ -799,19 +804,21 @@ translations ([#164](https://github.com/jeong-sik/kirin/pull/164)), the database
 pool with migrations ([#165](https://github.com/jeong-sik/kirin/pull/165)), the MCP
 server ([#167](https://github.com/jeong-sik/kirin/pull/167)), sessions and logins
 ([#168](https://github.com/jeong-sik/kirin/pull/168)), static files, caches and
-compression ([#170](https://github.com/jeong-sik/kirin/pull/170)), work on a schedule
+compression ([#170](https://github.com/jeong-sik/kirin/pull/170),
+[#190](https://github.com/jeong-sik/kirin/pull/190)), work on a schedule
 ([#178](https://github.com/jeong-sik/kirin/pull/178)), logs, metrics and traces
 ([#179](https://github.com/jeong-sik/kirin/pull/179)), and an HTTP client
 ([#181](https://github.com/jeong-sik/kirin/pull/181)).
 
 ## 13. Not decided
 
-- **Front-end adapters.** Which of them stay is decided before the packages are split.
+- **Front-end adapters.** Which of them stay. They need nothing more than `kirin`, so until
+  then they are libraries in its package.
 - **Eio 1.4 as the lowest version**, once both applications can use it.
 
 ## Sources
 
-Read from 2026-12-25 to 27.
+Read from 2026-12-25 to 28.
 
 - HTTP semantics [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), HTTP/1.1
   [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112), problem details
