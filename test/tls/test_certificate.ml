@@ -1,3 +1,4 @@
+module C = Kirin_testing.Connection
 module Certificate = Kirin_tls.Certificate
 
 let loaded = function
@@ -53,15 +54,15 @@ let load directory =
 
 (* A server that shows [certificate], and a client: did they agree? *)
 let connect certificate ~wants ~trusts =
-  Eio_mock.Backend.run @@ fun () ->
-  let one, other = Pipe.create () in
+  Kirin_testing.run @@ fun t ->
+  let c, flow = C.pair t in
   let server, client =
     Eio.Fiber.pair
       (fun () ->
         Kirin_tls.Flow.server
           (Credentials.server ~shows:(Certificate.current certificate) ())
-          (Pipe.flow one))
-      (fun () -> Kirin_tls.Flow.client (Credentials.client ~wants ~trusts ()) (Pipe.flow other))
+          flow)
+      (fun () -> Kirin_tls.Flow.client (Credentials.client ~wants ~trusts ()) (C.flow c))
   in
   Result.is_ok server && Result.is_ok client
 
