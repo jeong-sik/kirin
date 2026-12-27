@@ -646,6 +646,9 @@ let test_wrong_declarations () =
         ( "itself through another one",
           fun () -> ignore (recursive "A" (fun a -> map Result.ok (recursive "B" (fun _ -> any_of [ bool; a ])))) );
         ("a name for a reference", fun () -> ignore (recursive "a/b" (fun _ -> bool)));
+        ("a name with a space", fun () -> ignore (named "a b" bool));
+        ("no name", fun () -> ignore (named "" bool));
+        ("two schemas with one name", fun () -> ignore (json_schema (any_of [ named "Same" bool; named "Same" bool ])));
         ( "two recursive schemas with one name",
           fun () ->
             let one () = recursive "Same" (fun same -> map (fun _ -> Ok ()) (list same)) in
@@ -709,12 +712,36 @@ let test_json_schema () =
             "properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},
             "required":["value"]}}}|})
     (Schema.json_schema (Schema.list tree));
+  let color = Schema.(named "Color" (enum [ ("red", ()); ("blue", ()) ])) in
+  check json "a schema with a name is there once"
+    (parse
+       {|{"type":"object","properties":{"front":{"$ref":"#/$defs/Color"},"back":{"$ref":"#/$defs/Color"}},
+          "required":["front","back"],
+          "$defs":{"Color":{"type":"string","enum":["red","blue"]}}}|})
+    (Schema.json_schema Schema.(obj (( and+ ) (field "front" color) (field "back" color))));
   check json "a file" (parse {|{"contentMediaType":"application/octet-stream"}|}) (Schema.json_schema Schema.file);
   List.iter
     (fun (format, name) ->
       check json name (`Assoc [ ("type", `String "string"); ("format", `String name) ])
         (Schema.json_schema (Schema.string ~format ())))
     [ (`Email, "email"); (`Uuid, "uuid"); (`Http_url, "uri"); (`Date, "date"); (`Date_time, "date-time") ]
+
+(* A name is for documents, and nobody else notices it. *)
+let test_named () =
+  let some_numbers = Schema.(list ~max_items:2 (int ())) in
+  let named = Schema.named "Numbers" some_numbers in
+  let same what expected read =
+    check (decoded (Alcotest.list int)) what expected (read named);
+    check (decoded (Alcotest.list int)) (what ^ ", without the name") expected (read some_numbers)
+  in
+  same "a value" (Ok [ 1; 2 ]) (fun schema -> decode schema "[1,2]");
+  same "an error"
+    (Error [ { path = [ "1" ]; code = Wrong_type Integer } ])
+    (fun schema -> decode schema {|[1,"2"]|});
+  same "in a form" (Ok [ 1; 2 ]) (fun schema ->
+    Schema.decode_pairs (Schema.field "n" schema) [ ("n", "1"); ("n", "2") ]);
+  same "with nothing in it" (Ok []) (fun schema ->
+    Schema.decode_pairs (Schema.field ~default:[] "n" schema) [ ("n", "") ])
 
 (* Programs compare with these names. *)
 let test_error_names () =
@@ -940,6 +967,7 @@ let () =
           quick "map" test_map;
           quick "recursive" test_recursive;
           quick "mutually recursive" test_mutually_recursive;
+          quick "named" test_named;
           quick "nested unions read each value once" test_nested_unions ] );
       ( "forms",
         [ quick "conversions" test_conversions;
