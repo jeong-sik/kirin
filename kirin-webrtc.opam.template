@@ -1,0 +1,5 @@
+# opam-repository does not have these libraries. ocaml-webrtc needs the first one.
+pin-depends: [
+  ["mcp_protocol.1.3.0" "git+https://github.com/jeong-sik/mcp-protocol-sdk.git#03540e5fd5182ec0305e6bdd32b5cd6cbe00e311"]
+  ["ocaml-webrtc.0.2.6" "git+https://github.com/jeong-sik/ocaml-webrtc.git#1b7993605b293f45169369d488f970ba15132a9f"]
+]

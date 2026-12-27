@@ -14,12 +14,13 @@ let first_pause = 0.5
 let longest_pause = 30.
 
 (* Two processes that start with the same numbers would wait for the same time. *)
-let random = Domain.DLS.new_key Random.State.make_self_init
+let state = Domain.DLS.new_key Random.State.make_self_init
+let by_chance limit = Random.State.float (Domain.DLS.get state) limit
 
-let pause ~tries =
+let pause ~random ~tries =
   let longest = Float.min longest_pause (first_pause *. (2. ** Float.of_int (tries - 1))) in
   let half = longest /. 2. in
-  half +. Random.State.float (Domain.DLS.get random) half
+  half +. random half
 
 let is_digit = function '0' .. '9' -> true | _ -> false
 

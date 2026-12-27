@@ -1,7 +1,7 @@
 (executable
  (name main)
  (modes js)
- (libraries kirin.browser)
+ (libraries kirin-browser)
  (preprocess
   (pps js_of_ocaml-ppx))
  (js_of_ocaml

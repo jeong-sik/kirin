@@ -1,8 +1,9 @@
+(* with val routes : Kirin.Router.route list *)
 (** Answers for whoever asks how the server is: a load balancer, Kubernetes or a
     person.
 
     {[
-      let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+      let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
       Kirin.router (Kirin.Health.routes health @ routes)
     ]}
 

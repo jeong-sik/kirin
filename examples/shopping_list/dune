@@ -1,0 +1,9 @@
+(library
+ (name shopping_list)
+ (modules shopping_list items views)
+ (libraries kirin kirin.htmx))
+
+(executable
+ (name main)
+ (modules main)
+ (libraries kirin shopping_list))

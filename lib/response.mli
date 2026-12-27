@@ -1,3 +1,4 @@
+(* with module Calendar : sig val to_ics : 'a end *)
 (** Response module - HTTP response construction.
 
     @since 1.0.0
@@ -55,10 +56,12 @@ type upgraded = Kirin_http.Response.upgraded = {
     for its first chunk, such as an event stream, starts with it.
 
     When [write] raises before its first [send], the client gets an error
-    response, as if the handler had raised. After that the server logs the
-    exception and closes the connection before the promised end of the body, or
-    with HTTP/2 resets the stream. So the client sees a failed transfer instead
-    of a short body that looks complete.
+    response instead. The middlewares have returned by then, so it has nothing
+    from them, such as the headers of {!Cors}. Whoever wants these looks for
+    what can fail before returning the response. After the first [send] the
+    server logs the exception and closes the connection before the promised end
+    of the body, or with HTTP/2 resets the stream. So the client sees a failed
+    transfer instead of a short body that looks complete.
 
     A [send] that is cancelled, by a timeout around it for example, may leave
     a part of its chunk behind, and nothing can follow that. Every later
@@ -136,7 +139,8 @@ val body : t -> body
     upgrade has no body, and a problem is JSON. *)
 val body_to_string : t -> string
 
-(** [header name t] returns the value of header [name]. *)
+(** [header name t] is the value of the header [name], and that of the last one if there are
+    several. *)
 val header : string -> t -> string option
 
 (** [status_code t] returns the status as an integer. *)
@@ -157,14 +161,31 @@ val with_status : Http.Status.t -> t -> t
 (** [text ?status body] creates a plain text response. *)
 val text : ?status:Http.Status.t -> string -> t
 
-(** [html ?status ?doctype body] creates an HTML response.
-    If [doctype] is [true], prepends the DOCTYPE declaration. *)
+(** [html text] is for a text that is HTML already: what a user has typed has to be escaped
+    in it. {!page} and {!fragment} take what the functions of {!Html} make, and those escape
+    it. [doctype] puts [<!DOCTYPE html>] in front. *)
 val html : ?status:Http.Status.t -> ?doctype:bool -> string -> t
 
-(** [json ?status body] creates a JSON response from a Yojson value. *)
+(** [page html] is a whole page: the doctype, and [html], which {!Html.html} has made. *)
+val page : ?status:Http.Status.t -> Html.t -> t
+
+(** [fragment html] is a part of a page, for a script such as htmx, which puts it into the
+    page. It has no doctype, and [X-Robots-Tag: noindex]: who comes from a search engine
+    should find the page, and not a part of it.
+
+    The simplest is an address of its own for each part. A route that looks at the request
+    to choose between the page and a part of it has to keep both out of the caches between
+    the server and the browser. Most of these know a response by its address only, and
+    would show the part to people who want the page. [Kirin_htmx.respond] is such a route
+    with all that it needs. *)
+val fragment : ?status:Http.Status.t -> Html.t -> t
+
+(** [json value] is [value] for everybody who reads JSON. What a browser could take for HTML is
+    written as an escape, [<] as [\u003c] for example: see {!Json.for_script}.
+    @raise Yojson.Json_error for a number that JSON does not have, such as [`Float nan]. *)
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> t
 
-(** [json_string ?status body] creates a JSON response from a pre-serialized string. *)
+(** [json_string text] is the same for a text that is JSON already. It is sent as it is. *)
 val json_string : ?status:Http.Status.t -> string -> t
 
 (** [data ~content_type bytes] is for everything without a function of its own, such as a
@@ -308,9 +329,6 @@ val upgrade :
   ?headers:(string * string) list ->
   (upgraded -> unit) ->
   t
-
-(** [htmx ?status ?target ?swap body] creates an HTMX response with optional swap headers. *)
-val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> t
 
 (** [to_http t] is what the server sends. [accept] is the Accept field of the
     request: it decides between HTML and JSON for a problem. *)

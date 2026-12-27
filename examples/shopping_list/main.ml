@@ -1,0 +1,10 @@
+(** A shopping list on a page. Items can be added, changed and deleted, with htmx and
+    without JavaScript.
+
+    dune exec examples/shopping_list/main.exe
+
+    [views.ml] has the page, [shopping_list.ml] the handlers, and [items.ml] the items. *)
+
+let () =
+  Kirin.start ?port:(Option.bind (Sys.getenv_opt "PORT") int_of_string_opt)
+  @@ Shopping_list.app ()

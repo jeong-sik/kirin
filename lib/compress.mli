@@ -1,3 +1,4 @@
+(* with module Zstd : sig val compress : level:int -> ?dict:string -> string -> string end *)
 (** Smaller responses, for the clients that can read them.
 
     {[ Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes ]}

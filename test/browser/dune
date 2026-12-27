@@ -1,0 +1,4 @@
+; A server for htmx.mjs.
+(executable
+ (name htmx_page)
+ (libraries kirin kirin.htmx yojson))

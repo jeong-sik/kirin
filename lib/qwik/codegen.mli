@@ -11,4 +11,3 @@ val generate_client_entry : unit -> string
 val generate_types_file : routes:Route_def.t list -> string
 val generate_qrl :
   chunk:string -> symbol:string -> capture:string list -> string
-val escape_ts_string : string -> string

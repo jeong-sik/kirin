@@ -76,7 +76,7 @@ let hydration_script ~loader_data ~action_data =
   ] in
   Printf.sprintf {|<script>
 window.__remixContext = %s;
-</script>|} (Yojson.Safe.to_string data)
+</script>|} (Kirin.Json.for_script data)
 
 (** Generate entry script *)
 let entry_script config =

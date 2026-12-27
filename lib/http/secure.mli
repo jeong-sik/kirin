@@ -1,4 +1,4 @@
-(** TLS, as far as a server of HTTP has to know it. The library [kirin.tls] does it, so
+(** TLS, as far as a server of HTTP has to know it. The library [kirin-tls] does it, so
     that a program without TLS does not carry the code. *)
 
 (** A connection on which both sides have agreed. *)

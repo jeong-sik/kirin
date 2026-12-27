@@ -1,3 +1,18 @@
+; What the server answers is a library, because the program and the tests use it.
+(library
+ (name app)
+ (modules app)
+ (libraries kirin kirin-client http))
+
 (executable
  (name main)
- (libraries kirin kirin.client eio eio_main http))
+ (modules main)
+ (libraries app kirin kirin-client eio eio_main))
+
+; [package] says with which package of this repository the test is run. In a program of
+; your own, leave it out.
+(test
+ (name test)
+ (package kirin-testing)
+ (modules test)
+ (libraries app kirin kirin-client kirin-testing alcotest http))

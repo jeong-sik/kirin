@@ -1,3 +1,9 @@
+(* with
+   module Api = Kirin.Api
+   module Schema = Kirin.Schema
+   type login = { user_id : int }
+   type user = { id : int; name : string }
+   module Users : sig val rename : int -> string -> unit end *)
 (** Who sends a request, and whether they may.
 
     A check finds that out. It gives the principal, the one who sent the request,
@@ -67,7 +73,7 @@ type 'p check
 
 (** [bearer verify] is for a client that sends [Authorization: Bearer <token>]
     (RFC 6750). [verify] gets the token, and returns the principal, or
-    [Error Unknown] if the token is not valid. {!Jwt.verify} reads tokens that
+    [Error Unknown] if the token is not valid. [Kirin_oauth.Jwt.verify] reads tokens that
     are JWTs.
 
     [parameters] go into the [WWW-Authenticate] of a 401 that this check causes,
@@ -97,8 +103,13 @@ val api_key : ?header:string -> (string -> ('p, refusal) result) -> 'p check
     [("Negotiate", [])]. HTTP wants a 401 to say in [WWW-Authenticate] how a
     client can log in.
 
+    [credentials] is what a client sends, for the document of a route with {!input}. One
+    of them is enough. When [reads] is [Authorization] alone, it is that header with the
+    scheme of [challenge], unless you say something else.
+
     @raise Invalid_argument if one of them cannot stand in a header. *)
 val make :
+  ?credentials:Kirin.Api.credentials list ->
   reads:string list ->
   challenge:string * (string * string) list ->
   (Kirin.Request.t -> ('p, refusal) result) ->
@@ -151,6 +162,27 @@ val require :
   ('p -> Kirin.Request.t -> Kirin.Response.t) ->
   Kirin.Request.t ->
   Kirin.Response.t
+
+(** [input check] is the principal, for a route that says what it reads, see
+    {!Kirin.Api}:
+    {[
+      let rename =
+        Api.put "/account/name"
+          Api.(
+            let+ user = Auth.input user
+            and+ name = json Schema.(obj (field "name" (string ()))) in
+            (user, name))
+          ~answers:[ Api.empty `No_content ]
+          (fun (user, name) _req ->
+            Users.rename user.id name;
+            Kirin.empty `No_content)
+    ]}
+    Everybody else gets the answer of {!require}, and the document says what a client has to
+    send. Inputs are read one after the other, so this one belongs to the front.
+
+    @raise Invalid_argument if nobody has told {!make} the [credentials] of [check], and as
+    {!Kirin.Api.custom} does. *)
+val input : 'p check -> 'p Kirin.Api.input
 
 (** [optional check handler] calls [handler] with [None] if [check] finds nobody, or
     somebody who may not. An {!Answer} of the check is the answer here too.

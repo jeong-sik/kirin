@@ -1,0 +1,6 @@
+# opam-repository does not have these libraries. grpc-direct needs the first one.
+pin-depends: [
+  ["mcp_protocol.1.3.0" "git+https://github.com/jeong-sik/mcp-protocol-sdk.git#03540e5fd5182ec0305e6bdd32b5cd6cbe00e311"]
+  ["grpc-direct.0.2.6" "git+https://github.com/jeong-sik/grpc-direct.git#925c6d08ca550bd774bb44788e211b6a0c0faf80"]
+  ["grpc-direct-core.0.2.6" "git+https://github.com/jeong-sik/grpc-direct.git#925c6d08ca550bd774bb44788e211b6a0c0faf80"]
+]

@@ -4,18 +4,8 @@
 
 (** {1 Serialization} *)
 
-(** Escape string for safe embedding in HTML script tags *)
-let escape_for_html s =
-  s
-  |> Str.global_replace (Str.regexp "<") "\\u003C"
-  |> Str.global_replace (Str.regexp ">") "\\u003E"
-  |> Str.global_replace (Str.regexp "&") "\\u0026"
-  |> Str.global_replace (Str.regexp "'") "\\u0027"
-  |> Str.global_replace (Str.regexp "\"") "\\u0022"
-
 (** Serialize JSON for embedding in script *)
-let serialize json =
-  Yojson.Safe.to_string json |> escape_for_html
+let serialize = Kirin.Json.for_script
 
 (** {1 Nuxt Data Variables} *)
 

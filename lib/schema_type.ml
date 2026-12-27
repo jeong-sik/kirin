@@ -256,7 +256,7 @@ let tagged tag cases =
     cases;
   Tagged { tag; cases = choices "Schema.tagged" cases }
 
-(** {2 Recursion} *)
+(** {2 Names and recursion} *)
 
 (* Whether reading a value with [schema] can come back to [id] with the same
    value, which would never end. A list and an object go on with a part of it.
@@ -275,12 +275,15 @@ let rec returns_to : type a b. a Type.Id.t -> b t -> bool =
 
 let definition_name = Pattern.compile "^[a-zA-Z0-9._-]+$"
 
-let recursive name build =
+let define fn name build =
   if not (Pattern.matches definition_name name) then
-    invalid_arg (Printf.sprintf "Schema.recursive: %S has other characters than letters, digits, . _ and -" name);
+    invalid_arg (Printf.sprintf "%s: %S has other characters than letters, digits, . _ and -" fn name);
   let node = { id = Type.Id.make (); name; body = None } in
   let body = build (Recursive node) in
   node.body <- Some body;
   if returns_to node.id body then
-    invalid_arg (Printf.sprintf "Schema.recursive: %S contains itself outside of a field or a list" name);
+    invalid_arg (Printf.sprintf "%s: %S contains itself outside of a field or a list" fn name);
   Recursive node
+
+let recursive name build = define "Schema.recursive" name build
+let named name schema = define "Schema.named" name (fun _ -> schema)

@@ -284,7 +284,7 @@ let test_function_that_fails () =
   let page = Kirin.text page |> Kirin.with_etag (Etag.strong "v1") in
   let answer = ref None in
   let log =
-    Test_served.entries_of (fun () ->
+    Test_observed.entries_of (fun () ->
       answer := Some (through ~codings:[ failing; Compress.gzip ] ~headers:with_zstd page))
   in
   let answer = Option.get !answer in
@@ -322,7 +322,7 @@ let test_function_that_uses_eio () =
   in
   let page = Kirin.text (lines (block + 1)) in
   let log =
-    Test_served.entries_of (fun () ->
+    Test_observed.entries_of (fun () ->
       Eio_main.run @@ fun _ ->
       check_untouched "the page" ~vary:(Some "Accept-Encoding") page
         (through ~codings:[ coding ] ~headers:with_zstd page))

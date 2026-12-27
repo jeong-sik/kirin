@@ -109,8 +109,8 @@ let priority_string = function
 
 (** Generate hydration marker *)
 let hydration_marker ~id ~priority =
-  Printf.sprintf {|<script>__svelte_hydrate('%s','%s')</script>|}
-    id
+  Printf.sprintf {|<script>__svelte_hydrate(%s,'%s')</script>|}
+    (Data.serialize (`String id))
     (priority_string priority)
 
 (** Generate hydration boundary *)
@@ -123,6 +123,10 @@ let hydration_boundary ~id ~priority ~fallback content =
 
 (** {1 Out-of-Order Streaming} *)
 
+(* The string of JavaScript with the selector for the element that has [id] in [attribute]. *)
+let selector attribute id =
+  Data.serialize (`String (Printf.sprintf {|[%s="%s"]|} attribute id))
+
 (** Placeholder for async content *)
 let placeholder ~id ~fallback =
   Printf.sprintf {|<template data-svelte-placeholder="%s">%s</template>|}
@@ -133,16 +137,16 @@ let placeholder ~id ~fallback =
 let replacement ~id content =
   Printf.sprintf {|<script>
 (function(){
-  var p=document.querySelector('[data-svelte-placeholder="%s"]');
+  var p=document.querySelector(%s);
   if(p){
     var d=document.createElement('div');
-    d.innerHTML='%s';
+    d.innerHTML=%s;
     while(d.firstChild)p.parentNode.insertBefore(d.firstChild,p);
     p.remove();
   }
 })();
 </script>|}
-    id
+    (selector "data-svelte-placeholder" id)
     (Data.serialize (`String content))
 
 (** {1 Suspense Support} *)
@@ -157,11 +161,11 @@ let suspense ~id ~fallback =
 let resolve_suspense ~id content =
   Printf.sprintf {|<script>
 (function(){
-  var s=document.querySelector('[data-svelte-suspense="%s"]');
-  if(s){s.innerHTML='%s';}
+  var s=document.querySelector(%s);
+  if(s){s.innerHTML=%s;}
 })();
 </script>|}
-    id
+    (selector "data-svelte-suspense" id)
     (Data.serialize (`String content))
 
 (** {1 SSE Streaming} *)

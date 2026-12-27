@@ -16,7 +16,7 @@
     gives all of them to one process.
 
     OCaml cannot fork a program that has ever had a second domain, so {!start} has
-    to come before anything that makes one, such as {!Db.connect} to PostgreSQL:
+    to come before anything that makes one, such as [Kirin_db.connect] to PostgreSQL:
     connect in [entry_point]. Otherwise it raises [Failure].
 
     Nor should there have been a second thread, such as one of {!Logger.start}. Nothing raises

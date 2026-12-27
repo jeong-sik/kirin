@@ -6,6 +6,9 @@
 
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 
+(* As in a program whose log shall say where something has failed. *)
+let () = Printexc.record_backtrace true
+
 let print_names = List.iter (fun (span : Kirin.Trace.span) -> say "span %s" span.name)
 
 let config =
@@ -45,7 +48,12 @@ let meet _ =
   let deadline = Unix.gettimeofday () +. 5. in
   while not (Atomic.get have_met) && Unix.gettimeofday () < deadline do Unix.sleepf 0.001 done;
   Atomic.decr at_work;
-  Kirin.text (if Atomic.get have_met then "together" else "alone")
+  Kirin.text
+    (String.concat ", "
+       [
+         (if Atomic.get have_met then "together" else "alone");
+         (if Printexc.backtrace_status () then "with backtraces" else "without backtraces");
+       ])
 
 let health = Kirin.Health.create []
 let news : string Kirin.Hub.t = Kirin.Hub.create ()
@@ -97,6 +105,16 @@ let run ?(close = fun () -> say "closed the database") ?(after = ignore) () =
   Kirin.run ~config ~on_ready ~sw ~env routes;
   say "stopped";
   after ()
+
+(* All handlers run in the first domain, and the server in another one. *)
+let with_an_owner () =
+  in_a_switch @@ fun ~sw ~env ->
+  Eio.Switch.on_release sw (fun () -> say "closed the database");
+  let owner = Kirin.Owner.here ~sw in
+  Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+    Eio.Switch.run (fun sw ->
+      Kirin.run ~config ~on_ready ~sw ~env (Kirin.Owner.handler owner routes)));
+  say "stopped"
 
 (* The exporter of API.md. *)
 let export ~env spans =
@@ -197,6 +215,7 @@ let () =
   | "hang" -> run ~after:hang ()
   | "hang-at-close" -> run ~close:hang ()
   | "two" -> two_servers ()
+  | "owner" -> with_an_owner ()
   | "hurried-and-patient" -> hurried_and_patient ()
   | "schedule" -> schedule_in_another_domain (fun () -> Eio_unix.sleep 0.5)
   | "server-and-schedule" -> server_and_schedule (fun () -> Eio_unix.sleep 0.5)

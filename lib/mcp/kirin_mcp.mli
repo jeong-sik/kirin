@@ -1,3 +1,11 @@
+(* with
+   module Mcp = Kirin_mcp
+   module Weather : sig val find : 'a val to_string : 'a end
+   module Orders : sig val find : 'a end
+   module Plugins : sig val tools : 'a end
+   module Users : sig val id : 'a val is_staff : 'a val of_token : 'a end
+   val server : unit Mcp.t
+   val access : unit Mcp.access *)
 (** A server for the Model Context Protocol (MCP): it lets a program that works
     with a language model use what an application can do and knows.
 

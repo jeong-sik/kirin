@@ -1,0 +1,4 @@
+# opam-repository does not have this library.
+pin-depends: [
+  ["ws-direct-core.0.3.0" "git+https://github.com/jeong-sik/ws-direct.git#dac7c64441e9b014cff52407677e1c020751b0a3"]
+]

@@ -1,3 +1,4 @@
+(* with module Posts : sig val find : 'a end *)
 (** Values that are kept in the memory of this process.
 
     {[
@@ -51,7 +52,7 @@ val set : ?ttl:float -> ('k, 'v) t -> 'k -> 'v -> unit
     has gone for example, another one of them runs its own [compute].
 
     Whatever [compute] returns is kept, also [None] and [Error]. For a function that
-    can fail, such as one that asks a {!Db}, there is {!get_or_set_result}.
+    can fail, such as one that asks a database, there is {!get_or_set_result}.
 
     [compute] must not ask for [key] again. It would wait for itself.
     @raise Invalid_argument if [ttl] is not a number. *)

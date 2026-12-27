@@ -95,6 +95,12 @@ let what_the_server_sends () =
     | String text -> Alcotest.(check bool) (expected ^ " in " ^ text) true (Test_responses.contains text expected)
     | Stream _ | Upgrade _ -> Alcotest.fail "not a text"
   in
+  let without_tags = Kirin.problem `Not_found ~detail:"<b>" in
+  let written = {|{"title":"Not Found","status":404,"detail":"\u003cb\u003e"}|} in
+  check_text "no tag in a test" written (Response.body_to_string without_tags);
+  (match (Response.to_http without_tags).body with
+   | String text -> check_text "and none for a client" written text
+   | Stream _ | Upgrade _ -> Alcotest.fail "not a text");
   let json = {|{"title":"Not Found","status":404,"detail":"no such user"}|} in
   check ~content_type:"application/problem+json" json;
   check ~accept:"*/*" ~content_type:"application/problem+json" json;

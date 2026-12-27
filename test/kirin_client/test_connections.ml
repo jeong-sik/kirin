@@ -29,7 +29,7 @@ let not_used_again () =
       check_hello name (get client);
       settle ();
       Alcotest.(check (option (float 0.001))) (name ^ ": a goodbye") (Some 0.)
-        (first_connection server).goodbye_at;
+        (goodbye_at (first_connection server));
       check_hello name (get client);
       check_int name 2 (count server))
     [
@@ -76,7 +76,7 @@ let idle_time () =
     check_hello name (get client);
     let c = first_connection server in
     check_seconds name expected (await_closed c);
-    Alcotest.(check (option (float 0.001))) (name ^ ": with a goodbye") (Some expected) c.goodbye_at
+    Alcotest.(check (option (float 0.001))) (name ^ ": with a goodbye") (Some expected) (goodbye_at c)
   in
   check "as long as the client likes" [] 30.;
   check "a second less than the server waits" [ "Keep-Alive", "timeout=5, max=100" ] 4.;
@@ -202,7 +202,7 @@ let idempotent : Http.Method.t list = [ `GET; `HEAD; `OPTIONS; `TRACE; `PUT; `DE
 
 let second_tries () =
   second_try "it may have arrived" ~script:ends_without_an_answer ~again:idempotent;
-  second_try "nothing has left" ~script:reset_by_next_write ~again:every_method;
+  second_try "nothing has left" ~script:take_nothing ~again:every_method;
   let begins_to_answer c =
     ignore (read_request c);
     send c "HTTP/1.1 200";
@@ -233,7 +233,7 @@ let what_was_sent () =
     | Error e -> Alcotest.fail (Client.Error.to_string e)
     | Ok (_ : string Client.response) -> Alcotest.fail "a response from nobody"
   in
-  check "nothing" reset_by_next_write post false;
+  check "nothing" take_nothing post false;
   check "maybe everything" ends_without_an_answer get true
 
 let tests =

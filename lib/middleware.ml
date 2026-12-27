@@ -68,7 +68,7 @@ let on_problem page : t = on_response @@ fun req response ->
 
 let provide key value_of : t = fun handler req ->
   let value = value_of req in
-  let inside fn = Eio.Fiber.with_binding key value fn in
+  let inside fn = Provided.inside key value fn in
   let response : Response.t = inside (fun () -> handler req) in
   (* These run later, in the fiber of the connection. *)
   match response.body with

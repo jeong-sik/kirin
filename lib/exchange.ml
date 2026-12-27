@@ -14,6 +14,11 @@ let current () =
   | t -> t
   | exception Effect.Unhandled _ -> None
 
+let carried fn =
+  match current () with
+  | None -> fn
+  | Some t -> fun () -> inside t fn
+
 let refused t why =
   Option.iter (fun t -> t.refused <- Some (Log_text.cut ~at:Log_text.max_from_client why)) t
 

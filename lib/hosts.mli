@@ -29,7 +29,9 @@
     the client has reached the wrong server.
 
     ["localhost"] also stands for [127.0.0.1] and [[::1]]. Upper and lower case mean the
-    same.
+    same, and so do the ways to write an address of IPv6. A name with other letters than
+    those of ASCII has to be here as browsers send it: ["xn--mller-kva.example"] for
+    [müller.example].
 
     Put it around everything else, but inside of {!Proxies.trust} when that reads the
     host from a field. Some clients ask for the address of the machine, such as the
@@ -38,5 +40,5 @@
 
     @raise Invalid_argument if [names] is empty, or one of them is not a host name, an
     IPv4 address or an IPv6 address in brackets: ["https://example.com"],
-    ["example.com:8000"] and ["*.example.com"] are none. *)
+    ["example.com:8000"], ["*.example.com"] and ["a.example,b.example"] are none. *)
 val only : string list -> Middleware.t

@@ -1,3 +1,4 @@
+(* with module Mailer : sig val welcome : 'a end *)
 (** Request module - Incoming HTTP request representation and accessors.
 
     @since 1.0.0
@@ -17,6 +18,15 @@ type server = {
 (** What a router keeps with a request, see {!Private}. *)
 type routing
 
+(** The domain of a server, for handlers that run in another one. *)
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+      (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
+          {!background}, and says whether it does. After the end of the server nobody calls
+          [fn]. [fn] raises nothing, unless it is cancelled. *)
+}
+
 type scheme = [ `Http | `Https ]
 
 (** A request. Copies made by the [with_] functions share its body, whose bytes
@@ -34,6 +44,7 @@ type t = private {
   time : Kirin_http.Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -57,8 +68,9 @@ val make :
   t
 
 (** The request that a connection has read, for the server. [exchange] is what the
-    server has written down about it. *)
-val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Application.request -> t
+    server has written down about it, and [home] is where the server is. *)
+val of_connection :
+  ?server:server -> ?exchange:Exchange.t -> ?home:home -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -139,7 +151,8 @@ val set_body_limit : int -> t -> unit
 
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
     response, instead of what {!Kirin_http.Limits.t.handler} has left. For a
-    whole route there is {!Middleware.time_limit}. *)
+    whole route there is {!Middleware.time_limit}.
+    @raise Invalid_argument in another domain than that of the handler. *)
 val set_time_limit : float -> t -> unit
 
 (** {1:server The server} *)
@@ -316,6 +329,14 @@ module Private : sig
   (** [with_on_exception fn req] gives [fn] always this [req]. Which middleware asks
       first is nothing that an application should notice. *)
   val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
+
+  (** [moved ~sw ~to_:owner ~timers req] is [req] for a handler in the domain of [owner],
+      when its body has been read. [timers] are those of this domain, and what the handler
+      gives to {!background} and {!fork} runs in [sw]. An [on_exception] that [req] has
+      already stays where it is. Nothing of a request of {!make} belongs to a domain, so that
+      one is not changed. *)
+  val moved :
+    sw:Eio.Switch.t -> to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

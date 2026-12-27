@@ -61,7 +61,7 @@ let ends_at t { started_at; used_at; data = _ } =
 (* What is stored, and what the schema makes of the data. *)
 let read t text =
   let decode schema json =
-    Result.map_error Log_text.schema_errors (Schema.decode schema json)
+    Result.map_error Schema.Error.summary (Schema.decode schema json)
   in
   let* json = Result.map_error Kirin.Json.error_message (Kirin.Json.parse text) in
   let* stored = decode stored_schema json in
@@ -129,7 +129,8 @@ let note_use t { key; version; expires_at; stored; data = _ } ~now =
     | Error why -> Kirin.Logger.warn "The use of a session was not noted: %s" why
 
 let check t =
-  Auth.make ~reads:[ "Cookie" ] ~challenge:("Cookie", []) (fun req ->
+  let credentials = [ Kirin.Api.Cookie (Kirin.Cookie.name t.cookie) ] in
+  Auth.make ~credentials ~reads:[ "Cookie" ] ~challenge:("Cookie", []) (fun req ->
     let now = t.now () in
     match find t req ~now with
     | Error why -> Error (Auth.Answer (unavailable why))

@@ -1,0 +1,8 @@
+; The package kirin-testing: a network in memory whose servers are handlers of Kirin, for
+; the tests of applications. No program in production has the mock event loop in it.
+(library
+ (name kirin_testing)
+ (public_name kirin-testing)
+ (libraries kirin kirin.http kirin-client kirin-tls ws-direct-core bigstringaf cstruct eio
+  eio.mock http ipaddr mtime ptime tls x509)
+ (instrumentation (backend bisect_ppx)))

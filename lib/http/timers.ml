@@ -37,11 +37,13 @@ let expire limit =
     limit.on_end ()
   end
 
-let set limit seconds = limit.due <- from_now limit.group seconds
-
 let check_domain t =
   if Domain.self () <> t.domain then
     invalid_arg "Kirin_http: a connection is used in another domain than its own"
+
+let set limit seconds =
+  check_domain limit.group;
+  limit.due <- from_now limit.group seconds
 
 let after ?(shrinks = false) t seconds on_end =
   (* The list would break without a word, sooner or later. *)
@@ -84,6 +86,8 @@ let create ~sw ~tick ?(shrink_by = never_shorter) clock =
   in
   Eio.Fiber.fork_daemon ~sw (fun () -> watch t);
   t
+
+let beside ~sw t = create ~sw ~tick:t.tick t.clock
 
 (* What the fiber sees as the reason when a limit cancels it. *)
 exception Limit_ended

@@ -292,7 +292,7 @@ let no_answer =
   with_visitors @@ fun ~clock visit ->
   while_reading := Eio.Fiber.await_cancel;
   let said =
-    Test_served.entries_of @@ fun () ->
+    Test_observed.entries_of @@ fun () ->
     List.iter visit [ "a"; "a"; "a" ];
     Eio.Time.sleep clock 31.;
     visit "a"

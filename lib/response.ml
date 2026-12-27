@@ -70,7 +70,7 @@ let body_to_string t =
   match t.body with
   | String s -> s
   | Upgrade _ -> ""
-  | Problem problem -> Yojson.Safe.to_string (Problem.to_json ~status:t.status problem)
+  | Problem problem -> Json.for_script (Problem.to_json ~status:t.status problem)
   | Stream { write; length = _ } ->
     let buf = Buffer.create 1024 in
     write
@@ -116,11 +116,14 @@ let html ?status ?(doctype = false) body =
   let body = if doctype then "<!DOCTYPE html>\n" ^ body else body in
   data ?status ~content_type:"text/html; charset=utf-8" body
 
+let page ?status whole = html ?status ~doctype:true (Html.to_string whole)
+let fragment ?status part = html ?status (Html.to_string part) |> set_header "x-robots-tag" "noindex"
+
 (** JSON from string (already serialized) *)
 let json_string ?status body = data ?status ~content_type:"application/json; charset=utf-8" body
 
 (** JSON response *)
-let json ?status body = json_string ?status (Yojson.Safe.to_string body)
+let json ?status body = json_string ?status (Json.for_script body)
 
 (** Empty response with just status *)
 let empty status =
@@ -141,27 +144,10 @@ let redirection_of_int = function
   | 308 -> Some `Permanent_redirect
   | _ -> None
 
-(* RFC 3986 section 2: unreserved, reserved, and the sign of what is encoded already. *)
-let is_for_addresses = function
-  | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' -> true
-  | ':' | '/' | '?' | '#' | '[' | ']' | '@' -> true
-  | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' -> true
-  | '%' -> true
-  | _ -> false
-
-let with_escapes address =
-  let written = Buffer.create (String.length address) in
-  String.iter
-    (fun c ->
-      if is_for_addresses c then Buffer.add_char written c
-      else Printf.bprintf written "%%%02X" (Char.code c))
-    address;
-  Buffer.contents written
-
 let redirect ?(status : redirection = `See_other) address =
   (* A line break is nobody's address. It is an error, as in any other header. *)
   check_header ~fn:"redirect" "location" address;
-  make ~status:(status :> Http.Status.t) ~headers:[ ("location", with_escapes address) ] (`String "")
+  make ~status:(status :> Http.Status.t) ~headers:[ ("location", Url.ascii address) ] (`String "")
 
 (* Browsers read a backslash as a slash, and drop tabs and line breaks before they
    look at an address. https://url.spec.whatwg.org/#concept-basic-url-parser *)
@@ -244,20 +230,9 @@ let to_http ?(accept = "") t : Kirin_http.Response.t =
     let content_type, text =
       if Problem.prefers_html accept then
         ("text/html; charset=utf-8", Problem.to_html ~status problem)
-      else (Problem.json_type, Yojson.Safe.to_string (Problem.to_json ~status problem))
+      else (Problem.json_type, Json.for_script (Problem.to_json ~status problem))
     in
     let headers =
       Http.Header.add (Http.Header.replace headers "content-type" content_type) "vary" "accept"
     in
     { status; headers; body = String text }
-
-(** HTMX-specific response with swap headers *)
-let htmx ?(status = `OK) ?target ?swap body =
-  let resp = html ~status body in
-  let resp = match target with
-    | Some t -> set_header "HX-Retarget" t resp
-    | None -> resp
-  in
-  match swap with
-  | Some s -> set_header "HX-Reswap" s resp
-  | None -> resp

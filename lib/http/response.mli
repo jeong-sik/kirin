@@ -56,6 +56,10 @@ type body =
 
 type t = { status : Http.Status.t; headers : Http.Header.t; body : body }
 
+(** For whoever makes a [send]: a fiber has outlived its writer and still calls it.
+    @raise Invalid_argument always. *)
+val too_late_to_send : unit -> 'a
+
 (** [problem t] says why [t] cannot be sent: a header field that is no field,
     such as one with a line break, which would let its value go on as another
     header; a status that is not the last word on a request; a 101 without
@@ -74,6 +78,10 @@ type content =
   | Pieces of { length : int option; write : streamed -> unit }
 
 val content : meth:Http.Method.t -> t -> content
+
+(** [false] for 1xx, 204 and 304: whatever the handler says, there is nothing behind the
+    head. *)
+val status_has_content : Http.Status.t -> bool
 
 (** {1 HTTP/1.1} *)
 

@@ -40,19 +40,50 @@ let events _ =
 
 let echo req = Kirin.text (Kirin.body req)
 
-let routes =
+(* h2spec sends a request, and then a frame that is wrong as long as the stream is open. An
+   answer before that frame would end the stream, and frames for a stream that has just ended
+   are harmless (RFC 9113, section 5.1). *)
+let after_a_moment handler req =
+  sleep 0.05;
+  handler req
+
+let hello _ = Kirin.text "hello, world"
+
+(* Nothing else happens in its domain meanwhile. *)
+let compute _ = Unix.sleepf 1.; Kirin.text "done"
+
+let pages =
+  [
+    Kirin.post "/echo" echo;
+    Kirin.get "/number/:n" (fun req -> Kirin.text (Kirin.param "n" req));
+    Kirin.get "/long/:length" long;
+    Kirin.get "/events" events;
+  ]
+
+(* The same pages once more, but their handlers run in the domain of [owner]. *)
+let routes owner =
   Kirin.router
-    [
-      Kirin.get "/" (fun _ -> Kirin.text "hello, world");
-      Kirin.post "/" echo;
-      Kirin.post "/echo" echo;
-      Kirin.get "/number/:n" (fun req -> Kirin.text (Kirin.param "n" req));
-      Kirin.get "/header/:name" read_header;
-      Kirin.get "/long/:length" long;
-      Kirin.get "/events" events;
-      Kirin.get "/listeners" (fun _ -> Kirin.text (string_of_int (Atomic.get listeners)));
-      Kirin.get "/slow" (fun _ -> sleep 1.; Kirin.text "done");
-    ]
+    (pages
+     @ [
+         Kirin.get "/" hello;
+         Kirin.get "/h2spec" (after_a_moment hello);
+         Kirin.post "/h2spec" (after_a_moment echo);
+         Kirin.get "/header/:name" read_header;
+         Kirin.get "/listeners" (fun _ -> Kirin.text (string_of_int (Atomic.get listeners)));
+         Kirin.get "/slow" (fun _ -> sleep 1.; Kirin.text "done");
+       ]
+     @ Kirin.scope "/owner" [ Kirin.Owner.handler owner ] (Kirin.get "/compute" compute :: pages))
+
+(* [fn owner], where [owner] is a domain that does nothing else. *)
+let with_owner ~env fn =
+  let owner, set_owner = Eio.Promise.create () in
+  let be_the_owner () =
+    Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+      Eio.Switch.run (fun sw ->
+        Eio.Promise.resolve set_owner (Kirin.Owner.here ~sw);
+        Eio.Fiber.await_cancel ()))
+  in
+  Eio.Fiber.first be_the_owner (fun () -> fn (Eio.Promise.await owner))
 
 let port_of = function
   | `Tcp (_, port) -> port
@@ -66,9 +97,11 @@ let () =
   in
   Kirin.Logger.configure ~min_level:Warn ();
   Eio_main.run @@ fun env ->
+  with_owner ~env @@ fun owner ->
   Eio.Switch.run @@ fun sw ->
   let secure, set_secure = Eio.Promise.create () in
   let plain, set_plain = Eio.Promise.create () in
+  let routes = routes owner in
   let serve ?tls http2 set_address () =
     let config = { Kirin.default_config with port = 0; http2 } in
     Kirin.run ~config ?tls ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env routes

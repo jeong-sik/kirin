@@ -14,6 +14,11 @@ type server = {
 
 type scheme = [ `Http | `Https ]
 
+type home = {
+  calls : Calls.t;
+  hold_server : (unit -> unit) -> bool;
+}
+
 (* What is found out about a request on its way, for all copies of it. *)
 type shared = {
   exchange : Exchange.t;
@@ -33,6 +38,7 @@ type t = {
   time : Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
+  home : home option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -75,13 +81,14 @@ let create ~server ~time ~exchange ~peer ~scheme ~headers ~body meth target =
     time;
     fork = run_now;
     timers = None;
+    home = None;
     params = [];
     rest = [];
     ctx = Hmap.empty;
     routing = not_yet_routed exchange;
   }
 
-let of_connection ?(server = no_server) ?exchange (r : Application.request) =
+let of_connection ?(server = no_server) ?exchange ?home (r : Application.request) =
   let exchange =
     match exchange with Some exchange -> exchange | None -> Exchange.make (Ip.of_peer r.peer)
   in
@@ -90,7 +97,7 @@ let of_connection ?(server = no_server) ?exchange (r : Application.request) =
     create ~server ~time:r.time ~exchange ~peer:r.peer ~scheme ~headers:r.head.headers
       ~body:r.body r.head.meth r.target
   in
-  { request with fork = (fun fn -> r.fork fn); timers = r.timers }
+  { request with fork = (fun fn -> r.fork fn); timers = r.timers; home }
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
 
@@ -193,6 +200,55 @@ module Private = struct
   let with_on_exception on_exception t =
     let on_exception exn backtrace = on_exception t exn backtrace in
     { t with routing = { t.routing with on_exception = Some on_exception } }
+
+  (* The limits, the connection and the server stay where they are. In one domain, none of
+     their functions lets another fiber in between. So what the handler gives them begins where
+     the handler is, at once, and the domain before only hears of it. *)
+  let moved ~sw ~to_:owner ~timers t =
+    match t.home with
+    | None -> t
+    | Some { calls = before; hold_server } ->
+      (* Only the domain before looks into [time]. For a limit inside of another one it is there
+         by the time that this domain gets to what is sent from here. *)
+      let rec time_there (time : Application.time ref) : Application.time =
+        let set seconds =
+          Calls.check_here owner;
+          Calls.send before (fun () -> !time.set seconds)
+        and inside fn =
+          let inner = ref Application.no_limit in
+          let count wait =
+            ignore (!time.inside (fun time -> inner := time; wait ()) : (unit, _) result)
+          in
+          Calls.stay owner (fun () -> fn (time_there inner)) ~held_by:before count
+          |> Option.to_result ~none:`Timeout
+        in
+        { set; inside }
+      in
+      let start fn hold = Calls.start ~sw owner fn ~held_by:before hold in
+      let hold_server fn =
+        (* What is left to say there is that the owner has ended before [fn]. *)
+        let hold wait = ignore (hold_server (Background.logged wait) : bool) in
+        Option.is_some (start fn hold)
+      in
+      let background = Background.run ~hold:hold_server ~held_by:"the server or the owner" in
+      let fork fn =
+        match start fn (fun wait -> ignore (t.fork wait : unit Eio.Promise.or_exn)) with
+        | Some result -> result
+        | None -> Eio.Promise.create_resolved (Error Calls.Gone)
+      in
+      let on_exception there exn backtrace =
+        Calls.run before (fun () ->
+          Crossing.from before ~timers:(fun _ -> t.timers) (there exn backtrace))
+      in
+      {
+        t with
+        server = { t.server with background };
+        time = time_there (ref t.time);
+        fork;
+        timers;
+        home = Some { calls = owner; hold_server };
+        routing = { t.routing with on_exception = Option.map on_exception t.routing.on_exception };
+      }
 
   let failure t = t.routing.shared.failure
   let set_failure failure t = t.routing.shared.failure <- failure

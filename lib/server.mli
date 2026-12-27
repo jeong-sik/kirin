@@ -6,9 +6,9 @@
       let () =
         Eio_main.run @@ fun env ->
         Eio.Switch.run @@ fun sw ->
-        match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
+        match Kirin_db.connect ~sw ~env "sqlite3:app.db" with
         | Ok db -> Kirin.run ~sw ~env ~port:8000 (routes db)
-        | Error e -> failwith (Kirin.Db.error_to_string e)
+        | Error e -> failwith (Kirin_db.error_to_string e)
     ]}
 
     {1:stopping Stopping}
@@ -54,7 +54,7 @@ type config = {
           every address. *)
   port : int;  (** 0 takes a free one, see [on_ready]. *)
   tls : Kirin_http.Secure.t option;
-      (** HTTPS, with a certificate: [Kirin_tls.server] in the library [kirin.tls] makes
+      (** HTTPS, with a certificate: [Kirin_tls.server] in the library [kirin-tls] makes
           it. A server has one port, so HTTP and HTTPS are two servers, see {!run}. *)
   http2 : http2;
   backlog : int;  (** Clients that wait to be accepted. *)
@@ -66,8 +66,8 @@ type config = {
   domains : int;
       (** How many domains, that is cores, run handlers. With more than one, two
           handlers can run at the very same time, and what they share needs a
-          lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
-          program. *)
+          lock. That includes every [ref] and [Hashtbl]. For state that belongs to
+          one domain there is {!Owner}. OCaml allows 128 in a program. *)
   max_connections : int;
       (** Open connections. At the limit new clients wait. Each WebSocket is a request too,
           and so is each event stream: for more of them than [max_requests], that one has to
@@ -145,7 +145,8 @@ val start :
 
     Until [run] returns, threads write the {!Logger}'s lines. A domain does not end before
     its threads, so when [run] is called in another one than the first, and nobody reads the
-    log, that domain has to wait for somebody who does.
+    log, that domain has to wait for somebody who does. So has the domain that waits for its
+    end, with all of its fibers.
 
     A program that opens the port again and again, until nobody else has it, can
     call [run] in a loop: between two calls the signals do what they did before.
@@ -213,6 +214,10 @@ val go_on : unit -> unit
     ]} *)
 val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
+(** [check config] is what {!run} begins with, for a program that calls {!serve}.
+    @raise Invalid_argument for a [config] that makes no sense, such as no domain. *)
+val check : config -> unit
+
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
     log nor signals. Of [config] it uses [tls], [http2], [max_connections], [max_requests],
@@ -220,10 +225,14 @@ val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel
-    [serve]. *)
+    [serve].
+
+    @param leaving says that [stop] will be resolved soon. It begins the time that
+    [notice] is for {!run}, and is [stop] itself unless it is given. *)
 val serve :
   ?config:config ->
   ?stop:unit Eio.Promise.t ->
+  ?leaving:unit Eio.Promise.t ->
   env:< clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
   socket:_ Eio.Net.listening_socket ->
   (Request.t -> Response.t) ->

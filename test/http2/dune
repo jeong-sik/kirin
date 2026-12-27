@@ -1,4 +1,4 @@
 ; The server that check.mjs lets programs of others talk to.
 (executable
  (name server)
- (libraries kirin kirin.tls eio eio_main))
+ (libraries kirin kirin-tls eio eio_main unix))
