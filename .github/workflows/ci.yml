@@ -102,11 +102,12 @@ jobs:
         pgbouncer -q -d "$dir/pgbouncer.ini"
         echo "KIRIN_TEST_PGBOUNCER=postgresql:///kirin_test?host=$dir&port=6432" >> "$GITHUB_ENV"
 
-    # Eio has two backends for Linux. The one for macOS also runs in containers that
-    # do not allow io_uring, as those of Docker by default.
+    # Eio has two backends for Linux. Both are named here: without a name it takes posix
+    # where io_uring is not allowed, and nobody would notice. posix is also the one for
+    # macOS, and for containers that do not allow io_uring, as those of Docker by default.
     - name: Run tests
       env:
-        EIO_BACKEND: ${{ matrix.ocaml-compiler == '5.2' && 'posix' || '' }}
+        EIO_BACKEND: ${{ matrix.ocaml-compiler == '5.2' && 'posix' || runner.os == 'Linux' && 'io-uring' || '' }}
       run: opam exec -- dune runtest -p kirin
 
     - name: Build documentation
