@@ -132,7 +132,8 @@ val answer : ?description:string -> Http.Status.t -> 'a Schema.t -> answer
 (** No body, as in {!Response.empty} and {!Response.redirect}. *)
 val empty : ?description:string -> Http.Status.t -> answer
 
-(** Everything else, such as ["text/csv"], or ["text/event-stream"] for {!Sse}. *)
+(** Everything else, such as ["text/csv"], ["image/*"] for any picture, or
+    ["text/event-stream"] for {!Sse}. *)
 val data : ?description:string -> content_type:string -> Http.Status.t -> answer
 
 (** An error that the reader should know about. The document says for each route that there
@@ -185,10 +186,11 @@ val route :
     Without them they are where the document has come from.
 
     Kirin has no page that shows the document to people. Swagger UI, Redoc, Scalar and the
-    like open its address.
+    like open its address, and [docs/API.md] has a route with one of them.
 
     {b What is not in it:} what a {!Schema.map} checks, what a middleware around the route
-    asks for or answers, and the headers of answers.
+    asks for or answers, how a {!Middleware.on_problem} writes errors, and the headers of
+    answers.
 
     @raise Invalid_argument for a {{!section:mistakes}mistake} in one of the routes. *)
 val document :
@@ -210,9 +212,9 @@ val to_json :
 
 (** {1 In tests} *)
 
-(** [differs routes req response] says in words in what [response] is something else than
-    the route of [req] has declared, and is [None] when it is the same. Around the router
-    of a test, every request of the test checks the document:
+(** [differs routes req response] says in words what [response] has that the route of [req]
+    has not declared, and is [None] when there is nothing. Around the router of a test, every
+    request of the test checks the document:
     {[
       let as_declared handler req =
         let response = handler req in
@@ -222,10 +224,16 @@ val to_json :
       let app = as_declared (Kirin.router routes)
     ]}
 
-    It compares the status, the type of the content, and a body of JSON. A
-    {!Response.problem} may always come. A body that is written while it is sent is not
-    looked at, because it may have no end. For a request without a route, and for a route
-    that has declared nothing, there is nothing to compare. *)
+    It compares the status, the type of the content, and a body of JSON with its schema.
+    What a middleware of the route has answered counts as well: a client gets it from this
+    route. These are no differences:
+    - any {!Response.problem}, because the document says that there can be one;
+    - a HEAD without a body, which the router sends to the route for GET;
+    - a 304 or a 206, which {!Conditional} makes of a 200 when a request asks for it.
+
+    A body that is written while it is sent is not looked at, because it may have no end, nor
+    is one that is compressed. For a request without a route, and for a route that has
+    declared nothing, there is nothing to compare. *)
 val differs : Router.route list -> Request.t -> Response.t -> string option
 
 (** {1:mistakes Mistakes}
@@ -234,16 +242,19 @@ val differs : Router.route list -> Request.t -> Response.t -> string option
     The text names the route.
 
     {b The functions for routes} do that for
-    - a second body, and any body for GET and HEAD;
-    - no answers at all, and two with the same status;
+    - a second body, and any body for GET, HEAD and TRACE;
     - a parameter that is read twice;
+    - no answers at all, two with the same status, and one that cannot be sent: a body with a
+      204, or a {!problem} with a status below 400;
     - a pattern with a star at the end. OpenAPI has nothing for it: such a route is made with
       {!Router.get}, and is not in the document;
-    - a field that OpenAPI cannot describe in its place: a {!Schema.file} outside of a form;
-      in the path, the query and the headers also one that can be [null]; a list in the path
-      or in a header, and one of objects in the query; a schema that is a plain text for one
-      value and JSON for another one, as {!Schema.any_of} can be; and a header that OpenAPI
-      describes elsewhere, which are [Accept], [Authorization], [Content-Type] and [Cookie].
+    - a field that OpenAPI cannot describe in its place. A {!Schema.file} can only be in a
+      form. A parameter or a field of a form cannot be [null], but it can be missing, see
+      {!Schema.optional_field}. In the path and in a header it cannot be a list, and in the
+      query no list of objects. And it has to be written in one way for all of its values: as
+      JSON if it is an object or a list, and otherwise as a plain text;
+    - the headers [Accept], [Authorization], [Content-Type] and [Cookie]. OpenAPI describes
+      them elsewhere.
 
     {b {!Router.router} and {!document}} compare the parameters of the pattern with those of
     {!path}. They are the first to know the prefixes of all scopes.

@@ -101,23 +101,27 @@ let document ?description ?servers ~title ~version routes =
 let route_of routes req =
   Option.bind (Request.route req) (fun pattern ->
     let with_method meth =
-      List.find_opt (fun route -> Router.meth route = meth && Router.pattern route = pattern) routes
+      List.find_opt
+        (fun route -> Router.meth route = meth && String.equal (Router.pattern route) pattern)
+        routes
     in
     match with_method (Request.meth req), Request.meth req with
     | None, `HEAD -> with_method `GET
     | route, _ -> route)
 
-let media_type (response : Response.t) =
+let sent_type (response : Response.t) =
   match response.body with
   | Problem _ -> Some Problem.json_type
   | String _ | Stream _ | Upgrade _ ->
     Option.map Header_value.main (Response.header "content-type" response)
 
-(* [declared] can be a range, such as [image/*]. *)
+(* What is declared can be a range, such as [image/*]. *)
 let is_in declared media_type =
-  let fits range name = range = "*" || range = name in
-  match String.split_on_char '/' (Header_value.main declared), String.split_on_char '/' media_type with
-  | [ main; sub ], [ sent_main; sent_sub ] -> fits main sent_main && fits sub sent_sub
+  let fits range name = String.equal range "*" || String.equal range name in
+  match
+    String.split_on_char '/' (Header_value.main declared), String.split_on_char '/' media_type
+  with
+  | [ kind; name ], [ sent_kind; sent_name ] -> fits kind sent_kind && fits name sent_name
   | _, _ -> false
 
 let refused_json (Any schema) text =
@@ -127,40 +131,59 @@ let refused_json (Any schema) text =
     (match Schema.decode schema json with
      | Ok _ -> None
      | Error errors ->
-       let words = List.map (fun error -> Schema.Error.summary [ error ]) errors in
-       Some (" with a body that its schema refuses: " ^ String.concat ", " words))
+       let in_words error = Schema.Error.summary [ error ] in
+       Some
+         (" with a body that does not fit its schema: "
+          ^ String.concat ", " (List.map in_words errors)))
 
-let content_differs declared (response : Response.t) =
-  let is_encoded = Http.Header.mem response.headers "content-encoding" in
-  match content_type declared, media_type response, response.body with
-  | None, _, (String "" | Upgrade _) -> None
-  | None, _, (String _ | Stream _ | Problem _) -> Some " with a body, and has declared none"
-  | Some expected, None, _ -> Some (Printf.sprintf " without a content type, and has declared %s" expected)
-  | Some expected, Some sent, _ when not (is_in expected sent) ->
-    Some (Printf.sprintf " with %s, and has declared %s" sent expected)
-  | Some _, Some _, String text when not is_encoded ->
-    (match declared with
-     | Json_content schema -> refused_json schema text
-     | Nothing | Other_content _ | Problem -> None)
-  | Some _, Some _, (String _ | Stream _ | Upgrade _ | Problem _) -> None
+let body_differs content (response : Response.t) =
+  match content, response.body with
+  | Nothing, (String "" | Upgrade _) -> None
+  | Nothing, (String _ | Stream _ | Problem _) -> Some " with a body, and has declared none"
+  | Json_content schema, String text when not (Http.Header.mem response.headers "content-encoding")
+    ->
+    refused_json schema text
+  | (Json_content _ | Other_content _ | Problem), (String _ | Stream _ | Upgrade _ | Problem _) ->
+    None
+
+let content_differs content response =
+  match media_type content, sent_type response with
+  | Some declared, Some sent when not (is_in declared sent) ->
+    Some (Printf.sprintf " with %s, and has declared %s" sent declared)
+  | Some declared, None ->
+    Some (Printf.sprintf " without a content type, and has declared %s" declared)
+  | Some _, Some _ | None, (Some _ | None) -> body_differs content response
+
+(* What a middleware such as {!Conditional} makes of a 200, for a request that asks for it. *)
+let is_for_a_condition status =
+  List.mem (Http.Status.to_int status)
+    [ Http.Status.to_int `Partial_content; Http.Status.to_int `Not_modified ]
 
 let answer_differs { answers; _ } req (response : Response.t) =
-  let code = Http.Status.to_int response.status in
-  let codes = List.map (fun { status; _ } -> Http.Status.to_int status) answers in
-  let declared = List.find_opt (fun { status; _ } -> Http.Status.to_int status = code) answers in
-  match declared, response.status with
-  | _ when code >= 400 && media_type response = Some Problem.json_type -> None
-  | None, (`Partial_content | `Not_modified) -> None
-  | None, _ ->
-    Some (", and has declared only " ^ String.concat ", " (List.map string_of_int codes))
-  | Some _, _ when Request.meth req = `HEAD -> None
-  | Some { content; _ }, _ -> content_differs content response
+  let code = Response.status_code response in
+  let declared =
+    List.find_map
+      (fun { status; content; _ } ->
+        if Http.Status.to_int status = code then Some content else None)
+      answers
+  in
+  let is_error = is_error response.status in
+  match declared with
+  | _ when is_error && sent_type response = Some Problem.json_type -> None
+  | None when is_for_a_condition response.status -> None
+  | None when not is_error ->
+    let codes = List.map (fun { status; _ } -> string_of_int (Http.Status.to_int status)) answers in
+    Some (", and has declared only " ^ String.concat ", " codes)
+  | Some _ | None when Request.meth req = `HEAD -> None
+  | Some content -> content_differs content response
+  | None -> content_differs Problem response
 
 let differs routes req response =
   Option.bind (route_of routes req) (fun route ->
     Option.bind (Router.Private.operation route) (fun operation ->
-      answer_differs operation req response
-      |> Option.map (fun how ->
-           Printf.sprintf "%s %S has answered %d%s"
-             (Http.Method.to_string (Router.meth route))
-             (Router.pattern route) (Response.status_code response) how)))
+      Option.map
+        (fun how ->
+          Printf.sprintf "%s %S has answered %d%s"
+            (Http.Method.to_string (Router.meth route))
+            (Router.pattern route) (Response.status_code response) how)
+        (answer_differs operation req response)))

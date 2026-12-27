@@ -85,6 +85,9 @@ let schema definitions (Operation.Any schema) : json =
 
 let content content_type members = member "content" (`Assoc [ (content_type, `Assoc members) ])
 
+(* A list as [name=1&name=2]. *)
+let as_name_and_value = member "style" (text "form") @ member "explode" (`Bool true)
+
 let place_name : Operation.place -> string = function
   | In_path -> "path"
   | In_query -> "query"
@@ -101,37 +104,52 @@ let parameter definitions (parameter : Operation.parameter) : json =
          (if is_required then member "required" (`Bool true) else []);
          (match written with
           | As_text -> as_schema
-          (* One [name=value] for each item. *)
-          | As_items -> member "style" (text "form") @ member "explode" (`Bool true) @ as_schema
+          | As_items -> as_name_and_value @ as_schema
           | As_json -> content Operation.json_type as_schema) ])
 
-(* https://spec.openapis.org/oas/v3.1.1.html#encoding-object: what a field needs one for.
-   Without it, a value whose schema has no type is binary. *)
-let encoding definitions ({ name; schema = Any schema; carried } : Operation.form_field) =
-  let has_type = List.mem_assoc "type" (Schema.Private.describe definitions schema) in
+(* Whether the keywords say of which type a value is, or an item of a list. *)
+let rec has_type keywords =
+  match List.assoc_opt "items" keywords with
+  | Some (`Assoc item) -> has_type item
+  | Some _ | None -> List.mem_assoc "type" keywords
+
+(* https://spec.openapis.org/oas/v3.1.1.html#encoding-object: only for a field that would be
+   taken for something else without it. One that has no type would be binary. *)
+let encoding definitions media_type ({ name; schema = Any schema; carried } : Operation.form_field) =
   object_unless_empty name
     (match carried with
      | One Upload | Each Upload -> []
      | One Json_text | Each Json_text -> member "contentType" (text Operation.json_type)
-     | Each Plain -> member "style" (text "form") @ member "explode" (`Bool true)
-     | One Plain -> if has_type then [] else member "contentType" (text "text/plain"))
+     (* In a part of a [multipart] body, it would put a [%20] in the place of each space. *)
+     | Each Plain when media_type = form_type -> as_name_and_value
+     | One Plain | Each Plain ->
+       if has_type (Schema.Private.describe definitions schema) then []
+       else member "contentType" (text "text/plain"))
 
-let is_upload ({ carried; _ } : Operation.form_field) =
+(* A file has no place in the other type of a form, and OpenAPI does not say how it has a
+   list of objects. *)
+let needs_multipart ({ carried; _ } : Operation.form_field) =
   match carried with
-  | One Upload | Each Upload -> true
-  | One (Plain | Json_text) | Each (Plain | Json_text) -> false
+  | One Upload | Each (Upload | Json_text) -> true
+  | One (Plain | Json_text) | Each Plain -> false
 
 let body definitions (body : Operation.body) =
   let content =
     match body with
     | Json_body described -> content Operation.json_type (member "schema" (schema definitions described))
     | Form_body { schema = described; fields } ->
-      let form =
-        member "schema" (schema definitions described)
-        @ object_unless_empty "encoding" (List.concat_map (encoding definitions) fields)
+      let form media_type =
+        ( media_type,
+          `Assoc
+            (member "schema" (schema definitions described)
+             @ object_unless_empty "encoding"
+                 (List.concat_map (encoding definitions media_type) fields)) )
       in
-      let types = if List.exists is_upload fields then [ multipart_type ] else [ form_type; multipart_type ] in
-      member "content" (`Assoc (List.map (fun content_type -> (content_type, `Assoc form)) types))
+      let types =
+        if List.exists needs_multipart fields then [ multipart_type ]
+        else [ form_type; multipart_type ]
+      in
+      member "content" (`Assoc (List.map form types))
   in
   member "requestBody" (`Assoc (member "required" (`Bool true) @ content))
 

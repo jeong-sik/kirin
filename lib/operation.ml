@@ -32,15 +32,6 @@ type content =
   | Problem
 
 type answer = { status : Http.Status.t; description : string option; content : content }
-
-let json_type = "application/json"
-
-let content_type = function
-  | Nothing -> None
-  | Json_content _ -> Some json_type
-  | Other_content content_type -> Some content_type
-  | Problem -> Some Problem.json_type
-
 type meth = [ `DELETE | `GET | `HEAD | `OPTIONS | `PATCH | `POST | `PUT | `TRACE ]
 
 type t = {
@@ -55,21 +46,26 @@ type t = {
   answers : answer list;
 }
 
+let json_type = "application/json"
+
+let media_type = function
+  | Nothing -> None
+  | Json_content _ -> Some json_type
+  | Other_content media_type -> Some media_type
+  | Problem -> Some Problem.json_type
+
+let is_error status = Http.Status.to_int status >= Http.Status.to_int `Bad_request
+
 let refuse (meth : meth) pattern why =
   let meth = Http.Method.to_string (meth :> Http.Method.t) in
   invalid_arg (Printf.sprintf "Kirin.Api: %s %S %s" meth pattern why)
 
-(* https://spec.openapis.org/oas/v3.1.1.html#components-object *)
-let check_credentials credentials =
-  let (Authorization name | Header name | Cookie name) = credentials in
-  let is_allowed = function
-    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '.' | '_' | '-' -> true
-    | _ -> false
-  in
-  if name = "" || not (String.for_all is_allowed name) then
+(* It becomes a part of a name under [components], like that of a schema. *)
+let check_credentials (Authorization name | Header name | Cookie name) =
+  if not (Pattern.matches Schema_type.definition_name name) then
     invalid_arg
-      (Printf.sprintf
-         "Kirin.Api.custom: %S has other characters than letters, digits, . _ and -" name)
+      (Printf.sprintf "Kirin.Api.custom: %S has other characters than letters, digits, . _ and -"
+         name)
 
 (* What OpenAPI has no words for *)
 
@@ -77,8 +73,7 @@ let only_forms_have_files = "has a file in it, and only a form can have one"
 
 let why_not : Schema.Private.obstacle -> string = function
   | Null ->
-    "can be null, which nobody can write there. For what may be missing there is \
-     Schema.optional_field"
+    "can be null, which nobody can write there. Schema.optional_field is for what may be missing"
   | Mixed -> "is a plain text for some of its values, and something else for others"
 
 let written place schema =
@@ -89,7 +84,8 @@ let written place schema =
     | Ok (One Json_text), (In_path | In_query | In_header) -> Ok As_json
     | Ok (Each Plain), In_query -> Ok As_items
     | Ok (Each Plain), (In_path | In_header) -> Error "is a list, and this place has one value"
-    | Ok (Each Json_text), (In_path | In_query | In_header) -> Error "is a list of objects"
+    | Ok (Each Json_text), (In_path | In_query | In_header) ->
+      Error "is a list of values that are JSON, and only a form can have one"
     | Ok (One Upload | Each Upload), (In_path | In_query | In_header) -> Error only_forms_have_files
     | Error obstacle, (In_path | In_query | In_header) -> Error (why_not obstacle)
 
@@ -109,14 +105,6 @@ let check_header_name name =
   else if List.mem (String.lowercase_ascii name) described_elsewhere then
     Error "is one that OpenAPI describes in another place"
   else Ok ()
-
-let is_media_type text =
-  match String.split_on_char '/' (Header_value.main text) with
-  | [ main; sub ] -> Kirin_http.Field.is_token main && Kirin_http.Field.is_token sub
-  | _ -> false
-
-(* RFC 9110, 6.4.1 *)
-let has_no_body code = code < 200 || code = 204 || code = 304
 
 (* Making one *)
 
@@ -181,8 +169,9 @@ let make meth ~pattern ?summary ?description ?(tags = []) ?id parts (answers : a
   let body =
     match List.filter_map body_of parts, meth with
     | [], _ -> None
-    | [ _ ], (`GET | `HEAD) -> refuse "reads a body, and a request with this method has none"
-    | [ body ], (`DELETE | `OPTIONS | `PATCH | `POST | `PUT | `TRACE) -> Some body
+    | [ _ ], (`GET | `HEAD | `TRACE) ->
+      refuse "reads a body, and a request with this method has none"
+    | [ body ], (`DELETE | `OPTIONS | `PATCH | `POST | `PUT) -> Some body
     | _ :: _ :: _, _ -> refuse "reads two bodies, and a request has one"
   in
   let check_answer { status; content; description = _ } =
@@ -191,14 +180,15 @@ let make meth ~pattern ?summary ?description ?(tags = []) ?id parts (answers : a
       refuse (Printf.sprintf "answers with %d, which is no status" code);
     match content with
     | Nothing -> ()
-    | Json_content _ | Other_content _ | Problem when has_no_body code ->
+    | (Json_content _ | Other_content _ | Problem)
+      when not (Kirin_http.Response.status_has_content status) ->
       refuse (Printf.sprintf "answers with a body and the status %d, which has none" code)
     | Json_content schema -> check_json (Printf.sprintf "the answer with %d" code) schema
-    | Other_content text ->
-      if not (is_media_type text) then
-        refuse (Printf.sprintf "answers with the content type %S, which is none" text)
+    | Other_content media_type ->
+      if not (Media_type.is_valid media_type) then
+        refuse (Printf.sprintf "answers with the content type %S, which is none" media_type)
     | Problem ->
-      if code < 400 then
+      if not (is_error status) then
         refuse (Printf.sprintf "answers with a problem and the status %d, which is no error" code)
   in
   if List.is_empty answers then refuse "does not say what it answers";

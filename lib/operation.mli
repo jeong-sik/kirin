@@ -51,8 +51,11 @@ type answer = { status : Http.Status.t; description : string option; content : c
 (** ["application/json"] *)
 val json_type : string
 
-(** The content type of an answer, and [None] when it has no body. *)
-val content_type : content -> string option
+(** [None] when there is no body. *)
+val media_type : content -> string option
+
+(** Whether a {!Response.problem} can have the status. *)
+val is_error : Http.Status.t -> bool
 
 (** {1 All of it} *)
 

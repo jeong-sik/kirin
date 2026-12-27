@@ -16,7 +16,7 @@ let is_text media_type =
 let is_ending ext =
   String.length ext > 1 && String.rindex_opt ext '.' = Some 0 && not (String.contains ext '/')
 
-let is_media_type text =
+let is_valid text =
   Kirin_http.Field.is_valid ("content-type", text)
   &&
   match String.split_on_char '/' (Header_value.main text) with
@@ -26,7 +26,7 @@ let is_media_type text =
 let add ~ext ?(compresses = false) content_type table =
   if not (is_ending ext) then
     invalid_arg (Printf.sprintf "Media_type.add: %S is not an ending such as \".css\"" ext);
-  if not (is_media_type content_type) then
+  if not (is_valid content_type) then
     invalid_arg (Printf.sprintf "Media_type.add: %S is not a type such as \"text/css\"" content_type);
   {
     by_ending = Endings.add (String.lowercase_ascii ext) content_type table.by_ending;

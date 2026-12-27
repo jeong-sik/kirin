@@ -470,7 +470,7 @@ module Private = struct
   let describe operation route =
     if route.pattern.has_star then
       Operation.refuse operation.Operation.meth route.pattern.text
-        "ends with a star, and OpenAPI has nothing for that. Make this one with Kirin.route";
+        "ends with a star, and OpenAPI has nothing for that. Make this one with Kirin.Router.route";
     { route with operation = Some operation }
 
   let operation route = route.operation
