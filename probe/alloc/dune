@@ -1,0 +1,3 @@
+(executable
+ (name alloc)
+ (libraries kirin eio eio_main))
