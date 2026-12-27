@@ -16,11 +16,11 @@ let alternate = function
     in
     merge same other
 
-let addresses (network : Network.t) ~allow (host : Url.host) =
+let addresses names ~allow (host : Url.host) =
   let found =
     match host with
     | Address address -> [ address ]
-    | Name name -> network.look_up name
+    | Name name -> Names.look_up names name
   in
   match found, List.filter allow found with
   | [], _ -> Error Error.Unknown_host
@@ -44,14 +44,15 @@ let attempt (network : Network.t) ~over ~port address use =
   with
   | Connected flow -> Ok (use flow)
   | Too_late -> Ok ()
-  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
-  | exception exn -> Error (Error.Cannot_connect exn)
+  | exception exn ->
+    Eio.Fiber.check ();
+    Error (Error.Cannot_connect exn)
 
-let connect network ~clock ~allow ~over (url : Url.t) use =
+let connect network ~names ~clock ~allow ~over (url : Url.t) use =
   let result = ref (Ok ()) in
   let addresses_in_time () =
     Eio.Fiber.first
-      (fun () -> addresses network ~allow url.host)
+      (fun () -> addresses names ~allow url.host)
       (fun () ->
         ignore (Eio.Promise.await over);
         Ok [])

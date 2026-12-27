@@ -3798,7 +3798,9 @@ let () =
 A program needs one client. Many fibers may use it at the same time, in every
 domain. It keeps up to 8 idle connections for each server and 64 in all, for 30
 seconds. It does not limit how many are in use: a program that asks one server a
-thousand things at once opens a thousand connections.
+thousand things at once opens a thousand connections. For these it looks up the name of
+the server once. Each look-up takes a thread, so at most 64 names are looked up at the
+same time, and the next one waits in line.
 
 ### Requests
 

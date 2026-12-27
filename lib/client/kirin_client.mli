@@ -37,9 +37,11 @@ type t
 (** [create ~sw ~env ()] is a client whose connections live in [sw]. When [sw] ends,
     requests that are still running return the error [Client_closed].
 
-    The operating system looks up the names of hosts. Each look-up takes a thread, also
-    when several requests ask for one name at the same time, and nothing can stop it. A
-    request does not wait longer for it than its limits say, but the end of [sw] does.
+    The operating system looks up the names of hosts, each in a thread that nothing can
+    stop. Requests that want the same name at the same time wait for one look-up. At most 64
+    names are looked up at the same time, in all clients together, and the next one waits in
+    line. A request does not wait longer for all this than its limits say, but the end of
+    [sw] waits for the threads.
 
     @param limits for every request that does not bring its own.
     @param trust who may vouch for [https] servers (default: {!Trust.system}).
