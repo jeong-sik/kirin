@@ -62,6 +62,9 @@ val clock : clock:_ Eio.Time.clock -> mono_clock:_ Eio.Time.Mono.t -> clock
 (** [within tracer ~clock fn]: a span in [fn] that is in no other one begins a trace. *)
 val within : tracer -> clock:clock -> (unit -> 'a) -> 'a
 
+(** [carried fn] is [fn], for which the span is the one of here wherever it is called. *)
+val carried : (unit -> 'a) -> unit -> 'a
+
 val span : ?kind:kind -> ?attributes:(string * value) list -> string -> (unit -> 'a) -> 'a
 val add : (string * value) list -> unit
 val set_error : string -> unit

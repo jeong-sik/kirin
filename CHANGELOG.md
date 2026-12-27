@@ -194,6 +194,7 @@ Source-incompatible changes and their migrations are listed in
 - **Template**: `render`, `html` and the `Kirin.template_*` functions take a `Yojson.Safe.t`, the type they name as their context. Before, a value of that type did not compile. (#164)
 
 ### Added
+- **Owner**: a program can leave its tables in one domain, without locks, while the server runs in others. `Kirin.Owner.run` calls a function where the tables are, and `Kirin.Owner.handler` does so with whole handlers. Time limits, the log and the traces go along. (#189)
 - **Metrics**: `kirin_unsent_responses` and `kirin_unsent_response_bytes` say how much waits for clients, and `kirin_requests_refused_total` how many requests got a 503 because the server had too much to do. (#188)
 - **Rate limit**: `Ratelimit.daily ~requests:40 ~at:(0, 0) ~utc_offset:9.` allows so many a day, and all of them come back at that time. (#187)
 - **Settings**: `Settings.from_environment` reads the settings of a program with a `Schema`, and ends it with a list of all that is missing or wrong. (#187)

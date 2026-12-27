@@ -85,6 +85,8 @@ let create ~sw ~tick ?(shrink_by = never_shorter) clock =
   Eio.Fiber.fork_daemon ~sw (fun () -> watch t);
   t
 
+let beside ~sw t = create ~sw ~tick:t.tick t.clock
+
 (* What the fiber sees as the reason when a limit cancels it. *)
 exception Limit_ended
 

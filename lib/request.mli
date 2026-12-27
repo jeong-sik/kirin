@@ -34,6 +34,7 @@ type t = private {
   time : Kirin_http.Application.time;
   fork : 'a. (unit -> 'a) -> 'a Eio.Promise.or_exn;
   timers : Kirin_http.Timers.t option;
+  home : Calls.t option;
   params : params;
   rest : string list;
   ctx : Hmap.t;
@@ -57,8 +58,10 @@ val make :
   t
 
 (** The request that a connection has read, for the server. [exchange] is what the
-    server has written down about it. *)
-val of_connection : ?server:server -> ?exchange:Exchange.t -> Kirin_http.Application.request -> t
+    server has written down about it. [home] leads to the domain of the connection, as long
+    as [server] works there. *)
+val of_connection :
+  ?server:server -> ?exchange:Exchange.t -> ?home:Calls.t -> Kirin_http.Application.request -> t
 
 (** [meth req] returns the HTTP method. *)
 val meth : t -> Http.Method.t
@@ -316,6 +319,11 @@ module Private : sig
   (** [with_on_exception fn req] gives [fn] always this [req]. Which middleware asks
       first is nothing that an application should notice. *)
   val with_on_exception : (t -> exn -> Printexc.raw_backtrace -> Response.t) -> t -> t
+
+  (** [moved ~to_:owner ~timers req] is [req] for a handler in the domain of [owner], when
+      its body has been read. [timers] are those of this domain. Nothing of a request of
+      {!make} belongs to a domain, so that one stays as it is. *)
+  val moved : to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

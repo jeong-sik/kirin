@@ -66,8 +66,8 @@ type config = {
   domains : int;
       (** How many domains, that is cores, run handlers. With more than one, two
           handlers can run at the very same time, and what they share needs a
-          lock. That includes every [ref] and [Hashtbl]. OCaml allows 128 in a
-          program. *)
+          lock. That includes every [ref] and [Hashtbl]. For state that belongs to
+          one domain there is {!Owner}. OCaml allows 128 in a program. *)
   max_connections : int;
       (** Open connections. At the limit new clients wait. Each WebSocket is a request too,
           and so is each event stream: for more of them than [max_requests], that one has to

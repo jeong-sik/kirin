@@ -18,6 +18,10 @@ type t
 val create :
   sw:Eio.Switch.t -> tick:float -> ?shrink_by:(unit -> float) -> _ Eio.Time.Mono.t -> t
 
+(** [beside ~sw t] is another group with the clock and the tick of [t], for the domain of
+    [sw]. *)
+val beside : sw:Eio.Switch.t -> t -> t
+
 (** Seconds on the clock of the group. *)
 val now : t -> float
 
