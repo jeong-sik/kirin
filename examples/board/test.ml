@@ -24,6 +24,12 @@ let with_board fn =
 let check_status name expected (answer : string Client.response) =
   Alcotest.(check int) name expected (Http.Status.to_int answer.status)
 
+let check_shows name part (answer : string Client.response) =
+  Alcotest.(check bool) name true
+    (match Str.search_forward (Str.regexp_string part) answer.body 0 with
+     | (_ : int) -> true
+     | exception Not_found -> false)
+
 (* {1 Somebody with a browser} *)
 
 let send visitor path fields =
@@ -88,11 +94,7 @@ let one_board () =
   let ann = log_in t "Ann" in
   let token = make_token ann in
   let on_the_page part =
-    let page = (T.ok (Client.get ann (origin ^ "/"))).body in
-    Alcotest.(check bool) (part ^ " is on the page") true
-      (match Str.search_forward (Str.regexp_string part) page 0 with
-       | _ -> true
-       | exception Not_found -> false)
+    check_shows (part ^ " is on the page") part (T.ok (Client.get ann (origin ^ "/")))
   in
   T.ok
     (Client.with_response ann `GET (origin ^ "/changes") (fun response ->
@@ -118,7 +120,7 @@ let who_may () =
   with_board @@ fun t ->
   let ann = log_in t "Ann" in
   let text = [ ("text", "Water the plants") ] in
-  check_status "a stranger" 401 (send (T.visitor t) "/tasks" text);
+  check_shows "a stranger has to log in" "Who are you?" (send (T.visitor t) "/tasks" text);
   let url = origin ^ "/tasks" in
   let forged = Client.post ann url ~body:(Client.form text) ~headers:(T.from_another_site ann url) in
   check_status "another site, with the cookie of Ann" 403 (T.ok forged);
