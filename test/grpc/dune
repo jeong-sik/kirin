@@ -1,4 +1,4 @@
 (test
  (name test_grpc)
  (package kirin-grpc)
- (libraries kirin kirin-grpc test_served alcotest grpc-direct-core))
+ (libraries kirin kirin-grpc test_observed alcotest grpc-direct-core))

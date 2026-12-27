@@ -34,6 +34,14 @@ let a_request ?(meth = "GET") path =
 let request t ?ends ?meth ?(more = []) stream path =
   fields t ?ends stream (a_request ?meth path @ more)
 
+(* In one piece, so the server knows all of them before it answers the first one. *)
+let requests t list =
+  send t (fun out ->
+    List.iter
+      (fun (stream, path) ->
+        Frame.fields out ~stream ~ends_stream:true (encoded t (a_request path)))
+      list)
+
 let data_frame ~ends stream s =
   let length = String.length s in
   let frame = Cstruct.create (Frame.header_size + length) in
@@ -72,7 +80,7 @@ let show t (stream, frame) =
 
 (* The frames since the last time. *)
 let news t =
-  Test_outbox.settle ();
+  C.settle t.c;
   List.map (show t) (Test_outbox.news t.c)
 
 let check name t expected = Alcotest.(check (list string)) name expected (news t)
@@ -142,7 +150,7 @@ let beginnings () =
     begins (fun t ->
       C.send t.c wire;
       check name t (first @ [ "0: going away after 0: PROTOCOL_ERROR" ]);
-      Alcotest.(check bool) "this side has ended" true (Option.is_some t.c.shut_down_at))
+      Alcotest.(check bool) "this side has ended" true (Option.is_some (C.ended_at t.c)))
   in
   refused "HTTP/1.1" "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
   refused "another frame first"
@@ -195,11 +203,11 @@ let responses () =
     | _ -> C.stream (fun _ -> ())
   in
   with_client respond @@ fun t ->
-  let written () = List.fold_left (fun sum (_, s) -> sum + String.length s) 0 t.c.writes in
-  let writes_before = List.length t.c.writes and written_before = written () in
+  let written () = List.fold_left (fun sum (_, s) -> sum + String.length s) 0 (C.writes t.c) in
+  let writes_before = List.length (C.writes t.c) and written_before = written () in
   request t 1 "/text";
-  Test_outbox.settle ();
-  Alcotest.(check int) "in one write" 1 (List.length t.c.writes - writes_before);
+  C.settle t.c;
+  Alcotest.(check int) "in one write" 1 (List.length (C.writes t.c) - writes_before);
   (match Test_outbox.news t.c with
    | (1, Ok (Fields { block; ends_stream = false; ends_block = true })) :: _ ->
      Alcotest.(check (list (pair string string)))
@@ -396,9 +404,7 @@ let forks () =
     else C.stream (fun send -> send "now"; send (Eio.Promise.await_exn result))
   in
   with_client ~limits:patient respond @@ fun t ->
-  request t 1 "/awaited";
-  request t 3 "/given-up";
-  request t 5 "/forgotten";
+  requests t [ 1, "/awaited"; 3, "/given-up"; 5, "/forgotten" ];
   check "what does not need it" t
     [
       "1: 200"; "3: 200"; "5: 200"; {|1: data "now"|}; {|3: data "now"|};
@@ -440,7 +446,7 @@ let large_body () =
           | Ok (Frame.Window n) -> sum + n
           | Ok _ | Error _ -> Alcotest.fail "something else than a window")
         0
-        (Test_outbox.settle ();
+        (C.settle t.c;
          Test_outbox.news t.c)
     in
     let allowed = allowed + more in
@@ -474,9 +480,7 @@ let windows () =
     C.text (if r.target.path = "/long" then "abcdef" else "ok")
   in
   with_client ~limits ~settings:[ Initial_window_size 3 ] respond @@ fun t ->
-  request t 1 "/long";
-  request t 3 "/";
-  request t 5 "/long";
+  requests t [ 1, "/long"; 3, "/"; 5, "/long" ];
   check "as much as it may" t
     [
       "1: 200"; "3: 200"; "5: 200"; {|1: data "abc"|}; {|3: data "ok", the end|};
@@ -674,7 +678,7 @@ let errors_of_the_connection () =
     write t;
     check name t [ Fmt.str "0: going away after 3: %s" code ];
     Alcotest.(check bool) (name ^ ": this side has ended") true
-      (Option.is_some t.c.shut_down_at);
+      (Option.is_some (C.ended_at t.c));
     check_endings t [ "GET /0 200 whole"; "GET /100 - the client left" ]
   in
   let frame name code head payload =
@@ -717,7 +721,7 @@ let fields_in_pieces () =
   Alcotest.(check bool) "it does not fit into two frames" true
     (String.length block > 2 * Frame.max_size);
   send t (fun out -> Frame.fields out ~stream:1 ~ends_stream:true block);
-  Test_outbox.settle ();
+  C.settle t.c;
   let size =
     List.fold_left
       (fun size (_, frame) ->
@@ -756,7 +760,7 @@ let with_a_response_that_has_left ~limits ~ends fn =
   send t (fun out ->
     Frame.fields out ~stream:1 ~ends_stream:ends (encoded t (a_request ~meth:"POST" "/"));
     Frame.fields out ~stream:3 ~ends_stream:true (encoded t (a_request "/long")));
-  Test_outbox.settle ();
+  C.settle t.c;
   Alcotest.(check bool) "the first response has arrived" true
     (Test_responses.contains (C.received t.c) (data_frame ~ends:true 1 "ok"));
   fn t
@@ -765,8 +769,8 @@ let room_after_a_response () =
   let third_after name ~ends expected =
     with_a_response_that_has_left ~limits:{ patient with streams = 2 } ~ends @@ fun t ->
     request t 5 "/";
-    Test_outbox.settle ();
-    C.take t.c max_int;
+    C.settle t.c;
+    C.take_only t.c max_int;
     Alcotest.(check (list string)) name expected
       (List.filter (String.starts_with ~prefix:"5: ") (news t))
   in
@@ -778,8 +782,8 @@ let frames_after_a_response () =
   let after what write ~says ~ending =
     with_a_response_that_has_left ~limits:patient ~ends:true @@ fun t ->
     write t;
-    Test_outbox.settle ();
-    C.take t.c max_int;
+    C.settle t.c;
+    C.take_only t.c max_int;
     let is_about_the_other = String.starts_with ~prefix:"3: " in
     Alcotest.(check (list string)) what
       (answered 1 "ok" @ says)
@@ -835,7 +839,7 @@ let floods () =
       request t !next "/100";
       reset t !next;
       (* Its handler has to end, or there is too much work. *)
-      Wire.settle ()
+      C.settle t.c
     done
   in
   (* The settings at the beginning count as well. *)
@@ -860,7 +864,7 @@ let check_flood name ?(limits = patient) once =
     for _ = 1 to times do
       next := !next + 2;
       once t !next;
-      Test_outbox.settle ()
+      C.settle t.c
     done;
     match List.rev (news t) with
     | last :: _ -> String.ends_with last ~suffix:": ENHANCE_YOUR_CALM"
@@ -873,7 +877,7 @@ let other_floods () =
   check_flood "wrong frames" (fun t id -> request t id "/100"; window t id 0);
   check_flood "frames for a request that is over" (fun t id ->
     request t id "/0";
-    Test_outbox.settle ();
+    C.settle t.c;
     data t id "a");
   check_flood "requests that break the rules" (fun t id -> fields t id [ ":method", "GET" ]);
   check_flood "more requests than allowed" ~limits:{ patient with streams = 1 } (fun t id ->
@@ -903,16 +907,11 @@ let answers_that_nobody_reads () =
   let ping = Test_frame.frame "060000000000" "3132333435363738" in
   let pings = String.concat "" (List.init 1000 (fun _ -> ping)) in
   for _ = 1 to 50 do C.send t.c pings done;
-  Test_outbox.settle ();
+  C.settle t.c;
   Alcotest.(check bool) "most of it is not read" true
-    (t.c.bytes_read < 25 * String.length pings);
-  C.take t.c max_int;
-  let rec await_all before =
-    Test_outbox.settle ();
-    let now = String.length (C.received t.c) in
-    if now > before then await_all now
-  in
-  await_all 0;
+    (C.bytes_read t.c < 25 * String.length pings);
+  C.take_only t.c max_int;
+  C.settle t.c;
   Alcotest.(check int) "later it is" (50 * 1000) (List.length (Test_outbox.news t.c))
 
 let idle () =
@@ -952,7 +951,7 @@ let at_the_last_moment () =
   let time_is_over =
     with_client ~limits waits @@ fun t ->
     t.c.sleep 30.;
-    fst (List.hd t.c.writes)
+    C.last_write t.c
   in
   let going_away = "0: going away after 0: NO_ERROR" in
   let is_refused nanoseconds =
@@ -1004,7 +1003,7 @@ let finishing () =
     check_closed "at once" 0. t);
   with_client ~limits:patient waits (fun t ->
     request t 1 "/5";
-    Test_outbox.settle ();
+    C.settle t.c;
     t.c.finish ();
     check "the last one is known" t [ "0: going away after 1: NO_ERROR" ];
     request t 3 "/0";
@@ -1049,14 +1048,14 @@ let finishing () =
 let the_client_leaves () =
   with_client ~limits:patient waits (fun t ->
     request t 1 "/100";
-    Test_outbox.settle ();
+    C.settle t.c;
     C.leave t.c;
     check_closed "at once" 0. t;
     Alcotest.(check (list string)) "how it ended" [ "GET /100 - the client left" ]
       (C.endings t.c));
   with_client ~limits:patient waits (fun t ->
     request t 1 "/100";
-    Test_outbox.settle ();
+    C.settle t.c;
     t.c.cancel ();
     ignore (C.await_closed t.c : float);
     Alcotest.(check (list string)) "a server that is cancelled" [ "GET /100 - stopped" ]
@@ -1067,7 +1066,7 @@ let lost () =
   let limits = { patient with write = 10. } in
   with_client ~limits waits @@ fun t ->
   request t 1 "/100";
-  Test_outbox.settle ();
+  C.settle t.c;
   C.take_only t.c 0;
   request t 3 "/0";
   check_closed "when it has waited" 10. t;
@@ -1245,7 +1244,7 @@ let anything =
     in
     List.iter take steps;
     t.c.sleep until_all_is_over;
-    Test_outbox.settle ();
+    C.settle t.c;
     let ending_of, goes = follow (Test_outbox.news t.c) in
     let check_whole stream =
       match ending_of stream with

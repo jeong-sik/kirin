@@ -211,7 +211,7 @@ let check_times name expected at =
 
 (* When the client has got something that contains [text]. *)
 let times_of text (c : C.t) =
-  List.rev c.writes |> List.filter (fun (_, bytes) -> T.contains bytes text) |> List.map fst
+  C.writes c |> List.filter (fun (_, bytes) -> T.contains bytes text) |> List.map fst
 
 (* -- a stream with an end --------------------------------------------------- *)
 
@@ -269,10 +269,10 @@ let heartbeats () =
 (* The function returns while the client has taken only a part of a heartbeat. *)
 let half_a_heartbeat () =
   with_client (fun ~sleep _ -> Sse.stream (fun _ -> sleep 20.)) @@ fun c ->
-  c.room <- 2;
+  C.take_only c 2;
   c.sleep 30.;
   Alcotest.(check bool) "not yet" false (response c).complete;
-  C.take c 1000;
+  C.take_only c 1000;
   c.sleep 1.;
   let { text; complete; _ } = response c in
   Alcotest.(check string) "the rest of it" ":\n\n" text;
@@ -427,13 +427,13 @@ let a_slow_client () =
   let version = ref 0 in
   let snapshot () = [ Sse.event "state" (string_of_int !version) ] in
   follow ~snapshot hub @@ fun c ->
-  c.room <- 0;
+  C.take_only c 0;
   for i = 1 to 20 do
     version := i;
     Hub.publish hub i;
     c.sleep 1.
   done;
-  C.take c max_int;
+  C.take_only c max_int;
   c.sleep 1.;
   version := 21;
   Hub.publish hub 21;
@@ -490,11 +490,11 @@ let the_server_stops () =
 let together () =
   let hub = Hub.create () in
   follow hub @@ fun c ->
-  let before = List.length c.writes in
+  let before = List.length (C.writes c) in
   publish_all hub 1 100;
   c.sleep 1.;
   check_events "all of them" (new_state @ numbers 1 100) c;
-  Alcotest.(check int) "in one write" 1 (List.length c.writes - before)
+  Alcotest.(check int) "in one write" 1 (List.length (C.writes c) - before)
 
 (* A thousand messages of a kilobyte wait for this client, and the others are
    served meanwhile. *)
@@ -513,7 +513,7 @@ let taking_turns () =
   @@ fun c ->
   C.send c (C.request ~headers:[ "Last-Event-ID", id ] "/events");
   while String.length (C.received c) < 1_000_000 do Eio.Fiber.yield () done;
-  let largest = List.fold_left (fun n (_, bytes) -> max n (String.length bytes)) 0 c.writes in
+  let largest = List.fold_left (fun n (_, bytes) -> max n (String.length bytes)) 0 (C.writes c) in
   Alcotest.(check bool) (Printf.sprintf "%d bytes at a time" largest) true (largest < 20_000);
   Alcotest.(check bool) (Printf.sprintf "%d turns for others" !turns) true (!turns > 50)
 

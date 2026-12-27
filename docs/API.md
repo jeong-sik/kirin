@@ -38,6 +38,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Rate Limiting](#rate-limiting)
 - [Database](#database)
 - [Background Work](#background-work)
+- [Testing](#testing)
 - [React Integration](#react-integration)
 
 ---
@@ -53,6 +54,7 @@ into `libraries` in the `dune` file, and the module has the same name with an un
 | `kirin` | `Kirin` | the server, and everything below that names no other package |
 | `kirin-tls` | `Kirin_tls` | [HTTPS](#https) |
 | `kirin-client` | `Kirin_client` | [requests to other servers](#http-client) |
+| `kirin-testing` | `Kirin_testing` | [the tests of an application](#testing), without sockets |
 | `kirin-oauth` | `Kirin_oauth` | [logins at other sites](#login-with-another-site), [JSON Web Tokens](#json-web-tokens) |
 | `kirin-db` | `Kirin_db` | [PostgreSQL and SQLite](#database), migrations, [sessions in a table](#stores) |
 | `kirin-postgresql` | `Kirin_postgresql` | the driver for PostgreSQL, and the codes of its errors |
@@ -129,7 +131,8 @@ a loop that takes jobs.
 leaves the signals alone then.
 
 `Kirin.Server.serve ~env ~socket handler` serves on a socket that you are
-listening on already.
+listening on already. It leaves signals and [the times of a stop](#stopping) to the
+caller, who has `~leaving` and `~stop` for that.
 
 ### Configuration
 
@@ -514,7 +517,9 @@ let app owner =
   connection. Leave files outside: over HTTP/2 only a few responses at a time get their next
   piece, and one that waits for the owner would keep the others waiting.
 - `Request.background` and `Request.fork` begin their function at the owner, at once. Nobody
-  comes in between there either.
+  comes in between there either, nor around a middleware that looks at the response.
+- An `on_exception` of the router outside is called in the domain of the connection, also for
+  an exception of a handler at the owner. It gets the request of there.
 - A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
   that needs the state; around it, `Kirin.Owner.handler` is a 500.
 
@@ -664,6 +669,15 @@ Every line that is written while a request is served has its id: in a view, in t
 of a stream, in `Request.fork` and `Request.background`. The response has it as
 `X-Request-Id`, so somebody who reports a problem can name it. `Request.id req` is random,
 or it is the one that a [proxy](#behind-a-proxy) has given.
+
+What a handler raises is there as an error. OCaml does not record where that was, unless the
+program asks for it. Then the log says it too, in all `domains` of the server:
+
+```ocaml
+let () = Printexc.record_backtrace true
+```
+
+Before OCaml 5.5, a domain that the program starts itself has to ask for it again.
 
 A message is one line, whatever a client has put into it. No request waits for the one who
 reads the log. When 8 MiB wait for them, lines are left out, and a line says how many. That
@@ -1333,7 +1347,8 @@ let app = Kirin.router ~on_exception routes
 ```
 
 A test calls the handler of the application like any other function, and gets the
-exception too. `Kirin.Server.answer app req` is what a client gets.
+exception too. `Kirin.Server.answer app req` is what a client gets, see
+[Testing](#testing).
 
 ### Redirects
 
@@ -3247,7 +3262,8 @@ let last_release client req =
     Kirin.problem `Bad_gateway
 ```
 
-`examples/http_client` reads such an answer with a `Schema`.
+[`examples/http_client`](../examples/http_client/app.ml) reads such an answer with a
+`Schema`.
 
 An identifier from outside goes through `Url.encode`, and values for the query go into
 `~query`. A URL that two programs may read in two ways is refused: `..` in the path, a
@@ -3298,8 +3314,8 @@ once: GET, HEAD, OPTIONS, TRACE, PUT and DELETE.
 than once then: a service that takes payments wants an identifier for that, often in the
 field `Idempotency-Key`. Another try follows the statuses 429, 502, 503 and 504, and an
 error before the head of a response was complete. The pauses are half a second at first,
-then twice as long each time, less a part by chance. `Retry-After` makes them longer. A
-pause that does not fit into `whole` is not made.
+then twice as long each time, less a part by chance, which `create ~random` can choose.
+`Retry-After` makes them longer. A pause that does not fit into `whole` is not made.
 
 ### Redirects
 
@@ -3311,6 +3327,30 @@ the request may have gone out without TLS already. `~redirects:5` follows up to 
   header fields but `Accept`, `Accept-Encoding`, `Accept-Language` and `User-Agent`. The
   others may be a secret for the first server.
 - It never leads from `https` to `http`.
+
+### Cookies
+
+A client keeps no cookies. `with_cookies` makes another one that does, for one user of
+other servers:
+
+```ocaml
+let messages client ~name ~password =
+  let user = Client.with_cookies client in
+  let fields = Client.form [ "name", name; "password", password ] in
+  match Client.post user "https://forum.example.com/login" ~body:fields with
+  | Ok _ -> Client.get user "https://forum.example.com/messages"
+  | Error error -> Error error
+```
+
+It keeps the rules of browsers about domains, paths, `Secure`, `SameSite` and expiry, in
+memory only. A request is like one for an address that somebody has typed, so all cookies go
+along. It is one of another site when a redirect between two sites has led to it: then a
+cookie with `SameSite=Strict` stays here, and one with `Lax` or without the attribute goes
+along only when the method reads, such as GET.
+
+There is no list of domains such as `co.uk` in it, under which anybody can have a name.
+`a.co.uk` and `b.co.uk` are one site here, and one can set a cookie for the other. So give
+servers that do not trust each other two clients.
 
 ### Bodies as They Come
 
@@ -4787,6 +4827,269 @@ Work of a schedule that runs every few seconds takes a row with
 transaction. Several processes can do so at the same time, and each gets other rows. When a
 process ends between the work and the end of the transaction, the row is still there, and
 the work is done twice. So do it in a way that does no harm then.
+
+---
+
+## Testing
+
+A handler is a function, so a test can call it:
+
+```ocaml
+let a_page () =
+  let answer = Kirin.Server.answer app (Kirin.Request.make `GET "/users/7") in
+  assert (Kirin.Response.status_code answer = 200);
+  assert (Kirin.Response.body_to_string answer = "user 7")
+```
+
+`answer` is what a client gets, also when the handler raises. With `app req` alone the
+test gets the exception.
+
+`Kirin_testing`, in the package `kirin-testing`, is for the rest: several requests that
+belong together, time, streams, WebSockets, other servers, and what happens on a
+connection. Only tests need it: in `dune-project` it is `(kirin-testing :with-test)`, and
+in a `dune` file only their stanza names it:
+
+```lisp
+(test
+ (name test_shop)
+ (libraries shop kirin-testing alcotest))
+```
+
+### A Network in Memory
+
+```ocaml
+module Client = Kirin_client
+module T = Kirin_testing
+
+let a_login () =
+  T.run @@ fun t ->
+  T.serve t "https://accounts.example" fake_accounts;
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let ann = T.visitor t in
+  let fields = Client.form [ "name", "ann" ] in
+  let page = T.ok (Client.post ann "http://localhost/login" ~body:fields ~redirects:1) in
+  assert (page.body = "Hello, ann");
+  T.sleep t (31. *. 86_400.);
+  let page = T.ok (Client.get ann "http://localhost/") in
+  assert (page.status = `See_other)
+```
+
+`serve` makes a handler the server at an address. `client` and `visitor` are clients as
+in [HTTP Client](#http-client), which find it there. Between them is what a program has
+in production: the server with its limits, HTTP as bytes, and the client. Only the
+network and the clock are made for the test.
+
+| | |
+|---|---|
+| `T.client t` | a program that asks |
+| `T.visitor t` | somebody with a browser, which keeps cookies |
+| `T.visitor (T.from "203.0.113.7" t)` | the same from another address |
+| `~headers:(T.from_the_site_itself url)` | what a browser adds to a form that the site of `url` sends to itself |
+| `~headers:(T.from_another_site ann url)` | the same for a form that a page of another site sends |
+| `T.ok result` | the response, or an exception with the text of the error |
+
+Nobody else is there. A request to a server that the test has not made is the error
+`Unknown_host`, and nothing leaves the program. What goes wrong is an exception, so every
+test framework can run such a function.
+
+After a login over another site a visitor does what a browser does: the request for the
+first page has no cookie with `SameSite=Strict`, because the other site has led there.
+
+`from_another_site` adds all cookies of the visitor, also those that a browser leaves out
+because of their `SameSite`. Without them the application would not know who that is, and
+refuse the form for that reason alone. So this is a test of what else protects, such as
+[`Cross_origin.protect`](#requests-from-other-sites).
+
+### Time
+
+The clock goes on when everybody waits. So the month above takes no time, and neither
+does a limit that a test waits for.
+
+A test that waits for something that never comes ends too, with an exception: when a week
+has passed on the clock without a `T.sleep` of the test.
+
+In `run`, everything that was due until then has happened when `T.sleep` returns.
+`T.sleep t 0.` is for work that begins after a response:
+
+```ocaml
+let a_mail () =
+  T.run @@ fun t ->
+  let mails = ref [] in
+  let sign_up req =
+    Kirin.Request.background req (fun () -> mails := "Welcome" :: !mails);
+    Kirin.empty `Accepted
+  in
+  T.serve t "http://localhost" sign_up;
+  ignore (T.ok (Client.get (T.client t) "http://localhost/"));
+  T.sleep t 0.;
+  assert (!mails = [ "Welcome" ])
+```
+
+When nobody knows how long the work takes, `T.wait_until t (fun () -> !mails <> [])` waits
+for it, and raises after a minute without it, or after `~within` seconds. Do not write a
+loop for this. One with `T.sleep` never ends when nothing comes, because a test may sleep as
+long as it wants to. In one with `Eio.Fiber.yield` the clock stands still.
+
+The pauses before another try of a client (`~retries`) are chosen by chance. `T.client`
+chooses the same ones in every run.
+
+A handler that waits for something needs an event loop, also without a server:
+`T.run (fun _ -> Kirin.Server.answer app request)`.
+
+### Other Servers
+
+A handler plays the servers that an application asks, and the test decides how they fail:
+
+```ocaml
+let accounts_that_fail () =
+  T.run @@ fun t ->
+  T.serve t "https://accounts.example" (fun _ -> Kirin.problem `Service_unavailable);
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let log_in () =
+    let fields = Client.form [ "name", "ann" ] in
+    T.ok (Client.post (T.client t) "http://localhost/login" ~body:fields)
+  in
+  assert ((log_in ()).status = `Bad_gateway);
+  T.stop t "https://accounts.example";
+  assert ((log_in ()).status = `Bad_gateway)
+```
+
+For this the application takes its client as an argument, as `My_app.routes` does.
+[`examples/http_client`](../examples/http_client/test.ml) is a program with such tests.
+
+A handler always speaks HTTP. With `serve_by_hand` the test writes the bytes itself, so an
+answer can also be cut, be nonsense, or never come:
+
+```ocaml
+let half_a_name () =
+  T.run @@ fun t ->
+  T.serve_by_hand t "https://accounts.example" (fun flow ->
+    Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nan" flow);
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let fields = Client.form [ "name", "ann" ] in
+  let page = T.ok (Client.post (T.client t) "http://localhost/login" ~body:fields) in
+  assert (page.status = `Bad_gateway)
+```
+
+The function gets every connection, below HTTP and inside of TLS, and the connection is
+closed when it returns. `fun _ -> Eio.Fiber.await_cancel ()` is a server that never
+answers.
+
+`stop` ends a server as a signal does, with the `notice` and the `grace` of its config, and
+one by hand at once. When it returns, nothing of the server runs any more, so a test can
+look at what it did last, or start it anew.
+
+### WebSockets
+
+```ocaml
+let an_echo () =
+  T.run @@ fun t ->
+  T.serve t "http://localhost" (fun req ->
+    Kirin.Websocket.upgrade req (fun ws -> Kirin.Websocket.iter (Kirin.Websocket.send ws) ws));
+  let ws = T.Websocket.connect t "ws://localhost/" in
+  T.Websocket.send ws (Text "hello");
+  assert (T.Websocket.receive ws = Some (Text "hello"));
+  T.stop t "http://localhost";
+  assert (T.Websocket.closed ws = (1001, ""))
+```
+
+`connect ~visitor:ann` sends the cookies of a visitor, who also keeps those of the answer. A
+page at another address is `connect (T.from "203.0.113.7" t)`. `vanish` is a page that
+answers nothing any more, not even a ping.
+
+The exception `Refused` has the answer of a server that does not open the WebSocket. It also
+comes for a 101 with which a browser would not open it, for example because the page has
+asked for a subprotocol with `~protocols`, and the server has chosen none.
+
+### Byte by Byte
+
+A client that is slow, leaves in the middle or speaks no HTTP:
+
+```ocaml
+let half_a_request () =
+  T.run @@ fun t ->
+  T.serve t "http://localhost" (fun _ -> Kirin.text "hello");
+  let c = T.Connection.connect t "http://localhost" in
+  T.Connection.send c "GET / HT";
+  let start = T.now t in
+  assert (T.Connection.await_closed c >= start +. Kirin.Limits.default.head);
+  assert (String.starts_with ~prefix:"HTTP/1.1 408 " (T.Connection.received c))
+```
+
+`leave` and `reset` end the connection, and with `take_only c 1000` the client takes a
+thousand more bytes and then no more.
+
+### With Files and Databases
+
+In `run`, Eio has no files, sockets, processes and threads. A call that needs them raises
+`Effect.Unhandled`, which is a 500 when a handler does it. `create` is the same network in
+an event loop that has them:
+
+```ocaml
+let a_new_user () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let db = Result.get_ok (Kirin_db.connect ~sw ~env "sqlite3::memory:") in
+  My_app.create_tables db;
+  let t = T.create ~sw ~env () in
+  T.serve t "http://localhost" (My_app.routes db);
+  let fields = Client.form [ "name", "ann" ] in
+  let answer = T.ok (Client.post (T.client t) "http://localhost/users" ~body:fields) in
+  assert (answer.status = `Created)
+```
+
+The time is the real one there: a limit of a minute takes a minute, and nobody ends a test
+that waits for ever. `T.sleep` does nothing but wait, so what was due may still be on its
+way when it returns. `T.wait_until` works there too.
+
+### On a Real Port
+
+A browser or `curl` cannot come into a network in memory. For them the server of a test
+listens as in production. With port 0 it gets a free one, and `on_ready` says which:
+
+```ocaml
+let on_a_real_port () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let address, set_address = Eio.Promise.create () in
+  let stop, set_stop = Eio.Promise.create () in
+  let server () =
+    Kirin.run app ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env
+  in
+  let test () =
+    match Eio.Promise.await address with
+    | `Unix _ -> assert false
+    | `Tcp (_, port) ->
+      let url = Printf.sprintf "http://localhost:%d/users/7" port in
+      let page = T.ok (Client.get (Client.create ~sw ~env ()) url) in
+      assert (page.body = "user 7");
+      Eio.Promise.resolve set_stop ()
+  in
+  Eio.Fiber.both server test
+```
+
+### What Is Different from Production
+
+- `Unix.gettimeofday ()` is the time of the computer. `Kirin.Time_compat.now ()` is the one
+  of the test, and in a server the real one.
+- A `Kirin.Cache` has the clock of the computer too, unless it is made with
+  `~clock:(T.env t)#mono_clock`. The caches of pages that Angular, Astro, Qwik, Svelte and
+  Vue have rendered always have it, and so do the times in the log.
+- In `t` a read gets what one write has left there. A real network cuts and joins where it
+  likes. `T.client (T.in_pieces 1 t)` is a client with which every byte comes alone, in both
+  directions.
+- When a response stops in the middle, a client of HTTP/1.0 without TLS cannot tell it from
+  the end. So Kirin resets the connection in production. A `T.Connection` does not see that:
+  such a response looks complete there.
+- A visitor keeps cookies as a browser does. In everything else it is a program: it sends
+  no `Origin` and no `Sec-Fetch-Site` of its own, asks for no compression, speaks HTTP/1.1
+  and has no cache.
+- No signal comes in `run`, so `Kirin.Schedule.run ~env:(T.env t)` needs its `~stop` there.
+  In a daemon of `T.switch t` it ends with the test.
+- What an application keeps in a global variable is still there in the next test. What
+  `routes ()` makes is new for each.
+- There is one domain, whatever `domains` says in the config of a server. What `T.env t`
+  runs in another one runs in this one. So a test does not see a mistake that needs two.
 
 ---
 

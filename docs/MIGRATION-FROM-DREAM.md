@@ -502,6 +502,46 @@ match Kirin_client.get client url with
 **차이점:** 시간 제한이 처음부터 있습니다. 응답을 다 받기까지 20초이고, `~limits` 로 바꿉니다.
 리다이렉트는 `~redirects:5` 라고 적어야 따라갑니다.
 
+## 테스트
+
+### Dream
+```ocaml
+let response = Dream.test app (Dream.request ~target:"/users/7" "") in
+assert (Dream.status response = `OK)
+```
+
+### Kirin
+```ocaml
+let answer = Kirin.Server.answer app (Kirin.Request.make `GET "/users/7") in
+assert (Kirin.Response.status_code answer = 200)
+```
+
+**차이점:** 핸들러가 기다리는 일이 없으면 이벤트 루프도 필요 없습니다. 핸들러가 예외를 던지면
+클라이언트가 받을 500 응답이 나옵니다.
+
+요청이 여러 번 이어지는 테스트에는 `kirin-testing` 이 있습니다. 핸들러가 메모리 안의 네트워크에서
+서버가 되고, `kirin-client` 가 그 서버에 묻습니다. 서버와 클라이언트는 실제로 쓰는 것 그대로이고,
+네트워크와 시계만 테스트용입니다. 그래서 쿠키, 시간 제한, 스트림, WebSocket 도 테스트할 수 있습니다.
+
+```ocaml
+module Client = Kirin_client
+module T = Kirin_testing
+
+let a_login () =
+  T.run @@ fun t ->
+  T.serve t "https://accounts.example" fake_accounts;          (* 다른 서버는 테스트가 흉내 냅니다 *)
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let ann = T.visitor t in                                     (* 쿠키를 간직합니다 *)
+  let fields = Client.form [ "name", "ann" ] in
+  let page = T.ok (Client.post ann "http://localhost/login" ~body:fields ~redirects:1) in
+  assert (page.body = "Hello, ann");
+  T.sleep t (31. *. 86_400.);                                  (* 한 달이 바로 지나갑니다 *)
+  let page = T.ok (Client.get ann "http://localhost/") in
+  assert (page.status = `See_other)
+```
+
+자세한 설명은 [API 문서의 Testing 장](./API.md#testing)에 있습니다.
+
 ## 마이그레이션 체크리스트
 
 - [ ] `dream` → `kirin` 의존성 변경, 필요하면 `kirin-tls`·`kirin-db` 등 추가
@@ -518,6 +558,7 @@ match Kirin_client.get client url with
 - [ ] DB 레이어 재검토 (Lwt → Eio)
 - [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
 - [ ] `cohttp-lwt-unix` 클라이언트 → `kirin-client`
+- [ ] `Dream.test` → `Kirin.Server.answer`, 요청이 이어지는 테스트는 `kirin-testing`
 
 ## 점진적 마이그레이션
 

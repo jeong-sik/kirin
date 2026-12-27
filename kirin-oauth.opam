@@ -23,12 +23,8 @@ depends: [
   "alcotest" {>= "1.7.0" & with-test}
   "fmt" {with-test}
   "bigstringaf" {with-test}
-  "cstruct" {with-test}
   "decompress" {with-test}
   "http" {with-test}
-  "mtime" {with-test}
-  "qcheck-core" {>= "0.90" & with-test}
-  "qcheck-alcotest" {>= "0.90" & with-test}
   "odoc" {with-doc}
 ]
 build: [

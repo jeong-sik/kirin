@@ -327,4 +327,3 @@ module Schema = Schema
 module Settings = Settings
 module Xml = Xml
 module Input = Input
-module Testing = Testing

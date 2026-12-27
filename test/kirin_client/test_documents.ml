@@ -51,6 +51,13 @@ let last_release client req =
 
 let patient = { Client.Limits.default with whole = 120. }
 
+let messages client ~name ~password =
+  let user = Client.with_cookies client in
+  let fields = Client.form [ "name", name; "password", password ] in
+  match Client.post user "https://forum.example.com/login" ~body:fields with
+  | Ok _ -> Client.get user "https://forum.example.com/messages"
+  | Error error -> Error error
+
 let save client url path =
   Client.with_response client `GET url (fun response ->
     match response.status with
@@ -116,6 +123,18 @@ let handlers () =
     let get path = Kirin.Server.answer app (Kirin.Request.make `GET path) in
     check_response "a release" (200, Some "{}") (get "/releases/a/b%2Fc");
     check_response "none" (404, None) (get "/releases/a/c"))
+
+let forum () =
+  let log_in req =
+    let answer = Kirin.text (Kirin.Request.body req) in
+    Kirin.Response.add_header "Set-Cookie" "user=ann; Secure; HttpOnly" answer
+  in
+  let messages_of req = Kirin.text (Option.value (Kirin.header "cookie" req) ~default:"") in
+  Kirin_testing.run @@ fun t ->
+  Kirin_testing.serve t "https://forum.example.com"
+    (Kirin.router [ Kirin.post "/login" log_in; Kirin.get "/messages" messages_of ]);
+  let result = messages (Kirin_testing.client t) ~name:"ann" ~password:"secret" in
+  check_outcome "with the cookie" (Ok (200, "user=ann")) result
 
 let language_model () =
   let answer (c : connection) (request : request) =
@@ -224,6 +243,7 @@ let files_and_addresses () =
 let tests =
   [
     Alcotest.test_case "handlers" `Quick handlers;
+    Alcotest.test_case "a forum" `Quick forum;
     Alcotest.test_case "a language model" `Quick language_model;
     Alcotest.test_case "a collector of spans" `Quick a_collector;
     Alcotest.test_case "a login" `Quick login;

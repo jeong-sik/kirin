@@ -13,8 +13,8 @@ A handler is a function from a request to a response, without promises or monads
 - MCP, for programs that work with language models
 
 These parts need more libraries, so they are packages of their own: kirin-tls,
-kirin-client, kirin-oauth, kirin-db, kirin-postgresql, kirin-graphql, kirin-grpc,
-kirin-webrtc and kirin-browser."""
+kirin-client, kirin-testing, kirin-oauth, kirin-db, kirin-postgresql, kirin-graphql,
+kirin-grpc, kirin-webrtc and kirin-browser."""
 maintainer: ["Seungji Park <yousleepwhen@gmail.com>"]
 authors: ["Seungji Park <yousleepwhen@gmail.com>"]
 license: "MIT"
