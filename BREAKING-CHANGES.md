@@ -2639,7 +2639,7 @@ io_field "users" ~typ:(non_null user_connection)
 
 ### GraphQL: routes in the router, and checks before anything runs
 
-`Kirin_graphql` runs operations itself (#GRAPHQL_PR). Before, the library `graphql` did, and it
+`Kirin_graphql` runs operations itself (#199). Before, the library `graphql` did, and it
 finds a mistake only when the execution gets there. Types, fields and arguments are written as
 before. Around them this has changed:
 
