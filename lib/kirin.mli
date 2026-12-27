@@ -180,7 +180,6 @@ val run :
       clock : _ Eio.Time.clock ;
       mono_clock : _ Eio.Time.Mono.t ;
       domain_mgr : _ Eio.Domain_manager.t ;
-      fs : Eio.Fs.dir_ty Eio.Path.t ;
       .. > ->
   handler ->
   unit

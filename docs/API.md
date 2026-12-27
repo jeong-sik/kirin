@@ -370,9 +370,25 @@ let app = Kirin.router (Kirin.Health.routes health @ routes)
 The checks run at the same time, each of them once for all who ask while it runs. One
 that has no answer within half a second is `Unhealthy`; `create ~within` changes that.
 
-A server that has [too much to do](#too-much-to-do) refuses such a request like any other.
-For a load balancer that is the right answer. But Kubernetes ends a program that is not
-live, and all of its requests with it. So give the probes a server of their own. It has
+A load balancer asks every few seconds, and it asks for the address of the machine. It
+takes a 421 of [`hosts`](#host-names) or a 429 of [`rate_limit`](#rate-limiting) for a
+server that is not well. So put these two around the other routes only:
+
+```ocaml
+let app =
+  Kirin.router
+    (Kirin.Health.routes health
+     @ Kirin.through
+         [ Kirin.hosts [ "example.com" ]; Kirin.rate_limit 300 ~per:60. ]
+         routes)
+```
+
+The first one of the list is the outer one, so a request for another host does not use up
+the limit either. A path without a route gets its 404 from the router, and does not count.
+
+A server that has [too much to do](#too-much-to-do) refuses these questions like any other
+request. For a load balancer that is the right answer. But Kubernetes ends a program that is
+not live, and all of its requests with it. So give its probes a server of their own. It has
 limits of its own, nobody outside needs to reach its port, and what is around the routes of
 the program, such as a login, is not around these:
 
@@ -540,7 +556,7 @@ may be `infinity`.
 | `body` | 20 | Waiting for the body of a request, all waits together |
 | `body_rate` | 500 | Every 500 bytes that arrive add a second to `body` |
 | `body_size` | 10485760 | A longer body is answered with 413 |
-| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504 |
+| `handler` | 30 | Until the handler returns its response, without the time it waits for the body; then the answer is 504. A file that is read while it is sent has the rest of this time until its first 64 KiB are there, or until its head has left: with HTTP/2 that is earlier when the response has to wait for its [turn](#too-much-to-do). |
 | `write` | 60 | Until the client has taken the next 64 KiB of a response; less when [many bytes wait](#too-much-to-do) |
 | `unread` | 262144 | What a handler left of a body is read and dropped up to this size |
 | `close` | 2 | Reading what a client still sends when the server is done with it |
@@ -618,6 +634,18 @@ cannot be opened is a 500.
 So the number has to be higher than `max_connections`, with room for files, databases and
 requests to others: `LimitNOFILE=65536` for systemd, `--ulimit nofile=65536` for Docker. On
 macOS a program cannot wait for more than 10,240 descriptors, whatever `ulimit -n` says.
+
+### A Disk That Hangs
+
+A disk in the network can stop answering. kirin reads, writes and closes files in threads, so
+pages that need no file go on. At most 64 calls have a thread at the same time, because the
+system does not give endless ones. While all of them hang, a request that needs a file waits in
+line, and gets a 504 when the [time of its handler](#limits) is over. A download that has begun
+stands still. The requests of those 64 have to wait for the disk: nothing can end such a call.
+
+When a client leaves, its file is closed, which can take as long. There are 64 more threads for
+that, and nobody waits in line for them: while they all hang, a request ends, and its file is
+closed later. A server that [stops](#stopping) goes on without what still hangs after a second.
 
 ### What happens when something fails
 
@@ -2081,7 +2109,8 @@ val file : ?content_type:string -> string -> Request.t -> Response.t
 (** The files in a directory and below it, for the URLs below [at] *)
 val Static.load_exn :
   ?types:Media_type.table -> ?cache:(string -> Cache_control.t) -> ?for_one_user:bool ->
-  ?hidden:string list -> ?memory:int -> at:string -> string -> Static.t
+  ?hidden:string list -> ?codings:Compress.coding list -> ?memory:int ->
+  at:string -> string -> Static.t
 
 (** The URL of a file, for its name *)
 val Static.url : Static.t -> string -> string
@@ -2119,7 +2148,8 @@ has the file gets a 304, and one that asks for a part gets a 206.
 | `~for_one_user` | `true` when not everybody may see the files, see [below](#files-for-some-users) |
 | `~types` | [Media types](#media-types) |
 | `~hidden` | Names that are shown although they start with a dot, such as `[ ".well-known" ]` |
-| `~memory` | How many bytes stay in memory (default: 64 MiB): the gzip forms first, then the texts, then the other files, and of each the small ones first. What does not fit is read from the disk while it is sent, and the log says so. |
+| `~codings` | The forms of a text (default: gzip), see [Other Codings](#other-codings). Each of them is made when the program starts, one text after the other. |
+| `~memory` | How many bytes stay in memory (default: 64 MiB): all texts in the first coding first, then in the next one, then the texts as they are, then the other files, and of each the small ones first. What does not fit is read from the disk while it is sent, and a compressed form that does not fit is not there. The log says so. |
 
 Some build tools put a hash into the names themselves. Browsers may keep those files
 for a year too. A page such as `index.html` can never have this policy: it keeps its
@@ -2139,6 +2169,10 @@ release into the new directory under the names that they had in their URLs, such
 `app.3f2a9c1d.css`. `Static.urls` lists them, and the hash is the first 8 digits of
 `sha256sum app.css`. A page that names the files changes with them, so
 `Static.version` belongs into its tag: see [Conditional Requests](#conditional-requests).
+
+Do not copy a release over the files of a program that still runs. What it reads from the disk
+has other content then than its URL promises, so those requests fail, and a response that has
+begun is cut. Content of the same size and with the same time is not even noticed.
 
 ### Files for Some Users
 
@@ -2179,8 +2213,8 @@ let () =
        ]
 ```
 
-The page has its tag, its gzip form and its policy. `page` raises `Invalid_argument`
-when there is no such file.
+The page has its tag, its compressed forms and its policy. `page` raises
+`Invalid_argument` when there is no such file.
 
 A path that ends like the name of a file is a 404 with `no-store`, for example
 `/assets/app.3f2a9c1d.js` of the last release. With the page as the answer a browser
@@ -2197,7 +2231,12 @@ val Static.live :
 ```
 
 `live` looks at the disk for each request: in development, and for files that users
-upload. `url` returns the name without a hash, so the same pages work with both.
+upload. When that disk [hangs](#a-disk-that-hangs), pages without files go on. `url` returns
+the name without a hash, so the same pages work with both.
+
+A program that changes such a file should put a new one into its place, as `Fs_compat.save` and
+`mv` do. When it writes into the old one, a client that is just getting it can have a part of
+both.
 
 A page or an SVG that a user uploads can run scripts, and they may do what every page
 of its host may do. So show uploads on a host of their own, or as downloads:
@@ -2226,7 +2265,7 @@ The path is up to the program. For names from a client there is `Static.live`.
 
 ### Media Types
 
-One table says what the ending of a name means, and what gzip makes smaller:
+One table says what the ending of a name means, and which files are worth compressing:
 
 ```ocaml
 let types =
@@ -4759,6 +4798,13 @@ val compress : ?min_size:int -> middleware
 ```
 
 ```ocaml
+(** The same with other codings, other media types, or on other domains *)
+val Compress.middleware :
+  ?codings:Compress.coding list -> ?min_size:int -> ?types:Media_type.table ->
+  ?pool:Eio.Executor_pool.t -> middleware
+```
+
+```ocaml
 let () =
   Kirin.start @@ Kirin.static assets @@ Kirin.compress @@ Kirin.etag @@ routes
 ```
@@ -4769,16 +4815,54 @@ Content-Encoding, and responses with `Cache-Control: no-transform`.
 
 The ETag of a compressed page ends in `-gzip`, because its bytes are others. A handler
 does not see that: it finds its own tag in `If-None-Match`. So `compress` goes around
-`etag`. The files of `Kirin.static` have their gzip form already, so they stay outside.
+`etag`. The files of `Kirin.static` have their compressed forms already, so they stay
+outside. There are parts of the plain page only. A client that has the beginning of a
+compressed one gets all of it again.
 
 `Compress.middleware ~pool` compresses bodies of more than 64 KiB on another domain.
-Without a pool it does so in steps, and other requests go on in between.
-`Compress.gzip` compresses a string.
+Without a pool it does so in steps, and other requests go on in between. When the client
+leaves, both leave out the rest. `Compress.(encode gzip)` compresses a string.
 
 A page that shows a secret, such as a key, and also text from the request should not be
 compressed. It gets shorter when that text is the beginning of the secret, so its length
 gives the secret away letter by letter (an attack called BREACH). Send such a page with a
 `Cache-Control` like `private, no-cache, no-transform`.
+
+### Other Codings
+
+kirin has gzip, because every browser knows it. The others need a C library, so an
+application that has one brings its function along. With the package `zstd` (0.4):
+
+<!-- with module Zstd : sig val compress : level:int -> ?dict:string -> string -> string end -->
+```ocaml
+let zstd level = Kirin.Compress.coding "zstd" (fun text -> Zstd.compress ~level text)
+
+(* Compressed once, when the program starts *)
+let assets =
+  Kirin.Static.load_exn ~codings:[ zstd 19; Kirin.Compress.gzip ] ~at:"/assets" "public"
+
+(* Compressed again for each response *)
+let compress = Kirin.Compress.middleware ~codings:[ zstd 3; Kirin.Compress.gzip ]
+
+let () =
+  Kirin.start @@ Kirin.static assets @@ compress @@ Kirin.etag @@ routes
+```
+
+A client gets the coding that it likes best. Browsers like all of theirs the same, so they
+get the first one of the list that they know. They ask for `zstd` and `br` with HTTPS only
+(Chrome also on `localhost`), so keep `gzip` in the list. A client that has a page or a file
+in another of these forms already gets a 304 for that one.
+
+- A higher level takes longer and makes a text smaller. Above 19, zstd may write a large text
+  so that a browser refuses it: it would need more than 8 MB to read it (RFC 9659).
+- A body of more than 64 KiB is compressed in a thread, or on another domain with `~pool`.
+  Other requests go on when the function lets go of the lock of OCaml meanwhile, as this one
+  does. As many of these threads work at the same time as the machine has cores, and the next
+  body waits in line. The function goes on to its end, also when the client has left.
+- When the function raises, the client gets the page as it is, and the log has the exception.
+  `Static.load_exn` raises it, so the program does not start.
+- For brotli opam has `conf-brotli` only, which looks for the C library. A function of your
+  own that calls `BrotliEncoderCompress` is a coding too: `Kirin.Compress.coding "br" brotli`.
 
 ---
 
@@ -4809,6 +4893,8 @@ one for each request has no limit.
 Each `rate_limit` counts for itself, from the moment when it is made. So make it once,
 and not in a function that is called for every request. The count is kept in the memory
 of one process.
+
+The questions of a load balancer should not count: [Health](#health) shows how.
 
 | Header | |
 |---|---|
@@ -4851,28 +4937,8 @@ let routes =
 What costs money for each request, such as a language model, should count in a database.
 The count here begins anew with the program, and each process has its own.
 
-### Not Again so Soon
-
-A limit of one keeps work apart that several visitors ask for at the same time:
-
-<!-- with type team = { id : string } -->
-```ocaml
-let refreshes = Kirin.Ratelimit.create ~requests:1 ~per:600.
-
-let team req =
-  match find_team (Kirin.param "id" req) with
-  | None -> Kirin.not_found ()
-  | Some team ->
-    (match Kirin.Ratelimit.take refreshes team.id with
-     | Ok _ -> Kirin.Request.background req (fun () -> read_scores team)
-     | Error _ -> ());
-    show_team team
-```
-
-The scores of a team are read ten minutes after the last time at the earliest, and only
-when somebody looks at them. The limit counts teams that exist. If it counted whatever is in
-the address, a client could make up a new name for each request, and each would start the
-work once more.
+Work that several visitors ask for, and that should not begin again so soon, needs no
+limit but a cache: see [Once for Each Key](#once-for-each-key).
 
 ---
 
@@ -5140,13 +5206,15 @@ that failed.
 
 What a visitor should not have to wait for:
 
-- [after a response](#after-a-response): `Kirin.Request.background`
+- [after a response](#after-a-response): `Kirin.Request.background`, and with a
+  `Kirin.Cache` [once for all who ask](#once-for-each-key)
 - [every so many seconds, or once a day](#again-and-again): `Kirin.Schedule`
 - [a long computation, a function that blocks, another program](#heavy-work): Eio, with
   a limit
 - [what a restart must not lose](#work-that-must-not-get-lost): a table in the database
 
-`examples/background_work` has the first three in one program.
+`examples/background_work` has work after a response, a schedule and heavy work in one
+program.
 
 ### After a Response
 
@@ -5166,6 +5234,44 @@ let sign_up ~clock req =
 
 `with_permit` is in [Heavy Work](#heavy-work). An exception, also that of the time limit, is
 in the log.
+
+#### Once for Each Key
+
+Each visitor of a page would start the same work again. With a cache, one of them does it
+for all:
+
+<!-- with type team = { id : string } -->
+```ocaml
+let refreshed = Kirin.Cache.create ~default_ttl:60. ()
+
+let refresh ~clock id =
+  let too_late () = Eio.Time.sleep clock 30.; Error "no answer within 30 seconds" in
+  Kirin.Cache.get_or_set refreshed id (fun () ->
+    match Eio.Fiber.first (fun () -> read_scores id) too_late with
+    | Ok () -> ()
+    | Error why -> Kirin.Logger.error "No scores of %s: %s" id why)
+
+let team ~clock req =
+  match find_team (Kirin.param "id" req) with
+  | None -> Kirin.not_found ()
+  | Some team ->
+    Kirin.Request.background req (fun () -> refresh ~clock team.id);
+    show team
+```
+
+- The visitor does not wait for `read_scores`, and sees what is there already.
+- While the scores of a team are read, and for a minute after that, nobody else starts to
+  read them. Those of other teams are read at the same time, however many there are;
+  `with_permit` limits that.
+- A run that has failed counts too. So a site that is down is asked once in a minute, and
+  not by each visitor. If the next visitor should try again at once, let the function return
+  the `result`, and use `get_or_set_result`: it keeps only an `Ok`.
+- An exception is not kept, and is in the log once for each visitor who has come in the
+  meantime. That is why `read_scores` returns an `Error`.
+- Look first whether there is such a team. Whoever can make up keys could start work for each
+  of them.
+
+The cache knows the last 1000 teams (`~max_size`), and each process has its own.
 
 ### Again and Again
 

@@ -1,6 +1,6 @@
 type content =
   | From_start of Response.body
-  | Anywhere of { length : int; part : Byte_range.part -> Response.body }
+  | Anywhere of { length : int; part : Request.t -> Byte_range.part -> Response.body }
 
 type t = {
   etag : Etag.t option;
@@ -28,7 +28,7 @@ let content_of_body (body : Response.body) =
   | Stream _ | Upgrade _ | Problem _ -> From_start body
   | String text ->
     let length = String.length text in
-    let part (part : Byte_range.part) =
+    let part _ (part : Byte_range.part) =
       if part.length = length then body
       else Response.Stream { length = Some part.length; write = send_part text part }
     in
@@ -75,7 +75,7 @@ let send (req : Request.t) t : Response.t =
   | From_start body -> { status = `OK; headers = t.headers; body }
   | Anywhere { length; part } -> (
       match Byte_range.choose ?etag:t.etag ~length req.meth req.headers with
-      | Whole -> { status = `OK; headers = t.headers; body = part { first = 0; length } }
+      | Whole -> { status = `OK; headers = t.headers; body = part req { first = 0; length } }
       | Part chosen ->
         let last = chosen.first + chosen.length - 1 in
         let range = Printf.sprintf "bytes %d-%d/%d" chosen.first last length in
@@ -85,7 +85,7 @@ let send (req : Request.t) t : Response.t =
         {
           status = `Partial_content;
           headers = Http.Header.replace headers content_range range;
-          body = part chosen;
+          body = part req chosen;
         }
       | Outside ->
         problem `Requested_range_not_satisfiable t.headers

@@ -26,12 +26,18 @@ type failure =
   | Raised of exn * Printexc.raw_backtrace
   | Bad_response of string
 
+exception Too_slow
+
+let too_slow = "the handler took too long"
+
+let () = Printexc.register_printer (function Too_slow -> Some too_slow | _ -> None)
+
 let pp_failure ppf = function
   | Bad_head e -> Head.pp_error ppf e
   | Bad_framing e -> Framing.pp_error ppf e
   | Slow_head -> Format.pp_print_string ppf "the head of the request did not arrive in time"
   | Bad_body e -> Body.pp_error ppf e
-  | Slow_handler -> Format.pp_print_string ppf "the handler took too long"
+  | Slow_handler -> Format.pp_print_string ppf too_slow
   | Full why -> Load.pp_full ppf why
   | Raised (exn, _) -> Format.pp_print_string ppf (Printexc.to_string exn)
   | Bad_response why -> Format.fprintf ppf "the response cannot be sent: %s" why

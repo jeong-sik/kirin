@@ -209,6 +209,36 @@ let ready () =
   check "ready again" ready;
   Alcotest.(check bool) "but that server stops" true (is_ready of_a_server = Error H.Leaving)
 
+(* The load balancer and all clients have one address here, as they do when the program
+   does not name its proxies. *)
+let probes_next_to_a_limit () =
+  with_server @@ fun ~now:_ ask ->
+  let health = H.create [ ("database", healthy) ] in
+  let routes = [ Kirin.get "/" (fun _ -> Kirin.text "home") ] in
+  (* As in API.md, "Health" *)
+  let app =
+    Kirin.router
+      (Kirin.Health.routes health
+       @ Kirin.through
+           [ Kirin.hosts [ "example.com" ]; Kirin.rate_limit 300 ~per:60. ]
+           routes)
+  in
+  let get host path = app (Kirin.Request.sent_by ~host (ask path)) in
+  let status host path = Kirin.Response.status_code (get host path) in
+  let is_well what =
+    List.iter
+      (fun path -> Alcotest.(check int) (path ^ ", " ^ what) 200 (status "10.0.0.5:8000" path))
+      [ "/live"; "/ready"; "/health" ]
+  in
+  for _ = 1 to 101 do is_well "again and again" done;
+  Alcotest.(check int) "another host" 421 (status "attacker.example" "/");
+  Alcotest.(check int) "a path without a route" 404 (status "attacker.example" "/nothing");
+  let left () = Kirin.Response.header "x-ratelimit-remaining" (get "example.com" "/") in
+  Alcotest.(check (option string)) "the first one that counts" (Some "299") (left ());
+  for _ = 1 to 299 do ignore (left () : string option) done;
+  Alcotest.(check int) "nothing is left" 429 (status "example.com" "/");
+  is_well "when nothing is left"
+
 let names () =
   let refused what create =
     match create () with
@@ -237,6 +267,7 @@ let () =
           case "a server that has stopped" server_that_has_stopped;
           case "without a server" without_a_server;
           case "ready and alive" ready;
+          case "next to a limit" probes_next_to_a_limit;
           case "names" names;
         ] );
     ]

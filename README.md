@@ -54,7 +54,7 @@ let () = Kirin.start ~port:8000
 - **Static files** - URLs with the hash of the file, gzip, ranges
 - **Rate limiting** - So many requests in so many seconds for each client, or so many a day
 - **Behind a proxy** - Who asks, for which host and whether over HTTPS, from the proxies that you name
-- **Compression** - gzip for the clients that take it
+- **Compression** - gzip for the clients that take it, and others such as zstd with a library of yours
 - **Conditional requests** - 304 for what a client has already, 412 for a lost update
 - **Cache-Control** - One policy for a group of routes
 - **Tests** - Handlers as servers on a network in memory, with real clients and a clock that nobody waits for

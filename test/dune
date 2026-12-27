@@ -247,8 +247,8 @@
 (test
  (name test_fs_compat)
  (package kirin)
- (modules test_fs_compat temp_files)
- (libraries kirin alcotest eio eio_main unix))
+ (modules test_fs_compat hanging_disk temp_files)
+ (libraries kirin alcotest eio eio.mock eio_main unix))
 
 ; Files, and what a request asks about a version of them.
 
@@ -279,14 +279,23 @@
 (test
  (name test_compress)
  (package kirin)
- (modules test_compress)
- (libraries kirin alcotest eio eio.mock eio_main http test_responses))
+ (modules test_compress hanging_disk temp_files)
+ (libraries kirin alcotest eio eio.mock eio_main http test_observed test_responses unix))
 
 (tests
  (names test_static test_file)
  (package kirin)
- (modules test_static test_file logged stream_body temp_files)
+ (modules test_static test_file hanging_disk logged stream_body temp_files)
  (libraries kirin alcotest eio eio_main http test_responses test_socket unix))
+
+; With a [close] of its own, which is written for Linux.
+(test
+ (name test_slow_close)
+ (package kirin)
+ (modules test_slow_close stream_body temp_files)
+ (enabled_if (= %{system} linux))
+ (foreign_stubs (language c) (names slow_close))
+ (libraries kirin alcotest cstruct eio eio_main unix))
 
 (test
  (name test_trace)
@@ -379,7 +388,7 @@
 (tests
  (names test_owner test_owner_requests)
  (package kirin)
- (modules owner_support stream_body test_owner test_owner_requests)
+ (modules hanging_disk owner_support stream_body temp_files test_owner test_owner_requests)
  (libraries kirin kirin.http alcotest eio eio.unix eio_main test_observed test_responses
   unix))
 
@@ -431,7 +440,7 @@
  (name test_heavy_work)
  (package kirin)
  (modules test_heavy_work)
- (libraries kirin alcotest eio eio.unix eio_main unix))
+ (libraries kirin alcotest eio eio.mock eio.unix eio_main test_observed unix))
 
 (test
  (name test_hosts)
@@ -509,7 +518,7 @@
 (test
  (name test_server)
  (package kirin)
- (modules test_server)
+ (modules test_server hanging_disk temp_files)
  (libraries kirin kirin.http alcotest cstruct eio eio_main test_socket unix uri yojson))
 
 (test

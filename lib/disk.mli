@@ -25,16 +25,21 @@ val now : (unit -> file option) -> now
 
 (** [content ~may_grow file] opens [file] when it is sent, and reads 64 KiB at a
     time, each when the connection can use them (see {!Response.streamed}). The file has
-    to be the one that was found. With [may_grow] it may be
-    longer by now, like a log that somebody writes to, and what was there before
-    is sent. Without it the file has to have the same size and time as before.
-    Otherwise the body raises {!Unreadable}.
+    to be the one that was found, and nothing of a block is sent when it is another one after
+    reading it. With [may_grow] it may be longer by now, like a log that somebody writes to,
+    and what was there before is sent. Without it the file has to have the same size and time
+    as before. Otherwise the body raises {!Unreadable}.
 
-    The time is the one that programs can set (mtime). So another file with the same
-    size and time, written into the old one, goes out as if it was the old one. The
+    The time is the one that programs can set (mtime). So another content with the same
+    size and time, written into the old file, goes out as if it was the old one. The
     system also has a time that nobody can set (ctime). But a [chmod] or a new hard
     link changes that one too, and then every request for the file would fail until the
-    program starts again. *)
+    program starts again.
+
+    The client has got nothing before the first block is there, except for the head when a
+    response of HTTP/2 has to wait for its turn. Until something has left, the time of the
+    handler goes on, and when it is over, the body raises
+    {!Kirin_http.Application.Too_slow}: the client gets a 504. *)
 val content : may_grow:bool -> file -> Representation.content
 
 (** [read file take] gives the whole content of [file] to [take], block by block.

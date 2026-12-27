@@ -1,80 +1,42 @@
-let file_system : Eio.Fs.dir_ty Eio.Path.t option Atomic.t = Atomic.make None
-let set_fs fs = Atomic.set file_system (Some fs)
 let fail path reason = raise (Sys_error (path ^ ": " ^ reason))
 
-(* What the operating system said, without what Eio puts around it. *)
-let reason (error : Eio.Exn.err) =
-  let of_system : Eio.Exn.Backend.t -> string option = function
-    | Eio_unix.Unix_error (error, _, _) -> Some (Unix.error_message error)
-    | _ -> None
-  in
-  let said =
-    match error with
-    | Eio.Fs.E (Already_exists error | Not_found error | Permission_denied error)
-    | Eio.Exn.X error -> of_system error
-    | _ -> None
-  in
-  match said with
-  | Some text -> text
-  | None -> Format.asprintf "%a" Eio.Exn.pp_err error
-
-let with_file path ~eio ~blocking =
-  match Atomic.get file_system with
-  | None -> blocking path
-  | Some fs -> (
-      match eio Eio.Path.(fs / path) with
-      | result -> result
-      | exception Eio.Io (error, _) -> fail path (reason error)
-      (* No event loop runs here, for example because the server has ended. *)
-      | exception Effect.Unhandled _ -> blocking path)
+(* [f] is all that a function does with the disk, so that it needs a thread only once. *)
+let on_disk path f =
+  try With_or_without_eio.in_thread f
+  with Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)
 
 (* What an open channel cannot do, it says without the name of its file. *)
 let naming path f = try f () with Sys_error reason -> fail path reason
 
 let load path =
-  with_file path
-    (* Not [Eio.Path.load]: before Eio 1.6 it reads as much as the size of the file says,
-       which is 0 for the files in [/proc]. *)
-    ~eio:(fun file -> Eio.Path.with_open_in file Eio.Flow.read_all)
-    ~blocking:(fun path ->
-      In_channel.with_open_bin path (fun channel ->
-        naming path (fun () -> In_channel.input_all channel)))
+  on_disk path @@ fun () ->
+  In_channel.with_open_bin path (fun channel ->
+    naming path (fun () -> In_channel.input_all channel))
 
 let load_binary = load
+let file_exists path = on_disk path (fun () -> Sys.file_exists path)
 
-let file_exists path =
-  with_file path ~blocking:Sys.file_exists ~eio:(fun file ->
-    match Eio.Path.kind ~follow:true file with
-    | `Not_found -> false
-    | _ -> true
-    | exception Eio.Io _ -> false)
-
-let is_directory path =
-  with_file path
-    ~blocking:(fun path -> try Sys.is_directory path with Sys_error _ -> false)
-    ~eio:(fun file ->
-      match Eio.Path.kind ~follow:true file with
-      | `Directory -> true
-      | _ -> false
-      | exception Eio.Io _ -> false)
+(* The same as [is_directory], for a function that has its thread already. *)
+let leads_to_directory path = try Sys.is_directory path with Sys_error _ -> false
+let is_directory path = on_disk path (fun () -> leads_to_directory path)
 
 let readdir path =
-  with_file path
-    ~eio:(fun directory -> Eio.Path.read_dir directory)
-    ~blocking:(fun path -> List.sort String.compare (Array.to_list (Sys.readdir path)))
+  on_disk path (fun () -> List.sort String.compare (Array.to_list (Sys.readdir path)))
 
 let permissions_of_directory = 0o755
 let permissions_of_file = 0o644
 
-let rec mkdir_p path =
-  if not (is_directory path) then begin
+let rec make_directories path =
+  if not (leads_to_directory path) then begin
     let above = Filename.dirname path in
-    if above <> path then mkdir_p above;
+    if above <> path then make_directories above;
     try Unix.mkdir path permissions_of_directory with
     (* Somebody else was faster. *)
-    | Unix.Unix_error (EEXIST, _, _) when is_directory path -> ()
+    | Unix.Unix_error (EEXIST, _, _) when leads_to_directory path -> ()
     | Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)
   end
+
+let mkdir_p path = on_disk path (fun () -> make_directories path)
 
 (* [f fd], and then [fd] is closed. A disk in the network may only say at the end that it has no
    room, so what [Unix.close] raises counts too, unless [f] has failed before. *)
@@ -150,9 +112,6 @@ let replace path content =
     write_into [ O_TRUNC ] path content
 
 let save ?(append = false) path content =
-  mkdir_p (Filename.dirname path);
-  let write () =
-    if append then write_into [ O_APPEND ] path content else replace path content
-  in
-  try With_or_without_eio.in_thread write
-  with Unix.Unix_error (error, _, _) -> fail path (Unix.error_message error)
+  on_disk path @@ fun () ->
+  make_directories (Filename.dirname path);
+  if append then write_into [ O_APPEND ] path content else replace path content

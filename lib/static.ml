@@ -75,8 +75,9 @@ let default_memory = 64 * 1024 * 1024
 let ask_each_time (_ : string) = Cache_control.no_cache
 
 let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(for_one_user = false)
-    ?(hidden = []) ?(memory = default_memory) ~at dir =
-  match Served_file.load ~types ~memory dir (Directory.list ~hidden dir) with
+    ?(hidden = []) ?(codings = [ Compress.gzip ]) ?(memory = default_memory) ~at dir =
+  let codings = Compress.distinct codings in
+  match Served_file.load ~types ~codings ~memory dir (Directory.list ~hidden dir) with
   | exception Disk.Unreadable { path; reason } -> Error { path; reason }
   | files ->
     let with_policy policy =
@@ -97,8 +98,8 @@ let load ?(types = Media_type.default) ?(cache = ask_each_time) ?(for_one_user =
     let hashed = Names.bindings (Names.map fst by_name) in
     Ok (make ~at ~types dir ~find ~name_in_url ~hashed)
 
-let load_exn ?types ?cache ?for_one_user ?hidden ?memory ~at dir =
-  match load ?types ?cache ?for_one_user ?hidden ?memory ~at dir with
+let load_exn ?types ?cache ?for_one_user ?hidden ?codings ?memory ~at dir =
+  match load ?types ?cache ?for_one_user ?hidden ?codings ?memory ~at dir with
   | Ok t -> t
   | Error error -> failwith ("Static.load: " ^ error_to_string error)
 

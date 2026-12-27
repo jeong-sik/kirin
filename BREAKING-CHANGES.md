@@ -176,10 +176,9 @@ signal ended the process in the middle of its work. `config` has the times. A pr
 that is to go on after its servers calls `Server.go_on ()`. `run ~stop` leaves the
 signals alone.
 
-`run` also starts the log writer and gives `Fs_compat` the file system, as `start`
-did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
-them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
-other processes before that, or with `Eio.Process`.
+`run` also starts the log writer, as `start` did, so its `env` needs `domain_mgr`. The
+`env` of `Eio_main.run` has it. The log writer is a second domain, so `Unix.fork` fails
+from then on. Start other processes before that, or with `Eio.Process`.
 
 ### `Kirin.Tls_config` is gone
 
@@ -2335,11 +2334,11 @@ it take gzip as well.
 | `Etag.any_match tags tag` | `List.exists (Etag.equal_weak tag) tags` |
 | `Etag.check_if_match req tag` | `Conditional.respond ~etag:tag req build` |
 | `Etag.middleware` | `Kirin.etag` or `Conditional.middleware` |
-| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.gzip` |
-| `Compress.compress algorithm text`, `Compress.algorithm`, `Compress.content_encoding_of` | `Compress.gzip text`. There is one coding, and its name is `gzip`. |
+| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.(encode gzip)` |
+| `Compress.algorithm`, `Compress.compress algorithm text`, `Compress.content_encoding_of algorithm` | `Compress.coding`, `Compress.encode coding text`, `Compress.name coding` |
 | `Kirin.compress_deflate`, `Compress.compress_deflate` | No replacement |
 | `Compress.min_compress_size` | `1024`, the default of `~min_size` |
-| `Compress.parse_accept_encoding value` | `Compress.accepts req` |
+| `Compress.parse_accept_encoding value` | `Compress.(accepted req [ gzip ])`: the ones of the list that the client takes, the best one first |
 | `Compress.skip_compression_for content_type` | `not Media_type.(compresses default content_type)` |
 
 What clients see:
@@ -2348,8 +2347,8 @@ What clients see:
 - A page whose handler gives it no Content-Type is not compressed any more.
 - A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
   and DELETE never get one.
-- A compressed page has no `Content-Digest` and no `Repr-Digest`: the handler made them
-  for other bytes.
+- A compressed page has no `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5`: the
+  handler made them for other bytes.
 
 #### Migration
 
@@ -2396,11 +2395,17 @@ that return a `result`, such as the ones of `Db`, belong into the new
 
 `Cache.entry_info` has no replacement.
 
-### `Fs_compat` raises `Sys_error` in a server too
+### `Fs_compat` needs no file system, and raises `Sys_error` in a server too
+
+`set_fs` and `get_fs` are gone (#170, #190). Wherever an event loop runs, each function
+works in a thread, and the other fibers go on. That was so only after a call of `set_fs`.
+At most 64 calls do so at the same time, and the next ones wait in line. A request that is
+cancelled there leaves the line at once. When its function has a thread already, the request
+waits until that has come to its end.
 
 In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
 Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too
-when there is a file at the path, instead of `Invalid_argument`. `get_fs` is gone.
+when there is a file at the path, instead of `Invalid_argument`.
 
 `save` writes a new file, which then takes the place of the old one. Before, it emptied
 the old one and filled it again. So
@@ -2413,14 +2418,19 @@ the old one and filled it again. So
 
 ```ocaml
 (* Before *)
-match Kirin.Fs_compat.load path with
-| text -> Some text
-| exception (Eio.Io _ | Sys_error _) -> None
+let () =
+  Eio_main.run @@ fun env ->
+  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+  match Kirin.Fs_compat.load path with
+  | text -> print_string text
+  | exception (Eio.Io _ | Sys_error _) -> print_string "nothing"
 
 (* After *)
-match Kirin.Fs_compat.load path with
-| text -> Some text
-| exception Sys_error _ -> None
+let () =
+  Eio_main.run @@ fun _env ->
+  match Kirin.Fs_compat.load path with
+  | text -> print_string text
+  | exception Sys_error _ -> print_string "nothing"
 ```
 
 ### `Multipart` returns typed errors and has two readers
