@@ -150,6 +150,26 @@ let nobody_waits () =
   Alcotest.(check bool) "and the second one" true (T.Connection.is_closed second);
   Alcotest.(check string) "without an answer" "" (T.Connection.received second)
 
+(* As after a signal: the server goes on with it when nobody waits for the end any more. *)
+let nobody_wants_to_know () =
+  let check notice =
+    T.run @@ fun t ->
+    let config = { Kirin.Server.default_config with notice; on_finished = ignore } in
+    T.serve t home ~config (fun _ -> sleep 3.; Kirin.text "a page");
+    let client = T.client t in
+    let answer = meanwhile t (fun () -> T.ok (Client.get client home)) in
+    T.sleep t 1.;
+    Eio.Fiber.first (fun () -> T.stop t home) (fun () -> T.sleep t 1.);
+    Alcotest.(check string) "it finishes the request" "a page" (Eio.Promise.await_exn answer).body;
+    T.sleep t notice;
+    match Client.get client home with
+    | Error { reason = Cannot_connect _; _ } -> ()
+    | Error error -> Alcotest.fail (Client.Error.to_string error)
+    | Ok _ -> Alcotest.failf "there is a server %g seconds later" notice
+  in
+  check 0.;
+  check 10.
+
 (* However far a client has come when the server stops, it does not wait in vain. *)
 let in_the_middle () =
   let bank = "https://bank.example" in
@@ -185,5 +205,6 @@ let tests =
     "streams end", `Quick, streams_end;
     "a new server", `Quick, again;
     "who has waited", `Quick, nobody_waits;
+    "nobody wants to know", `Quick, nobody_wants_to_know;
     "in the middle", `Quick, in_the_middle;
   ]
