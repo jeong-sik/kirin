@@ -1,0 +1,634 @@
+{
+ "programs": {
+  "lib/api.ml": [
+   [
+    "test/test_api.exe",
+    "test/test_api_mistakes.exe"
+   ],
+   [
+    "test/test_openapi.exe",
+    "test/test_api_qcheck.exe"
+   ]
+  ],
+  "lib/auth/auth.ml": [
+   [
+    "test/test_auth.exe"
+   ],
+   []
+  ],
+  "lib/auth/session.ml": [
+   [
+    "test/test_session.exe"
+   ],
+   []
+  ],
+  "lib/openapi.ml": [
+   [
+    "test/test_openapi.exe",
+    "test/test_api_mistakes.exe"
+   ],
+   [
+    "test/test_api_qcheck.exe"
+   ]
+  ],
+  "lib/operation.ml": [
+   [
+    "test/test_api_mistakes.exe",
+    "test/test_openapi.exe"
+   ],
+   [
+    "test/test_api_qcheck.exe"
+   ]
+  ],
+  "lib/router.ml": [
+   [
+    "test/test_openapi.exe",
+    "test/test_api_mistakes.exe"
+   ],
+   [
+    "test/test_api.exe",
+    "test/test_router.exe"
+   ]
+  ],
+  "lib/schema_decode.ml": [
+   [
+    "test/test_schema.exe"
+   ],
+   [
+    "test/test_api_qcheck.exe"
+   ]
+  ],
+  "lib/schema_json.ml": [
+   [
+    "test/test_api_mistakes.exe"
+   ],
+   [
+    "test/test_schema.exe",
+    "test/test_openapi.exe"
+   ]
+  ],
+  "lib/schema_parts.ml": [
+   [
+    "test/test_api_mistakes.exe",
+    "test/test_openapi.exe"
+   ],
+   [
+    "test/test_schema.exe",
+    "test/test_api_qcheck.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "api: the last input is read first",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "one.read (fun first -> other.read (fun second -> continue (first, second))));",
+     "new": "other.read (fun second -> one.read (fun first -> continue (first, second))));"
+    }
+   ]
+  },
+  {
+   "name": "api: a header has to be written as it was declared",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "    List.concat_map\n      (fun name ->\n        List.map (fun value -> (name, value)) (Http.Header.get_multi (Request.headers req) name))\n      names)",
+     "new": "    List.filter (fun (name, _) -> List.mem name names) (Http.Header.to_list (Request.headers req)))"
+    }
+   ]
+  },
+  {
+   "name": "api: the document does not hear of the credentials of a rule",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "{ parts = [ One_of credentials ]; read = rule }",
+     "new": "{ parts = [ One_of [] ]; read = rule }"
+    }
+   ]
+  },
+  {
+   "name": "api: credentials may have any name",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  List.iter check_credentials credentials;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "api: a wrong list of routes stops nothing before the first request",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  let text = Yojson.Safe.to_string (to_json ?description ?servers ~title ~version routes) in\n  fun _req -> Response.json_string text",
+     "new": "  fun _req ->\n    Response.json_string\n      (Yojson.Safe.to_string (to_json ?description ?servers ~title ~version routes))"
+    }
+   ]
+  },
+  {
+   "name": "differs: a HEAD that goes to the route for GET is for nobody",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "| None, `HEAD -> with_method `GET",
+     "new": "| None, `HEAD -> with_method `HEAD"
+    }
+   ]
+  },
+  {
+   "name": "differs: a HEAD needs a body",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  | Some _ | None when Request.meth req = `HEAD -> None",
+     "new": "  | Some _ | None when Request.meth req = `HEAD && is_error -> None"
+    }
+   ]
+  },
+  {
+   "name": "differs: a 304 has to be declared",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "[ Http.Status.to_int `Partial_content; Http.Status.to_int `Not_modified ]",
+     "new": "[ Http.Status.to_int `Partial_content ]"
+    }
+   ]
+  },
+  {
+   "name": "differs: a problem cannot stand in the place of another error",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  | Some _ | None when sends_an_error_as Problem.json_type ->",
+     "new": "  | None when sends_an_error_as Problem.json_type ->"
+    }
+   ]
+  },
+  {
+   "name": "differs: the errors of a problem can have any shape",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "when sends_an_error_as Problem.json_type -> body_differs Problem response",
+     "new": "when sends_an_error_as Problem.json_type -> None"
+    }
+   ]
+  },
+  {
+   "name": "differs: a page for an error is a mistake",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  | Some _ | None when sends_an_error_as problem_page_type -> None\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "differs: an error that nobody has declared can be any text",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  | None -> content_differs Problem response",
+     "new": "  | None -> None"
+    }
+   ]
+  },
+  {
+   "name": "differs: image/* is one type",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "String.equal range \"*\" || String.equal range name in",
+     "new": "String.equal range name in"
+    }
+   ]
+  },
+  {
+   "name": "differs: a value need not fit its schema",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "  match Schema.decode schema json with",
+     "new": "  match\n    Schema.decode\n      (Schema.any_of [ Schema.map (fun _ -> Ok ()) schema; Schema.map (fun _ -> Ok ()) Schema.json ])\n      json\n  with"
+    }
+   ]
+  },
+  {
+   "name": "differs: a compressed body is read as JSON",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "if Http.Header.mem response.headers \"content-encoding\" then None",
+     "new": "if Http.Header.mem response.headers \"content-language\" then None"
+    }
+   ]
+  },
+  {
+   "name": "differs: a body where none was declared is fine",
+   "edits": [
+    {
+     "file": "lib/api.ml",
+     "old": "(String _ | Stream _ | Problem _) -> Some \" with a body, and has declared none\"",
+     "new": "(String _ | Stream _ | Problem _) -> None"
+    }
+   ]
+  },
+  {
+   "name": "declaration: the second of two bodies is forgotten",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "| _ :: _ :: _, _ -> refuse \"reads two bodies, and a request has one\"",
+     "new": "| body :: _ :: _, _ -> Some body"
+    }
+   ]
+  },
+  {
+   "name": "declaration: X-A and x-a are two headers",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "(place, if place = In_header then String.lowercase_ascii name else name)",
+     "new": "(place, name)"
+    }
+   ]
+  },
+  {
+   "name": "declaration: a parameter of the path may be missing",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "is_required = is_required || place = In_path;",
+     "new": "is_required;"
+    }
+   ]
+  },
+  {
+   "name": "declaration: Authorization is a header like others",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "[ \"accept\"; \"authorization\"; \"content-type\"; \"cookie\" ]",
+     "new": "[ \"accept\"; \"content-type\"; \"cookie\" ]"
+    }
+   ]
+  },
+  {
+   "name": "declaration: a 204 can have a body",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "when not (Kirin_http.Response.status_has_content status) ->",
+     "new": "when Http.Status.to_int status < 200 ->"
+    }
+   ]
+  },
+  {
+   "name": "declaration: a header can be a list",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "    | Ok (Each (Plain _)), In_query -> Ok As_items\n    | Ok (Each (Plain _)), (In_path | In_header) -> Error",
+     "new": "    | Ok (Each (Plain _)), (In_query | In_header) -> Ok As_items\n    | Ok (Each (Plain _)), In_path -> Error"
+    }
+   ]
+  },
+  {
+   "name": "declaration: a 103 can be an answer",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "if code < Http.Status.to_int `OK && code <>",
+     "new": "if code < Http.Status.to_int `Continue && code <>"
+    }
+   ]
+  },
+  {
+   "name": "declaration: JSON in a form can have a file in it",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "when Schema.Private.has_file schema ->",
+     "new": "when Schema.Private.has_file schema && Result.is_error (Schema.Private.carried schema) ->"
+    }
+   ]
+  },
+  {
+   "name": "declaration: a query can be null",
+   "edits": [
+    {
+     "file": "lib/schema_parts.ml",
+     "old": "  | Nullable _ -> Error Null",
+     "new": "  | Nullable schema -> single schema"
+    }
+   ]
+  },
+  {
+   "name": "routes: nobody has to read a parameter of the pattern",
+   "edits": [
+    {
+     "file": "lib/operation.ml",
+     "old": "match first_not_in read names, first_not_in names read with",
+     "new": "match None, first_not_in names read with"
+    }
+   ]
+  },
+  {
+   "name": "routes: a star can be described",
+   "edits": [
+    {
+     "file": "lib/router.ml",
+     "old": "    if route.pattern.has_star then\n      Operation.refuse",
+     "new": "    if route.pattern.has_star && not (List.is_empty route.pattern.names) then\n      Operation.refuse"
+    }
+   ]
+  },
+  {
+   "name": "routes: a scope takes the description away",
+   "edits": [
+    {
+     "file": "lib/router.ml",
+     "old": "layers = layer :: route.layers })\n    routes\n\nlet through",
+     "new": "layers = layer :: route.layers; operation = None })\n    routes\n\nlet through"
+    }
+   ]
+  },
+  {
+   "name": "document: two routes can have one id",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "(fun one other -> one.id = other.id)",
+     "new": "(fun one other -> one.id = other.id && one.path = other.path)"
+    }
+   ]
+  },
+  {
+   "name": "document: one path can have two names for a parameter",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "one.hierarchy = other.hierarchy && one.path <> other.path)",
+     "new": "one.hierarchy = other.hierarchy && one.path <> other.path && one.meth = other.meth)"
+    }
+   ]
+  },
+  {
+   "name": "document: two schemas can have one name",
+   "edits": [
+    {
+     "file": "lib/schema_json.ml",
+     "old": "| Some definition when definition.id = id -> ()",
+     "new": "| Some definition when definition.id <> id || definition.id = id -> ()"
+    }
+   ]
+  },
+  {
+   "name": "document: a path has only its first method",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "(other, if other = path then operations else before)",
+     "new": "(other, before)"
+    }
+   ]
+  },
+  {
+   "name": "document: JSON in a query is described as a text",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "content Operation.json_type (as_schema (keywords definitions described))) ])",
+     "new": "as_schema (keywords definitions described)) ])"
+    }
+   ]
+  },
+  {
+   "name": "document: a list of objects can be in a form without parts",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "  | One Upload | Each (Upload | Json_text) -> true\n  | One (Plain _ | Json_text) | Each (Plain _) -> false",
+     "new": "  | One Upload | Each Upload -> true\n  | One (Plain _ | Json_text) | Each (Plain _ | Json_text) -> false"
+    }
+   ]
+  },
+  {
+   "name": "document: a union in a form is a file",
+   "edits": [
+    {
+     "file": "lib/schema_parts.ml",
+     "old": "  | Plain _ -> Plain { has_type = false }\n  | (Json_text | Upload) as single -> single",
+     "new": "  | (Plain _ | Json_text | Upload) as single -> single"
+    }
+   ]
+  },
+  {
+   "name": "document: the constant true is a text",
+   "edits": [
+    {
+     "file": "lib/schema_json.ml",
+     "old": "  | `Bool _ -> \"boolean\"",
+     "new": "  | `Bool _ -> \"string\""
+    }
+   ]
+  },
+  {
+   "name": "document: only a list that may be missing has an item",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "  if is_required then with_at_least_one",
+     "new": "  if not is_required then with_at_least_one"
+    }
+   ]
+  },
+  {
+   "name": "document: a list that may be empty is so in a query too",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "  if Schema.Private.has_empty schema then List.remove_assoc rule keywords @",
+     "new": "  if Schema.Private.has_empty schema && not (List.mem_assoc rule keywords) then keywords @"
+    }
+   ]
+  },
+  {
+   "name": "document: a text in the path can be empty",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "let segment = with_at_least_one \"minLength\"",
+     "new": "let segment = with_at_least_one \"minItems\""
+    }
+   ]
+  },
+  {
+   "name": "document: a text or a number in the path can be empty",
+   "edits": [
+    {
+     "file": "lib/schema_parts.ml",
+     "old": "List.exists has_empty schemas",
+     "new": "List.for_all has_empty schemas"
+    }
+   ]
+  },
+  {
+   "name": "document: the description of a field of a form is its title",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "(name, `Assoc (keywords @ optional \"description\" description))",
+     "new": "(name, `Assoc (keywords @ optional \"title\" description))"
+    }
+   ]
+  },
+  {
+   "name": "document: every field of a form has to be there",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "    List.filter (fun (field : Operation.form_field) -> field.is_required) fields\n    |> List.map",
+     "new": "    fields\n    |> List.map"
+    }
+   ]
+  },
+  {
+   "name": "document: a declared error is all that can come with its status",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "let is_new (name, _) = not (List.mem_assoc name declared) in",
+     "new": "let is_new _ = false in"
+    }
+   ]
+  },
+  {
+   "name": "document: an error that is declared without a body has none",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "    | [], true -> problem_reference",
+     "new": "    | [], true -> []"
+    }
+   ]
+  },
+  {
+   "name": "document: an error is never a page",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "    (Operation.problem_page_type, `Assoc (member \"schema\" (`Assoc (member \"type\" (text \"string\")))));\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "document: the text about two schemas leaves the first route out",
+   "edits": [
+    {
+     "file": "lib/schema_json.ml",
+     "old": "{ id; first_user = definitions.user; keywords = [] }",
+     "new": "{ id; first_user = None; keywords = [] }"
+    }
+   ]
+  },
+  {
+   "name": "document: one of two things that a request needs is enough",
+   "edits": [
+    {
+     "file": "lib/openapi.ml",
+     "old": "List.fold_left (fun lists alternatives -> with_one_of alternatives lists) [ [] ] credentials",
+     "new": "List.concat_map (fun alternatives -> with_one_of alternatives [ [] ]) credentials"
+    }
+   ]
+  },
+  {
+   "name": "forms: every file of the type text/plain is a text",
+   "edits": [
+    {
+     "file": "lib/schema_decode.ml",
+     "old": "when List.exists is_upload entries && not (Schema_parts.has_file schema) ->",
+     "new": "when List.exists is_upload entries && not (Schema_parts.has_null schema) ->"
+    }
+   ]
+  },
+  {
+   "name": "forms: a text with a charset is a file",
+   "edits": [
+    {
+     "file": "lib/schema_decode.ml",
+     "old": "when String.equal (Header_value.main content_type) Schema_parts.plain_type ->",
+     "new": "when String.equal content_type Schema_parts.plain_type ->"
+    }
+   ]
+  },
+  {
+   "name": "forms: a field that may be missing is not read from a file",
+   "edits": [
+    {
+     "file": "lib/schema_decode.ml",
+     "old": "  match sent name schema found with\n  | Some (Entries [ Text \"\" ])",
+     "new": "  match Names.find_opt name found with\n  | Some (Entries [ Text \"\" ])"
+    }
+   ]
+  },
+  {
+   "name": "unique items: 2 and 2.0 in a form are two numbers",
+   "edits": [
+    {
+     "file": "lib/schema_decode.ml",
+     "old": "     | Float _ -> read_by float_of float_json\n",
+     "new": "     | Float _ -> item\n"
+    }
+   ]
+  },
+  {
+   "name": "unique items: the last branch of a union says what a text is",
+   "edits": [
+    {
+     "file": "lib/schema_decode.ml",
+     "old": "(List.find_opt reads schemas)",
+     "new": "(List.find_opt reads (List.rev schemas))"
+    }
+   ]
+  },
+  {
+   "name": "auth: the document has only the last way to log in",
+   "edits": [
+    {
+     "file": "lib/auth/auth.ml",
+     "old": "| Some credentials, Some others -> Some (credentials @ others)",
+     "new": "| Some credentials, Some others -> Some (if List.is_empty others then credentials else others)"
+    }
+   ]
+  },
+  {
+   "name": "auth: a shared cache keeps the answer for one user",
+   "edits": [
+    {
+     "file": "lib/auth/auth.ml",
+     "old": "  | Some credentials -> Api.custom ~credentials (require check)",
+     "new": "  | Some credentials ->\n    Api.custom ~credentials (fun handler req ->\n      match check.run req with\n      | Ok principal -> handler principal req\n      | Error refusal -> refuse check req refusal)"
+    }
+   ]
+  },
+  {
+   "name": "session: the document names another cookie",
+   "edits": [
+    {
+     "file": "lib/auth/session.ml",
+     "old": "Kirin.Api.Cookie (Kirin.Cookie.name t.cookie)",
+     "new": "Kirin.Api.Cookie \"session\""
+    }
+   ]
+  }
+ ]
+}

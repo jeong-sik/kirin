@@ -1,0 +1,21 @@
+name: Deliberate bugs
+on:
+  push:
+    branches: [ probe/coverage ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ api ]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.4'
+    - run: opam install . --deps-only --with-test -y
+    - run: opam exec -- python3 .github/probe/run.py .github/probe/${{ matrix.part }}.json
