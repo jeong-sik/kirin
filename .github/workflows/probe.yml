@@ -1,0 +1,24 @@
+name: Probe
+on:
+  push:
+    branches: [ probe/ocaml-5.5 ]
+env:
+  OPAMRETRIES: 5
+jobs:
+  newest-ocaml:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: '5.5'
+    - name: Install dependencies
+      run: opam install . --deps-only --with-test -y
+    - name: Check everything
+      run: opam exec -- dune build @check
+    - name: Build
+      if: ${{ !cancelled() }}
+      run: opam exec -- dune build --release @install
+    - name: Run tests
+      if: ${{ !cancelled() }}
+      run: opam exec -- dune runtest --release
