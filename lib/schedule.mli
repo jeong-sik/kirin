@@ -6,7 +6,7 @@
         Kirin.Schedule.[
           every 600. ~name:"read the scores" ~time_limit:60. (fun () -> read_scores db);
           daily ~at:(3, 30) ~utc_offset:9. ~name:"delete old sessions" ~time_limit:300.
-            (fun () -> Result.map_error Kirin.Db.error_to_string (delete_old_sessions db));
+            (fun () -> Result.map_error Kirin_db.error_to_string (delete_old_sessions db));
         ]
 
       let serve ~sw ~env db =

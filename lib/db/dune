@@ -1,0 +1,7 @@
+; The package kirin-db. It links no driver.
+(library
+ (name kirin_db)
+ (public_name kirin-db)
+ (libraries kirin kirin.auth kirin_sql_script caqti caqti-eio caqti-eio.unix digestif eio
+  mtime uri)
+ (instrumentation (backend bisect_ppx)))

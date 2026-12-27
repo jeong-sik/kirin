@@ -2,7 +2,7 @@
     person.
 
     {[
-      let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+      let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
       Kirin.router (Kirin.Health.routes health @ routes)
     ]}
 

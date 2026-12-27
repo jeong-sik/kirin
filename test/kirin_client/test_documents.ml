@@ -1,7 +1,7 @@
 (* The examples of README.md and docs/API.md, letter by letter, and what they do. *)
 
 open Scripted_server
-module Oauth2 = Kirin_auth.Oauth2
+module Oauth2 = Kirin_oauth.Oauth2
 
 (* {1 README.md} *)
 

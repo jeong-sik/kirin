@@ -37,13 +37,14 @@ let () = Kirin.start ~port:8000
 - **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
 - **WebSocket support** - RFC 6455 compliant
 - **Server-Sent Events** - Real-time streaming
-- **HTTPS and HTTP/2** - Certificates are renewed while the server runs; clients that can speak HTTP/2 do
-- **HTTP client** - Asks other servers, with a limit for every wait; reads event streams
+- **HTTPS and HTTP/2** - Certificates are renewed while the server runs; clients that can speak HTTP/2 do (`kirin-tls`)
+- **HTTP client** - Asks other servers, with a limit for every wait; reads event streams (`kirin-client`)
 - **MCP** - Tools, resources and prompts for programs that work with language models
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
+- **Logins at other sites** - Google, Microsoft, GitHub, Discord and any provider of OpenID Connect (`kirin-oauth`)
 - **File uploads** - Multipart form-data parsing
 - **Static files** - URLs with the hash of the file, gzip, ranges
 - **Rate limiting** - So many requests in so many seconds for each client, or so many a day
@@ -55,7 +56,7 @@ let () = Kirin.start ~port:8000
 ### Components
 - **Streaming** - Downloads and uploads that are never whole in memory
 - **Connection Pool** - Lends connections to fibers on every domain, closes idle and broken ones
-- **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations
+- **Database** - PostgreSQL and SQLite through Caqti: transactions, time limits, migrations (`kirin-db`)
 - **Cache** - Values in memory with an expiry; requests that need the same one share the work
 - **Schedule** - Work every so many seconds or once a day, never twice at once, with longer pauses after failures
 
@@ -65,18 +66,31 @@ let () = Kirin.start ~port:8000
 opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 ```
 
-Some libraries that Kirin needs are not in opam-repository. opam names them and asks whether to
+That is a server for OCaml 5.2 or newer. It brings no database, no TLS and nothing that has
+to be compiled from C libraries of the system.
+
+What needs more libraries is a package of its own. For those, let opam know all packages of
+the repository, and install the ones that you use:
+
+```bash
+opam pin add --no-action git+https://github.com/jeong-sik/kirin.git
+opam install kirin kirin-tls kirin-postgresql
+```
+
+| Package | For |
+|---|---|
+| `kirin-tls` | HTTPS |
+| `kirin-client` | Requests to other servers |
+| `kirin-oauth` | Logins at other sites, JSON Web Tokens |
+| `kirin-db` | PostgreSQL and SQLite, migrations, sessions in a table |
+| `kirin-postgresql` | The driver for PostgreSQL, with `kirin-db` |
+| `kirin-graphql` | GraphQL, Relay |
+| `kirin-grpc` | gRPC |
+| `kirin-webrtc` | An end of a WebRTC connection, for experiments |
+| `kirin-browser` | Pages written in OCaml, with js_of_ocaml |
+
+Some libraries that they need are not in opam-repository. opam names them and asks whether to
 pin them too: say yes.
-
-### Dependencies
-
-- OCaml 5.2+
-- eio, eio_main
-- http 6.x
-- yojson 3.x, uri
-- digestif (for HMAC/hashing)
-- decompress (for gzip)
-- logs (for what libraries write)
 
 ## Quick Start
 
@@ -255,7 +269,7 @@ let () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let db = open_database ~sw ~env in
-  let health = Kirin.Health.create [ ("database", Kirin.Db.health_check db) ] in
+  let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
   Kirin.run ~sw ~env ~host:"0.0.0.0"
   @@ Kirin.router (Kirin.Health.routes health @ routes db)
 ```
@@ -640,8 +654,8 @@ tabs together, and each event stream takes one of them.
 
 ## Asking Other Servers
 
-`kirin.client` is an HTTP client. It keeps connections for the next request, and every
-wait has an end.
+The package `kirin-client` is an HTTP client. It keeps connections for the next request, and
+every wait has an end.
 
 ```ocaml
 module Client = Kirin_client
@@ -775,7 +789,7 @@ type login = { user_id : int }
 
 let logins =
   Session.create
-    ~store:(Session_store.memory ())  (* or [Session_store.database db] *)
+    ~store:(Session_store.memory ())  (* or [Kirin_db.Session_store.create db] *)
     ~idle:(30 * 60)
     ~lifetime:(12 * 60 * 60)
     ~to_json:(fun { user_id } -> `Assoc [ ("user_id", `Int user_id) ])
