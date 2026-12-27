@@ -25,6 +25,8 @@ type home = {
       (** [hold_server fn] calls [fn] in a fiber that the server waits for, as with
           {!background}, and says whether it does. After the end of the server nobody calls
           [fn]. [fn] raises nothing, unless it is cancelled. *)
+  catch_up : unit -> unit;
+      (** It returns when all that others have sent to this domain so far has begun. *)
 }
 
 type scheme = [ `Http | `Https ]
@@ -358,6 +360,11 @@ module Private : sig
       one is not changed. *)
   val moved :
     sw:Eio.Switch.t -> to_:Calls.t -> timers:Kirin_http.Timers.t option -> t -> t
+
+  (** [catch_up req] is for whoever has sent [req] on to another domain, and passes the
+      response back. What the handler there has given to {!background} is held then, so the
+      server waits for it, however soon the response arrives. *)
+  val catch_up : t -> unit
 
   (** An exception that is on its way out, and the response that the client will get
       for it. All copies of [req] share it. *)

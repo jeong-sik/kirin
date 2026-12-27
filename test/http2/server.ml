@@ -49,8 +49,20 @@ let after_a_moment handler req =
 
 let hello _ = Kirin.text "hello, world"
 
-(* Nothing else happens in its domain meanwhile. *)
-let compute _ = Unix.sleepf 1.; Kirin.text "done"
+(* Nothing else happens in the domain of [compute] until somebody has asked for [release]. *)
+let is_computing = Atomic.make false
+
+let compute _ =
+  Atomic.set is_computing true;
+  let start = Unix.gettimeofday () in
+  while Atomic.get is_computing && Unix.gettimeofday () -. start < 10. do
+    Domain.cpu_relax ()
+  done;
+  Kirin.text (if Atomic.exchange is_computing false then "nobody has asked" else "done")
+
+let release _ =
+  while not (Atomic.compare_and_set is_computing true false) do sleep 0.01 done;
+  Kirin.text "released"
 
 let pages =
   [
@@ -71,6 +83,7 @@ let routes owner =
          Kirin.get "/header/:name" read_header;
          Kirin.get "/listeners" (fun _ -> Kirin.text (string_of_int (Atomic.get listeners)));
          Kirin.get "/slow" (fun _ -> sleep 1.; Kirin.text "done");
+         Kirin.get "/release" release;
        ]
      @ Kirin.scope "/owner" [ Kirin.Owner.handler owner ] (Kirin.get "/compute" compute :: pages))
 

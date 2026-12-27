@@ -539,8 +539,9 @@ let app owner =
   piece, and one that waits for the owner would keep the others waiting.
 - `Request.background` and `Request.fork` begin their function at the owner, at once. Nobody
   comes in between there either, nor around a middleware that looks at the response.
-- An `on_exception` of the router outside is called in the domain of the connection, also for
-  an exception of a handler at the owner. It gets the request of there.
+- An `on_exception` of the router outside is called where that router is, also for an
+  exception of a handler at the owner. It gets the request of there. A middleware at the owner
+  that looks at the response waits for it, so others may come in between when a handler raises.
 - A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
   that needs the state; around it, `Kirin.Owner.handler` is a 500.
 

@@ -11,9 +11,16 @@ type t = {
 and limit = {
   group : t;
   shrinks : bool;
-  mutable due : int;  (* nanoseconds on [group.clock] *)
+  mutable due : int;  (* nanoseconds on [group.clock]; [never] while it stands still *)
+  mutable pause : pause option;
   on_end : unit -> unit;
   mutable place : limit Lwt_dllist.node option;  (* in [group.limits] *)
+}
+
+(* Several fibers can want it to stand still. It goes on after the last of them. *)
+and pause = {
+  left : float;  (* seconds *)
+  mutable holders : int;
 }
 
 let nanoseconds_per_second = 1e9
@@ -27,9 +34,15 @@ let from_now t seconds =
   let nanoseconds = seconds *. nanoseconds_per_second in
   if nanoseconds < float_of_int (never - now) then now + int_of_float nanoseconds else never
 
+let start limit seconds =
+  limit.pause <- None;
+  limit.due <- from_now limit.group seconds
+
 let cancel limit =
   Option.iter Lwt_dllist.remove limit.place;
-  limit.place <- None
+  limit.place <- None;
+  (* Nothing stands still any more. *)
+  Option.iter (fun { left; _ } -> start limit left) limit.pause
 
 let expire limit =
   if Option.is_some limit.place then begin
@@ -43,12 +56,13 @@ let check_domain t =
 
 let set limit seconds =
   check_domain limit.group;
-  limit.due <- from_now limit.group seconds
+  start limit seconds
 
 let after ?(shrinks = false) t seconds on_end =
   (* The list would break without a word, sooner or later. *)
   check_domain t;
-  let limit = { group = t; shrinks; due = from_now t seconds; on_end; place = None } in
+  let due = from_now t seconds in
+  let limit = { group = t; shrinks; due; pause = None; on_end; place = None } in
   limit.place <- Some (Lwt_dllist.add_r limit t.limits);
   Option.iter (fun wake -> Eio.Promise.resolve wake ()) t.on_first;
   t.on_first <- None;
@@ -107,18 +121,33 @@ let within ?shrinks t seconds fn =
   (* When the fiber itself is being cancelled, that comes first. *)
   | exception _ when !ended && not (Eio.Fiber.is_cancelled ()) -> Error `Timeout
 
-let paused limit fn =
-  if limit.due = never || Option.is_none limit.place then fn ()
-  else begin
-    let left = limit.due - now_ns limit.group in
-    limit.due <- never;
-    Fun.protect fn ~finally:(fun () ->
-      if limit.due = never then limit.due <- now_ns limit.group + left)
-  end
-
 let left limit =
-  if limit.due = never then infinity
-  else float_of_int (limit.due - now_ns limit.group) /. nanoseconds_per_second
+  match limit.pause with
+  | Some { left; _ } -> left
+  | None when limit.due = never -> infinity
+  | None -> float_of_int (limit.due - now_ns limit.group) /. nanoseconds_per_second
+
+let pause limit =
+  match limit.pause with
+  | Some pause -> pause
+  | None ->
+    let pause = { left = left limit; holders = 0 } in
+    limit.pause <- Some pause;
+    limit.due <- never;
+    pause
+
+let paused limit fn =
+  (* A limit that was cancelled still says until when there was time. *)
+  if Option.is_none limit.place then fn ()
+  else begin
+    let pause = pause limit in
+    pause.holders <- pause.holders + 1;
+    Fun.protect fn ~finally:(fun () ->
+      pause.holders <- pause.holders - 1;
+      (* After a [set] it is another one, or none. *)
+      let is_over = match limit.pause with Some now -> now == pause | None -> false in
+      if is_over && pause.holders = 0 then start limit pause.left)
+  end
 
 let inside limit fn =
   let seconds = left limit in

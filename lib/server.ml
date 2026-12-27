@@ -127,9 +127,10 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
   Calls.with_here @@ fun calls ->
   let share sw =
     let hold_server = hold_server ~sw counts in
-    let background = Background.run ~hold:hold_server ~held_by:"the server" in
+    let background = Background.run Server ~hold:hold_server in
     let server = { Request.leaving; stopping = stop; background }
-    and home = { Request.calls; hold_server } in
+    (* What another domain has sent here is in front of the next steps of this one. *)
+    and home = { Request.calls; hold_server; catch_up = ignore } in
     let respond exchange request =
       let req = Request.of_connection ~server ~exchange ~home request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)

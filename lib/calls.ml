@@ -10,6 +10,7 @@ type t = {
   waiting : call Queue.t;
   mutable is_gone : bool;
   more : Eio.Condition.t;
+  ends_with : Eio.Switch.t option;  (* None: with the function of [with_here] *)
 }
 
 exception Gone
@@ -78,13 +79,14 @@ let leave t =
   in
   List.iter (fun { refuse; _ } -> refuse ()) left
 
-let create () =
+let create ends_with =
   {
     thread = this_thread ();
     lock = Mutex.create ();
     waiting = Queue.create ();
     is_gone = false;
     more = Eio.Condition.create ();
+    ends_with;
   }
 
 let serve_until_the_end_of ~sw t =
@@ -94,12 +96,12 @@ let serve_until_the_end_of ~sw t =
 let here ~sw =
   (* Without this check there would be a [t] that nobody serves. *)
   Eio.Switch.check sw;
-  let t = create () in
+  let t = create (Some sw) in
   serve_until_the_end_of ~sw t;
   t
 
 let with_here fn =
-  let t = create () and is_over, end_it = Eio.Promise.create () in
+  let t = create None and is_over, end_it = Eio.Promise.create () in
   let serve () =
     Eio.Cancel.protect @@ fun () ->
     Eio.Switch.run ~name:"calls" @@ fun sw ->
@@ -191,12 +193,13 @@ let cancel t work why =
   ignore (add t { begins; refuse = ignore } : bool)
 
 (* When the one who waits is cancelled, then so is the function. It may use what belongs to
-   whoever waits, so nobody goes on before it has ended. *)
-let await_outcome t work =
+   whoever waits, so nobody goes on before it has ended. [why] knows what the reason of the one
+   means for the other. *)
+let await_outcome t work ~why =
   match Eio.Promise.await work.outcome with
   | outcome -> outcome
-  | exception Eio.Cancel.Cancelled _ ->
-    if not (refuse work) then cancel t work Caller_cancelled;
+  | exception Eio.Cancel.Cancelled reason ->
+    if not (refuse work) then cancel t work (why reason);
     Eio.Cancel.protect (fun () -> Eio.Promise.await work.outcome)
 
 (* [fn], for which all that is known here is known in every fiber. *)
@@ -212,7 +215,7 @@ let apart t fn =
   let refuse () = ignore (refuse work : bool) in
   let begins () = Option.iter (carry_out work) (leaves_the_line work ~as_:Running) in
   if not (add t { begins; refuse }) then refuse ();
-  match await_outcome t work with
+  match await_outcome t work ~why:(fun _ -> Caller_cancelled) with
   (* What it has done is done, also for a caller that is cancelled, as if that one had called
      it here. *)
   | Ok value -> value
@@ -241,9 +244,16 @@ let ask t work ~held_by ~wait hold =
     hold (fun () -> is_held := true; wait ());
     if not !is_held then let_go ()
   in
-  add held_by { begins = carried begins; refuse = let_go }
+  add held_by { begins; refuse = let_go }
 
-(* Returns when all that is in the line now has begun, or never will. *)
+(* Why a fiber is cancelled that waits in the domain of [t], for one of another domain. *)
+let why_let_go t reason =
+  match reason, t.ends_with with
+  (* Somebody has waited for this one too. So the reason comes from there. *)
+  | Let_go why, _ -> why
+  | _, Some sw when Option.is_some (Eio.Switch.get_error sw) -> Not_held
+  | _, (Some _ | None) -> Caller_cancelled
+
 let let_them_begin t =
   let have_begun, set_have_begun = Eio.Promise.create () in
   let pass () = Eio.Promise.resolve set_have_begun () in
@@ -253,11 +263,10 @@ let start ~sw t fn ~held_by hold =
   check_here t;
   let work = work Running in
   let wait () =
-    match await_outcome t work with
-    | Error Gone -> raise Gone
+    ignore (await_outcome t work ~why:(why_let_go held_by) : (_, exn) result);
     (* The last thing that [fn] has done may be to start another function. That one has to be
        held before this one is let go: a server that stops waits for nothing else. *)
-    | Ok _ | Error _ -> let_them_begin held_by
+    let_them_begin held_by
   in
   (* On a switch that is at its end no fiber would begin. *)
   if Option.is_none (Eio.Switch.get_error sw) && ask t work ~held_by ~wait hold then begin
@@ -269,7 +278,9 @@ let start ~sw t fn ~held_by hold =
 let stay t fn ~held_by hold =
   check_here t;
   let work = work Running in
-  let wait () = ignore (await_outcome t work : (unit, exn) result) in
+  let wait () =
+    ignore (await_outcome t work ~why:(why_let_go held_by) : (unit, exn) result)
+  in
   if not (ask t work ~held_by ~wait hold) then raise Gone;
   let outcome = outcome_of work fn in
   Eio.Promise.resolve_ok work.set_outcome ();
