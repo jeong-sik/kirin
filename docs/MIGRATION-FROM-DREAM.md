@@ -37,6 +37,7 @@ HTTPS, 데이터베이스, HTTP 클라이언트, GraphQL 은 패키지가 따로
 ## 기본 서버
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let () =
   Dream.run
@@ -62,6 +63,7 @@ let () =
 ## 로그
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let log = Dream.sub_log "shop"
 let () = Dream.initialize_log ~level:`Info ()
@@ -89,6 +91,7 @@ let sign_up _req =
 ## 라우팅
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.router [
   Dream.get "/users/:id" (fun req ->
@@ -124,6 +127,7 @@ Kirin.router [
 ## 오류 응답
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.run ~error_handler:(Dream.error_template my_page) ...
 
@@ -131,6 +135,9 @@ Dream.empty `Not_Found
 ```
 
 ### Kirin
+<!-- with
+module Layout : sig val page : Kirin.Request.t -> title:string -> string end
+-->
 ```ocaml
 let my_page req status problem =
   Kirin.html (Layout.page req ~title:(Kirin.Problem.title ~status problem))
@@ -148,6 +155,7 @@ Kirin.problem `Conflict ~detail:"이미 예약된 자리입니다."
 ## JSON 응답
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.json {|{"status": "ok"}|}
 
@@ -167,6 +175,7 @@ Kirin.json (`Assoc [("status", `String "ok")])
 ## Request 접근
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let%lwt body = Dream.body req in
 let headers = Dream.all_headers req in
@@ -177,16 +186,17 @@ let query = Dream.query req "key" in
 
 ### Kirin
 ```ocaml
-let body = Kirin.Request.body req in       (* 동기 *)
-let headers = Kirin.Request.headers req in
-let method_ = Kirin.Request.meth req in
-let path = Kirin.Request.path req in
-let query = Kirin.Request.query "key" req in  (* string option *)
+let body = Kirin.Request.body req          (* 동기 *)
+let headers = Kirin.Request.headers req
+let method_ = Kirin.Request.meth req
+let path = Kirin.Request.path req
+let query = Kirin.Request.query "key" req  (* string option *)
 ```
 
 ## Response 생성
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.respond "text"
 Dream.html "<h1>Hi</h1>"
@@ -207,6 +217,7 @@ Kirin.empty `Not_found
 ## HTML
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 (* hello.eml.ml *)
 let render name =
@@ -233,6 +244,7 @@ let hello req = Kirin.page (render (Kirin.param "name" req))
 ## 미들웨어
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let my_middleware inner_handler req =
   Dream.log "Request: %s" (Dream.target req);
@@ -253,7 +265,7 @@ let my_middleware inner_handler req =
 let () =
   Kirin.start ~port:8080
   @@ my_middleware
-  @@ Kirin.router [...]
+  @@ Kirin.router routes
 ```
 
 **차이점:** 거의 동일! `@@` 체이닝 그대로 사용
@@ -261,6 +273,7 @@ let () =
 ## 쿠키
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 (* 읽기 *)
 let session = Dream.cookie req "session" in
@@ -275,7 +288,7 @@ Dream.set_cookie response req "session" "value"
 let theme = Kirin.Cookie.make ~max_age:3600 "theme"
 
 (* 읽기 *)
-let value = Kirin.cookie theme req in
+let value = Kirin.cookie theme req
 
 (* 쓰기 *)
 Kirin.html "OK" |> Kirin.set_cookie theme "dark"
@@ -290,6 +303,7 @@ Kirin.html "OK" |> Kirin.delete_cookie theme
 ## WebSocket
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.websocket (fun ws ->
   let%lwt msg = Dream.receive ws in
@@ -315,6 +329,7 @@ fun req ->
 ## Static 파일
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.router [
   Dream.get "/static/**" (Dream.static "public/");
@@ -343,6 +358,7 @@ let () =
 ## 폼 처리
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.post "/submit" (fun req ->
   let%lwt form = Dream.form req in
@@ -367,6 +383,7 @@ Kirin.post "/submit" (fun req ->
 ## 세션
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let () =
   Dream.run
@@ -422,6 +439,7 @@ let () =
 ## CSRF 보호
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 Dream.router [
   Dream.get "/form" (fun req ->
@@ -455,26 +473,41 @@ let () =
 Kirin도 Caqti를 쓰지만 Lwt 대신 Eio로 실행합니다. 요청(request) 정의는 그대로 쓰고,
 연결은 `kirin-db` 패키지의 `Kirin_db`가 관리합니다. [API 문서의 Database 장](./API.md#database)에 자세한 설명이 있습니다.
 
+### Dream
+<!-- not checked: Dream -->
 ```ocaml
-(* Dream *)
-Dream.run @@ Dream.sql_pool "postgresql://app@db.internal/shop" @@ fun req ->
+let show_user req =
   let%lwt name = Dream.sql req (fun (module C) -> C.find_opt user_name 1) in
-  ...
+  Dream.html (Option.value name ~default:"?")
 
-(* Kirin *)
-match Kirin_db.connect ~sw ~env "postgresql://app@db.internal/shop" with
-| Error error -> failwith (Kirin_db.error_to_string error)
-| Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/" (show_user db) ])
+let () =
+  Dream.run
+  @@ Dream.sql_pool "postgresql://app@db.internal/shop"
+  @@ Dream.router [ Dream.get "/" show_user ]
+```
 
+### Kirin
+```ocaml
 let show_user db _req =
   match Kirin_db.use db (fun (module C) -> C.find_opt user_name 1) with
-  ...
+  | Ok name -> Kirin.text (Option.value name ~default:"?")
+  | Error error ->
+    Kirin.Logger.error "%s" (Kirin_db.error_to_string error);
+    Kirin.problem `Service_unavailable
+
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  match Kirin_db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+  | Error error -> failwith (Kirin_db.error_to_string error)
+  | Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/" (show_user db) ])
 ```
 
 ## 응답 뒤에 할 일과 되풀이하는 일
 
 ### Dream
 
+<!-- not checked: Dream -->
 ```ocaml
 let sign_up request =
   let%lwt user = create_user request in
@@ -508,6 +541,7 @@ Dream 에는 HTTP 클라이언트가 없어서 보통 `cohttp-lwt-unix` 를 같�
 Kirin 에는 `kirin-client` 패키지가 있습니다.
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let%lwt response, body = Cohttp_lwt_unix.Client.get (Uri.of_string url) in
 let%lwt body = Cohttp_lwt.Body.to_string body in
@@ -517,12 +551,12 @@ let%lwt body = Cohttp_lwt.Body.to_string body in
 ### Kirin
 ```ocaml
 (* 프로그램에 하나. `sw` 가 끝나면 연결도 닫힙니다. *)
-let client = Kirin_client.create ~sw ~env () in
-...
+let client = Kirin_client.create ~sw ~env ()
+
 match Kirin_client.get client url with
-| Ok { status = `OK; body; _ } -> ...
-| Ok { status; _ } -> ...      (* 404, 500 도 응답입니다 *)
-| Error error -> ...           (* 응답이 없습니다 *)
+| Ok { status = `OK; body; _ } -> use body
+| Ok { status; _ } -> refused status       (* 404, 500 도 응답입니다 *)
+| Error error -> no_response error
 ```
 
 **차이점:** 시간 제한이 처음부터 있습니다. 응답을 다 받기까지 20초이고, `~limits` 로 바꿉니다.
@@ -531,6 +565,7 @@ match Kirin_client.get client url with
 ## 테스트
 
 ### Dream
+<!-- not checked: Dream -->
 ```ocaml
 let response = Dream.test app (Dream.request ~target:"/users/7" "") in
 assert (Dream.status response = `OK)
@@ -549,6 +584,9 @@ assert (Kirin.Response.status_code answer = 200)
 서버가 되고, `kirin-client` 가 그 서버에 묻습니다. 서버와 클라이언트는 실제로 쓰는 것 그대로이고,
 네트워크와 시계만 테스트용입니다. 그래서 쿠키, 시간 제한, 스트림, WebSocket 도 테스트할 수 있습니다.
 
+<!-- with
+module My_app : sig val routes : client:Kirin_client.t -> Kirin.handler end
+-->
 ```ocaml
 module Client = Kirin_client
 module T = Kirin_testing
