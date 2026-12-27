@@ -22,9 +22,10 @@ type t = {
   handler : float;
       (** From the call of the handler to its response, without the time it
           waits for the body of the request. Writing a streamed response does
-          not count, and neither does what a middleware still does after the
-          handler was cancelled for its time: that has a limit of its own, which
-          is as long. *)
+          not count, except for what its writer does {!Application.time.inside}
+          this time: for a file, Kirin opens it and reads its first 64 KiB there.
+          What a middleware still does after the handler was cancelled for its time
+          does not count either: that has a limit of its own, which is as long. *)
   write : float;
       (** Until the operating system has taken the next 64 KiB of a response.
           It takes more after the client has read a part of what is

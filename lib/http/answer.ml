@@ -97,6 +97,7 @@ let await_body t ~arrived ~go_ahead wait =
 let failure_of exn backtrace : Application.failure =
   match exn with
   | Body.Failed e -> Bad_body e
+  | Application.Too_slow -> Slow_handler
   | exn -> Raised (exn, backtrace)
 
 (* What an exception means. When the client has left or the server stops, [exn]
@@ -114,9 +115,13 @@ let status_alone status = { Response.status; headers = Http.Header.init (); body
 let rec time_of t limit : Application.time =
   t.handler_time <- Some limit;
   let inside fn =
-    Fun.protect
-      (fun () -> Timers.inside limit (fun inner -> fn (time_of t inner)))
-      ~finally:(fun () -> t.handler_time <- Some limit)
+    match t.status with
+    (* There is no other answer any more. *)
+    | Some _ -> Ok (fn Application.no_limit)
+    | None ->
+      Fun.protect
+        (fun () -> Timers.inside limit (fun inner -> fn (time_of t inner)))
+        ~finally:(fun () -> t.handler_time <- Some limit)
   in
   { set = Timers.set limit; inside }
 

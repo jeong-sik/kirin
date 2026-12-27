@@ -10,6 +10,14 @@ let while_sending = ref (fun () -> ())
 let send_welcome_mail user = !while_sending (); mails_sent := user :: !mails_sent
 let price = float_of_int
 
+type team = { id : string }
+
+let find_team = function "nobody" -> None | id -> Some { id }
+let show team = Kirin.text team.id
+let teams_read = ref []
+let while_reading = ref (fun () -> Ok ())
+let read_scores id = teams_read := id :: !teams_read; !while_reading ()
+
 (* {1 API.md} *)
 
 let with_permit semaphore fn =
@@ -24,6 +32,22 @@ let sign_up ~clock req =
     with_permit mails (fun () ->
       Eio.Time.with_timeout_exn clock 30. (fun () -> send_welcome_mail user)));
   Kirin.redirect "/welcome"
+
+let refreshed = Kirin.Cache.create ~default_ttl:60. ()
+
+let refresh ~clock id =
+  let too_late () = Eio.Time.sleep clock 30.; Error "no answer within 30 seconds" in
+  Kirin.Cache.get_or_set refreshed id (fun () ->
+    match Eio.Fiber.first (fun () -> read_scores id) too_late with
+    | Ok () -> ()
+    | Error why -> Kirin.Logger.error "No scores of %s: %s" id why)
+
+let team ~clock req =
+  match find_team (Kirin.param "id" req) with
+  | None -> Kirin.not_found ()
+  | Some team ->
+    Kirin.Request.background req (fun () -> refresh ~clock team.id);
+    show team
 
 let computations = Eio.Semaphore.make 2
 
@@ -227,6 +251,56 @@ let a_mail =
   Eio.Fiber.all (List.init 30 (fun _ () -> sign_up "bob"));
   Alcotest.(check int) "at once" 10 !most
 
+(* [fn ~clock visit], where [visit id] is somebody who looks at a team. The server goes on
+   meanwhile, and the clock moves on when everybody waits. *)
+let with_visitors fn () =
+  Eio_mock.Backend.run_full @@ fun env ->
+  let clock = Eio.Stdenv.clock env in
+  Eio.Switch.run @@ fun sw ->
+  let never, _ = Eio.Promise.create () in
+  let server =
+    { Kirin.Request.leaving = never; stopping = never; background = Eio.Fiber.fork ~sw }
+  in
+  let handler = Kirin.router [ Kirin.get "/teams/:id" (team ~clock) ] in
+  let visit id =
+    Kirin.Response.status_code (handler (Kirin.Request.make `GET ("/teams/" ^ id) ~server))
+  in
+  Kirin.Cache.clear refreshed;
+  teams_read := [];
+  fn ~clock (fun id -> ignore (visit id : int))
+
+let are_read what teams = Alcotest.(check (list string)) what teams (List.rev !teams_read)
+
+(* That an entry goes after its time is in test_cache. *)
+let a_minute_later () = Kirin.Cache.clear refreshed
+
+let once_for_each_key =
+  with_visitors @@ fun ~clock visit ->
+  let answered, answer = Eio.Promise.create () in
+  while_reading := (fun () -> Eio.Promise.await answered);
+  List.iter visit [ "a"; "b"; "a"; "a"; "nobody" ];
+  are_read "nobody has waited, and one reads for all" [ "a"; "b" ];
+  Eio.Promise.resolve answer (Ok ());
+  Eio.Time.sleep clock 1.;
+  List.iter visit [ "b"; "a" ];
+  are_read "not again so soon" [ "a"; "b" ];
+  a_minute_later ();
+  visit "a";
+  are_read "again" [ "a"; "b"; "a" ]
+
+let no_answer =
+  with_visitors @@ fun ~clock visit ->
+  while_reading := Eio.Fiber.await_cancel;
+  let said =
+    Test_observed.entries_of @@ fun () ->
+    List.iter visit [ "a"; "a"; "a" ];
+    Eio.Time.sleep clock 31.;
+    visit "a"
+  in
+  Alcotest.(check (list string)) "one line for all" [ "No scores of a: no answer within 30 seconds" ]
+    (List.map (fun (entry : Kirin.Logger.entry) -> entry.message) said);
+  are_read "this counts as a run" [ "a" ]
+
 let () =
   let case name test = Alcotest.test_case name `Quick test in
   Alcotest.run "Heavy work"
@@ -239,5 +313,10 @@ let () =
           case "a program" a_program;
           case "a program that does not read" a_program_that_does_not_read;
         ] );
-      ("after a response", [ case "a mail" a_mail ]);
+      ( "after a response",
+        [
+          case "a mail" a_mail;
+          case "once for each key" once_for_each_key;
+          case "no answer" no_answer;
+        ] );
     ]

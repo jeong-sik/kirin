@@ -1,10 +1,12 @@
-(** gzip: which responses get it, what caches learn, and which tags they have. *)
+(** Compression: which responses get it, in which coding, what caches learn, and which tags
+    they have. *)
 
 open Alcotest
 module Compress = Kirin.Compress
 module Etag = Kirin.Etag
 module Response = Kirin.Response
 
+let gzip = Compress.(encode gzip)
 let gunzip = Test_responses.gunzip
 let header name response = Response.header name response
 let status = Response.status_code
@@ -27,14 +29,25 @@ let same_text what expected actual = check bool what true (String.equal expected
 (* A weak tag with a text of our choice, as a client sends it. *)
 let weak text = Option.get (Etag.parse (Printf.sprintf {|W/"%s"|} text))
 
+let refuses what f =
+  match f () with
+  | () -> failf "%s: accepted" what
+  | exception Invalid_argument _ -> ()
+
+(* The codings of an application. What they write says which one it was, and of which text. *)
+let in_coding name text = Printf.sprintf "%s: %s" name (Digest.to_hex (Digest.string text))
+let coding name = Compress.coding name (in_coding name)
+let zstd = coding "zstd"
+let br = coding "br"
+
 (* -- The format --------------------------------------------------------------- *)
 
 let test_gzip () =
   let there_and_back content =
-    let compressed = Compress.gzip content in
+    let compressed = gzip content in
     let what = Printf.sprintf "%d bytes" (String.length content) in
     same_text what content (gunzip compressed);
-    same_text (what ^ ", again") compressed (Compress.gzip content)
+    same_text (what ^ ", again") compressed (gzip content)
   in
   there_and_back "";
   there_and_back "a";
@@ -43,9 +56,9 @@ let test_gzip () =
       there_and_back (lines length);
       there_and_back (noise length))
     [ 1000; block - 1; block; block + 1; 5 * block ];
-  check bool "smaller" true (String.length (Compress.gzip (lines block)) < block);
+  check bool "smaller" true (String.length (gzip (lines block)) < block);
   (* RFC 1952, 2.3.1: zero stands for no time. *)
-  check string "without the time of day" "\000\000\000\000" (String.sub (Compress.gzip "a") 4 4)
+  check string "without the time of day" "\000\000\000\000" (String.sub (gzip "a") 4 4)
 
 (* [f ()], when the next blocks of memory of this size that it gets begin with [content]. *)
 let in_memory_with content f =
@@ -75,15 +88,42 @@ let test_same_bytes () =
      .modal{position:fixed;inset:0}.modal[hidden]{display:none}"
   in
   let longer = style ^ String.concat "" (List.init 20 (fun _ -> ".footer{color:#999}")) in
-  let gzip () = Compress.gzip style in
-  same_text "after zeroes, and after a longer text" (in_memory_with "" gzip)
-    (in_memory_with longer gzip)
+  let compress () = gzip style in
+  same_text "after zeroes, and after a longer text" (in_memory_with "" compress)
+    (in_memory_with longer compress)
+
+(* -- Names ---------------------------------------------------------------------- *)
+
+let test_names () =
+  List.iter
+    (fun name -> refuses name (fun () -> ignore (coding name : Compress.coding)))
+    [ ""; "z std"; "a,b"; "a;q=1"; "\"br\""; "zstd\r\nX-A: b"; "é"; "identity"; "Identity"; "*" ];
+  check string "in lower case" "zstd" (Compress.name (coding "ZSTD"));
+  check string "RFC 9110, 8.4.1.3" "gzip" (Compress.name (coding "X-Gzip"));
+  same_text "the function" (in_coding "br" "a") (Compress.encode br "a")
+
+(* The program does not start, instead of a list that says something else than it does. *)
+let test_same_name_twice () =
+  let refused codings =
+    refuses
+      (String.concat ", " (List.map Compress.name codings))
+      (fun () ->
+        let handler _ = Kirin.text "a" in
+        ignore (Compress.middleware ~codings handler : Kirin.Request.t -> Response.t))
+  in
+  refused [ zstd; coding "ZSTD" ];
+  refused [ Compress.gzip; br; coding "x-gzip" ]
 
 (* -- What the client takes ------------------------------------------------------ *)
 
-let accepts expected values =
+let accepted codings values =
   let headers = List.map (fun value -> "Accept-Encoding", value) values in
-  check bool (String.concat " | " values) expected (Compress.accepts (request headers))
+  List.map Compress.name (Compress.accepted (request headers) codings)
+
+let accepts expected values =
+  check (list string) (String.concat " | " values)
+    (if expected then [ "gzip" ] else [])
+    (accepted [ Compress.gzip ] values)
 
 let test_accepts () =
   List.iter (accepts true)
@@ -95,7 +135,32 @@ let test_accepts () =
     [
       []; [ "" ]; [ "br" ]; [ "identity" ]; [ "gzip;q=0" ]; [ "gzip;Q=0" ]; [ "gzip;q=0, *" ];
       [ "x-gzip;q=0, br" ]; [ "*;q=0" ]; [ "gzip;q=0.5, identity" ]; [ "gzipped" ];
+      (* The star is about the body as it is too. *)
+      [ "gzip;q=0.5, *" ];
     ]
+
+(* RFC 9110, 12.5.3: what the client likes best comes first. When it likes several the same, the
+   server may choose. *)
+let test_best_one () =
+  let are expected values =
+    check (list string) (String.concat " | " values) expected
+      (accepted [ zstd; br; Compress.gzip ] values)
+  in
+  are [ "zstd"; "br"; "gzip" ] [ "gzip, deflate, br, zstd" ];
+  are [ "zstd"; "br"; "gzip" ] [ "*" ];
+  are [ "br"; "gzip" ] [ "gzip, br" ];
+  are [ "br"; "gzip" ] [ "gzip"; "BR" ];
+  are [ "gzip"; "br"; "zstd" ] [ "zstd;q=0.2, br;q=0.5, gzip" ];
+  are [ "br"; "zstd"; "gzip" ] [ "gzip;q=0.5, zstd;q=0.5, br;q=0.501" ];
+  are [ "gzip"; "zstd"; "br" ] [ "gzip, *;q=0.5" ];
+  are [ "zstd"; "gzip" ] [ "br;q=0, *" ];
+  are [ "zstd"; "br" ] [ "gzip;q=0.5, *" ];
+  are [ "br" ] [ "gzip;q=0.5, br, identity;q=0.6" ];
+  are [ "br"; "gzip" ] [ "gzip;q=0.5, br, identity;q=0" ];
+  are [] [ "identity, *;q=0.5" ];
+  are [] [ "identity;q=0" ];
+  are [] [ "deflate" ];
+  are [] []
 
 (* RFC 9110, 12.4.2. A weight that is none makes the coding unusable, and does not
    hide the next one. *)
@@ -116,10 +181,11 @@ let test_weights () =
 (* -- What is compressed ------------------------------------------------------------ *)
 
 let with_gzip = [ "Accept-Encoding", "gzip" ]
+let with_zstd = [ "Accept-Encoding", "zstd" ]
 let page = lines 5000
 
-let through ?min_size ?types ?pool ?(headers = with_gzip) response =
-  Compress.middleware ?min_size ?types ?pool (fun _ -> response) (request headers)
+let through ?codings ?min_size ?types ?pool ?(headers = with_gzip) response =
+  Compress.middleware ?codings ?min_size ?types ?pool (fun _ -> response) (request headers)
 
 let test_page () =
   let response = through (Kirin.html page |> Kirin.set_header "Content-Length" "5000") in
@@ -129,16 +195,22 @@ let test_page () =
   check (option string) "the length of the other body" None (header "content-length" response);
   same_text "content" page (gunzip (body response))
 
-(* RFC 9530. A client that compares them with the bytes that it got would refuse the page. *)
+(* RFC 9530, and the ones from before it. A client that compares them with the bytes that it got
+   would refuse the page. *)
 let test_digests () =
-  let digests = [ "Content-Digest", "sha-256=:a:"; "Repr-Digest", "sha-256=:b:" ] in
+  let digests =
+    [
+      "Content-Digest", "sha-256=:a:"; "Repr-Digest", "sha-256=:b:"; "Digest", "sha-256=c";
+      "Content-MD5", "d";
+    ]
+  in
   let response =
     Response.make ~headers:(("Content-Type", "text/plain") :: digests) (`String page)
   in
-  let digests_of answer = List.map (fun (name, _) -> header name answer) digests in
-  check (list (option string)) "of other bytes" [ None; None ] (digests_of (through response));
-  check (list (option string)) "of these bytes" [ Some "sha-256=:a:"; Some "sha-256=:b:" ]
-    (digests_of (through ~headers:[] response))
+  let is_there name answer = Option.is_some (header name answer) in
+  let there answer = List.filter (fun name -> is_there name answer) (List.map fst digests) in
+  check (list string) "of other bytes" [] (there (through response));
+  check (list string) "of these bytes" (List.map fst digests) (there (through ~headers:[] response))
 
 (* The body as it was, and what the client and caches read about it. *)
 let check_untouched what ~vary response answer =
@@ -162,7 +234,100 @@ let test_left_alone () =
     (Response.stream ~headers:[ "Content-Type", "text/plain" ] (fun send -> send page));
   left_alone "a problem" (Kirin.problem `Conflict ~detail:page);
   left_alone "204" (Kirin.with_status `No_content (Kirin.text page));
-  left_alone "not smaller" ~vary:(Some "Accept-Encoding") (Kirin.text (noise 5000))
+  left_alone "not smaller" ~vary:(Some "Accept-Encoding") (Kirin.text (noise 5000));
+  let as_long = Compress.coding "gzip" Fun.id in
+  let page = Kirin.text page in
+  check_untouched "as long as before" ~vary:(Some "Accept-Encoding") page
+    (through ~codings:[ as_long ] page)
+
+(* -- With codings of an application -------------------------------------------------- *)
+
+(* As in the package zstd 0.4 *)
+module Zstd : sig
+  val compress : level:int -> ?dict:string -> string -> string
+end = struct
+  let compress ~level ?dict:_ text = in_coding (string_of_int level) text
+end
+
+(* As in API.md, "Other Codings" *)
+let test_zstd () =
+  let zstd level = Kirin.Compress.coding "zstd" (fun text -> Zstd.compress ~level text) in
+  let compress = Kirin.Compress.middleware ~codings:[ zstd 3; Kirin.Compress.gzip ] in
+  let answer =
+    compress (fun _ -> Kirin.text page) (request [ "Accept-Encoding", "gzip, deflate, br, zstd" ])
+  in
+  check (option string) "coding" (Some "zstd") (header "content-encoding" answer);
+  same_text "the function" (in_coding "3" page) (body answer)
+
+let test_codings_of_an_application () =
+  let response = Kirin.text page |> Kirin.with_etag (Etag.strong "v1") in
+  let gets accept coding tag =
+    let answer =
+      through ~codings:[ zstd; br; Compress.gzip ] ~headers:[ "Accept-Encoding", accept ] response
+    in
+    check (option string) (accept ^ ": coding") coding (header "content-encoding" answer);
+    check (option string) (accept ^ ": tag") (Some tag) (header "etag" answer);
+    check (option string) (accept ^ ": vary") (Some "Accept-Encoding") (header "vary" answer);
+    body answer
+  in
+  same_text "the first one" (in_coding "zstd" page)
+    (gets "gzip, deflate, br, zstd" (Some "zstd") {|"v1-zstd"|});
+  same_text "the second one" (in_coding "br" page) (gets "br, gzip" (Some "br") {|"v1-br"|});
+  same_text "gzip" page (gunzip (gets "gzip, br;q=0.9" (Some "gzip") {|"v1-gzip"|}));
+  same_text "one that is not there" page (gets "deflate" None {|"v1"|});
+  (* RFC 9110, 12.4.1: it may be disregarded, and a 406 would not help the client. *)
+  same_text "none, but not as it is either" page (gets "identity;q=0" None {|"v1"|})
+
+(* The page is there, so its client gets it. *)
+let test_function_that_fails () =
+  let failing = Compress.coding "zstd" (fun _ -> failwith "no memory") in
+  let page = Kirin.text page |> Kirin.with_etag (Etag.strong "v1") in
+  let answer = ref None in
+  let log =
+    Test_observed.entries_of (fun () ->
+      answer := Some (through ~codings:[ failing; Compress.gzip ] ~headers:with_zstd page))
+  in
+  let answer = Option.get !answer in
+  check_untouched "the page" ~vary:(Some "Accept-Encoding") page answer;
+  check (option string) "its tag" (Some {|"v1"|}) (header "etag" answer);
+  check (list string) "the log"
+    [ {|Not compressed with zstd, because that failed: Failure("no memory")|} ]
+    (List.map (fun (entry : Kirin.Logger.entry) -> entry.message) log)
+
+(* Nobody waits for the response then, and that is what the server has to see. *)
+let test_function_that_fails_when_cancelled () =
+  Eio_mock.Backend.run @@ fun () ->
+  let outcome =
+    Eio.Cancel.sub @@ fun context ->
+    let failing =
+      Compress.coding "zstd" (fun _ ->
+        Eio.Cancel.cancel context Exit;
+        failwith "too late")
+    in
+    match through ~codings:[ failing ] ~headers:with_zstd (Kirin.text page) with
+    | (_ : Response.t) -> "a response"
+    | exception Failure reason -> reason
+  in
+  check string "what the server gets" "too late" outcome
+
+(* It must not, because its thread has no event loop. The log says so, and nobody calls it once
+   more where there is one. *)
+let test_function_that_uses_eio () =
+  let calls = Atomic.make 0 in
+  let coding =
+    Compress.coding "zstd" (fun text ->
+      Atomic.incr calls;
+      Eio.Fiber.yield ();
+      in_coding "zstd" text)
+  in
+  let page = Kirin.text (lines (block + 1)) in
+  let log =
+    Test_observed.entries_of (fun () ->
+      Eio_main.run @@ fun _ ->
+      check_untouched "the page" ~vary:(Some "Accept-Encoding") page
+        (through ~codings:[ coding ] ~headers:with_zstd page))
+  in
+  check (pair int int) "calls, and lines in the log" (1, 1) (Atomic.get calls, List.length log)
 
 (* What [on_problem] makes out of a problem has a text, as any other page. *)
 let test_page_of_a_problem () =
@@ -241,7 +406,9 @@ let test_tag () =
     (tag_of (Kirin.with_etag (Etag.strong "v1") page));
   check (option string) "also a weak one" (Some {|W/"v1-gzip"|})
     (tag_of (Kirin.with_etag (weak "v1") page));
-  check (option string) "none" None (tag_of page)
+  check (option string) "none" None (tag_of page);
+  check (option string) "not the same one when it is malformed" None
+    (tag_of (Kirin.set_header "ETag" "v1" page))
 
 (* A client that asks again with the tag that it got gets a 304 with this tag. *)
 let test_asking_again () =
@@ -273,14 +440,14 @@ let test_asking_again () =
   test_order "etag outside" (Kirin.etag (fun req -> Kirin.compress handler req))
 
 (* The handler knows one tag, the client another one. *)
-let versioned ?(etag = Etag.strong "v1") ?(meth = `GET) headers =
+let versioned ?codings ?(etag = Etag.strong "v1") ?(meth = `GET) headers =
   let ran = ref false in
   let handler req =
     Kirin.Conditional.respond req ~etag (fun () ->
       ran := true;
       Kirin.text page)
   in
-  let response = Compress.middleware handler (request ~meth headers) in
+  let response = Compress.middleware ?codings handler (request ~meth headers) in
   status response, header "etag" response, !ran
 
 let test_handler_with_version () =
@@ -290,7 +457,8 @@ let test_handler_with_version () =
   in
   asks "the compressed one" (304, Some {|"v1-gzip"|}, false) {|"v1-gzip"|};
   asks "the plain one" (304, Some {|"v1"|}, false) {|"v1"|};
-  asks "both" (304, Some {|"v1"|}, false) {|"v1-gzip", "v1"|};
+  (* RFC 9110, 15.4.5: the tag that the page itself would have. *)
+  asks "both" (304, Some {|"v1-gzip"|}, false) {|"v1", "v1-gzip"|};
   asks "one of several" (304, Some {|"v1-gzip"|}, false) {|"v0-gzip", "v1-gzip"|};
   asks "an old one" (200, Some {|"v1-gzip"|}, true) {|"v0-gzip"|};
   asks "without gzip now" ~accept:[] (200, Some {|"v1"|}, true) {|"v1-gzip"|}
@@ -306,34 +474,94 @@ let test_handler_with_weak_version () =
   asks "the plain one" (304, Some {|W/"v1"|}, false) {|W/"v1"|};
   asks "without gzip now" ~accept:[] (200, Some {|W/"v1"|}, true) {|W/"v1-gzip"|}
 
+(* What a client has may be from the time before the application had this coding, or from another
+   client of the same cache. *)
+let test_handler_with_several_codings () =
+  let answer = triple int (option string) bool in
+  let asks ?(accept = "gzip, br, zstd") what expected tags =
+    check answer what expected
+      (versioned ~codings:[ zstd; br; Compress.gzip ]
+         [ "If-None-Match", tags; "Accept-Encoding", accept ])
+  in
+  asks "the best one" (304, Some {|"v1-zstd"|}, false) {|"v1-zstd"|};
+  asks "another one" (304, Some {|"v1-gzip"|}, false) {|"v1-gzip"|};
+  asks "the plain one" (304, Some {|"v1"|}, false) {|"v1"|};
+  asks "several" (304, Some {|"v1-br"|}, false) {|"v1", "v1-gzip", "v1-br"|};
+  asks "one that it does not take now" ~accept:"gzip" (200, Some {|"v1-gzip"|}, true) {|"v1-zstd"|};
+  asks "an old one" (200, Some {|"v1-zstd"|}, true) {|"v0-zstd", "v0"|};
+  asks "one of nobody" (200, Some {|"v1-zstd"|}, true) {|"v1-xz"|}
+
 let test_change_with_compressed_tag () =
-  let put ?(accept = with_gzip) tag =
-    let code, _, ran = versioned ~meth:`PUT (("If-Match", tag) :: accept) in
+  let put ?codings ?(accept = with_gzip) tag =
+    let code, _, ran = versioned ?codings ~meth:`PUT (("If-Match", tag) :: accept) in
     code, ran
   in
   check (pair int bool) "the version that it has read" (200, true) (put {|"v1-gzip"|});
   check (pair int bool) "also when it takes no gzip" (200, true) (put ~accept:[] {|"v1-gzip"|});
-  check (pair int bool) "an old one" (412, false) (put {|"v0-gzip"|})
+  check (pair int bool) "an old one" (412, false) (put {|"v0-gzip"|});
+  check (pair int bool) "of another coding" (200, true)
+    (put ~codings:[ Compress.gzip; zstd ] {|"v1-zstd"|});
+  check (pair int bool) "of one that is not there" (412, false) (put {|"v1-zstd"|})
+
+(* A handler that reads the field by itself sees the last line of it. *)
+let test_tags_in_one_line () =
+  let seen = ref [] in
+  let handler req =
+    seen := List.filter_map (fun name -> Kirin.header name req) [ "if-match"; "if-none-match" ];
+    Kirin.text page
+  in
+  let tags = {|"v2", "v1-gzip"|} in
+  let headers = ("If-Match", tags) :: ("If-None-Match", tags) :: with_gzip in
+  ignore (Kirin.compress handler (request ~meth:`PUT headers) : Response.t);
+  let all = {|"v2", "v1-gzip", "v1"|} in
+  check (list string) "what the client has sent, and its own" [ all; all ] !seen
 
 (* -- Parts ------------------------------------------------------------------------------------ *)
+
+let a_part = "Range", "bytes=10-19"
+
+let is_a_part what answer =
+  check int what 206 (status answer);
+  check (option string) (what ^ ": as it is") None (header "content-encoding" answer);
+  check string (what ^ ": its bytes") (String.sub page 10 10) (body answer)
+
+let is_all_of_it what answer =
+  check int what 200 (status answer);
+  same_text (what ^ ": all of it") page (gunzip (body answer))
 
 let test_parts () =
   let app = Kirin.compress (Kirin.etag (fun _ -> Kirin.text page)) in
   let plain = Etag.to_string (Etag.generate page) in
-  let ask headers = app (request (("Range", "bytes=10-19") :: headers)) in
-  let part = ask with_gzip in
-  check int "a part of the plain page" 206 (status part);
-  check (option string) "as it is" None (header "content-encoding" part);
-  check string "its bytes" (String.sub page 10 10) (body part);
-  check int "the rest of the plain page" 206 (status (ask (("If-Range", plain) :: with_gzip)));
+  let compressed = Option.get (header "etag" (app (request with_gzip))) in
+  let ask ?(accept = with_gzip) headers = app (request ((a_part :: headers) @ accept)) in
+  is_a_part "no condition" (ask []);
+  is_a_part "If-Range, with the plain page" (ask [ "If-Range", plain ]);
+  is_a_part "If-Match, with the plain page" (ask [ "If-Match", plain ]);
   (* It has the beginning of the compressed page, so bytes of the other one would
      not fit. *)
-  let compressed = Option.get (header "etag" (app (request with_gzip))) in
-  let answer = ask (("If-Range", compressed) :: with_gzip) in
-  check int "not the rest of the compressed page" 200 (status answer);
-  same_text "but all of it" page (gunzip (body answer));
+  is_all_of_it "If-Range" (ask [ "If-Range", compressed ]);
+  is_all_of_it "If-Match" (ask [ "If-Match", compressed ]);
+  is_all_of_it "If-Match, with both pages" (ask [ "If-Match", plain ^ ", " ^ compressed ]);
+  let is_refused what answer = check int what 412 (status answer) in
+  is_refused "an old version" (ask [ "If-Match", {|"old-gzip"|} ]);
+  (* The page that it would get now is another one than the one that it has. *)
+  is_refused "without gzip now" (ask ~accept:[] [ "If-Match", compressed ]);
   let file = Kirin.text page |> Kirin.set_header "Accept-Ranges" "bytes" in
   check (option string) "no promise of parts" None (header "accept-ranges" (through file))
+
+(* Both forms of the page have the same date. *)
+let test_parts_of_a_page_with_a_date () =
+  let handler ?etag () req =
+    Kirin.Conditional.respond req ?etag ~last_modified:0. (fun () -> Kirin.text page)
+  in
+  let ask ?etag ?(accept = with_gzip) headers =
+    let date = "If-Unmodified-Since", "Thu, 01 Jan 1970 00:00:00 GMT" in
+    Kirin.compress (handler ?etag ()) (request ((a_part :: date :: headers) @ accept))
+  in
+  is_all_of_it "a client that may have the compressed page" (ask []);
+  is_a_part "one that cannot have it" (ask ~accept:[] []);
+  is_a_part "one that says which one it has"
+    (ask ~etag:(Etag.strong "v1") [ "If-Match", {|"v1"|} ])
 
 (* -- Long bodies ---------------------------------------------------------------------------------- *)
 
@@ -360,6 +588,65 @@ let test_steps () =
   let content = lines (5 * block) in
   same_text "without Eio" content (gunzip (body (through (Kirin.text content))))
 
+let test_client_that_leaves () =
+  Eio_mock.Backend.run @@ fun () ->
+  let is_done = ref false in
+  Eio.Fiber.first
+    (fun () ->
+      ignore (through (Kirin.text (lines (5 * block))) : Response.t);
+      is_done := true)
+    ignore;
+  check bool "the other steps are left out" false !is_done
+
+(* A body of [steps] blocks is compressed in a pool, and its client may leave after about ten of
+   them. This is how often another fiber runs from then on in the domain of the pool, until that
+   is free: it has a turn after each step. *)
+let turns_in_a_pool ~steps ~leaves =
+  let turns = ref 0 in
+  Eio_main.run (fun env ->
+    Eio.Switch.run @@ fun sw ->
+    let pool = Eio.Executor_pool.create ~sw ~domain_count:1 (Eio.Stdenv.domain_mgr env) in
+    let in_pool ~weight f =
+      Eio.Fiber.fork ~sw (fun () -> Eio.Executor_pool.submit_exn pool ~weight f)
+    in
+    let has_begun, set_has_begun = Eio.Promise.create () in
+    let has_left, leave = Eio.Promise.create () in
+    let is_free = Atomic.make false in
+    (* Until somebody releases one of these, nothing happens in the domain of the pool. *)
+    let begin_ = Semaphore.Binary.make false and go_on = Semaphore.Binary.make false in
+    in_pool ~weight:0. (fun () ->
+      Semaphore.Binary.acquire begin_;
+      for _ = 1 to 10 do Eio.Fiber.yield () done;
+      Eio.Promise.resolve set_has_begun ();
+      Semaphore.Binary.acquire go_on;
+      while not (Atomic.get is_free) do
+        incr turns;
+        Eio.Fiber.yield ()
+      done);
+    let long = Kirin.text (lines (steps * block)) in
+    let request =
+      Eio.Fiber.fork_promise ~sw (fun () ->
+        Eio.Fiber.first
+          (fun () -> ignore (through ~pool long : Response.t))
+          (fun () -> Eio.Promise.await has_left))
+    in
+    Semaphore.Binary.release begin_;
+    Eio.Promise.await has_begun;
+    if leaves then begin
+      Eio.Promise.resolve leave ();
+      Eio.Promise.await_exn request
+    end;
+    in_pool ~weight:1. (fun () -> Atomic.set is_free true);
+    Semaphore.Binary.release go_on);
+  !turns
+
+let test_client_that_leaves_a_pool () =
+  let steps = 40 in
+  check bool "all steps for a client that waits" true
+    (turns_in_a_pool ~steps ~leaves:false > steps / 2);
+  check bool "the other steps are left out" true
+    (turns_in_a_pool ~steps ~leaves:true < steps / 2)
+
 let test_pool () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
@@ -381,20 +668,144 @@ let test_pool () =
   in
   same_text "content" long (gunzip (body (Eio.Promise.await_exn answer)))
 
+(* [compress] with a coding of an application whose function waits, outside of Eio, until another
+   fiber has run. It does not wait for ever. *)
+let while_others_go_on compress =
+  Eio_main.run @@ fun _ ->
+  let from_others, to_function = Unix.pipe ~cloexec:true () in
+  let patient text =
+    match Unix.select [ from_others ] [] [] 10. with
+    | [], _, _ -> "nobody else has run"
+    | _ :: _, _, _ -> in_coding "zstd" text
+  in
+  let result = ref None in
+  Eio.Fiber.both
+    (fun () -> result := Some (compress (Compress.coding "zstd" patient)))
+    (fun () -> ignore (Unix.write_substring to_function "." 0 1 : int));
+  Unix.close from_others;
+  Unix.close to_function;
+  Option.get !result
+
+let test_thread () =
+  let long = lines (block + 1) in
+  let answer =
+    while_others_go_on (fun patient ->
+      through ~codings:[ patient ] ~headers:with_zstd (Kirin.text long))
+  in
+  same_text "a long body" (in_coding "zstd" long) (body answer)
+
+(* A thread costs more than a short body. *)
+let test_no_thread () =
+  Eio_main.run @@ fun _ ->
+  let others = ref 0 in
+  Eio.Fiber.both
+    (fun () ->
+      let answer =
+        through ~codings:[ zstd ] ~headers:with_zstd (Kirin.text (lines block))
+      in
+      check int "at once" 0 !others;
+      same_text "content" (in_coding "zstd" (lines block)) (body answer))
+    (fun () -> incr others)
+
+let test_pool_and_an_application () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let pool = Eio.Executor_pool.create ~sw ~domain_count:1 (Eio.Stdenv.domain_mgr env) in
+  let place = ref None in
+  let here = Domain.self () in
+  let coding =
+    Compress.coding "zstd" (fun text ->
+      place := Some (Domain.self ());
+      in_coding "zstd" text)
+  in
+  let is_done_here length =
+    let content = lines length in
+    let answer = through ~codings:[ coding ] ~pool ~headers:with_zstd (Kirin.text content) in
+    same_text "content" (in_coding "zstd" content) (body answer);
+    !place = Some here
+  in
+  check bool "a short body" true (is_done_here block);
+  check bool "a long one" false (is_done_here (block + 1))
+
+let test_while_a_disk_hangs () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let pool = Eio.Executor_pool.create ~sw ~domain_count:1 (Eio.Stdenv.domain_mgr env) in
+  let long = lines (block + 1) in
+  let with_a_function ?pool () =
+    body (through ~codings:[ zstd ] ?pool ~headers:with_zstd (Kirin.text long))
+  in
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  same_text "gzip" long (gunzip (body (through (Kirin.text long))));
+  same_text "a function" (in_coding "zstd" long) (with_a_function ());
+  same_text "a function in a pool" (in_coding "zstd" long) (with_a_function ~pool ())
+
+(* As many of them work at the same time as the machine has cores, and those who want a file do
+   not wait for them. *)
+let test_slow_functions () =
+  Temp_files.with_files [ "a.txt", "42" ] @@ fun dir ->
+  Eio_main.run @@ fun _ ->
+  Eio.Switch.run @@ fun sw ->
+  let cores = Domain.recommended_domain_count () in
+  let lock = Mutex.create () and at_work = ref 0 and most = ref 0 in
+  let count change =
+    Mutex.protect lock (fun () ->
+      at_work := !at_work + change;
+      most := max !most !at_work;
+      !most)
+  in
+  (* Nobody gets through this one as long as it is locked. *)
+  let gate = Mutex.create () in
+  let slow text =
+    ignore (count 1 : int);
+    Mutex.protect gate ignore;
+    ignore (count (-1) : int);
+    in_coding "zstd" text
+  in
+  let long = lines (block + 1) in
+  let compress () =
+    through ~codings:[ Compress.coding "zstd" slow ] ~headers:with_zstd (Kirin.text long)
+  in
+  let bodies =
+    Mutex.protect gate @@ fun () ->
+    let bodies =
+      List.init (cores + Hanging_disk.places) (fun _ -> Eio.Fiber.fork_promise ~sw compress)
+    in
+    check bool "a file waits for none of them" false
+      (Hanging_disk.waits_in_line (fun () ->
+         Kirin.Fs_compat.load (Filename.concat dir "a.txt")));
+    while count 0 < cores do Eio.Fiber.yield () done;
+    bodies
+  in
+  let is_done answer =
+    same_text "content" (in_coding "zstd" long) (body (Eio.Promise.await_exn answer))
+  in
+  List.iter is_done bodies;
+  check int "at the same time" cores (count 0)
+
 let () =
   let case name test = test_case name `Quick test in
   run "Compression"
     [
-      ( "gzip",
+      ( "codings",
         [
-          case "there and back" test_gzip;
-          case "the same bytes each time" test_same_bytes;
+          case "gzip, there and back" test_gzip;
+          case "gzip, the same bytes each time" test_same_bytes;
+          case "names" test_names;
+          case "one name twice" test_same_name_twice;
           case "Accept-Encoding" test_accepts;
           case "weights" test_weights;
+          case "the best one" test_best_one;
         ] );
       ( "responses",
         [
           case "a page" test_page;
+          case "zstd" test_zstd;
+          case "codings of an application" test_codings_of_an_application;
+          case "a function that fails" test_function_that_fails;
+          case "a function that fails when nobody waits"
+            test_function_that_fails_when_cancelled;
+          case "a function that uses Eio" test_function_that_uses_eio;
           case "digests" test_digests;
           case "what stays as it is" test_left_alone;
           case "a page for a problem" test_page_of_a_problem;
@@ -403,6 +814,7 @@ let () =
           case "Vary of a 304" test_vary_of_304;
           case "a client without gzip" test_client_without_gzip;
           case "parts" test_parts;
+          case "parts of a page with a date" test_parts_of_a_page_with_a_date;
         ] );
       ( "tags",
         [
@@ -410,7 +822,20 @@ let () =
           case "asking again" test_asking_again;
           case "a handler that knows the version" test_handler_with_version;
           case "a handler with a weak version" test_handler_with_weak_version;
+          case "a client with another coding" test_handler_with_several_codings;
           case "a change" test_change_with_compressed_tag;
+          case "all in one line" test_tags_in_one_line;
         ] );
-      "long bodies", [ case "in steps" test_steps; case "in a pool" test_pool ];
+      ( "long bodies",
+        [
+          case "in steps" test_steps;
+          case "in steps, for a client that leaves" test_client_that_leaves;
+          case "in a pool" test_pool;
+          case "in a pool, for a client that leaves" test_client_that_leaves_a_pool;
+          case "in a thread" test_thread;
+          case "a short body needs no thread" test_no_thread;
+          case "in a pool, by an application" test_pool_and_an_application;
+          case "while a disk hangs" test_while_a_disk_hangs;
+          case "in slow functions" test_slow_functions;
+        ] );
     ]

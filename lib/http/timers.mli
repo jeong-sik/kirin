@@ -62,5 +62,7 @@ val paused : limit -> (unit -> 'a) -> 'a
 
 (** [inside limit fn] is {!within} for the time that [limit] has left. [limit]
     itself stands still meanwhile, as in {!paused}: whoever waits for [fn] can
-    still do something about a timeout. *)
+    still do something about a timeout. When [limit] was cancelled, it does not
+    stand still, and [fn] has the time until the moment at which it would have
+    ended. *)
 val inside : limit -> (limit -> 'a) -> ('a, [> `Timeout ]) result

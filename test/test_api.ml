@@ -249,7 +249,7 @@ let answers_that_do_not () =
   check_none "an error of its own" (difference [ Api.answer `Conflict user ] (Kirin.json ~status:`Conflict ann));
   check_none "a stream" (difference as_user (Kirin.stream ~headers:[ ("content-type", "application/json") ] (fun send -> send "{")));
   check_none "a compressed body"
-    (difference as_user (Kirin.json_string (Kirin.Compress.gzip "{}") |> Response.set_header "content-encoding" "gzip"))
+    (difference as_user (Kirin.json_string (Kirin.Compress.(encode gzip) "{}") |> Response.set_header "content-encoding" "gzip"))
 
 (* The router sends a HEAD to the route for GET, and a middleware answers some requests with
    less than a 200. *)

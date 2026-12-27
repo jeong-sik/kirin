@@ -133,10 +133,11 @@ jobs:
       run: |
         opam exec -- dune build ./examples/webrtc_chat/main.exe \
           ./examples/shopping_list/main.exe ./test/browser/htmx_page.exe \
-          ./examples/api/main.exe
+          ./examples/api/main.exe ./examples/board/main.exe
         node test/browser/webrtc_chat.mjs
         node test/browser/htmx.mjs
         node test/browser/api.mjs
+        node test/browser/board.mjs
 
     - name: Check an OpenAPI document with the JSON Schema of the standard
       if: matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5'
@@ -246,18 +247,18 @@ jobs:
         kill $!
         wait $!
 
-    # One of the examples has tests, and they need Alcotest.
+    # Alcotest is for the examples that have tests, and one of them has a database.
     - name: Install the other packages
-      run: opam install . alcotest -y
+      run: opam install . alcotest caqti-driver-sqlite3 -y
 
     - name: Build all examples
       run: |
         cp -r examples/. "$RUNNER_TEMP/programs"
         # In this repository a test belongs to a package. Here there is none.
-        sed -i '/^ (package kirin-testing)$/d' "$RUNNER_TEMP/programs/http_client/dune"
+        sed -i '/^ (package kirin-testing)$/d' "$RUNNER_TEMP"/programs/*/dune
         opam exec -- dune build --root "$RUNNER_TEMP/programs"
 
-    - name: Run the tests of an example
+    - name: Run the tests of the examples
       run: opam exec -- dune runtest --root "$RUNNER_TEMP/programs"
 
   # Each opam file names the libraries that the dune files of its package use. This tool

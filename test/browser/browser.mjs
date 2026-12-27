@@ -38,8 +38,8 @@ async function start(command, args, { env, says: pattern }) {
 }
 
 // A server of this repository, such as examples/webrtc_chat/main.exe.
-export const startServer = path =>
-  start(join(build, path), [], { env: { PORT: '0' }, says: /running on (http:[^\s"]+)/ });
+export const startServer = (path, env = {}) =>
+  start(join(build, path), [], { env: { PORT: '0', ...env }, says: /running on (http:[^\s"]+)/ });
 
 // https://chromedevtools.github.io/devtools-protocol/
 async function devtools(url) {

@@ -1,3 +1,5 @@
+module Application = Kirin_http.Application
+
 type file = { path : string; stats : Unix.stats }
 
 exception Unreadable of { path : string; reason : string }
@@ -29,14 +31,16 @@ let is_same ~may_grow (before : Unix.stats) (now : Unix.stats) =
 
 let has_changed path = raise (Unreadable { path; reason = "the file has changed" })
 
+(* For a pipe, opening would wait without O_NONBLOCK. *)
+let open_to_read path = Unix.openfile path [ O_RDONLY; O_NONBLOCK; O_CLOEXEC ] 0
+
 type now = Whole of string | Larger of file | Gone
 
 (* All of a small file, unless something else is at its path by now. *)
 let whole { path; stats } =
   reading path @@ fun () ->
   if_there @@ fun () ->
-  (* For a pipe, opening would wait without O_NONBLOCK. *)
-  let fd = Unix.openfile path [ O_RDONLY; O_NONBLOCK; O_CLOEXEC ] 0 in
+  let fd = open_to_read path in
   Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
   let content = Bytes.create stats.st_size in
   let rec is_filled_from at =
@@ -60,18 +64,37 @@ let now look =
   in
   from ~look_again:true
 
-let read_part ~may_grow { path; stats } (part : Byte_range.part) ~await_turn take =
-  let fd = reading path (fun () -> Unix.openfile path [ O_RDONLY; O_CLOEXEC ] 0) in
-  (* Without a thread, because a fiber that is cancelled gets none. *)
-  Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
-  reading path (fun () ->
-    if not (is_same ~may_grow stats (Unix.fstat fd)) then has_changed path;
-    ignore (Unix.lseek fd part.first SEEK_SET));
+let read_part ~may_grow ~(time : Application.time) { path; stats } (part : Byte_range.part)
+    ~await_turn take =
+  (* The time that the handler has left. There is no limit any more when a part of the response
+     has left. *)
+  let reading_in_time f =
+    match time.inside (fun _ -> reading path f) with
+    | Ok result -> result
+    | Error `Timeout -> raise Application.Too_slow
+  in
+  let check fd = if not (is_same ~may_grow stats (Unix.fstat fd)) then has_changed path in
+  let open_at_part () =
+    let fd = open_to_read path in
+    try
+      check fd;
+      ignore (Unix.lseek fd part.first SEEK_SET : int);
+      fd
+    with exn -> Unix.close fd; raise exn
+  in
+  let fd = reading_in_time open_at_part in
+  Fun.protect ~finally:(fun () -> With_or_without_eio.close fd) @@ fun () ->
   let rec from left =
     if left > 0 then begin
       await_turn ();
       let block = Bytes.create (min left block_size) in
-      match reading path (fun () -> Unix.read fd block 0 (Bytes.length block)) with
+      let fill () =
+        let n = Unix.read fd block 0 (Bytes.length block) in
+        (* Afterwards, so that this sees every change that could be in the block. *)
+        check fd;
+        n
+      in
+      match reading_in_time fill with
       | 0 -> has_changed path
       | n ->
         let read = if n = Bytes.length block then block else Bytes.sub block 0 n in
@@ -83,14 +106,14 @@ let read_part ~may_grow { path; stats } (part : Byte_range.part) ~await_turn tak
   from part.length
 
 let content ~may_grow file =
-  let part (part : Byte_range.part) =
-    Response.Stream
-      {
-        length = Some part.length;
-        write = (fun { send; await_turn; _ } -> read_part ~may_grow file part ~await_turn send);
-      }
+  let part (req : Request.t) (part : Byte_range.part) =
+    let write { Response.send; await_turn; _ } =
+      read_part ~may_grow ~time:req.time file part ~await_turn send
+    in
+    Response.Stream { length = Some part.length; write }
   in
   Representation.Anywhere { length = file.stats.st_size; part }
 
 let read file take =
-  read_part ~may_grow:false file { first = 0; length = file.stats.st_size } ~await_turn:ignore take
+  let all : Byte_range.part = { first = 0; length = file.stats.st_size } in
+  read_part ~may_grow:false ~time:Application.no_limit file all ~await_turn:ignore take
