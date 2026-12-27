@@ -1,24 +1,15 @@
 (** Files for code that runs in a server, before it, and in tests.
 
-    In a server, {!load} and the functions for directories go through Eio. {!set_fs}
-    says so, and {!Kirin.start} and {!Kirin.run} call it. Without it, and where no event
-    loop runs, such as in a function for [Eio_unix.run_in_systhread], they use the
-    blocking calls of the operating system. Both ways do the same.
+    In an event loop, each of these functions works in a thread, so other requests go on
+    while the disk is busy. Where none runs, such as before the server starts, it just does
+    its work. Both ways do the same.
 
-    With Eio other requests go on between two steps, for example between two parts of a
-    file that is read. With io_uring they also do while the disk works. Without it, on
-    macOS and where a container does not allow it, a step holds up all requests of this
-    domain until the disk is ready. {!save} waits in a thread of its own.
+    What has begun goes on to its end, also when the request is cancelled or has no time
+    left, and the request waits for that. With a disk that does not answer, such as one in
+    the network, this can take long.
 
     When the system refuses something, these functions raise [Sys_error] with the path
     and the reason, for example ["config.json: No such file or directory"]. *)
-
-(** [set_fs fs] is for the rest of the program:
-    {[
-      Eio_main.run @@ fun env ->
-      Fs_compat.set_fs (Eio.Stdenv.fs env)
-    ]} *)
-val set_fs : Eio.Fs.dir_ty Eio.Path.t -> unit
 
 (** {1 Content}
 
@@ -35,8 +26,8 @@ val load_binary : string -> string
 
     The content goes into a new file in the same directory, which then takes the place
     of the old one. So whoever reads at the same time gets the old text or the new one,
-    never a part. When something fails, the old text is still there. When the request
-    ends in the middle, it is one of the two. From this follows:
+    never a part. When something fails, for example because the disk is full, the old text
+    is still there. From this follows:
 
     - The program has to be allowed to make files in the directory. A file that is
       mounted into a container by itself cannot be saved.

@@ -234,9 +234,6 @@ let start_unified
 
   Logger.start sw;
 
-  (* Set global filesystem for Fs_compat (Eio-native file I/O) *)
-  Fs_compat.set_fs (Eio.Stdenv.fs env);
-
   (* Create gRPC server *)
   let grpc_config = {
     Server.default_config with

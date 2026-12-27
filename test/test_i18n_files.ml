@@ -212,10 +212,8 @@ let test_error_text () =
       (No_translation_file, "there is no file such as ko.json in this directory");
       (No_plural_rule "items", {|"items" has plural forms, and there is no plural rule for the language|}) ]
 
-(* The last case, because [Fs_compat.set_fs] cannot be undone. *)
 let test_with_eio () =
-  Eio_main.run (fun env ->
-    Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+  Eio_main.run (fun _ ->
     test_directory ();
     test_file_names ();
     test_directory_without_files ();
