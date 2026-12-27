@@ -11,7 +11,12 @@ type time = {
   inside : 'a. (time -> 'a) -> ('a, [ `Timeout ]) result;
       (** [inside fn] gives [fn] the time that is left, and cancels it when that
           is over. [fn] uses the [time] it gets. Around [fn] the time stands still
-          meanwhile, so there is some left for the answer to a [`Timeout]. *)
+          meanwhile, so there is some left for the answer to a [`Timeout].
+
+          The writer of a streamed response can use this too, for what it does before its
+          first bytes. It gets what the handler has left, and all calls together have no more
+          than that. When a part of the response may have left, nothing else can be answered
+          any more, and there is no limit. *)
 }
 
 (** No end, for a request that did not come over a connection. *)
@@ -46,10 +51,16 @@ type failure =
       (** The handler let {!Body.Failed} through, or the writer of a streamed
           response before it sent something. *)
   | Slow_handler
+      (** The handler has used up its time. Or {!Too_slow} came out of it, or out of the
+          writer of a streamed response before that sent something. *)
   | Full of Load.full
       (** The server has too much to do. The handler was not called. *)
   | Raised of exn * Printexc.raw_backtrace  (** Any other exception of these. *)
   | Bad_response of string  (** It cannot be sent, see {!Response.problem}. *)
+
+(** For those who get a [`Timeout] from {!time.inside} and have no answer of their own to it.
+    What the client gets is then the answer to {!Slow_handler}. *)
+exception Too_slow
 
 val pp_failure : Format.formatter -> failure -> unit
 val failure_status : failure -> Http.Status.t

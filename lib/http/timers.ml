@@ -34,9 +34,15 @@ let from_now t seconds =
   let nanoseconds = seconds *. nanoseconds_per_second in
   if nanoseconds < float_of_int (never - now) then now + int_of_float nanoseconds else never
 
+let start limit seconds =
+  limit.pause <- None;
+  limit.due <- from_now limit.group seconds
+
 let cancel limit =
   Option.iter Lwt_dllist.remove limit.place;
-  limit.place <- None
+  limit.place <- None;
+  (* Nothing stands still any more. *)
+  Option.iter (fun { left; _ } -> start limit left) limit.pause
 
 let expire limit =
   if Option.is_some limit.place then begin
@@ -47,10 +53,6 @@ let expire limit =
 let check_domain t =
   if Domain.self () <> t.domain then
     invalid_arg "Kirin_http: a connection is used in another domain than its own"
-
-let start limit seconds =
-  limit.pause <- None;
-  limit.due <- from_now limit.group seconds
 
 let set limit seconds =
   check_domain limit.group;
@@ -135,13 +137,17 @@ let pause limit =
     pause
 
 let paused limit fn =
-  let pause = pause limit in
-  pause.holders <- pause.holders + 1;
-  Fun.protect fn ~finally:(fun () ->
-    pause.holders <- pause.holders - 1;
-    (* After a [set] it is another one, or none. *)
-    let is_over = match limit.pause with Some now -> now == pause | None -> false in
-    if is_over && pause.holders = 0 then start limit pause.left)
+  (* A limit that was cancelled still says until when there was time. *)
+  if Option.is_none limit.place then fn ()
+  else begin
+    let pause = pause limit in
+    pause.holders <- pause.holders + 1;
+    Fun.protect fn ~finally:(fun () ->
+      pause.holders <- pause.holders - 1;
+      (* After a [set] it is another one, or none. *)
+      let is_over = match limit.pause with Some now -> now == pause | None -> false in
+      if is_over && pause.holders = 0 then start limit pause.left)
+  end
 
 let inside limit fn =
   let seconds = left limit in

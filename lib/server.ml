@@ -175,13 +175,13 @@ let with_certificate { tls; _ } ~env fn =
 
 let never () = fst (Eio.Promise.create ())
 
-let serve ?(config = default_config) ?(stop = never ()) ~env ~socket handler =
+let serve ?(config = default_config) ?(stop = never ()) ?(leaving = stop) ~env ~socket handler =
   set_clock env;
   let counts = counts config in
   exporting config ~env @@ fun () ->
   while_open counts config @@ fun () ->
   with_certificate config ~env @@ fun () ->
-  listen ~config ~leaving:stop ~stop ~counts ~env socket handler
+  listen ~config ~leaving ~stop ~counts ~env socket handler
 
 (* Listening *)
 
@@ -258,7 +258,6 @@ let after_cancelling = 1.
 
 (* Listens and serves, until [await_stop] has returned and the steps are over. *)
 let run_until await_stop ~config ~on_ready ~sw ~env handler =
-  Fs_compat.set_fs (Eio.Stdenv.fs env);
   set_clock env;
   let sleep = Eio.Time.Mono.sleep (Eio.Stdenv.mono_clock env) in
   let counts = counts config in

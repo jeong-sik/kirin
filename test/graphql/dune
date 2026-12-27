@@ -1,7 +1,9 @@
-(copy_files# ../test_helpers.ml)
-
+; test_client and test_served use kirin-testing. It does not need kirin-graphql, so all of
+; these tests can belong to kirin-graphql.
 (tests
- (names test_graphql test_graphql_http test_graphql_limits test_graphql_relay)
+ (names test_graphql_values test_graphql_objects test_graphql_errors test_graphql_checks
+  test_graphql_schema test_graphql_introspection test_graphql_http test_graphql_subscriptions
+  test_graphql_limits test_graphql_relay test_graphql_docs test_graphql_docs_types)
  (package kirin-graphql)
- (modules test_graphql test_graphql_http test_graphql_limits test_graphql_relay test_helpers)
- (libraries kirin kirin-graphql test_responses alcotest base64 eio eio_main http yojson))
+ (libraries kirin kirin-graphql test_client test_responses test_served alcotest base64 eio
+  eio.mock http yojson))

@@ -1,5 +1,6 @@
-val escape_for_html_embed : string -> string
+(** {!Kirin.Json.for_script}. *)
 val serialize : Yojson.Safe.t -> string
+
 val script_tag : ?var_name:string -> Yojson.Safe.t -> string
 val named_script_tag : name:string -> Yojson.Safe.t -> string
 val multi_script_tags : (string * Yojson.Safe.t) list -> string
@@ -40,4 +41,3 @@ val current_nonce : string option ref
 val set_nonce : string -> unit
 val get_nonce : unit -> string option
 val clear_nonce : unit -> unit
-val is_safe_for_embed : Yojson.Safe.t -> bool

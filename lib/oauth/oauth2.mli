@@ -1,3 +1,4 @@
+(* with type login = { user_id : int } *)
 (** Log in with an account at another site: Google, Microsoft, GitHub, Discord, or any
     provider of OpenID Connect or OAuth 2.0.
 

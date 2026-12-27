@@ -57,7 +57,7 @@ let from_object name pairs =
 (** Generate store object *)
 let to_object store =
   let props = store.properties |> List.map (fun p ->
-    Printf.sprintf "%s: %s" p.store_prop_name (Yojson.Safe.to_string p.store_prop_value)
+    Kirin.Json.for_script (`String p.store_prop_name) ^ ": " ^ Kirin.Json.for_script p.store_prop_value
   ) in
   let methods = store.methods |> List.map (fun m ->
     Printf.sprintf "%s() { %s }" m.store_method_name m.store_method_body
@@ -66,7 +66,7 @@ let to_object store =
 
 (** Generate Alpine.store() registration *)
 let to_alpine_store store =
-  Printf.sprintf "Alpine.store('%s', %s)" store.name (to_object store)
+  Printf.sprintf "Alpine.store(%s, %s)" (Kirin.Json.for_script (`String store.name)) (to_object store)
 
 (** Generate $store accessor expression *)
 let accessor store prop =
@@ -85,12 +85,11 @@ document.addEventListener('alpine:init', () => {
 
 (** Generate hydration script with server state *)
 let hydration_script ~store_name ~data =
-  let json = Yojson.Safe.to_string (`Assoc data) in
   Printf.sprintf {|<script>
 document.addEventListener('alpine:init', () => {
-  Alpine.store('%s', %s);
+  Alpine.store(%s, %s);
 });
-</script>|} store_name json
+</script>|} (Kirin.Json.for_script (`String store_name)) (Kirin.Json.for_script (`Assoc data))
 
 (** Merge server data into store *)
 let with_server_data data store =
@@ -129,8 +128,8 @@ let to_persisted_store ?storage:(persist_storage = `Local) store =
     | `Local -> "localStorage"
     | `Session -> "sessionStorage"
   in
-  Printf.sprintf {|Alpine.store('%s', Alpine.$persist(%s).using(%s))|}
-    store.name (to_object store) storage_str
+  Printf.sprintf {|Alpine.store(%s, Alpine.$persist(%s).using(%s))|}
+    (Kirin.Json.for_script (`String store.name)) (to_object store) storage_str
 
 (** {1 Serialization} *)
 

@@ -46,14 +46,13 @@ let create_from_json =
 (* A page for people shows the errors itself. *)
 let create_from_form req =
   match Kirin.Input.form user req with
-  | Ok user -> Kirin.html (Kirin.Template.html_escape (describe user))
+  | Ok user -> Kirin.page (Kirin.Html.text (describe user))
   | Error (Invalid errors) ->
     let line (error : Kirin.Schema.Error.t) =
-      Printf.sprintf "<li>%s %s</li>"
-        (Kirin.Template.html_escape (String.concat "." error.path))
-        (Kirin.Template.html_escape (Kirin.Schema.Error.message error))
+      let field = String.concat "." error.path in
+      Kirin.Html.(li [] [ textf "%s %s" field (Kirin.Schema.Error.message error) ])
     in
-    Kirin.html ~status:`Bad_request ("<ul>" ^ String.concat "" (List.map line errors) ^ "</ul>")
+    Kirin.page ~status:`Bad_request (Kirin.Html.ul [] (List.map line errors))
   | Error error -> Kirin.Input.response error
 
 let list_users =

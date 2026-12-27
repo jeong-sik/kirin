@@ -378,9 +378,9 @@ let () =
   let data_100kb = String.make 102400 'x' in
 
   let compression_results = [
-    run "compress/gzip_1kb" (fun () -> Kirin.Compress.gzip data_1kb);
-    run "compress/gzip_10kb" (fun () -> Kirin.Compress.gzip data_10kb);
-    run "compress/gzip_100kb" (fun () -> Kirin.Compress.gzip data_100kb);
+    run "compress/gzip_1kb" (fun () -> Kirin.Compress.(encode gzip) data_1kb);
+    run "compress/gzip_10kb" (fun () -> Kirin.Compress.(encode gzip) data_10kb);
+    run "compress/gzip_100kb" (fun () -> Kirin.Compress.(encode gzip) data_100kb);
   ] in
   Bench.print_results compression_results;
 

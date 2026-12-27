@@ -1,6 +1,7 @@
 # Breaking Changes
 
-This document lists breaking changes and how to migrate.
+This document lists breaking changes and how to migrate. When the compiler does not know a
+name any more, look for it here, or for its module.
 
 ## Unreleased
 
@@ -19,6 +20,7 @@ The name of a package is also the one of its library. The module has an undersco
 | `Kirin.WebRTC.Signaling` | `kirin` | `Kirin.Signaling` |
 | `Kirin_auth.Oauth2`, `Kirin_auth.Jwt` | `kirin-oauth` | `Kirin_oauth.Oauth2`, `Kirin_oauth.Jwt` |
 | the library `kirin.browser` | `kirin-browser` | `Kirin_browser`, as before |
+| `Kirin.Testing` | `kirin-testing` | `Kirin_testing`, [with other functions](#kirin-testing-takes-the-place-of-kirintesting) |
 
 ```dune
 ; Before
@@ -174,10 +176,9 @@ signal ended the process in the middle of its work. `config` has the times. A pr
 that is to go on after its servers calls `Server.go_on ()`. `run ~stop` leaves the
 signals alone.
 
-`run` also starts the log writer and gives `Fs_compat` the file system, as `start`
-did, so its `env` needs `fs` and `domain_mgr`. The `env` of `Eio_main.run` has
-them. The log writer is a second domain, so `Unix.fork` fails from then on. Start
-other processes before that, or with `Eio.Process`.
+`run` also starts the log writer, as `start` did, so its `env` needs `domain_mgr`. The
+`env` of `Eio_main.run` has it. The log writer is a second domain, so `Unix.fork` fails
+from then on. Start other processes before that, or with `Eio.Process`.
 
 ### `Kirin.Tls_config` is gone
 
@@ -295,7 +296,7 @@ types. Now there are two functions, whose names say what they do.
 | `Kirin.response_status`, `Kirin.response_header`, `Kirin.response_body` | `Kirin.Response.status_code`, `header`, `body` |
 | `Kirin.template_parse`, `template_render` and the others | `Kirin.Template.parse`, `render`, ... |
 | `Kirin.template_context_empty` | `Kirin.Template.empty_context` |
-| `Kirin.html_escape` | `Kirin.Template.html_escape` |
+| `Kirin.html_escape` | `Kirin.Html`, where every text is escaped, or `Kirin.Template.html_escape` |
 | `Kirin.webrtc_connection_state` | `Kirin_webrtc.connection_state` |
 
 **`redirect` sends 303 instead of 302.** A browser gets the next page with GET then. After
@@ -318,6 +319,10 @@ is encoded already stays as it is.
 small page for a browser, JSON for all others (RFC 9457), by the `Accept` header
 (#169). The errors of Kirin itself go the same way.
 
+<!-- with
+module Layout : sig
+  val error : Kirin.Request.t -> title:string -> Kirin.Response.t
+end -->
 ```ocaml
 (* Before *)
 Kirin.not_found ~body:"No such user" ()
@@ -574,11 +579,11 @@ did not answer kept a probe waiting until it gave up.
 
 ```ocaml
 (* Before *)
-let health = Kirin.Health.create () in
-Kirin.Health.register health "database" (Kirin.Db.health_check db);
+let health = Kirin.Health.create ()
+let () = Kirin.Health.register health "database" (Kirin.Db.health_check db)
 
 (* After *)
-let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ] in
+let health = Kirin.Health.create [ ("database", Kirin_db.health_check db) ]
 ```
 
 - `/ready` answers 503 from the moment when the server was told to stop.
@@ -653,7 +658,7 @@ match Kirin.form_body req with
 | Ok form ->
   let comment = List.assoc_opt "comment" form in
   let tags = List.filter_map (fun (name, value) -> if name = "tag" then Some value else None) form in
-  ...
+  Kirin.html (page comment tags)
 ```
 
 ### `query_all` returns a list of every value
@@ -694,6 +699,7 @@ forms and query strings, and writes itself down as JSON Schema (#163).
 
 #### Migration
 
+<!-- with type user = { name : string; age : int option } -->
 ```ocaml
 (* Before *)
 let user_of_json json = (* a decoder by hand, or by ppx *)
@@ -710,9 +716,9 @@ let user =
     and+ age = optional_field "age" (int ~minimum:0 ()) in
     { name; age })
 
-let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> ...)
-let search = Kirin.validated_query paging (fun paging req -> ...)
-let submit = Kirin.validated_form user (fun user _req -> ...)
+let create = Kirin.validated (Kirin.Schema.obj user) (fun user _req -> save user)
+let submit = Kirin.validated_form user (fun user _req -> save user)
+let search = Kirin.validated_query paging (fun paging _req -> show (find_users paging))
 ```
 
 | `Validation` | `Schema` |
@@ -768,6 +774,63 @@ Some input is judged differently:
 - `min_length` and `max_length` count characters instead of bytes.
 - `3.0` is accepted as a whole number, and `0x10` in a query string is not.
 - At most 100 errors are listed, unless `decode` gets `~max_errors`.
+
+### Routes describe themselves, and `Openapi` is gone
+
+`Kirin.Openapi` wrote an OpenAPI 3.0.3 document from a second description of the routes,
+and nothing compared it with them. `Kirin.Api` makes routes that say what they read and
+what they answer. It reads the requests with the same declaration, and makes an OpenAPI
+3.1.1 document of it (#191).
+
+#### Migration
+
+```ocaml
+(* Before: a route, and what somebody has written about it *)
+let routes = [ Kirin.get "/users/:id" show_user ]
+
+let show_user_operation =
+  Kirin.Openapi.(
+    operation ~summary:"Shows a user"
+      ~parameters:[ path_param ~name:"id" ~schema:(integer ()) () ]
+      ~responses:[ (200, response ~description:"The user" ~content:(ref_ "#/components/schemas/User") ()) ]
+      ())
+
+(* After: the route says it. [show_user] gets the id as an [int] *)
+let show_user_route =
+  Kirin.Api.get "/users/:id" ~summary:"Shows a user"
+    (Kirin.Api.path Kirin.Schema.(field "id" (int ())))
+    ~answers:[ Kirin.Api.answer `OK ~description:"The user" user ]
+    show_user
+
+let routes = [ show_user_route ]
+let document = Kirin.get "/openapi.json" (Kirin.Api.document ~title:"Users" ~version:"1" routes)
+```
+
+| `Openapi` | `Api` |
+|---|---|
+| `create`, `add_path` | `Api.document ~title ~version routes`, which is a handler |
+| `spec_json`, `to_json` | the same handler, or `Api.to_json ~title ~version routes` |
+| `to_json_string`, `to_yaml_string` | `Yojson.Safe.pretty_to_string (Api.to_json ...)`. The second one gave JSON too |
+| `operation ~summary ~description ~tags ~operation_id` | `~summary`, `~description`, `~tags` and `~id` of the route |
+| `path_param`, `query_param`, `header_param` | `Api.path`, `Api.query`, `Api.header` |
+| `json_body`, `form_body`, `multipart_body` | `Api.json`, `Api.form`. With a `Schema.file` in it, a form is `multipart/form-data` |
+| `response`, `empty_response` | `Api.answer`, `Api.empty`, `Api.data`, `Api.problem` |
+| `string ()`, `integer ()`, `object_ ...` and the like | `Kirin.Schema`, the same that reads the request |
+| `add_schema`, `ref_` | `Schema.named "User" schema` |
+| `add_security_scheme`, `~security` | `Auth.input check`, or `Api.custom ~credentials rule` |
+| `swagger_ui`, `redoc` | a route of your own, see [A Page for People](docs/API.md#a-page-for-people) |
+
+`Kirin.Api` has no words for these. `Api.to_json` is a value to which a program can add them:
+
+- for the API: the contact, the license, the terms of service, external documents,
+  descriptions of tags, descriptions and variables of servers, and `security` for all routes;
+- for a route: `deprecated`, examples, headers of a response, cookies as parameters, and the
+  description of a path or of a body;
+- for a login: the schemes `OAuth2` and `OpenIdConnect`, and the description of a scheme;
+- for a schema: a title, a default value, and a `format` of your own.
+
+A program that reads the document has to know OpenAPI 3.1. In 3.0, `null` and the limits of
+numbers are written in another way.
 
 ### Templates are parsed once, and a mistake in a template is an error
 
@@ -866,6 +929,9 @@ always had.
 
 #### Migration
 
+<!-- with
+open Kirin
+val page : lang:string -> string -> string -->
 ```ocaml
 (* Before *)
 let i18n = I18n.create ()
@@ -917,6 +983,7 @@ A form that a text does not have falls back to `other`, so a Polish text without
 
 #### Migration
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 let form = match I18n.plural_category "ru" n with
@@ -952,6 +1019,7 @@ with a `{{` that is not closed, or with such a space.
 
 #### Migration
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 let i18n = I18n.create () |> I18n.load_directory ~path:"locales"
@@ -984,6 +1052,7 @@ Browsers send the language after the region (`en-US,en;q=0.9`), but other
 clients may send the region alone. If there is one translation per language,
 name it after the language alone:
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before: "ko-US" found this one *)
 I18n.add_translations "ko-KR" texts
@@ -1023,6 +1092,7 @@ format of a language with the same first two letters, or the English one.
 
 The space between an amount and its symbol is a no-break space:
 
+<!-- with open Kirin -->
 ```ocaml
 (* Before *)
 assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99 â‚¬")
@@ -1036,11 +1106,13 @@ assert (I18n.format_currency ~locale:"de" ~currency:"EUR" 99.99 = "99,99\u{a0}â‚
 `Response.body` was `String | Stream of string option Eio.Stream.t |
 Producer of (string option Eio.Stream.t -> unit)`. It is now (#155):
 
+<!-- interface of Kirin.Response -->
 ```ocaml
 type body =
   | String of string
   | Stream of { length : int option; write : streamed -> unit }
   | Upgrade of (upgraded -> unit)
+  | Problem of Problem.t
 ```
 
 `write` gets a record with `send`, calls it for every chunk, and returns when the
@@ -1271,6 +1343,7 @@ whoever follows it.
 
 #### Migration
 
+<!-- with open Kirin_auth type user = { id : string } -->
 ```ocaml
 (* Before *)
 let store = Session.create_memory_store ()
@@ -1375,6 +1448,7 @@ read a request in any way.
 
 #### Migration
 
+<!-- with open Kirin_auth module Jwt = Kirin_oauth.Jwt -->
 ```ocaml
 (* Before *)
 let me req = Kirin.text (Option.get (Middleware.get_user_id req))
@@ -1439,6 +1513,7 @@ functions for base64url are gone.
 
 #### Migration
 
+<!-- with module Jwt = Kirin_oauth.Jwt type user = { id : string } -->
 ```ocaml
 (* Before *)
 let token user =
@@ -1485,6 +1560,10 @@ during the update ends with `Not_started`.
 
 #### Migration
 
+<!-- with
+open Kirin_auth
+module Oauth2 = Kirin_oauth.Oauth2
+type login = { user_id : string } -->
 ```ocaml
 (* Before *)
 let google =
@@ -1548,6 +1627,7 @@ serves with `Kirin.run`, which serves from one domain.
 `Kirin.start` does. `Kirin.run` listens on port 8000; another port goes into
 `~config`:
 
+<!-- with module Password = Kirin_auth.Password type user = { password_hash : string } -->
 ```ocaml
 (* Before *)
 let () = Kirin.start ~port:3000 routes
@@ -1817,6 +1897,14 @@ nothing read; `config` and `default_config`; `size`, `idle_count`,
 
 #### Migration
 
+<!-- with
+module Client : sig
+  type t
+  val connect : string -> t
+  val close : t -> unit
+  val is_alive : t -> bool
+  val fetch_status : t -> string
+end -->
 ```ocaml
 (* Before *)
 let pool =
@@ -2097,8 +2185,7 @@ let () =
 Functions that put a caller's string into a response header now raise
 `Invalid_argument` when the string contains CR, LF or NUL (#109, #118):
 
-- `Response.make`, `set_header`, `add_header`, `data`, `redirect`, `stream`
-  and `htmx`
+- `Response.make`, `set_header`, `add_header`, `data`, `redirect` and `stream`
 - `Cookie.make`, for the name, `path` and `domain`
 - `Static.file`, for `content_type`
 
@@ -2247,11 +2334,11 @@ it take gzip as well.
 | `Etag.any_match tags tag` | `List.exists (Etag.equal_weak tag) tags` |
 | `Etag.check_if_match req tag` | `Conditional.respond ~etag:tag req build` |
 | `Etag.middleware` | `Kirin.etag` or `Conditional.middleware` |
-| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.gzip` |
-| `Compress.compress algorithm text`, `Compress.algorithm`, `Compress.content_encoding_of` | `Compress.gzip text`. There is one coding, and its name is `gzip`. |
+| `Kirin.compress_gzip`, `Compress.compress_gzip` | `Compress.(encode gzip)` |
+| `Compress.algorithm`, `Compress.compress algorithm text`, `Compress.content_encoding_of algorithm` | `Compress.coding`, `Compress.encode coding text`, `Compress.name coding` |
 | `Kirin.compress_deflate`, `Compress.compress_deflate` | No replacement |
 | `Compress.min_compress_size` | `1024`, the default of `~min_size` |
-| `Compress.parse_accept_encoding value` | `Compress.accepts req` |
+| `Compress.parse_accept_encoding value` | `Compress.(accepted req [ gzip ])`: the ones of the list that the client takes, the best one first |
 | `Compress.skip_compression_for content_type` | `not Media_type.(compresses default content_type)` |
 
 What clients see:
@@ -2260,11 +2347,16 @@ What clients see:
 - A page whose handler gives it no Content-Type is not compressed any more.
 - A 304 has Cache-Control, Vary, Expires and Content-Location of the page. POST, PUT
   and DELETE never get one.
-- A compressed page has no `Content-Digest` and no `Repr-Digest`: the handler made them
-  for other bytes.
+- A compressed page has no `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5`: the
+  handler made them for other bytes.
 
 #### Migration
 
+<!-- with
+module Documents : sig
+  type t = { version : string }
+  val find : 'db -> string -> t
+end -->
 ```ocaml
 (* Before *)
 let update db req =
@@ -2303,11 +2395,17 @@ that return a `result`, such as the ones of `Db`, belong into the new
 
 `Cache.entry_info` has no replacement.
 
-### `Fs_compat` raises `Sys_error` in a server too
+### `Fs_compat` needs no file system, and raises `Sys_error` in a server too
+
+`set_fs` and `get_fs` are gone (#170, #190). Wherever an event loop runs, each function
+works in a thread, and the other fibers go on. That was so only after a call of `set_fs`.
+At most 64 calls do so at the same time, and the next ones wait in line. A request that is
+cancelled there leaves the line at once. When its function has a thread already, the request
+waits until that has come to its end.
 
 In a running server, a missing file raised `Eio.Io`, and in a test `Sys_error` (#170).
 Now it is a `Sys_error` with the path and the reason in both. `mkdir_p` raises it too
-when there is a file at the path, instead of `Invalid_argument`. `get_fs` is gone.
+when there is a file at the path, instead of `Invalid_argument`.
 
 `save` writes a new file, which then takes the place of the old one. Before, it emptied
 the old one and filled it again. So
@@ -2320,14 +2418,19 @@ the old one and filled it again. So
 
 ```ocaml
 (* Before *)
-match Kirin.Fs_compat.load path with
-| text -> Some text
-| exception (Eio.Io _ | Sys_error _) -> None
+let () =
+  Eio_main.run @@ fun env ->
+  Kirin.Fs_compat.set_fs (Eio.Stdenv.fs env);
+  match Kirin.Fs_compat.load path with
+  | text -> print_string text
+  | exception (Eio.Io _ | Sys_error _) -> print_string "nothing"
 
 (* After *)
-match Kirin.Fs_compat.load path with
-| text -> Some text
-| exception Sys_error _ -> None
+let () =
+  Eio_main.run @@ fun _env ->
+  match Kirin.Fs_compat.load path with
+  | text -> print_string text
+  | exception Sys_error _ -> print_string "nothing"
 ```
 
 ### `Multipart` returns typed errors and has two readers
@@ -2346,7 +2449,7 @@ match Kirin.Multipart.from_request req with
 | Some form ->
   let title = Kirin.Multipart.field "title" form in
   let document = Kirin.Multipart.file "document" form in
-  ...
+  save title document
 | None -> Kirin.bad_request ()
 
 (* After *)
@@ -2354,7 +2457,7 @@ match Kirin.Multipart.read req with
 | Ok { fields; files } ->
   let title = List.assoc_opt "title" fields in
   let document = List.assoc_opt "document" files in
-  ...
+  save title document
 | Error error ->
   Kirin.text ~status:(Kirin.Multipart.status error) (Kirin.Multipart.error_message error)
 ```
@@ -2411,6 +2514,94 @@ The page does not have to ask for the STUN servers: they are in the first messag
 and there are none without `~ice_servers`. The other messages have changed as well,
 see the [API guide](docs/API.md#signaling).
 
+### `kirin_htmx` is for htmx 2, and its elements are those of `Kirin.Html`
+
+The library put HTML together with `Printf.sprintf` and escaped nothing (#185). What a user
+had typed went into the page as it was, for example with `Form.hidden_input ~value`,
+`Form.field ~error` and `Oob.error_message`. So a form that showed again what was in it could
+run a script.
+
+Now an attribute of htmx has the type `Kirin.Html.attribute`, and the elements come from
+`Kirin.Html`. A string is a text there, and cannot be HTML:
+
+```ocaml
+(* Before *)
+Kirin_htmx.Form.(email_input ~name:"email" ~value:typed [ post "/check"; target "#check" ])
+
+(* After *)
+open Kirin.Html
+module Hx = Kirin_htmx
+
+input [ a_type "email"; a_name "email"; a_value typed; Hx.post "/check"; Hx.target "#check" ]
+```
+
+| Before | After |
+|---|---|
+| `Form.post`, `put`, `patch`, `delete`, `target`, `include_`, `indicator`, `trigger` | the same names in `Hx` |
+| `Form.swap "outerHTML"` | ``Hx.swap `Outer_html`` |
+| `Form.vals "{\"page\":2}"` | ``Hx.vals [ ("page", `Int 2) ]`` |
+| `Form.disable_during` | `Hx.disabled_elt "this"` |
+| `Form.trigger_debounce "input" 300`, `trigger_throttle`, `trigger_changed`, `trigger_with_mods`, `trigger_submit` | `Hx.trigger "input delay:300ms"` and so on |
+| `Form.required`, `pattern`, `min`, `max`, `step`, `minlength`, `maxlength` | `a_required`, `a_pattern`, ... |
+| `Form.form ~action:"/a"` | ``form [ a_method `POST; a_action "/a"; Hx.post "/a" ]`` |
+| `Form.input` and the others for a type, `textarea`, `select`, `option`, `submit`, `field` | the elements of `Kirin.Html` |
+| `Form.validate_on_blur ~url` | `Hx.post url` and `Hx.trigger "blur"` |
+| `Oob.div`, `div_target`, `delete`, `append_to_list` and the others | any element with ``Hx.swap_oob `Outer_html``, or with `~target` |
+| `Oob.response ~main_content parts` | `Kirin.fragment (concat (main :: parts))` |
+| `Headers.trigger`, `trigger_with_data` | `Hx.Response.trigger event ~detail`, once for each event |
+| `Headers.trigger_after_swap`, `trigger_after_settle` | ``Hx.Response.trigger ~after:`Swap`` and ``~after:`Settle`` |
+| `Headers.push_url "/a"`, `replace_url` | ``Hx.Response.push_url (`Address "/a")`` |
+| `Headers.redirect "/a" response` | `Hx.redirect "/a" req` |
+| `Headers.refresh response` | `Hx.Response.refresh` |
+| `Headers.location ?target ?swap ?source address response`, `location_simple` | `Hx.Response.location ~target ?swap address` |
+| `Headers.reswap`, `reswap_typed`, `reswap_with_modifiers` | `Hx.Response.reswap ?modifiers style` |
+| `Headers.retarget`, `reselect` | the same names in `Hx.Response` |
+| `is_htmx`, `is_boosted`, `Headers.is_htmx_request` | `Hx.Request.is_htmx`, `is_boosted`, and `wants_fragment` |
+| `Headers.current_url`, `trigger_id`, `trigger_name`, `target_id`, `prompt_response` | `Hx.Request.current_url`, `trigger`, `trigger_name`, `target`, `prompt` |
+| `Kirin_htmx.response body`, `Kirin.htmx`, `Kirin.Response.htmx` | `Kirin.fragment html`, and `Hx.Response` for the fields |
+| `htmx_script`, `hyperscript_script`, `alpine_script`, `all_scripts` | `script [ a_src address; a_integrity hash; a_crossorigin "anonymous" ]` |
+| `loading_css` | htmx has these rules itself |
+| `dismissable_alert`, `infinite_scroll`, `search_input`, `click_to_edit`, `delete_with_confirm`, `lazy_load` | the element with its attributes. `examples/shopping_list` can edit and delete |
+| `Extensions.use [ "ws" ]` and the attributes of extensions | `attribute "hx-ext" "ws"`, ... |
+| `Hyperscript`, `Alpine` | `attribute "_" "on click remove me"`, `attribute "x-data" "{ open: false }"` |
+
+- `Form.form` wrote no `method` and no `action`. Until htmx had loaded, the browser sent such a
+  form with `GET`, and what was typed, a password too, was in the address bar and in logs.
+  A form that has only `Hx.post` does the same.
+- The scripts came from a CDN without a hash, and the one of htmx was 1.9.10. In htmx 2, a
+  `DELETE` has its fields in the query and not in the body, and `hx-on` is written
+  `hx-on:click`.
+- A handler that answers one address with a page or with a part of it should use
+  `Hx.respond`, which keeps the part out of the caches of a CDN.
+- `Hx.config ()` in the `head` makes htmx show an answer with the status 422. Without it,
+  htmx shows no answer from 400 on. It also makes htmx look for `hx-swap-oob` only at the top
+  of an answer.
+- `Hx.only_html` belongs around the router. htmx reads every answer as HTML, also
+  `Kirin.text`, `Kirin.json` and a download.
+
+### JSON for a script of a page is written by `Kirin.Json.for_script`
+
+The functions with which the adapters escaped by themselves are gone (#185).
+
+| Before | After |
+|---|---|
+| `Kirin_react.Data.escape_for_html_embed (Yojson.Safe.to_string json)` | `Kirin.Json.for_script json` |
+| `Kirin_react.Data.is_safe_for_embed json` | always so with `Kirin.Json.for_script` |
+| `escape_for_html` in `Kirin_vue.Data` and `Kirin_svelte.Data`, `Kirin_solid.Data.escape_for_js`, `Kirin_preact.Hydrate.escape_json` | `Kirin.Json.for_script json` |
+| `Codegen.escape_ts_string text` of Angular, Qwik and Vue, between quotes | ``Kirin.Json.for_script (`String text)``, which has its quotes |
+
+What the adapters write is different, too:
+
+- `data-props` of an island of Solid or Svelte, and `props` of one of Astro, is JSON for a
+  script that reads the attribute. Before, it had a backslash or `\u0022` where the quotes
+  are, and the one of Astro ended at the first quote. Take out what a script did about this.
+- `Kirin_alpine` escapes the values of attributes. Write an expression as Alpine reads it,
+  such as `Directive.show "count > 0 && open"`. One with `&amp;` would be escaped twice.
+- `Kirin_alpine` writes names as strings: `Alpine.data("counter", () => ({ "count": 0 }))`.
+
+`Kirin.json` and the JSON of a problem have the same escapes. Every program that reads JSON gets
+the same value, but a test that compares the text of an answer has to compare the value now.
+
 ### `Kirin_react.static_routes` shows the build with `Kirin.Static`
 
 The files of `dist_dir` are read when the routes are made (#170). What is different:
@@ -2440,6 +2631,7 @@ more of them. The names that start with a dot and the links out of the directory
 and so are paths with `..` that a program has decoded by itself. The same holds for the
 pages that were made before.
 
+<!-- with module Handler = Kirin_angular.Handler -->
 ```ocaml
 (* Before *)
 Handler.serve_static config request.path
@@ -2454,6 +2646,7 @@ Handler.serve_static config request
 makes. The engine gets the cookies of the request, so a page can be for one user, and
 the default is `private, no-cache` now (#170).
 
+<!-- with module Handler = Kirin_angular.Handler -->
 ```ocaml
 (* As before, when the pages are the same for everybody *)
 let config =
@@ -2621,6 +2814,7 @@ many edges.
 Resolve the connection field with `io_field`, so that the error reaches
 the client in the `errors` array:
 
+<!-- with open Kirin_graphql -->
 ```ocaml
 (* Before *)
 field "users" ~typ:(non_null user_connection)
@@ -2634,47 +2828,128 @@ io_field "users" ~typ:(non_null user_connection)
   ~resolve:(fun _ () first after last before ->
     Relay.(
       connection_from_list users (get_args first after last before)
-      |> Result.map_error connection_error_message))
+      |> Result.map_error to_error))
 ```
 
-### GraphQL handlers take the context, and answer a GET
+### GraphQL: routes in the router, and checks before anything runs
 
-`Graphql.handler`, `middleware` and `batched_handler` have `~context` in place of
-`?make_ctx`. It returns what the resolvers of the schema see as `info.ctx`, of any
-type. For a schema without a context it is `ignore`.
+`Kirin_graphql` runs operations itself (#199). Before, the library `graphql` did, and it
+finds a mistake only when the execution gets there. Types, fields and arguments are written as
+before. Around them this has changed:
 
-`Graphql.introspection_handler` is gone. `handler` answers a GET with `query`,
-`operationName` and `variables` in the query string, in the context of its request.
-Only a POST runs a mutation; any other method gets 405 for one (#174).
+| Before | Now |
+|---|---|
+| `Graphql.handler schema` for POST, `Graphql.introspection_handler schema` for GET | `routes "/graphql" schema ~context` is both |
+| `Graphql.middleware ~path schema`, in front of the router | `routes path schema ~context`, in it |
+| `Graphql.batched_handler ~max_batch:10 schema` | `routes` with `~limits:{ default_limits with batch = 10 }`. Without it an array gets 422 |
+| `?make_ctx` | `~context`. For a schema without one it is `ignore` |
+| `~enable_introspection:false`, which answers 403 | `~introspection:false`, which answers 422 |
+| `Graphql.playground_handler`, and the page of `middleware` | [a route of your own](docs/API.md#graphiql) with GraphiQL |
+| `Graphql.execute schema ~ctx ~query ()` with ``Ok (`Response json)`` or `Error json` | `execute schema ~ctx query` is the answer in both cases, as `Yojson.Safe.t` |
+| `execute ~variables`, a JSON value | a list of names and values |
+| `Graphql.Schema.typ`, `.field`, `.schema`, `.abstract_typ`, `.add_type` | `typ`, `field`, `schema`, `abstract_typ`, `add_type` |
+| `fun { Schema.ctx; _ } () ->` in a resolver | `fun info () ->`, with `info.ctx` |
+| `info.field` and `info.fragments` | `info.wants [ "author"; "name" ]` |
+| `Error "text"` from an `io_field` | `Error (error "text")`, with `~code` for programs |
+| `~deprecated:(Schema.Deprecated (Some "why"))` | `~deprecated:"why"` |
+| `scalar ~coerce` with a `Yojson.Basic.t` | with a `Yojson.Safe.t` |
+| `Graphql_relay.connection_error_message` | `Relay.to_error`, an error for the client |
+| `Graphql.graphql_request`, `parse_request`, `convert_variables`, `yojson_to_const_value`, `basic_to_safe` | gone. `routes` and `execute` read a request |
+| `Graphql.graphql_error`, `error_response`, `error_with_location`, `error_with_path` | gone. `error` is for resolvers, and the path is added |
 
 ```ocaml
 (* Before *)
-Kirin.router
-  [ Kirin.post "/graphql" (Kirin.Graphql.handler schema);
-    Kirin.get "/graphql" (Kirin.Graphql.introspection_handler schema) ]
+let app = Kirin.Graphql.middleware schema @@ Kirin.router [ Kirin.get "/" home ]
 
 (* After *)
-let answer = Kirin_graphql.handler schema ~context:ignore in
-Kirin.router [ Kirin.post "/graphql" answer; Kirin.get "/graphql" answer ]
+let app =
+  Kirin.router (Kirin.get "/" home :: Kirin_graphql.routes "/graphql" schema ~context:ignore)
 ```
 
-`Graphql.execute` and the handlers refuse requests that were taken before:
+```ocaml
+(* Before *)
+let routes =
+  [ Kirin.post "/graphql" (Kirin.Graphql.batched_handler ~max_batch:5 schema);
+    Kirin.get "/graphql" Kirin.Graphql.playground_handler ]
 
-- two operations, or two fragments, with one name, and a fragment that is missing,
-- more than 5,000 fields and fragments, counted with the fragments written out, or more than
-  200 of them inside each other,
-- too many fields next to each other: 800 below a field are fine, and 300 inside of five
-  fragments,
-- more than 1,000,000 bytes. A long text belongs into a variable, and a large variable is used
-  once and not in every field,
-- `variables` that are neither an object nor `null`, and an `operationName` that is no text.
-  Before, they were ignored.
+(* After *)
+let routes =
+  let limits = { Kirin_graphql.default_limits with batch = 5 } in
+  Kirin.get "/graphiql" (fun _ -> Kirin.html page)
+  :: Kirin_graphql.routes "/graphql" schema ~limits ~context:ignore
+```
 
-A subscription gets its 400 before its resolver runs. `batched_handler` has
-`~enable_introspection` too.
+```ocaml
+(* Before *)
+let answer =
+  match Graphql.execute schema ~ctx ~query ~variables:(`Assoc [ ("id", `Int 1) ]) () with
+  | Ok (`Response json) | Error json -> Graphql.basic_to_safe json
+  | Ok (`Stream _) -> `Null
 
-A resolver that looks at `info.field.selection_set` finds inline fragments where the
-document has fragment spreads, and nothing in `info.fragments`.
+(* After *)
+let answer = Kirin_graphql.execute schema ~ctx query ~variables:[ ("id", `Int 1) ]
+```
+
+<!-- with
+open Kirin_graphql
+module Posts : sig val with_id : 'pool -> string -> 'post option end
+-->
+```ocaml
+(* Before *)
+io_field "post" ~typ:post
+  ~args:Arg.[ arg "id" ~typ:(non_null id) ]
+  ~resolve:(fun { Schema.ctx = pool; _ } () id ->
+    match Posts.with_id pool id with
+    | Some _ as post -> Ok post
+    | None -> Error "There is no such post")
+
+(* After *)
+io_field "post" ~typ:post
+  ~args:Arg.[ arg "id" ~typ:(non_null id) ]
+  ~resolve:(fun info () id ->
+    match Posts.with_id info.ctx id with
+    | Some _ as post -> Ok post
+    | None -> Error (error ~code:"NOT_FOUND" "There is no such post"))
+```
+
+The resolver of a `subscription_field` gets a function that sends one value, in place of
+returning a `Seq.t`. No client has ever got these values: a subscription was a 400.
+
+<!-- with open Kirin_graphql -->
+```ocaml
+(* Before *)
+subscription_field "tick" ~typ:(non_null int) ~args:Arg.[] ~resolve:(fun _ -> Ok ticks)
+
+(* After *)
+subscription_field "tick" ~typ:(non_null int) ~args:Arg.[]
+  ~resolve:(fun _ send ->
+    Seq.iter send ticks;
+    Ok ())
+```
+
+For clients this is different:
+
+- Mistakes in an operation are found before anything runs, also those that the library did not
+  look for: [What is checked](docs/API.md#what-is-checked).
+- An operation that does not fit has the status 422, and 400 is for a text that cannot be read.
+  Whatever is not a 2xx has the type `application/graphql-response+json`, and who asks for this
+  type gets 294 for data with errors: [all statuses](docs/API.md#http).
+- An operation has at most 5,000 fields and fragments, counted with its fragments written out,
+  200 of them inside each other, and 1,000,000 bytes (#174). `~limits` changes that:
+  [How large an operation may be](docs/API.md#how-large-an-operation-may-be).
+- Errors have a code in `extensions`. An exception of a resolver is an error of its field, and
+  no longer a 500 for the whole request.
+- After a field that failed and cannot be null, nothing more of a mutation runs.
+- A list with a failed item that can be null has `null` in its place, and is not `null` itself.
+- An `Int` of more than 32 bits is an error, as GraphQL says.
+- The types of the roots are called `Query`, `Mutation` and `Subscription`, with a capital. A file
+  with the schema that was made before, for the compiler of Relay for example, has the old names.
+- Two operations or two fragments with one name are refused, and so are `variables` that are
+  neither an object nor `null`, and an `operationName` that is no text (#174).
+- Only a POST runs a mutation; any other method gets 405 for one (#174).
+
+A schema is checked when it is made: one with an object that does not have the fields of its
+interface, or with two different types of one name, raises `Invalid_argument`.
 
 ### tRPC mutations need a POST
 
@@ -2714,32 +2989,59 @@ fetch('/users', {
 ```
 
 Tests that make their requests with `Kirin.Request.make` need the header too.
-`Kirin.Testing` sends it with `post_json`. `Kirin.json_body` takes a body of any type, as
-before.
+`Kirin_client.json` sends it. `Kirin.json_body` takes a body of any type, as before.
 
-### `Graphql.execute` errors are GraphQL response objects
+### `kirin-testing` takes the place of `Kirin.Testing`
 
-`Graphql.execute` used to return `` Error (`String msg) `` for a query that
-does not parse and for variables nested deeper than 64 levels (#153). It
-now returns `` Error (`Assoc [("errors", `List [`Assoc [("message", `String msg)]])]) ``,
-the shape the graphql library already used for its own errors. The type
-is unchanged, so code that matches `` `String `` still compiles and falls
-through to its other branch.
+`Kirin.Testing` had requests and responses of its own, and no handler of Kirin could take
+them (#186). So a test could look at the answers of a `Mock`, but not at those of the
+application. Now it asks the application itself: with `Kirin.Server.answer` for one
+request, and with the package `kirin-testing` for everything that needs a client,
+time or another server.
 
 #### Migration
 
+<!-- with module My_app : sig val routes : client:Kirin_client.t -> Kirin.handler end -->
 ```ocaml
 (* Before *)
-match Graphql.execute schema ~ctx ~query () with
-| Error (`String msg) -> log msg
-| Error json -> log (Yojson.Basic.to_string json)
-| Ok _ -> ...
+open Kirin.Testing
 
-(* After: every Error is a response object; send it, or read its errors *)
-match Graphql.execute schema ~ctx ~query () with
-| Error response -> Response.json ~status:`Bad_request (Graphql.basic_to_safe response)
-| Ok _ -> ...
+let a_profile () =
+  let users =
+    Mock.create ()
+    |> Mock.on_json ~meth:(Some `GET) ~path:"/users/7" ~status:`OK
+         (`Assoc [ "name", `String "Ann" ])
+  in
+  let answer = Mock.handle users (Test_request.get "/users/7") in
+  Assert.status_code 200 answer;
+  Assert.json_path_string "name" "Ann" answer
+
+(* After *)
+module Client = Kirin_client
+module T = Kirin_testing
+
+let a_profile () =
+  T.run @@ fun t ->
+  let user _req = Kirin.json (`Assoc [ "name", `String "Ann" ]) in
+  T.serve t "https://users.example" (Kirin.router [ Kirin.get "/users/7" user ]);
+  T.serve t "http://localhost" (My_app.routes ~client:(T.client t));
+  let page = T.ok (Client.get (T.client t) "http://localhost/profile/7") in
+  assert (page.status = `OK);
+  assert (page.body = "Ann")
 ```
+
+| Before | Now |
+|---|---|
+| `Test_request.get`, `with_header` and the others | `Kirin.Request.make`, and `Kirin.Server.answer` for the response |
+| `Test_request.post_json` | `Kirin_client.post` with `~body:(Kirin_client.json value)` |
+| `Test_request.with_cookie` | `Kirin_testing.visitor`, which keeps the cookies that a server sets |
+| `Test_response`, `Assert` | `Kirin.Response`, or the fields of the response of a client, with the checks of a test framework |
+| `Json_path` | `Kirin.Schema.decode`, or `Yojson.Safe.Util` |
+| `Mock` | a handler with `Kirin_testing.serve` |
+| `run_test`, `run_tests` | a test framework, such as Alcotest |
+| `with_temp_file`, `with_temp_dir` | `Filename.temp_file`, `Filename.temp_dir`. The test removes them |
+| `random_int` | `Random.int_in_range` |
+| `random_string`, `random_email` | nothing |
 
 ## v1.x to v2.0.0
 

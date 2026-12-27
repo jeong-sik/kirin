@@ -31,23 +31,23 @@ let create_session ?worker () = {
 (** HTML template parts for streaming *)
 let html_start ~title ~head_extra ~styles =
   let style_tags = List.map (fun href ->
-    Printf.sprintf {|<link rel="stylesheet" href="%s">|} href
+    Printf.sprintf {|<link rel="stylesheet" href="%s">|} (Meta.escape_html href)
   ) styles |> String.concat "\n" in
   Printf.sprintf {|<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>%s</title>
+%s
 %s
 %s
 </head>
 <body>
-<div id="root">|} title head_extra style_tags
+<div id="root">|} (Meta.title title) head_extra style_tags
 
 let html_end ~scripts ~initial_data =
   let script_tags = List.map (fun src ->
-    Printf.sprintf {|<script type="module" src="%s"></script>|} src
+    Printf.sprintf {|<script type="module" src="%s"></script>|} (Meta.escape_html src)
   ) scripts |> String.concat "\n" in
   let data_script = match initial_data with
     | Some data -> Data.script_tag data
@@ -59,19 +59,21 @@ let html_end ~scripts ~initial_data =
 </body>
 </html>|} data_script script_tags
 
+(* A string of JSON is one of JavaScript, too. *)
+let string_in_script text = Kirin.Json.for_script (`String text)
+
 (** Suspense boundary completion script *)
 let suspense_complete_script ~boundary_id ~html =
-  let escaped_html = String.escaped html in
   Printf.sprintf {|<script>
 (function(){
-  var b = document.getElementById("B:%s");
+  var b = document.getElementById(%s);
   if(b) {
     var t = document.createElement('template');
-    t.innerHTML = "%s";
+    t.innerHTML = %s;
     b.parentNode.replaceChild(t.content, b);
   }
 })();
-</script>|} boundary_id escaped_html
+</script>|} (string_in_script ("B:" ^ boundary_id)) (string_in_script html)
 
 (** Streaming write function type *)
 type write_fn = string -> unit
@@ -94,7 +96,7 @@ let render_stream ~engine ~url ?(props = `Assoc []) ~write () =
     write html;
     session.state <- ShellReady html
   | Error msg ->
-    write (Printf.sprintf "<div class=\"error\">%s</div>" msg);
+    write (Printf.sprintf "<div class=\"error\">%s</div>" (Meta.escape_html msg));
     session.state <- Error msg);
 
   (* Send closing tags *)
@@ -131,11 +133,10 @@ module Progressive = struct
 
   (** Generate script to hydrate a component *)
   let hydrate_script ~id ~props =
-    let props_json = Yojson.Safe.to_string props in
     Printf.sprintf {|<script>
 window.__HYDRATE_QUEUE__ = window.__HYDRATE_QUEUE__ || [];
-window.__HYDRATE_QUEUE__.push({id:"%s",props:%s});
-</script>|} id props_json
+window.__HYDRATE_QUEUE__.push(%s);
+</script>|} (Kirin.Json.for_script (`Assoc [ ("id", `String id); ("props", props) ]))
 end
 
 (** SSE (Server-Sent Events) streaming *)

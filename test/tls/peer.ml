@@ -2,7 +2,7 @@
    test sees what arrives, and can send what {!Kirin_tls.Flow} never sends. *)
 
 type t = {
-  pipe : Pipe.t;
+  connection : Kirin_testing.Connection.t;
   mutable engine : Tls.Engine.state;
   text : Buffer.t;  (* what the other side has said *)
   mutable said_goodbye : bool;
@@ -10,7 +10,7 @@ type t = {
 }
 
 (* These bytes, as they are. *)
-let send_bytes t bytes = Eio.Flow.copy_string bytes (Pipe.flow t.pipe)
+let send_bytes t bytes = Kirin_testing.Connection.send t.connection bytes
 
 (* What has been encrypted, and only then sent: a test may cut it. *)
 let encrypt t change =
@@ -47,7 +47,7 @@ let take t bytes =
    connection. *)
 let read t =
   let buffer = Cstruct.create 5000 in
-  match Eio.Flow.single_read (Pipe.flow t.pipe) buffer with
+  match Eio.Flow.single_read (Kirin_testing.Connection.flow t.connection) buffer with
   | n -> take t (Cstruct.to_string ~len:n buffer); true
   | exception End_of_file -> false
 
@@ -60,18 +60,20 @@ let rec read_until t condition =
 
 let read_text t length = read_until t (fun () -> Buffer.length t.text >= length)
 
-let begin_with pipe engine =
-  let t = { pipe; engine; text = Buffer.create 100; said_goodbye = false; failure = None } in
+let begin_with connection engine =
+  let t =
+    { connection; engine; text = Buffer.create 100; said_goodbye = false; failure = None }
+  in
   t, fun () -> read_until t (fun () -> not (Tls.Engine.handshake_in_progress t.engine))
 
-let client config pipe =
+let client config connection =
   let engine, hello = Tls.Engine.client config in
-  let t, agree = begin_with pipe engine in
+  let t, agree = begin_with connection engine in
   send_bytes t hello;
   agree ();
   t
 
-let server config pipe =
-  let t, agree = begin_with pipe (Tls.Engine.server config) in
+let server config connection =
+  let t, agree = begin_with connection (Tls.Engine.server config) in
   agree ();
   t

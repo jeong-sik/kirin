@@ -2,7 +2,7 @@
 ; at the two ends of a connection in memory.
 (test
  (name test_tls)
- (package kirin-tls)
- (modules test_tls credentials pipe peer test_flow test_certificate test_server)
- (libraries kirin-tls kirin.http tls x509 domain-name ipaddr ptime ptime.clock.os mirage-crypto
-  http alcotest eio eio.mock eio.unix eio_main unix cstruct fmt mtime))
+ (package kirin-testing)
+ (modules test_tls credentials peer test_flow test_certificate test_server)
+ (libraries kirin-tls kirin.http kirin-testing tls x509 domain-name ipaddr ptime ptime.clock.os
+  mirage-crypto http alcotest eio eio.unix eio_main unix cstruct fmt))

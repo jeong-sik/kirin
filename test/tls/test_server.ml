@@ -1,12 +1,14 @@
 (* What a server makes of {!Kirin_tls.server}: HTTP inside of TLS. *)
 
 module Application = Kirin_http.Application
+module C = Kirin_testing.Connection
 module Certificate = Kirin_tls.Certificate
 module Connection = Kirin_http.Connection
 module Flow = Kirin_tls.Flow
 module Limits = Kirin_http.Limits
 module Response = Kirin_http.Response
 module Secure = Kirin_http.Secure
+module T = Kirin_testing
 
 let host = "localhost"
 let certificate = Test_certificate.loaded (Certificate.generate [ host ])
@@ -16,8 +18,8 @@ let ok : Response.body = String "ok"
 (* [fn connect], where each [connect ()] is the client's end of one more connection, and
    what the server says about it in the end. *)
 let with_server ?(http2 = true) ?(body = ok) ?(on_finished = fun _ _ -> ()) fn () =
-  Eio_mock.Backend.run_full @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
+  T.run @@ fun t ->
+  let sw = T.switch t in
   let response = { Response.status = `OK; headers = Http.Header.init (); body } in
   let application =
     {
@@ -29,28 +31,28 @@ let with_server ?(http2 = true) ?(body = ok) ?(on_finished = fun _ _ -> ()) fn (
     }
   in
   let shared =
-    let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
+    let clock = (T.env t)#clock and mono_clock = (T.env t)#mono_clock in
     let leaving, _ = Eio.Promise.create () in
     let load = Kirin_http.Load.create ~requests:max_int ~unsent:max_int in
     Connection.share ~sw ~limits:Limits.default ~load ~leaving ~clock ~mono_clock
       ~secure:(Kirin_tls.server certificate) ~http2 (fun ~peer:_ serve -> serve application)
   in
   let connect () =
-    let ours, theirs = Pipe.create () in
+    let c, flow = C.pair t in
     let served =
       Eio.Fiber.fork_promise ~sw (fun () ->
-        let result = Connection.serve shared ~peer:(`Unix "") ~reset:ignore (Pipe.flow ours) in
-        Pipe.cut ours;
+        let result = Connection.serve shared ~peer:(`Unix "") ~reset:ignore flow in
+        Eio.Resource.close flow;
         match result with
         | Ok () -> "served"
         | Error failure -> Fmt.to_to_string Secure.pp_failure failure)
     in
-    theirs, fun () -> Eio.Promise.await_exn served
+    c, fun () -> Eio.Promise.await_exn served
   in
   fn connect
 
-let client ?alpn_protocols ?(trusts = [ authority ]) pipe =
-  Flow.client (Credentials.client ?alpn_protocols ~trusts ~wants:host ()) (Pipe.flow pipe)
+let client ?alpn_protocols ?(trusts = [ authority ]) c =
+  Flow.client (Credentials.client ?alpn_protocols ~trusts ~wants:host ()) (C.flow c)
 
 let request version =
   Fmt.str "GET / HTTP/%s\r\nHost: %s\r\nConnection: close\r\n\r\n" version host
@@ -72,8 +74,8 @@ let ask tls version =
   ending
 
 let a_request connect =
-  let pipe, result = connect () in
-  let tls = Test_flow.agreed (client pipe) in
+  let c, result = connect () in
+  let tls = Test_flow.agreed (client c) in
   Alcotest.(check string) "the client knows that it was all" "a goodbye" (ask tls "1.1");
   Alcotest.(check string) "the server is content" "served" (result ())
 
@@ -82,8 +84,8 @@ let cut_body : Response.body =
   Stream { length = None; write = (fun { send; _ } -> send "ok"; failwith "a defect") }
 
 let a_response_that_is_cut connect =
-  let pipe, _ = connect () in
-  let tls = Test_flow.agreed (client pipe) in
+  let c, _ = connect () in
+  let tls = Test_flow.agreed (client c) in
   Alcotest.(check string) "the client knows that something is missing" "cut" (ask tls "1.0")
 
 (* It reads the beginning of the response, and then nothing. *)
@@ -91,9 +93,9 @@ let a_client_that_takes_nothing () =
   let seen = ref [] in
   let on_finished _ finished = seen := finished :: !seen in
   let ask connect =
-    let pipe, result = connect () in
-    let tls = Test_flow.agreed (client pipe) in
-    Pipe.(allow (other_end pipe) 1000);
+    let c, result = connect () in
+    let tls = Test_flow.agreed (client c) in
+    C.take_only c 1000;
     Eio.Flow.copy_string (request "1.1") (Flow.flow tls);
     Alcotest.(check string) "the server is done with it" "served" (result ())
   in
@@ -106,9 +108,9 @@ let a_client_that_takes_nothing () =
 (* The protocol that the client takes to be chosen, and the kind of the first frame, if this
    is HTTP/2 (RFC 9113 §3.4). *)
 let chosen connect protocols =
-  let pipe, result = connect () in
+  let c, result = connect () in
   let outcome =
-    match client ~alpn_protocols:protocols pipe with
+    match client ~alpn_protocols:protocols c with
     | Error _ as refused -> Test_flow.outcome refused
     | Ok tls -> (
       match Flow.protocol tls with
@@ -118,7 +120,7 @@ let chosen connect protocols =
       | Some protocol -> protocol
       | None -> "none")
   in
-  Pipe.cut pipe;
+  C.leave c;
   outcome ^ "; " ^ result ()
 
 let protocols connect =
@@ -134,17 +136,17 @@ let without_http2 connect =
   Alcotest.(check string) "a browser" "http/1.1; served" (chosen connect [ "h2"; "http/1.1" ])
 
 let failures connect =
-  let pipe, result = connect () in
+  let c, result = connect () in
   Alcotest.(check string) "a client that does not trust the server" "refused: bad certificate"
-    (Test_flow.outcome (client ~trusts:[] pipe));
+    (Test_flow.outcome (client ~trusts:[] c));
   Alcotest.(check string) "the server knows who has refused" {|the client says "bad certificate"|}
     (result ());
-  let pipe, result = connect () in
-  Eio.Flow.copy_string (request "1.1") (Pipe.flow pipe);
-  let text = Eio.Flow.read_all (Pipe.flow pipe) in
+  let c, result = connect () in
+  C.send c (request "1.1");
+  let text = Eio.Flow.read_all (C.flow c) in
   Alcotest.(check bool) "HTTP without TLS is told so" true
     (String.starts_with text ~prefix:"HTTP/1.1 400 Bad Request\r\n");
-  Pipe.cut pipe;
+  C.leave c;
   Alcotest.(check string) "so is the server" "the client does not speak TLS" (result ())
 
 (* [hello] with the extension that says that early data follows. *)
@@ -169,11 +171,10 @@ let early_data connect =
   let _, hello = Tls.Engine.client (Credentials.client ~trusts:[ authority ] ~wants:host ()) in
   let record = "\x17\x03\x03\x40\x00" ^ String.make 0x4000 'x' in
   let check name hello ~records expected =
-    let pipe, result = connect () in
-    let flow = Pipe.flow pipe in
-    Eio.Flow.copy_string hello flow;
-    for _ = 1 to records do Eio.Flow.copy_string record flow done;
-    Pipe.cut pipe;
+    let c, result = connect () in
+    C.send c hello;
+    for _ = 1 to records do C.send c record done;
+    C.leave c;
     Alcotest.(check string) name expected (result ())
   in
   let announced = announcing_early_data hello in
@@ -192,11 +193,12 @@ let renewed directory =
   let certificate = Test_certificate.(loaded (load directory)) in
   let agree = (Kirin_tls.server certificate).agree ~protocols:[] in
   let is_for wants =
-    let one, other = Pipe.create () in
+    T.run @@ fun t ->
+    let c, flow = C.pair t in
     let server, client =
       Eio.Fiber.pair
-        (fun () -> agree (Pipe.flow one))
-        (fun () -> Flow.client (Credentials.client ~wants ()) (Pipe.flow other))
+        (fun () -> agree (flow :> Eio.Flow.two_way_ty Eio.Resource.t))
+        (fun () -> Flow.client (Credentials.client ~wants ()) (C.flow c))
     in
     Result.is_ok server && Result.is_ok client
   in

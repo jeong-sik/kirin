@@ -169,7 +169,7 @@ let test_other_file_in_the_handler () =
 let test_shorter_while_sending () =
   with_file (String.make 200_000 'a') @@ fun path ->
   let cut (_ : string) = Unix.truncate path 100_000 in
-  check int "what was left" 100_000
+  check int "what was read before" largest_that_is_read_at_once
     (String.length (Stream_body.sent_before_failure ~send:cut (ask path)))
 
 let test_long_file () =
@@ -198,6 +198,41 @@ let test_others_go_on () =
         Eio.Fiber.yield ()
       done);
   check bool "other fibers run while the file is read" true (!turns > 0)
+
+(* What [send] raises when its client has left. *)
+exception Has_left
+
+(* To close a file can take as long as to read it. *)
+let test_others_go_on_while_it_is_closed () =
+  with_file (String.make 200_000 'a') @@ fun path ->
+  Eio_main.run @@ fun _ ->
+  Eio.Switch.run @@ fun sw ->
+  let has_run = ref false in
+  let send (_ : string) =
+    (* The next time that this fiber waits, it is the turn of the other one. *)
+    Eio.Fiber.fork ~sw (fun () -> Eio.Fiber.yield (); has_run := true);
+    raise Has_left
+  in
+  check_raises "it fails" Has_left (fun () -> Stream_body.writer (ask path) send);
+  check bool "another fiber has run" true !has_run
+
+(* Nobody can read a file then, but this one only has to be closed. *)
+let test_leaving_while_a_disk_hangs () =
+  with_file (String.make 200_000 'a') @@ fun path ->
+  Eio_main.run @@ fun _ ->
+  Eio.Switch.run @@ fun sw ->
+  let has_begun, begin_ = Eio.Promise.create () and has_left, leave = Eio.Promise.create () in
+  let send (_ : string) =
+    Eio.Promise.resolve begin_ ();
+    Eio.Promise.await has_left;
+    raise Has_left
+  in
+  let write = Stream_body.writer (ask path) in
+  let request = Eio.Fiber.fork_promise ~sw (fun () -> write send) in
+  Eio.Promise.await has_begun;
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  Eio.Promise.resolve leave ();
+  check_raises "the request ends" Has_left (fun () -> Eio.Promise.await_exn request)
 
 (* A client that has gone leaves no file open. *)
 let test_cancelled () =
@@ -272,7 +307,9 @@ let () =
           case "a file that gets shorter while it is sent" test_shorter_while_sending;
           case "a long file" test_long_file;
           case "other requests in the meantime" test_others_go_on;
+          case "other requests while it is closed" test_others_go_on_while_it_is_closed;
           case "a client that leaves" test_cancelled;
+          case "a client that leaves while a disk hangs" test_leaving_while_a_disk_hangs;
         ] );
       ( "names of downloads",
         [

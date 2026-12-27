@@ -227,7 +227,7 @@ let one_that_does_not_read () =
   tell dan "eve" "4";
   check "only the one who has sent so much has to wait" [ signal "dan" "4" ] (got eve);
   check_rooms "nobody has to go" [ ("a", 4) ] relay;
-  C.take bob.wire max_int;
+  C.take_only bob.wire max_int;
   let from_dan, from_ann = List.partition (String.equal (signal "dan" "3")) (got bob) in
   check "it reads again, and gets everything"
     (List.init 40 (fun i -> signal "ann" (long (i + 1))))
@@ -256,7 +256,7 @@ let news_that_nobody_reads () =
   check_rooms "less than 1 MiB waits" [ ("a", 2 + List.length guests) ] relay;
   check "the others get their news" (List.init (too_many - 1) (fun i -> joined (name i))) (got ann);
   let last = come "last" in
-  C.take bob.wire max_int;
+  C.take_only bob.wire max_int;
   check "it has to go" [ joined (name 0); "1008 you do not read what comes" ] (got bob);
   check "the others learn of it" [ joined "last"; left "bob" ] (got ann);
   check "also the last one" [ left "bob" ] (List.tl (got last))

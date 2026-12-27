@@ -1,3 +1,4 @@
+(* with val routes : Kirin.Router.route list *)
 (** Answers for whoever asks how the server is: a load balancer, Kubernetes or a
     person.
 
@@ -59,7 +60,17 @@ val check : t -> Request.t -> status * (string * status) list
 (** [routes t] is
     - [/live], [/livez]: {!live_handler}
     - [/ready], [/readyz]: {!ready_handler}
-    - [/health], [/healthz]: {!handler} *)
+    - [/health], [/healthz]: {!handler}
+
+    A load balancer takes a 421 or a 429 for a server that is not well. So {!Hosts.only} and
+    {!Ratelimit.middleware} belong around the other routes only:
+    {[
+      Kirin.router
+        (Kirin.Health.routes health
+         @ Kirin.through
+             [ Kirin.hosts [ "example.com" ]; Kirin.rate_limit 300 ~per:60. ]
+             routes)
+    ]} *)
 val routes : t -> Router.route list
 
 (** 200, whatever the checks say. A process that cannot answer has to be started again. A

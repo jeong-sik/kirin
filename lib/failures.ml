@@ -30,13 +30,6 @@ let response ~line (failure : Application.failure) =
     Exchange.refused (Exchange.current ()) why;
     Response.problem status ~detail:why
 
-exception Too_slow
-
-let () =
-  Printexc.register_printer (function
-    | Too_slow -> Some "the handler took too long"
-    | _ -> None)
-
 (* A test may call a handler without an event loop. *)
 let is_cancelled = With_or_without_eio.is_cancelled
 
@@ -47,7 +40,7 @@ let make_answer req exn backtrace =
   let answer failure = response ~line:(line_of_request req) failure in
   match exn, Request.Private.on_exception req with
   | Kirin_http.Body.Failed error, _ -> answer (Bad_body error)
-  | Too_slow, _ -> answer Slow_handler
+  | Application.Too_slow, _ -> answer Slow_handler
   | Request.No_parameter _, _ when Option.is_none (Request.route req) ->
     Exchange.refused (Exchange.current ()) (Printexc.to_string exn);
     Response.not_found ()

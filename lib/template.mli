@@ -148,8 +148,8 @@ val html : ?partials:partials -> context -> t -> Response.t
 
 (** {1 Text} *)
 
-(** [html_escape text] replaces ampersands, angle brackets and both kinds of
-    quotes, for HTML text and for attribute values in quotes. *)
+(** [html_escape text] is [text] as {!Html.text} writes it, for the content of an element and
+    for the value of an attribute in quotes. *)
 val html_escape : string -> string
 
 (** [interpolate text args] replaces [{{name}}] in plain text by the value of

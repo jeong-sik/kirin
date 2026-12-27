@@ -25,14 +25,6 @@ depends: [
   "domain-name" {>= "0.4.0"}
   "ipaddr" {>= "5.0"}
   "cstruct" {>= "6.0"}
-  "alcotest" {>= "1.7.0" & with-test}
-  "fmt" {with-test}
-  "kirin-oauth" {= version & with-test}
-  "bigstringaf" {with-test}
-  "decompress" {with-test}
-  "eio_main" {with-test}
-  "mtime" {with-test}
-  "uri" {with-test}
   "odoc" {with-doc}
 ]
 build: [

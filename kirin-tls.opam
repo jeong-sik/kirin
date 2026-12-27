@@ -23,11 +23,6 @@ depends: [
   "mirage-crypto" {>= "1.0"}
   "mirage-crypto-rng" {>= "1.0"}
   "cstruct" {>= "6.0"}
-  "alcotest" {>= "1.7.0" & with-test}
-  "fmt" {with-test}
-  "eio_main" {with-test}
-  "http" {with-test}
-  "mtime" {with-test}
   "odoc" {with-doc}
 ]
 build: [

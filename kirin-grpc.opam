@@ -18,12 +18,6 @@ depends: [
   "grpc-direct" {>= "0.2.6"}
   "grpc-direct-core" {>= "0.2.6"}
   "alcotest" {>= "1.7.0" & with-test}
-  "bigstringaf" {with-test}
-  "cstruct" {with-test}
-  "decompress" {with-test}
-  "fmt" {with-test}
-  "http" {with-test}
-  "mtime" {with-test}
   "odoc" {with-doc}
 ]
 build: [

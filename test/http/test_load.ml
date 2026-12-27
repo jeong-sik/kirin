@@ -251,10 +251,10 @@ let a_page_for_many () =
   let others = List.init 3 (fun _ -> ask "/") in
   first.sleep 1.;
   check_load "three get a page of their own" load ~requests:13 ~unsent:(4 * length);
-  C.take first max_int;
+  C.take_only first max_int;
   first.sleep 1.;
   check_load "nine still wait" load ~requests:12 ~unsent:(4 * length);
-  List.iter (fun c -> C.take c max_int) many;
+  List.iter (fun c -> C.take_only c max_int) many;
   first.sleep 1.;
   check_load "none of them waits" load ~requests:3 ~unsent:(3 * length);
   List.iter C.leave others;
@@ -351,7 +351,7 @@ let who_has_waited_the_longest () =
   let time_with_two = write -. ((write -. close) /. 3.) in
   Test_connection.check_time "the second one has more time then" (25. +. time_with_two)
     (C.await_closed second);
-  C.take third max_int;
+  C.take_only third max_int;
   third.sleep 0.5;
   Test_connection.check_answers "and the third one gets its response"
     [ (200, String.make (room / 6) 'x') ] third
@@ -365,7 +365,7 @@ let no_limit () =
   C.send c (C.request ~headers:C.close "/");
   c.sleep 10_000.;
   Alcotest.(check bool) "the server waits" false (C.is_closed c);
-  C.take c max_int;
+  C.take_only c max_int;
   ignore (C.await_closed c : float);
   Test_connection.check_endings "no limit" [ "GET / 200 whole" ] c
 
@@ -381,7 +381,7 @@ let a_client_that_reads () =
     C.send c (C.request ~headers:C.close "/");
     while not (C.is_closed c) do
       c.sleep 1.;
-      C.take c slice
+      C.take_only c slice
     done;
     Test_connection.check_answers "a slice in a second" [ (200, page) ] c;
     Test_connection.check_endings "a slice in a second" [ "GET / 200 whole" ] c);
@@ -392,7 +392,7 @@ let a_client_that_reads () =
       H.window t 0 slice;
       H.window t 1 slice
     done;
-    Test_outbox.settle ();
+    C.settle t.c;
     H.check_endings t [ "GET / 200 whole" ])
 
 (* Others have as much time as always, however much waits. *)
@@ -415,7 +415,7 @@ let the_other_limits () =
     while_much_waits wire (fun c ->
       ignore (C.await_closed c : float);
       Alcotest.(check (list int)) name [ status ] (List.map fst (Test_connection.answers c));
-      Test_connection.check_time name seconds (fst (List.hd (List.rev c.writes))))
+      Test_connection.check_time name seconds (C.first_write c))
   in
   let { Limits.idle; head; body; handler; _ } = Limits.default in
   while_much_waits "" (fun c ->
@@ -510,7 +510,7 @@ let refused_requests_that_wait () =
   let slow = H.begun ~limits:H.patient (connect ()) in
   let greedy = H.begun ~limits:H.patient ~settings:zero_window (connect ()) in
   List.iter (fun id -> H.request slow id "/1") [ 1; 3; 5 ];
-  Test_outbox.settle ();
+  C.settle slow.c;
   List.iter (fun id -> H.request greedy id "/0") [ 1; 3 ];
   H.check "there is no room" greedy [ "1: 503"; "3: 503" ];
   check_load "only who was taken on counts" load ~requests:3;
@@ -565,7 +565,7 @@ let many_files_on_one_connection () =
   for i = 0 to count - 1 do H.request t ((2 * i) + 1) "/" done;
   let most = ref 0 in
   let look () =
-    Test_outbox.settle ();
+    C.settle t.c;
     most := max !most !held;
     Alcotest.(check int) "what is in the memory counts" (!held * Output.slice_size)
       (Load.unsent load)
@@ -573,7 +573,7 @@ let many_files_on_one_connection () =
   look ();
   Alcotest.(check int) "all of them have begun" count (Load.waiting load);
   while Load.requests load > 0 do
-    C.take t.c Output.slice_size;
+    C.take_only t.c Output.slice_size;
     look ()
   done;
   (* A few have their turn, and the last blocks of a few others are being written. *)

@@ -40,17 +40,8 @@ let default_options = {
 
 (** {1 Data Serialization} *)
 
-(** XSS-safe JSON serialization *)
-let escape_json str =
-  str
-  |> Str.global_replace (Str.regexp_string "<") "\\u003c"
-  |> Str.global_replace (Str.regexp_string ">") "\\u003e"
-  |> Str.global_replace (Str.regexp_string "&") "\\u0026"
-  |> Str.global_replace (Str.regexp_string "'") "\\u0027"
-
 (** Serialize initial data *)
-let serialize_data data =
-  Yojson.Safe.to_string data |> escape_json
+let serialize_data = Kirin.Json.for_script
 
 (** Generate initial data script *)
 let data_script data =

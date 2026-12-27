@@ -196,6 +196,33 @@ let parts_at_the_same_time () =
   check "and so do both when they hang" ~first:100. ~after:2.5 "too long, too long" ~takes:8.5;
   check "then the limit goes on" ~first:2. ~after:100. "all of it took too long" ~takes:9.
 
+(* Nobody runs in it any more, but it still says until when there is time. *)
+let inside_a_cancelled_limit () =
+  with_timers @@ fun ~now ~sleep t ->
+  let limit_of fn =
+    match Timers.within t 5. fn with
+    | Ok limit -> limit
+    | Error `Timeout -> Alcotest.fail "it has ended"
+  and part limit name expected ~takes seconds =
+    Alcotest.check outcome name expected
+      (timed ~now name takes (fun () ->
+         Timers.inside limit (fun _ -> sleep seconds; "done")))
+  in
+  let limit = limit_of (fun limit -> sleep 1.; limit) in
+  part limit "the first part" (Ok "done") ~takes:2. 2.;
+  part limit "the second one has the rest" (Error `Timeout) ~takes:2. 100.;
+  (* Another fiber still lets this one stand still when it is cancelled. *)
+  let held, set_held = Eio.Promise.create () in
+  let hold () = Timers.paused (Eio.Promise.await held) (fun () -> sleep 50.)
+  and ask () =
+    let limit =
+      limit_of (fun limit -> sleep 1.; Eio.Promise.resolve set_held limit; sleep 1.; limit)
+    in
+    part limit "the first part after a pause" (Ok "done") ~takes:3. 3.;
+    part limit "the second one after a pause" (Error `Timeout) ~takes:1. 100.
+  in
+  Eio.Fiber.both hold ask
+
 let after () =
   with_timers @@ fun ~now ~sleep t ->
   let ended = ref [] in
@@ -287,6 +314,7 @@ let tests =
     Alcotest.test_case "paused" `Quick paused;
     Alcotest.test_case "inside" `Quick inside;
     Alcotest.test_case "inside, at the same time" `Quick parts_at_the_same_time;
+    Alcotest.test_case "inside a cancelled limit" `Quick inside_a_cancelled_limit;
     Alcotest.test_case "after" `Quick after;
     Alcotest.test_case "shrinking" `Quick shrinking;
     Alcotest.test_case "rests without limits" `Quick rests;

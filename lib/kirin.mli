@@ -46,6 +46,12 @@ val html :
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 val json_string : ?status:Http.Status.t -> string -> Response.t
 
+(** A page that is made with {!Html}, see {!Response.page}. *)
+val page : ?status:Http.Status.t -> Html.t -> Response.t
+
+(** A part of a page, for a script that puts it into one, see {!Response.fragment}. *)
+val fragment : ?status:Http.Status.t -> Html.t -> Response.t
+
 (** A picture, XML, a calendar: everything without a function of its own. *)
 val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
 
@@ -71,9 +77,6 @@ val problem :
 val not_found : ?detail:string -> unit -> Response.t
 val bad_request : ?detail:string -> unit -> Response.t
 val server_error : ?detail:string -> unit -> Response.t
-val htmx :
-  ?status:Http.Status.t ->
-  ?target:string -> ?swap:string -> string -> Response.t
 
 (** This one header, whatever the response had before under that name. *)
 val set_header : string -> string -> Response.t -> Response.t
@@ -177,7 +180,6 @@ val run :
       clock : _ Eio.Time.clock ;
       mono_clock : _ Eio.Time.Mono.t ;
       domain_mgr : _ Eio.Domain_manager.t ;
-      fs : Eio.Fs.dir_ty Eio.Path.t ;
       .. > ->
   handler ->
   unit
@@ -256,7 +258,10 @@ val stream :
   ?headers:(string * string) list ->
   ?length:int -> ((string -> unit) -> unit) -> Response.t
 
-(** {1 Typed input} *)
+(** {1 Typed input}
+
+    These are for one handler. {!Api} has routes that say all that they read and answer,
+    and makes an OpenAPI document of them. *)
 
 (** [validated schema handler] reads the JSON body with [schema] and gives the
     value to [handler]. A request that does not fit gets the answer of
@@ -276,6 +281,8 @@ val validated_form :
 
 (** {1 Modules} *)
 
+module Html = Html
+module Url = Url
 module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request
@@ -320,11 +327,10 @@ module Owner = Owner
 module Health = Health
 module Metrics = Metrics
 module Query = Query
-module Openapi = Openapi
 module Secure_random = Secure_random
 module I18n = I18n
 module Schema = Schema
 module Settings = Settings
 module Xml = Xml
 module Input = Input
-module Testing = Testing
+module Api = Api

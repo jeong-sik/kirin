@@ -206,12 +206,12 @@ let payload_script ~route_path ~options =
     Printf.sprintf {|<script>
 window.__nuxt_prefetch = window.__nuxt_prefetch || [];
 window.__nuxt_prefetch.push({
-  route: '%s',
+  route: %s,
   delay: %d,
   threshold: %f
 });
 </script>|}
-      route_path options.delay options.threshold
+      (Data.serialize (`String route_path)) options.delay options.threshold
 
 (** {1 Serialization} *)
 

@@ -439,8 +439,7 @@ let stopping () =
 let in_a_switch fn = Eio_main.run @@ fun env -> Eio.Switch.run @@ fun sw -> fn ~sw ~env
 
 (* Serves [handler] while [client address] runs. *)
-let while_running ?(config = config) handler client =
-  in_a_switch @@ fun ~sw ~env ->
+let serving ~sw ~env ~config handler client =
   let stop, set_stop = Eio.Promise.create () in
   let address, set_address = Eio.Promise.create () in
   let result =
@@ -451,6 +450,9 @@ let while_running ?(config = config) handler client =
   in
   Kirin.run ~config ~port:0 ~stop ~on_ready:(Eio.Promise.resolve set_address) ~sw ~env handler;
   Eio.Promise.await_exn result
+
+let while_running ?(config = config) handler client =
+  in_a_switch @@ fun ~sw ~env -> serving ~sw ~env ~config handler client
 
 let ask ~sw ~net address wire =
   let flow = Eio.Net.connect ~sw net address in
@@ -556,6 +558,28 @@ let work_that_comes_too_late () =
         Eio.Promise.await at_work))
   in
   check_log "the operator learns of it" "Not done in the background" log
+
+(* Such as one in the network that is gone. The server ends meanwhile, too. *)
+let a_disk_that_hangs () =
+  Temp_files.with_files [ ("report.txt", "42") ] @@ fun dir ->
+  (* This one does not look at the disk before it sends the file. *)
+  let files = Kirin.Static.load_exn ~memory:0 ~at:"/files" dir in
+  let handler =
+    Kirin.static files
+    @@ Kirin.router
+         [ Kirin.get "/" (fun _ -> Kirin.text "ok");
+           Kirin.get "/report" (Kirin.file (Filename.concat dir "report.txt")) ]
+  in
+  in_a_switch @@ fun ~sw ~env ->
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  serving ~sw ~env ~config handler @@ fun ~sw ~net address ->
+  let check what expected path =
+    Alcotest.(check (list int)) what [ expected ]
+      (List.map (fun r -> r.T.status) (ask ~sw ~net address (get ~headers:close path)))
+  in
+  check "a page without a file" 200 "/";
+  check "a file, when the time of its handler is over" 504 "/report";
+  check "one that is read while it is sent" 504 "/files/report.txt"
 
 (* While the server looks up the address of its host, for example. *)
 let a_stop_that_comes_first () =
@@ -691,6 +715,7 @@ let () =
           case "work in the background" work_in_the_background;
           case "work without end" endless_work;
           case "work that comes too late" work_that_comes_too_late;
+          case "a disk that hangs" a_disk_that_hangs;
           case "a stop that comes first" a_stop_that_comes_first;
           case "on_ready fails" failing_on_ready;
           case "a run that is cancelled" a_run_that_is_cancelled;

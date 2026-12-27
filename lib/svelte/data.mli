@@ -1,4 +1,3 @@
-val escape_for_html : string -> string
 val serialize : Yojson.Safe.t -> string
 val data_var : string
 val script_tag : ?nonce:string option -> Yojson.Safe.t -> string

@@ -670,6 +670,25 @@ let test_declaration () =
   refused "no idle time" ~idle:0 ~lifetime:60;
   refused "no lifetime" ~idle:60 ~lifetime:0
 
+(* The document of a route says which cookie a client has to send. *)
+let test_document () =
+  let cookie = Kirin.Cookie.make ~secure:false "me" in
+  let logins =
+    Session.create ~cookie ~store:(Store.memory ()) ~idle:600 ~lifetime:3600 ~to_json schema "login"
+  in
+  let account =
+    Kirin.Api.get "/account" (Auth.input (Session.check logins))
+      ~answers:[ Kirin.Api.data ~content_type:"text/plain" `OK ]
+      (fun login _req -> show login)
+  in
+  let schemes =
+    Yojson.Safe.Util.(
+      Kirin.Api.to_json ~title:"" ~version:"" [ account ] |> member "components" |> member "securitySchemes")
+  in
+  check string "the cookie of these sessions"
+    {|{"cookie_me":{"type":"apiKey","in":"cookie","name":"me"}}|}
+    (Yojson.Safe.to_string schemes)
+
 let () =
   run "Kirin_auth.Session"
     [
@@ -725,5 +744,6 @@ let () =
           test_case "caches" `Quick test_caches;
           test_case "development" `Quick test_development;
           test_case "declaration" `Quick test_declaration;
+          test_case "a document" `Quick test_document;
         ] );
     ]

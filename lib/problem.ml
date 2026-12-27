@@ -56,24 +56,7 @@ let to_html ~status t =
 |}
     heading heading detail
 
-(* The weight of a media type: the most specific range that has it decides
-   (RFC 9110, 12.5.1). *)
-let weight ranges ~of_type ~subtype =
-  let of_range range = List.assoc_opt range ranges in
-  match of_range (of_type ^ "/" ^ subtype), of_range (of_type ^ "/*"), of_range "*/*" with
-  | Some weight, _, _ | None, Some weight, _ | None, None, Some weight -> weight
-  | None, None, None -> 0
-
-let without_parameters media_type =
-  match String.index_opt media_type ';' with
-  | Some end_ -> String.sub media_type 0 end_
-  | None -> media_type
-
 let prefers_html accept =
-  let ranges =
-    List.map
-      (fun (range, weight) -> (String.lowercase_ascii (without_parameters range), weight))
-      (Weighted_list.parse accept)
-  in
-  let json subtype = weight ranges ~of_type:"application" ~subtype in
-  weight ranges ~of_type:"text" ~subtype:"html" > max (json "json") (json "problem+json")
+  let accept = Accept.parse accept in
+  let weight media_type = Accept.weight media_type accept in
+  weight "text/html" > max (weight "application/json") (weight json_type)
