@@ -136,6 +136,7 @@ let key = "dGhlIHNhbXBsZSBub25jZQ=="
 let answer = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 
 let protocol_field = "Sec-WebSocket-Protocol"
+let extensions_field = "Sec-WebSocket-Extensions"
 let is_field name (other, _) = String.lowercase_ascii other = String.lowercase_ascii name
 
 (* What the test has not written itself in [headers] is what a browser writes. *)
@@ -158,29 +159,53 @@ let request url fields =
   let lines = List.map (fun (name, value) -> Printf.sprintf "%s: %s\r\n" name value) fields in
   Printf.sprintf "GET %s HTTP/1.1\r\n%s\r\n" (Client.Url.target url) (String.concat "" lines)
 
-(* The subprotocols that a request with these fields asks for. *)
-let offered fields =
-  List.filter (is_field protocol_field) fields
+(* The names in the fields [name], each of which is a list. An extension has parameters
+   behind its name. *)
+let names_in name fields =
+  List.filter (is_field name) fields
   |> List.concat_map (fun (_, value) -> String.split_on_char ',' value)
-  |> List.map String.trim
-  |> List.filter (fun protocol -> protocol <> "")
+  |> List.map (fun item -> String.trim (List.hd (String.split_on_char ';' item)))
+  |> List.filter (fun name -> name <> "")
 
 (* Not every 101 opens a WebSocket. This is the subprotocol, or why a browser ends the
    connection: RFC 6455 §4.1, and for a server that chooses none although some were offered,
-   "establish a WebSocket connection" in the standard of the WHATWG. *)
-let agreement headers ~offered =
-  let refuse format = Printf.ksprintf Result.error format in
-  match offered, Http.Header.get_multi headers protocol_field with
-  | _ when Http.Header.get headers "Sec-WebSocket-Accept" <> Some answer ->
-    refuse "A browser goes away: this is not the answer to the key of the handshake"
+   "establish a WebSocket connection" in the standard of the WHATWG. [request] are the
+   fields that have been sent. *)
+let agreement headers ~request =
+  let ( let* ) = Result.bind in
+  let goes_away format =
+    Printf.ksprintf (fun why -> Error ("A browser goes away: " ^ why)) format
+  in
+  let answers = Http.Header.get_multi headers in
+  let answered name = names_in name (Http.Header.to_list headers) in
+  let* () =
+    match List.map String.lowercase_ascii (answers "Upgrade") with
+    | [ "websocket" ] -> Ok ()
+    | _ -> goes_away "the answer does not say \"Upgrade: websocket\""
+  in
+  let* () =
+    if List.mem "upgrade" (List.map String.lowercase_ascii (answered "Connection")) then Ok ()
+    else goes_away "the answer does not say \"Connection: Upgrade\""
+  in
+  let* () =
+    if answers "Sec-WebSocket-Accept" = [ answer ] then Ok ()
+    else goes_away "this is not the answer to the key of the handshake"
+  in
+  let* () =
+    let offered = names_in extensions_field request in
+    match List.filter (fun name -> not (List.mem name offered)) (answered extensions_field) with
+    | [] -> Ok ()
+    | strange -> goes_away "nobody has offered the extension %s" (String.concat ", " strange)
+  in
+  let offered = names_in protocol_field request in
+  match offered, answers protocol_field with
   | [], [] -> Ok None
   | _ :: _, [ chosen ] when List.mem chosen offered -> Ok (Some chosen)
   | _ :: _, [] ->
-    refuse "A browser goes away: the server speaks none of the subprotocols that were offered (%s)"
+    goes_away "the server speaks none of the subprotocols that were offered (%s)"
       (String.concat ", " offered)
   | ([] | _ :: _), (_ :: _ as chosen) ->
-    refuse "A browser goes away: the subprotocol %s is not one that was offered"
-      (String.concat ", " chosen)
+    goes_away "the subprotocol %s is not one that was offered" (String.concat ", " chosen)
 
 (* "ws" is to "http" what "wss" is to "https". *)
 let url_of text =
@@ -273,7 +298,7 @@ let connect ?visitor ?(headers = []) ?(protocols = []) hosts text =
   | Ok ({ status; headers; _ } as head) -> (
     Option.iter (fun visitor -> Client.keep_cookies visitor url headers) visitor;
     let agreement =
-      if status = `Switching_protocols then agreement headers ~offered:(offered fields)
+      if status = `Switching_protocols then agreement headers ~request:fields
       else Error (body_of input head)
     in
     match agreement with
