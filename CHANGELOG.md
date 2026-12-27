@@ -300,7 +300,7 @@ Source-incompatible changes and their migrations are listed in
 - **Dependencies**: `ws-direct-core` reads and writes WebSocket frames. (#160)
 - **Dependencies**: `logs`, for the messages of libraries, and `yojson` >= 3.0, which has no values that are not JSON. (#179)
 - **Dependencies**: `kirin-tls` needs `tls` >= 2.1.5, `x509` >= 1.2.0, `ptime`, `domain-name` and `ipaddr`. (#177)
-- **Dependencies**: Kirin requires OCaml >= 5.2, and `kirin-db` needs `caqti` and `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2 and 5.4. (#133, #165)
+- **Dependencies**: Kirin requires OCaml >= 5.2, and `kirin-db` needs `caqti` and `caqti-eio` >= 2.2.4 and < 3.0. CI builds on OCaml 5.2, 5.4 and 5.5. (#133, #165)
 - **Tests**: the database tests run on SQLite, on PostgreSQL when `KIRIN_TEST_POSTGRES` holds the URI of a database they may write to, and through PgBouncer in transaction mode when `KIRIN_TEST_PGBOUNCER` holds the URI of the proxy, as in the Linux jobs of CI. The test build needs `caqti-driver-sqlite3`, `caqti-driver-postgresql` and `postgresql`. (#165)
 
 ## [2.1.0] - 2026-03-22
