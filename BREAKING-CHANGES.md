@@ -779,7 +779,15 @@ let document = Kirin.get "/openapi.json" (Kirin.Api.document ~title:"Users" ~ver
 | `add_schema`, `ref_` | `Schema.named "User" schema` |
 | `add_security_scheme`, `~security` | `Auth.input check`, or `Api.custom ~credentials rule` |
 | `swagger_ui`, `redoc` | a route of your own, see [A Page for People](docs/API.md#a-page-for-people) |
-| examples, `deprecated`, the contact, the license, tags with a description | nothing. `Api.to_json` is a value to which a program can add them |
+
+`Kirin.Api` has no words for these. `Api.to_json` is a value to which a program can add them:
+
+- for the API: the contact, the license, the terms of service, external documents,
+  descriptions of tags, descriptions and variables of servers, and `security` for all routes;
+- for a route: `deprecated`, examples, headers of a response, cookies as parameters, and the
+  description of a path or of a body;
+- for a login: the schemes `OAuth2` and `OpenIdConnect`, and the description of a scheme;
+- for a schema: a title, a default value, and a `format` of your own.
 
 A program that reads the document has to know OpenAPI 3.1. In 3.0, `null` and the limits of
 numbers are written in another way.

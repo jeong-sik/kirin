@@ -952,10 +952,15 @@ that reads `Kirin.json_body` itself asks `Kirin.Request.is_json` first.
 `Input.form` takes both kinds of form that browsers send, and answers 415 for
 any other Content-Type. The schema of a field says how its text is read. `int`
 takes decimal digits, `float` also a fraction and an exponent. `bool` takes
-`true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`. `list` takes an item for
-each time that the name is there; with any other schema a repeated name is an
-error. Objects and `json` take JSON text, also when a script sends it as a
-`Blob`.
+`true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`. Objects and `json` take
+JSON text. `list` takes an item for each time that the name is there; with any
+other schema a repeated name is an error. An empty list is a name that is not
+there, in a query string too. So a list that may be empty needs a default, like
+the `tags` above.
+
+A script can send a part of a form as a `Blob`, which has a type and a file name.
+JSON is read from it whatever the type is, and everything else when that is
+`text/plain`.
 
 A browser sends an empty text for an input that nobody filled in. So the empty
 text counts as missing for an `optional_field` and for a field with a default.
@@ -1461,7 +1466,8 @@ let app =
   (`Invalid_argument`), and the text names the route. Examples are a parameter of the
   pattern that nothing reads, a GET with a body, and two routes with the same id.
 - Programs that make a client out of the document name its functions by the ids. The one
-  above is `put_users_by_id`, unless the route has an `~id`.
+  above is `put_users_by_id`, unless the route has an `~id`. `/blog/posts` and `/blog-posts`
+  have the same one, so one of the two needs an `~id`.
 
 `examples/api` is a whole program.
 
@@ -1497,6 +1503,10 @@ The document does not know what the middlewares around a route ask for, nor what
 | ``Api.data `OK ~content_type:"text/csv"`` | anything else |
 | ``Api.problem `Conflict`` | an [error](#error-responses) that a reader should know about. The document says for each route that there can be others |
 
+Kirin answers a request that does not fit before the handler runs. So a status from 400 on
+that is declared as something else than a problem can still come with one. The document has
+both.
+
 The server does not compare what a handler returns with this list. Tests do. With such a
 function around the router, every request of a test checks the document:
 
@@ -1508,6 +1518,9 @@ let as_declared handler req =
 
 let app = as_declared (Kirin.router routes)
 ```
+
+`Api.differs` needs the list that the router gets, too. It has nothing to say about a route
+that is not in its list, and without the prefix of its scope a route is another one.
 
 ### A Page for People
 
@@ -1575,6 +1588,10 @@ What the policy allows:
 A viewer on another origin can read the document only when there is a
 [`Kirin.cors`](#cors) around its route that lets it, and try out only the routes that do
 the same.
+
+In a `multipart/form-data` form, Swagger UI 5.36.0 sends a list of anything but files as one
+part, where OpenAPI has a part for each item. A route with such a list cannot be tried out
+there.
 
 ---
 
