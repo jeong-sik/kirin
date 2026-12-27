@@ -1,0 +1,919 @@
+{
+ "programs": {
+  "lib/htmx/page.ml": [
+   [
+    "test/test_htmx.exe"
+   ]
+  ],
+  "lib/htmx/kirin_htmx.ml": [
+   [
+    "test/test_htmx.exe"
+   ]
+  ],
+  "lib/htmx/response.ml": [
+   [
+    "test/test_htmx.exe"
+   ]
+  ],
+  "lib/json.ml": [
+   [
+    "test/test_json.exe"
+   ],
+   [
+    "test/test_htmx.exe",
+    "test/test_script_data.exe"
+   ]
+  ],
+  "lib/html_text.ml": [
+   [
+    "test/test_html.exe"
+   ],
+   [
+    "test/test_htmx.exe",
+    "test/test_kirin.exe"
+   ]
+  ],
+  "lib/response.ml": [
+   [
+    "test/test_kirin.exe",
+    "test/test_problem.exe"
+   ],
+   [
+    "test/test_htmx.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "nobody says what an answer depends on",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Kirin.add_header \"vary\" Request.vary response\n  |> Kirin.Cache",
+     "new": "response\n  |> Kirin.Cache"
+    }
+   ]
+  },
+  {
+   "name": "caches may keep what is for htmx",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\n  |> Kirin.Cache_control.(set private_no_cache)",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "htmx is sent away on the way back",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Request.is_htmx req && not (Request.is_history_restore req)",
+     "new": "Request.is_htmx req"
+    }
+   ]
+  },
+  {
+   "name": "everybody is sent away with a field",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "let can_send_away req = Request.is_htmx req && not",
+     "new": "let can_send_away req = not"
+    }
+   ]
+  },
+  {
+   "name": "the redirect stays beside the field",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "let headers = Http.Header.remove response.headers location in",
+     "new": "let headers = response.headers in"
+    }
+   ]
+  },
+  {
+   "name": "the cookies are lost",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "let headers = Http.Header.remove response.headers location in",
+     "new": "let headers = Http.Header.init () in"
+    }
+   ]
+  },
+  {
+   "name": "a script in an address runs",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Kirin.Url.(ascii (block_script address))",
+     "new": "(Kirin.Url.ascii address)"
+    }
+   ]
+  },
+  {
+   "name": "an address with other letters",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Kirin.Url.(ascii (block_script address))",
+     "new": "(Kirin.Url.block_script address)"
+    }
+   ]
+  },
+  {
+   "name": "a redirect for the way back has no content",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if can_send_away req then send_away address usual else",
+     "new": "if Request.is_htmx req then send_away address usual else"
+    }
+   ]
+  },
+  {
+   "name": "success is any status",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "let is_success response = class_of response = 2",
+     "new": "let is_success _ = true"
+    }
+   ]
+  },
+  {
+   "name": "a redirect is any status",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "let is_redirect response = class_of response = 3",
+     "new": "let is_redirect _ = true"
+    }
+   ]
+  },
+  {
+   "name": "spaces before the semicolon count",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "String.lowercase_ascii (String.trim (String.sub value 0 stop))",
+     "new": "String.lowercase_ascii (String.sub value 0 stop)"
+    }
+   ]
+  },
+  {
+   "name": "capital letters count",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "String.lowercase_ascii (String.trim (String.sub value 0 stop))",
+     "new": "String.trim (String.sub value 0 stop)"
+    }
+   ]
+  },
+  {
+   "name": "the letters of a text are lost",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "(\"text/html\" ^ charset)",
+     "new": "\"text/html\""
+    }
+   ]
+  },
+  {
+   "name": "JSON is a text",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "name = \"application/json\" || String.ends_with ~suffix:\"+json\" name",
+     "new": "String.ends_with ~suffix:\"+json\" name"
+    }
+   ]
+  },
+  {
+   "name": "a problem in JSON is a text",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "name = \"application/json\" || String.ends_with ~suffix:\"+json\" name",
+     "new": "name = \"application/json\""
+    }
+   ]
+  },
+  {
+   "name": "only one word means a download",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "(main_and_parameters value) <> \"inline\")",
+     "new": "(main_and_parameters value) = \"attachment\")"
+    }
+   ]
+  },
+  {
+   "name": "every place means a download",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "(main_and_parameters value) <> \"inline\")",
+     "new": "(main_and_parameters value) <> \"\")"
+    }
+   ]
+  },
+  {
+   "name": "a download with HTML is a page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "is_html response && not (is_download response)",
+     "new": "is_html response"
+    }
+   ]
+  },
+  {
+   "name": "nothing is a page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "is_html response && not (is_download response)",
+     "new": "false"
+    }
+   ]
+  },
+  {
+   "name": "HX-Location is no reason to leave a text alone",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"HX-Location\"; \"HX-Redirect\"; \"HX-Refresh\" ]",
+     "new": "[ \"HX-Redirect\"; \"HX-Refresh\" ]"
+    }
+   ]
+  },
+  {
+   "name": "HX-Redirect is no reason to leave a text alone",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"HX-Location\"; \"HX-Redirect\"; \"HX-Refresh\" ]",
+     "new": "[ \"HX-Location\"; \"HX-Refresh\" ]"
+    }
+   ]
+  },
+  {
+   "name": "HX-Refresh is no reason to leave a text alone",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"HX-Location\"; \"HX-Redirect\"; \"HX-Refresh\" ]",
+     "new": "[ \"HX-Location\"; \"HX-Redirect\" ]"
+    }
+   ]
+  },
+  {
+   "name": "a problem is changed",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "| Problem _ -> false\n",
+     "new": "| Problem _ -> true\n"
+    }
+   ]
+  },
+  {
+   "name": "an empty download is lost",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "| String \"\" when not (is_download response) -> false",
+     "new": "| String \"\" -> false"
+    }
+   ]
+  },
+  {
+   "name": "no content becomes HTML",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "| String \"\" when not (is_download response) -> false\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "on the way back a field holds the text back",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "not (sends_htmx_away response && can_send_away req)",
+     "new": "not (sends_htmx_away response)"
+    }
+   ]
+  },
+  {
+   "name": "JSON keeps less than",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "      | '<' -> Buffer.add_string written {|\\u003c|}\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "JSON keeps greater than",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "      | '>' -> Buffer.add_string written {|\\u003e|}\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "JSON keeps ampersand",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "      | '&' -> Buffer.add_string written {|\\u0026|}\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "etag stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"etag\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "last-modified stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"last-modified\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "accept-ranges stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"accept-ranges\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "content-length stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"content-length\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "content-digest stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"content-digest\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "repr-digest stays",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "\"repr-digest\"",
+     "new": "\"x-nothing\""
+    }
+   ]
+  },
+  {
+   "name": "a stream has the length it had",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Stream { length = None; write = write_pieces }",
+     "new": "Stream { length = (match response.body with Stream { length; _ } -> length | _ -> None); write = write_pieces }"
+    }
+   ]
+  },
+  {
+   "name": "a stream is not rewritten",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "out.send (write piece)",
+     "new": "out.send piece"
+    }
+   ]
+  },
+  {
+   "name": "a text is not rewritten",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "| String text -> String (write text)",
+     "new": "| String text -> String text"
+    }
+   ]
+  },
+  {
+   "name": "JSON is not rewritten",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if is_json response then rewrite without_tags response",
+     "new": "if is_json response then response"
+    }
+   ]
+  },
+  {
+   "name": "the query is lost",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "path ^ Option.fold query ~none:\"\" ~some:(fun query -> \"?\" ^ query)",
+     "new": "ignore query; path"
+    }
+   ]
+  },
+  {
+   "name": "two slashes lead to another host",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if Kirin.Response.is_local address then Some address else None",
+     "new": "Some address"
+    }
+   ]
+  },
+  {
+   "name": "a boosted link shows a text in the page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Request.is_boosted req || is_download response",
+     "new": "is_download response"
+    }
+   ]
+  },
+  {
+   "name": "a download is shown in the page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Request.is_boosted req || is_download response",
+     "new": "Request.is_boosted req"
+    }
+   ]
+  },
+  {
+   "name": "a form is sent as GET",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if is_for_the_browser && is_get req && is_success",
+     "new": "if is_for_the_browser && is_success"
+    }
+   ]
+  },
+  {
+   "name": "an error is asked for again",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "is_get req && is_success response && can_send_away req",
+     "new": "is_get req && can_send_away req"
+    }
+   ]
+  },
+  {
+   "name": "the way back is an empty page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "is_get req && is_success response && can_send_away req",
+     "new": "is_get req && is_success response"
+    }
+   ]
+  },
+  {
+   "name": "no address has a scheme",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "not (String.exists (function '/' | '?' | '#' -> true | _ -> false) before)",
+     "new": "ignore before; false"
+    }
+   ]
+  },
+  {
+   "name": "a colon in a path is a scheme",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "function '/' | '?' | '#' -> true",
+     "new": "function '?' | '#' -> true"
+    }
+   ]
+  },
+  {
+   "name": "a colon in a query is a scheme",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "function '/' | '?' | '#' -> true",
+     "new": "function '/' | '#' -> true"
+    }
+   ]
+  },
+  {
+   "name": "a colon in a fragment is a scheme",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "function '/' | '?' | '#' -> true",
+     "new": "function '/' | '?' -> true"
+    }
+   ]
+  },
+  {
+   "name": "a relative address leads away",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "Kirin.Response.is_local (\"/\" ^ address) && not (has_scheme address)",
+     "new": "ignore has_scheme; false"
+    }
+   ]
+  },
+  {
+   "name": "a longer host is this one",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "(scheme ^ \"://\" ^ host ^ \"/\")",
+     "new": "(scheme ^ \"://\" ^ host)"
+    }
+   ]
+  },
+  {
+   "name": "this host with https leads away",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"https\"; \"http\" ]",
+     "new": "[ \"http\" ]"
+    }
+   ]
+  },
+  {
+   "name": "this host with http leads away",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"https\"; \"http\" ]",
+     "new": "[ \"https\" ]"
+    }
+   ]
+  },
+  {
+   "name": "another site is let in",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "can_send_away req && not (stays_here req address)",
+     "new": "can_send_away req && not (stays_here req address) && false"
+    }
+   ]
+  },
+  {
+   "name": "every redirect leaves the page",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "can_send_away req && not (stays_here req address)",
+     "new": "ignore stays_here; can_send_away req"
+    }
+   ]
+  },
+  {
+   "name": "a redirect on the way back has no content",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "when is_redirect response && can_send_away req && not",
+     "new": "when is_redirect response && not"
+    }
+   ]
+  },
+  {
+   "name": "a condition is let through",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"if-none-match\"; \"if-modified-since\" ]",
+     "new": "[ \"if-modified-since\" ]"
+    }
+   ]
+  },
+  {
+   "name": "a condition of time is let through",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "[ \"if-none-match\"; \"if-modified-since\" ]",
+     "new": "[ \"if-none-match\" ]"
+    }
+   ]
+  },
+  {
+   "name": "the conditions of a change are lost",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if is_get req then [ \"if-none-match\"",
+     "new": "if true then [ \"if-none-match\""
+    }
+   ]
+  },
+  {
+   "name": "the answer may be compressed",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "(Http.Header.replace headers \"accept-encoding\" \"identity\")",
+     "new": "headers"
+    }
+   ]
+  },
+  {
+   "name": "the first answer has its fields twice",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "send_away address (Kirin.empty `No_content)",
+     "new": "send_away address response"
+    }
+   ]
+  },
+  {
+   "name": "a text may be kept by all caches",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "| None -> depends_on_request (as_text response))",
+     "new": "| None -> as_text response)"
+    }
+   ]
+  },
+  {
+   "name": "nobody looks at the way back",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "if Request.is_htmx req || Request.is_history_restore req then for_htmx",
+     "new": "if Request.is_htmx req then for_htmx"
+    }
+   ]
+  },
+  {
+   "name": "the handler hears the conditions",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "for_htmx req (handler (in_full req))",
+     "new": "for_htmx req (ignore in_full; handler req)"
+    }
+   ]
+  },
+  {
+   "name": "a cache gives a text to htmx",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "else Kirin.add_header \"vary\" Request.vary response",
+     "new": "else response"
+    }
+   ]
+  },
+  {
+   "name": "a page says that it depends on htmx",
+   "edits": [
+    {
+     "file": "lib/htmx/page.ml",
+     "old": "    if belongs_into_a_page response then response\n    else Kirin.add_header",
+     "new": "    if false then response\n    else Kirin.add_header"
+    }
+   ]
+  },
+  {
+   "name": "elements inside of others move",
+   "edits": [
+    {
+     "file": "lib/htmx/kirin_htmx.ml",
+     "old": "(\"allowNestedOobSwaps\", `Bool false);",
+     "new": "(\"allowNestedOobSwaps\", `Bool true);"
+    }
+   ]
+  },
+  {
+   "name": "htmx asks for the way back",
+   "edits": [
+    {
+     "file": "lib/htmx/kirin_htmx.ml",
+     "old": "(\"refreshOnHistoryMiss\", `Bool true)",
+     "new": "(\"refreshOnHistoryMiss\", `Bool false)"
+    }
+   ]
+  },
+  {
+   "name": "a setting is there twice",
+   "edits": [
+    {
+     "file": "lib/htmx/kirin_htmx.ml",
+     "old": "List.filter (fun (name, _) -> not (List.mem_assoc name settings)) usual",
+     "new": "usual"
+    }
+   ]
+  },
+  {
+   "name": "events with deep details are lost",
+   "edits": [
+    {
+     "file": "lib/htmx/response.ml",
+     "old": "Kirin.Json.parse ~max_depth:max_int text",
+     "new": "Kirin.Json.parse text"
+    }
+   ]
+  },
+  {
+   "name": "a script gets less than",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "0x3C | ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a script gets greater than",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "0x3E | ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a script gets ampersand",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "0x26 | ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a script gets U+2028",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "0x2028 | ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a script gets U+2029",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "0x2028 | 0x2029 -> false",
+     "new": "0x2028 -> false"
+    }
+   ]
+  },
+  {
+   "name": "bytes that are no text stay",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "Uchar.utf_decode_is_valid decoded && plain",
+     "new": "plain"
+    }
+   ]
+  },
+  {
+   "name": "what follows an escape is lost",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "Buffer.add_substring out json start (length - start);",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "what comes before an escape is lost",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "Buffer.add_substring out json start (i - start);",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "an escape does not count",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "      if start = 0 then json\n",
+     "new": "      if true then json\n"
+    }
+   ]
+  },
+  {
+   "name": "letters of the higher planes",
+   "edits": [
+    {
+     "file": "lib/json.ml",
+     "old": "if code < first_astral then add_escape out code",
+     "new": "if true then add_escape out code"
+    }
+   ]
+  },
+  {
+   "name": "a carriage return is lost",
+   "edits": [
+    {
+     "file": "lib/html_text.ml",
+     "old": "    | '\\r' ->",
+     "new": "    | '\\001' ->"
+    }
+   ]
+  },
+  {
+   "name": "a NUL is lost",
+   "edits": [
+    {
+     "file": "lib/html_text.ml",
+     "old": "    | '\\000' ->",
+     "new": "    | '\\001' ->"
+    }
+   ]
+  },
+  {
+   "name": "JSON keeps its tags",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "json_string ?status (Json.for_script body)",
+     "new": "json_string ?status (Yojson.Safe.to_string body)"
+    }
+   ]
+  },
+  {
+   "name": "a problem keeps its tags in a test",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "| Problem problem -> Json.for_script (Problem.to_json ~status:t.status problem)",
+     "new": "| Problem problem -> Yojson.Safe.to_string (Problem.to_json ~status:t.status problem)"
+    }
+   ]
+  },
+  {
+   "name": "a problem keeps its tags for a client",
+   "edits": [
+    {
+     "file": "lib/response.ml",
+     "old": "else (Problem.json_type, Json.for_script (Problem.to_json ~status problem))",
+     "new": "else (Problem.json_type, Yojson.Safe.to_string (Problem.to_json ~status problem))"
+    }
+   ]
+  }
+ ]
+}

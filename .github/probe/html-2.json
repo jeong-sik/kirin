@@ -1,0 +1,1134 @@
+{
+ "programs": {
+  "lib/remix/ssr.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_remix.exe"
+   ]
+  ],
+  "lib/vue/data.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_vue.exe"
+   ]
+  ],
+  "lib/solid/data.ml": [
+   [
+    "test/test_script_data.exe"
+   ]
+  ],
+  "lib/svelte/data.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_svelte.exe"
+   ]
+  ],
+  "lib/vue/streaming.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_vue.exe"
+   ]
+  ],
+  "lib/vue/hydrate.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_vue.exe"
+   ]
+  ],
+  "lib/vue/preload.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_vue.exe"
+   ]
+  ],
+  "lib/solid/streaming.ml": [
+   [
+    "test/test_script_data.exe"
+   ]
+  ],
+  "lib/svelte/streaming.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_svelte.exe"
+   ]
+  ],
+  "lib/solid/hydrate.ml": [
+   [
+    "test/test_script_data.exe"
+   ]
+  ],
+  "lib/svelte/hydrate.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_svelte.exe"
+   ]
+  ],
+  "lib/astro/island.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_astro.exe"
+   ]
+  ],
+  "lib/preact/hydrate.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_preact.exe"
+   ]
+  ],
+  "lib/preact/ssr.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_preact.exe"
+   ]
+  ],
+  "lib/preact/signals.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_preact.exe"
+   ]
+  ],
+  "lib/alpine/store.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_alpine.exe"
+   ]
+  ],
+  "lib/alpine/component.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_alpine.exe"
+   ]
+  ],
+  "lib/alpine/ssr.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_alpine.exe"
+   ]
+  ],
+  "lib/alpine/directive.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_alpine.exe"
+   ]
+  ],
+  "lib/tanstack/handler.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_tanstack.exe"
+   ]
+  ],
+  "lib/angular/transfer_state.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_angular.exe"
+   ]
+  ],
+  "lib/qwik/container.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_qwik.exe"
+   ]
+  ],
+  "lib/lit/ssr.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_lit.exe"
+   ]
+  ],
+  "lib/lit/shadow_dom.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_lit.exe"
+   ]
+  ],
+  "lib/react/worker.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_react.exe"
+   ]
+  ],
+  "lib/react/meta.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_react.exe"
+   ]
+  ],
+  "lib/openapi_ui.ml": [
+   [
+    "test/test_script_data.exe"
+   ],
+   [
+    "test/test_openapi.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "remix: the data of the loaders as it is",
+   "edits": [
+    {
+     "file": "lib/remix/ssr.ml",
+     "old": "(Kirin.Json.for_script data)",
+     "new": "(Yojson.Safe.to_string data)"
+    }
+   ]
+  },
+  {
+   "name": "vue: the state as it is",
+   "edits": [
+    {
+     "file": "lib/vue/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize (json : Yojson.Safe.t) = Yojson.Safe.to_string json\n"
+    }
+   ]
+  },
+  {
+   "name": "vue: the quotes of the state are escaped too",
+   "edits": [
+    {
+     "file": "lib/vue/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize json =\n  String.concat \"\\\\u0022\" (String.split_on_char '\"' (Kirin.Json.for_script json))\n"
+    }
+   ]
+  },
+  {
+   "name": "solid: the state as it is",
+   "edits": [
+    {
+     "file": "lib/solid/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize (json : Yojson.Safe.t) = Yojson.Safe.to_string json\n"
+    }
+   ]
+  },
+  {
+   "name": "solid: the quotes of the state are escaped too",
+   "edits": [
+    {
+     "file": "lib/solid/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize json =\n  String.concat \"\\\\u0022\" (String.split_on_char '\"' (Kirin.Json.for_script json))\n"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the state as it is",
+   "edits": [
+    {
+     "file": "lib/svelte/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize (json : Yojson.Safe.t) = Yojson.Safe.to_string json\n"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the quotes of the state are escaped too",
+   "edits": [
+    {
+     "file": "lib/svelte/data.ml",
+     "old": "let serialize = Kirin.Json.for_script\n",
+     "new": "let serialize json =\n  String.concat \"\\\\u0022\" (String.split_on_char '\"' (Kirin.Json.for_script json))\n"
+    }
+   ]
+  },
+  {
+   "name": "vue: an island of a stream as it is",
+   "edits": [
+    {
+     "file": "lib/vue/streaming.ml",
+     "old": "let content = Data.serialize props in",
+     "new": "let content = Yojson.Safe.to_string props in"
+    }
+   ]
+  },
+  {
+   "name": "vue: the id of a template as it is",
+   "edits": [
+    {
+     "file": "lib/vue/streaming.ml",
+     "old": "(Kirin.Template.html_escape id) chunk.content",
+     "new": "id chunk.content"
+    }
+   ]
+  },
+  {
+   "name": "vue: the id of a template as for a script",
+   "edits": [
+    {
+     "file": "lib/vue/streaming.ml",
+     "old": "(Kirin.Template.html_escape id) chunk.content",
+     "new": "(Data.serialize (`String id)) chunk.content"
+    }
+   ]
+  },
+  {
+   "name": "vue: the id of a part of a stream between quotes",
+   "edits": [
+    {
+     "file": "lib/vue/streaming.ml",
+     "old": "let id_in_script = Data.serialize (`String id) in",
+     "new": "let id_in_script = (\"'\" ^ id ^ \"'\") in"
+    }
+   ]
+  },
+  {
+   "name": "vue: the id of an island between quotes",
+   "edits": [
+    {
+     "file": "lib/vue/streaming.ml",
+     "old": "(Data.serialize (`String id)) chunk.content",
+     "new": "(\"'\" ^ id ^ \"'\") chunk.content"
+    }
+   ]
+  },
+  {
+   "name": "vue: the id of a replacement between quotes",
+   "edits": [
+    {
+     "file": "lib/vue/hydrate.ml",
+     "old": "(Data.serialize (`String id))",
+     "new": "(\"'\" ^ id ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "vue: only the apostrophes of a replacement are escaped",
+   "edits": [
+    {
+     "file": "lib/vue/hydrate.ml",
+     "old": "(Data.serialize (`String html))",
+     "new": "(\"'\" ^ String.concat \"\\\\'\" (String.split_on_char '\\'' html) ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "vue: a path to load early between quotes",
+   "edits": [
+    {
+     "file": "lib/vue/preload.ml",
+     "old": "(Data.serialize (`String route_path))",
+     "new": "(\"'\" ^ route_path ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a store between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/data.ml",
+     "old": "(serialize (`String store_id))",
+     "new": "(\"\\\"\" ^ store_id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a signal between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/data.ml",
+     "old": "(serialize (`String signal_id))",
+     "new": "(\"\\\"\" ^ signal_id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a resource between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/data.ml",
+     "old": "(serialize (`String resource_id))",
+     "new": "(\"\\\"\" ^ resource_id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a part of a stream between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/streaming.ml",
+     "old": "(Data.serialize (`String (\"s\" ^ suspense_id)))",
+     "new": "(\"\\\"s\" ^ suspense_id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: a part of a stream as it is",
+   "edits": [
+    {
+     "file": "lib/solid/streaming.ml",
+     "old": "suspense_id))) (Data.serialize (`String content))",
+     "new": "suspense_id))) (Yojson.Safe.to_string (`String content))"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a part out of order between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/streaming.ml",
+     "old": "(Data.serialize (`String id))",
+     "new": "(\"\\\"\" ^ id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: a part out of order as it is",
+   "edits": [
+    {
+     "file": "lib/solid/streaming.ml",
+     "old": "(`String id)) (Data.serialize (`String content))",
+     "new": "(`String id)) (Yojson.Safe.to_string (`String content))"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of an error between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/streaming.ml",
+     "old": "(Data.serialize (`String boundary_id))",
+     "new": "(\"\\\"\" ^ boundary_id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the id of data that comes later between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/data.ml",
+     "old": "(serialize (`String chunk.chunk_id))",
+     "new": "(\"'\" ^ chunk.chunk_id ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the id of a mark between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/streaming.ml",
+     "old": "(Data.serialize (`String id))",
+     "new": "(\"'\" ^ id ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: a selector between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/streaming.ml",
+     "old": "Data.serialize (`String (Printf.sprintf {|[%s=\"%s\"]|} attribute id))",
+     "new": "\"'\" ^ Printf.sprintf {|[%s=\"%s\"]|} attribute id ^ \"'\""
+    }
+   ]
+  },
+  {
+   "name": "svelte: a part of a stream between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/streaming.ml",
+     "old": "(selector \"data-svelte-placeholder\" id)\n    (Data.serialize (`String content))",
+     "new": "(selector \"data-svelte-placeholder\" id)\n    (\"'\" ^ Data.serialize (`String content) ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: a part that was suspended between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/streaming.ml",
+     "old": "(selector \"data-svelte-suspense\" id)\n    (Data.serialize (`String content))",
+     "new": "(selector \"data-svelte-suspense\" id)\n    (\"'\" ^ Data.serialize (`String content) ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: a part in an event as it is",
+   "edits": [
+    {
+     "file": "lib/svelte/streaming.ml",
+     "old": "~event:\"html\" ~data:(Data.serialize (`String content))",
+     "new": "~event:\"html\" ~data:content"
+    }
+   ]
+  },
+  {
+   "name": "solid: the props of an island as for a script",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "    component_name\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_name\n    (Data.serialize props_json)"
+    }
+   ]
+  },
+  {
+   "name": "solid: the props of an island as they are",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "    component_name\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_name\n    (Yojson.Safe.to_string props_json)"
+    }
+   ]
+  },
+  {
+   "name": "solid: the props of an island that loads later as for a script",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "    component_path\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_path\n    (Data.serialize props_json)"
+    }
+   ]
+  },
+  {
+   "name": "solid: the props of an island that loads later as they are",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "    component_path\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_path\n    (Yojson.Safe.to_string props_json)"
+    }
+   ]
+  },
+  {
+   "name": "solid: the id of a replacement between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "(Data.serialize (`String (\"solid-stream-\" ^ id)))",
+     "new": "(\"\\\"solid-stream-\" ^ id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "solid: a replacement between quotes",
+   "edits": [
+    {
+     "file": "lib/solid/hydrate.ml",
+     "old": "(Data.serialize (`String content))",
+     "new": "(\"'\" ^ Data.serialize (`String content) ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the props of an island as for a script",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "    component_name\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_name\n    (Data.serialize props_json)"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the props of an island as they are",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "    component_name\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_name\n    (Yojson.Safe.to_string props_json)"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the props of an island that loads later as for a script",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "    component_path\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_path\n    (Data.serialize props_json)"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the props of an island that loads later as they are",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "    component_path\n    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))",
+     "new": "    component_path\n    (Yojson.Safe.to_string props_json)"
+    }
+   ]
+  },
+  {
+   "name": "svelte: the id of a replacement between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "(Data.serialize (`String (\"svelte-stream-\" ^ id)))",
+     "new": "(\"\\\"svelte-stream-\" ^ id ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "svelte: a replacement between quotes",
+   "edits": [
+    {
+     "file": "lib/svelte/hydrate.ml",
+     "old": "(Data.serialize (`String content))",
+     "new": "(\"'\" ^ Data.serialize (`String content) ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "astro: the props of an island with backslashes",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "(Kirin.Template.html_escape props_json)",
+     "new": "(String.escaped props_json)"
+    }
+   ]
+  },
+  {
+   "name": "astro: the props of an island as for a script",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "(Kirin.Template.html_escape props_json)",
+     "new": "(Kirin.Json.for_script (`Assoc island.props))"
+    }
+   ]
+  },
+  {
+   "name": "astro: the id in a script between quotes",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "(text island.id)",
+     "new": "(\"'\" ^ island.id ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "astro: the component in a script between quotes",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "(text island.component)",
+     "new": "(\"'\" ^ island.component ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "astro: the framework in a script between quotes",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "(text (framework_to_string island.framework))",
+     "new": "(\"'\" ^ framework_to_string island.framework ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "astro: the props in a script as they are",
+   "edits": [
+    {
+     "file": "lib/astro/island.ml",
+     "old": "    (Kirin.Json.for_script (`Assoc island.props))",
+     "new": "    (Yojson.Safe.to_string (`Assoc island.props))"
+    }
+   ]
+  },
+  {
+   "name": "preact: the data of a page as it is",
+   "edits": [
+    {
+     "file": "lib/preact/hydrate.ml",
+     "old": "let serialize_data = Kirin.Json.for_script\n",
+     "new": "let serialize_data (json : Yojson.Safe.t) = Yojson.Safe.to_string json\n"
+    }
+   ]
+  },
+  {
+   "name": "preact: the props of the server as they are",
+   "edits": [
+    {
+     "file": "lib/preact/ssr.ml",
+     "old": "Kirin.Json.for_script props",
+     "new": "Yojson.Safe.to_string props"
+    }
+   ]
+  },
+  {
+   "name": "preact: the signals of the server as they are",
+   "edits": [
+    {
+     "file": "lib/preact/ssr.ml",
+     "old": "window.__SIGNALS__=\" ^ Kirin.Json.for_script signals",
+     "new": "window.__SIGNALS__=\" ^ Yojson.Safe.to_string signals"
+    }
+   ]
+  },
+  {
+   "name": "preact: the signals for the client as they are",
+   "edits": [
+    {
+     "file": "lib/preact/ssr.ml",
+     "old": "window.__PREACT_SIGNALS__=\" ^\n  Kirin.Json.for_script signals",
+     "new": "window.__PREACT_SIGNALS__=\" ^\n  Yojson.Safe.to_string signals"
+    }
+   ]
+  },
+  {
+   "name": "preact: the first value of a signal as it is",
+   "edits": [
+    {
+     "file": "lib/preact/signals.ml",
+     "old": "(Kirin.Json.for_script s.initial_value)",
+     "new": "(Yojson.Safe.to_string s.initial_value)"
+    }
+   ]
+  },
+  {
+   "name": "preact: a new value of a signal as it is",
+   "edits": [
+    {
+     "file": "lib/preact/signals.ml",
+     "old": "(Kirin.Json.for_script value)",
+     "new": "(Yojson.Safe.to_string value)"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a name in a store as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "Kirin.Json.for_script (`String p.store_prop_name)",
+     "new": "p.store_prop_name"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a value in a store as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "Kirin.Json.for_script p.store_prop_value",
+     "new": "Yojson.Safe.to_string p.store_prop_value"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the name of a store between quotes",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "Printf.sprintf \"Alpine.store(%s, %s)\" (Kirin.Json.for_script (`String store.name))",
+     "new": "Printf.sprintf \"Alpine.store('%s', %s)\" store.name"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the name of a store of the server between quotes",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "(Kirin.Json.for_script (`String store_name))",
+     "new": "(\"'\" ^ store_name ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a store of the server as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "(Kirin.Json.for_script (`Assoc data))",
+     "new": "(Yojson.Safe.to_string (`Assoc data))"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the name of a store that the browser keeps between quotes",
+   "edits": [
+    {
+     "file": "lib/alpine/store.ml",
+     "old": "    (Kirin.Json.for_script (`String store.name)) (to_object store) storage_str",
+     "new": "    (\"'\" ^ store.name ^ \"'\") (to_object store) storage_str"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a name in a component as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/component.ml",
+     "old": "Kirin.Json.for_script (`String name)",
+     "new": "name"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a value in a component as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/component.ml",
+     "old": "Kirin.Json.for_script value",
+     "new": "Yojson.Safe.to_string value"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the name of a component between quotes",
+   "edits": [
+    {
+     "file": "lib/alpine/component.ml",
+     "old": "(Kirin.Json.for_script (`String component.name))",
+     "new": "(\"'\" ^ component.name ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the props of a component as they are",
+   "edits": [
+    {
+     "file": "lib/alpine/component.ml",
+     "old": "Directive.to_attribute (Directive.data (Printf.sprintf \"%s({ %s })\" component.name overrides))",
+     "new": "Printf.sprintf \"x-data=\\\"%s({ %s })\\\"\" component.name overrides"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the data of the server do not count",
+   "edits": [
+    {
+     "file": "lib/alpine/component.ml",
+     "old": "      | Some v -> v\n      | None -> p.prop_default",
+     "new": "      | Some _ | None -> p.prop_default"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the name of a value of a page between quotes",
+   "edits": [
+    {
+     "file": "lib/alpine/ssr.ml",
+     "old": "(Kirin.Json.for_script (`String key))",
+     "new": "(\"'\" ^ key ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "alpine: a value of a page as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/ssr.ml",
+     "old": "(Kirin.Json.for_script value)",
+     "new": "(Yojson.Safe.to_string value)"
+    }
+   ]
+  },
+  {
+   "name": "alpine: an attribute as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/ssr.ml",
+     "old": "(Kirin.Template.html_escape v)",
+     "new": "v"
+    }
+   ]
+  },
+  {
+   "name": "alpine: directives as they are",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "(Kirin.Template.html_escape value)",
+     "new": "value"
+    }
+   ]
+  },
+  {
+   "name": "alpine: directives as for a script",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "Printf.sprintf \"%s=\\\"%s\\\"\" name (Kirin.Template.html_escape value)",
+     "new": "Printf.sprintf \"%s=%s\" name (Kirin.Json.for_script (`String value))"
+    }
+   ]
+  },
+  {
+   "name": "alpine: x-html as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "written \"x-html\" expr",
+     "new": "Printf.sprintf \"x-html=\\\"%s\\\"\" expr"
+    }
+   ]
+  },
+  {
+   "name": "alpine: x-for as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "written \"x-for\" (Printf.sprintf \"%s in %s\" iter items)",
+     "new": "Printf.sprintf \"x-for=\\\"%s in %s\\\"\" iter items"
+    }
+   ]
+  },
+  {
+   "name": "alpine: x-model with a delay as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "written (Printf.sprintf \"x-model.debounce.%dms\" ms) expr",
+     "new": "Printf.sprintf \"x-model.debounce.%dms=\\\"%s\\\"\" ms expr"
+    }
+   ]
+  },
+  {
+   "name": "alpine: x-transition:leave-end as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "(written \"x-transition:leave-end\")",
+     "new": "(fun v -> Printf.sprintf \"x-transition:leave-end=\\\"%s\\\"\" v)"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the short x-bind as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "written (\":\" ^ attribute) expression",
+     "new": "Printf.sprintf \":%s=\\\"%s\\\"\" attribute expression"
+    }
+   ]
+  },
+  {
+   "name": "alpine: the short x-on as it is",
+   "edits": [
+    {
+     "file": "lib/alpine/directive.ml",
+     "old": "written (\"@\" ^ event_name ^ mods) handler",
+     "new": "Printf.sprintf \"@%s%s=\\\"%s\\\"\" event_name mods handler"
+    }
+   ]
+  },
+  {
+   "name": "tanstack: the id of a route between quotes",
+   "edits": [
+    {
+     "file": "lib/tanstack/handler.ml",
+     "old": "(Json.for_script (`String route.Manifest.id))",
+     "new": "(\"'\" ^ route.Manifest.id ^ \"'\")"
+    }
+   ]
+  },
+  {
+   "name": "tanstack: the params of a route as they are",
+   "edits": [
+    {
+     "file": "lib/tanstack/handler.ml",
+     "old": "(Json.for_script (`Assoc (List.map",
+     "new": "(Yojson.Safe.to_string (`Assoc (List.map"
+    }
+   ]
+  },
+  {
+   "name": "angular: the state as it is",
+   "edits": [
+    {
+     "file": "lib/angular/transfer_state.ml",
+     "old": "Kirin.Json.for_script (to_json state)",
+     "new": "Yojson.Safe.to_string (to_json state)"
+    }
+   ]
+  },
+  {
+   "name": "angular: the state with the escapes of before",
+   "edits": [
+    {
+     "file": "lib/angular/transfer_state.ml",
+     "old": "Kirin.Json.for_script (to_json state)",
+     "new": "Yojson.Safe.to_string (to_json state)\n  |> String.split_on_char '<' |> String.concat \"\\\\u003c\"\n  |> String.split_on_char '>' |> String.concat \"\\\\u003e\"\n  |> String.split_on_char '&' |> String.concat \"\\\\u0026\""
+    }
+   ]
+  },
+  {
+   "name": "qwik: the state as it is",
+   "edits": [
+    {
+     "file": "lib/qwik/container.ml",
+     "old": "Kirin.Json.for_script (to_json container)",
+     "new": "Yojson.Safe.to_string (to_json container)"
+    }
+   ]
+  },
+  {
+   "name": "qwik: the state with the escapes of before",
+   "edits": [
+    {
+     "file": "lib/qwik/container.ml",
+     "old": "Kirin.Json.for_script (to_json container)",
+     "new": "Yojson.Safe.to_string (to_json container)\n  |> String.split_on_char '<' |> String.concat \"\\\\u003c\"\n  |> String.split_on_char '>' |> String.concat \"\\\\u003e\"\n  |> String.split_on_char '&' |> String.concat \"\\\\u0026\""
+    }
+   ]
+  },
+  {
+   "name": "lit: a prop as it is",
+   "edits": [
+    {
+     "file": "lib/lit/ssr.ml",
+     "old": "(Kirin.Template.html_escape value)",
+     "new": "value"
+    }
+   ]
+  },
+  {
+   "name": "lit: a style sheet between backquotes",
+   "edits": [
+    {
+     "file": "lib/lit/shadow_dom.ml",
+     "old": "(Kirin.Json.for_script (`String m.css_content))",
+     "new": "(\"`\" ^ m.css_content ^ \"`\")"
+    }
+   ]
+  },
+  {
+   "name": "lit: a style sheet as it is",
+   "edits": [
+    {
+     "file": "lib/lit/shadow_dom.ml",
+     "old": "(Kirin.Json.for_script (`String m.css_content))",
+     "new": "(Yojson.Safe.to_string (`String m.css_content))"
+    }
+   ]
+  },
+  {
+   "name": "react: the address in the page of a worker as it is",
+   "edits": [
+    {
+     "file": "lib/react/worker.ml",
+     "old": "(Meta.escape_html url)",
+     "new": "url"
+    }
+   ]
+  },
+  {
+   "name": "react: the props in the page of a worker as they are",
+   "edits": [
+    {
+     "file": "lib/react/worker.ml",
+     "old": "(Meta.escape_html props_json)",
+     "new": "props_json"
+    }
+   ]
+  },
+  {
+   "name": "react: the props in the page of a worker as for a script",
+   "edits": [
+    {
+     "file": "lib/react/worker.ml",
+     "old": "(Meta.escape_html props_json)",
+     "new": "(Kirin.Json.for_script props)"
+    }
+   ]
+  },
+  {
+   "name": "react: escape_html leaves the apostrophe",
+   "edits": [
+    {
+     "file": "lib/react/meta.ml",
+     "old": "let escape_html = Kirin.Template.html_escape",
+     "new": "let escape_html text =\n  List.fold_left\n    (fun text (c, name) -> String.concat name (String.split_on_char c text)) text\n    [ ('&', \"&amp;\"); ('<', \"&lt;\"); ('>', \"&gt;\"); ('\"', \"&quot;\") ]"
+    }
+   ]
+  },
+  {
+   "name": "Swagger UI: the title as it is",
+   "edits": [
+    {
+     "file": "lib/openapi_ui.ml",
+     "old": "(Html_text.escape title) (Json.for_script (`String spec_url))",
+     "new": "title (Json.for_script (`String spec_url))"
+    }
+   ]
+  },
+  {
+   "name": "Swagger UI: the address between quotes",
+   "edits": [
+    {
+     "file": "lib/openapi_ui.ml",
+     "old": "(Json.for_script (`String spec_url))",
+     "new": "(\"\\\"\" ^ spec_url ^ \"\\\"\")"
+    }
+   ]
+  },
+  {
+   "name": "ReDoc: the title as it is",
+   "edits": [
+    {
+     "file": "lib/openapi_ui.ml",
+     "old": "(Html_text.escape title) (Html_text.escape spec_url)",
+     "new": "title (Html_text.escape spec_url)"
+    }
+   ]
+  },
+  {
+   "name": "ReDoc: the address as it is",
+   "edits": [
+    {
+     "file": "lib/openapi_ui.ml",
+     "old": "(Html_text.escape title) (Html_text.escape spec_url)",
+     "new": "(Html_text.escape title) spec_url"
+    }
+   ]
+  }
+ ]
+}

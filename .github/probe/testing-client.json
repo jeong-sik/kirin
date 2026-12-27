@@ -1,0 +1,562 @@
+{
+ "programs": {
+  "lib/testing/wire.ml": [
+   [
+    "test/testing/test_kirin_testing.exe"
+   ]
+  ],
+  "lib/testing/kirin_testing.ml": [
+   [
+    "test/testing/test_kirin_testing.exe"
+   ]
+  ],
+  "lib/testing/hosts.ml": [
+   [
+    "test/testing/test_kirin_testing.exe"
+   ]
+  ],
+  "lib/testing/authority.ml": [
+   [
+    "test/testing/test_kirin_testing.exe"
+   ]
+  ],
+  "lib/client/attempt.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/body.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/call.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/connections.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/dial.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/error.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/exchange.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/kirin_client.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/message.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/retry.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/secure.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/transport.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/trust.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/url.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ]
+ },
+ "also": {},
+ "bugs": [
+  {
+   "name": "testing: a read and a write do not wait for their turn",
+   "edits": [
+    {
+     "file": "lib/testing/wire.ml",
+     "old": "    using side (fun () ->\n      Eio.Fiber.yield ();\n      fn side)\n",
+     "new": "    using side (fun () -> fn side)\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: a connection closes while something runs on it",
+   "edits": [
+    {
+     "file": "lib/testing/wire.ml",
+     "old": "    if side.running = 0 then hang_up side\n  end\n",
+     "new": "    hang_up side\n  end\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: a connection on which something ran stays open",
+   "edits": [
+    {
+     "file": "lib/testing/wire.ml",
+     "old": "    side.running <- side.running - 1;\n    if side.is_closed && side.running = 0 then hang_up side)\n",
+     "new": "    side.running <- side.running - 1)\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: something can begin on a connection that is closed",
+   "edits": [
+    {
+     "file": "lib/testing/wire.ml",
+     "old": "  if side.is_closed then invalid_arg \"Kirin_testing: this end of the connection is closed\";\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: what the client gets inside of TLS is not encrypted",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "          | Ok { flow; _ } -> play flow\n",
+     "new": "          | Ok _ -> play flow\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: a client that closes the connection ends the test",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "      with End_of_file | Eio.Io _ -> ()))\n",
+     "new": "      with Eio.Io _ -> ()))\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: a client that takes nothing more ends the test",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "      with End_of_file | Eio.Io _ -> ()))\n",
+     "new": "      with End_of_file -> ()))\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: a mistake of the test is not seen",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "Eio.Net.run_server socket ~on_error:raise (",
+     "new": "Eio.Net.run_server socket ~on_error:ignore ("
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: stop waits for the function",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "  serve_socket ?address t origin ~grace:0. (fun ~tls ~stop:_ socket ->\n",
+     "new": "  serve_socket ?address t origin ~grace:3600. (fun ~tls ~stop:_ socket ->\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: by hand: one client after the other",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "      try play (flow :> Eio.Flow.two_way_ty Eio.Resource.t)\n",
+     "new": "      Eio.Mutex.use_ro one_at_a_time @@ fun () ->\n      try play (flow :> Eio.Flow.two_way_ty Eio.Resource.t)\n"
+    },
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "    Eio.Net.run_server socket ~on_error:raise (",
+     "new": "    let one_at_a_time = Eio.Mutex.create () in\n    Eio.Net.run_server socket ~on_error:raise ("
+    }
+   ]
+  },
+  {
+   "name": "testing: the server of a test does no TLS",
+   "edits": [
+    {
+     "file": "lib/testing/kirin_testing.ml",
+     "old": "Kirin.Server.serve ~config:{ config with tls } ~stop",
+     "new": "Kirin.Server.serve ~config:(ignore tls; config) ~stop"
+    }
+   ]
+  },
+  {
+   "name": "testing: every server of a test has the same certificate",
+   "edits": [
+    {
+     "file": "lib/testing/hosts.ml",
+     "old": "Some (Authority.server (Lazy.force t.authority) host)",
+     "new": "Some (ignore host; Authority.server (Lazy.force t.authority) \"localhost\")"
+    }
+   ]
+  },
+  {
+   "name": "testing: a client without TLS is only cut off",
+   "edits": [
+    {
+     "file": "lib/testing/authority.ml",
+     "old": "  | Not_tls -> Not_secure\n",
+     "new": "  | Not_tls -> Ended\n"
+    }
+   ]
+  },
+  {
+   "name": "testing: clients that wait when a server stops go on waiting",
+   "edits": [
+    {
+     "file": "lib/testing/hosts.ml",
+     "old": "    Eio.Resource.close socket;\n    hang_up arrivals\n",
+     "new": "    ignore socket;\n    hang_up arrivals\n"
+    }
+   ]
+  },
+  {
+   "name": "client: a connection that comes too late stays",
+   "edits": [
+    {
+     "file": "lib/client/connections.ml",
+     "old": "      | Some (Opened socket) -> abandon socket\n",
+     "new": "      | Some (Opened (_ : socket)) -> ()\n"
+    }
+   ]
+  },
+  {
+   "name": "client: a server that nobody trusts is asked again",
+   "edits": [
+    {
+     "file": "lib/client/retry.ml",
+     "old": "| No_tls Ended | Timed_out Connect",
+     "new": "| No_tls Ended | Untrusted _ | Timed_out Connect"
+    }
+   ]
+  },
+  {
+   "name": "client: Retry-After replaces the pause",
+   "edits": [
+    {
+     "file": "lib/client/call.ml",
+     "old": "let seconds = Float.max at_least (Retry.pause ~tries) in",
+     "new": "let seconds = if at_least > 0. then at_least else Retry.pause ~tries in"
+    }
+   ]
+  },
+  {
+   "name": "client: a line break in a header field is sent",
+   "edits": [
+    {
+     "file": "lib/client/message.ml",
+     "old": "  Field.is_valid field && not (List.mem",
+     "new": "  ignore field; not (List.mem"
+    }
+   ]
+  },
+  {
+   "name": "client: an address in the URL is always allowed",
+   "edits": [
+    {
+     "file": "lib/client/dial.ml",
+     "old": "match found, List.filter allow found with",
+     "new": "let allow a = (match host with Address _ -> true | Name _ -> false) || allow a in\n  match found, List.filter allow found with"
+    }
+   ]
+  },
+  {
+   "name": "client: http and https on one port are the same server",
+   "edits": [
+    {
+     "file": "lib/client/url.ml",
+     "old": "let same_origin a b = a.scheme = b.scheme && a.host = b.host",
+     "new": "let same_origin a b = a.host = b.host"
+    }
+   ]
+  },
+  {
+   "name": "client: the limits of the client do not count",
+   "edits": [
+    {
+     "file": "lib/client/kirin_client.ml",
+     "old": "let limits = Option.value limits ~default:t.limits in",
+     "new": "let limits = ignore t.limits; Option.value limits ~default:Limits.default in"
+    }
+   ]
+  },
+  {
+   "name": "client: the User-Agent is always kirin",
+   "edits": [
+    {
+     "file": "lib/client/message.ml",
+     "old": "let own = if has user_agent headers then [] else [ user_agent, default_user_agent ] in",
+     "new": "let own = [ user_agent, default_user_agent ] in"
+    }
+   ]
+  },
+  {
+   "name": "client: a user name in front of the host is skipped",
+   "edits": [
+    {
+     "file": "lib/client/url.ml",
+     "old": "  if String.contains text '@' then Error User_info\n",
+     "new": "  let text = List.hd (List.rev (String.split_on_char '@' text)) in\n  if false then Error User_info\n"
+    }
+   ]
+  },
+  {
+   "name": "client: a connection with a part of a request is used again",
+   "edits": [
+    {
+     "file": "lib/client/exchange.ml",
+     "old": "  if not (is_complete sent) then Cut\n  else if is_free () then",
+     "new": "  ignore (is_complete sent);\n  if is_free () then"
+    }
+   ]
+  },
+  {
+   "name": "client: the ciphers of the library are offered",
+   "edits": [
+    {
+     "file": "lib/client/secure.ml",
+     "old": "Tls.Config.client ~authenticator ~ciphers:Algorithms.ciphers ~groups:Algorithms.groups\n",
+     "new": "Tls.Config.client ~authenticator\n"
+    }
+   ]
+  },
+  {
+   "name": "client: the response to a HEAD has a body",
+   "edits": [
+    {
+     "file": "lib/client/exchange.ml",
+     "old": "Head.ending ~meth:message.meth head",
+     "new": "Head.ending ~meth:`GET head"
+    }
+   ]
+  },
+  {
+   "name": "client: a look waits for the server",
+   "edits": [
+    {
+     "file": "lib/client/transport.ml",
+     "old": "  t.waits <- false;\n",
+     "new": "  t.waits <- true;\n"
+    }
+   ]
+  },
+  {
+   "name": "client: a look gives the read no turn",
+   "edits": [
+    {
+     "file": "lib/client/transport.ml",
+     "old": "        Eio.Fiber.yield ();\n        None)",
+     "new": "        None)"
+    }
+   ]
+  },
+  {
+   "name": "client: a look forgets what comes a little later",
+   "edits": [
+    {
+     "file": "lib/client/transport.ml",
+     "old": "Eio.Fiber.first ~combine:first_result\n",
+     "new": "ignore first_result; Eio.Fiber.first\n"
+    }
+   ]
+  },
+  {
+   "name": "client: nobody looks at an idle connection that is wanted at once",
+   "edits": [
+    {
+     "file": "lib/client/connections.ml",
+     "old": "  | Woken Use when has_ended stay.connection -> Ended\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: only what is in memory counts as read",
+   "edits": [
+    {
+     "file": "lib/client/exchange.ml",
+     "old": "Transport.without_waiting transport discard = Some true",
+     "new": "(ignore transport; Eio.Fiber.first discard (fun () -> false))"
+    }
+   ]
+  },
+  {
+   "name": "client: a failure to read the authorities is kept",
+   "edits": [
+    {
+     "file": "lib/client/secure.ml",
+     "old": "  if Result.is_error result then\n    Mutex.protect t.mutex (fun () -> t.authenticator <- None);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: a request reads the authorities itself",
+   "edits": [
+    {
+     "file": "lib/client/secure.ml",
+     "old": "Fibers.start t.fibers (fun () -> read_authorities t set_result);",
+     "new": "read_authorities t set_result;"
+    }
+   ]
+  },
+  {
+   "name": "client: the authorities are read for each connection",
+   "edits": [
+    {
+     "file": "lib/client/secure.ml",
+     "old": "if Option.is_none running then t.authenticator <- Some result;",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: an exception while the authorities are read ends the client",
+   "edits": [
+    {
+     "file": "lib/client/trust.ml",
+     "old": "  | exception exn -> Error (Printexc.to_string exn)\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: no limit for the wait for an idle connection",
+   "edits": [
+    {
+     "file": "lib/client/attempt.ml",
+     "old": "  send an_idle_or_a_new_one",
+     "new": "  match Connections.take connections message.url with\n  | Some connection -> send (fun () -> Ok (connection, `Used))\n  | None -> send a_new_one"
+    }
+   ]
+  },
+  {
+   "name": "client: the function begins after the cancellation",
+   "edits": [
+    {
+     "file": "lib/client/exchange.ml",
+     "old": "  Eio.Fiber.check ();\n  outcome",
+     "new": "  outcome"
+    }
+   ]
+  },
+  {
+   "name": "client: a read goes on after the function",
+   "edits": [
+    {
+     "file": "lib/client/body.ml",
+     "old": "  t.is_over <- true;\n  t.end_reading ()",
+     "new": "  t.is_over <- true"
+    }
+   ]
+  },
+  {
+   "name": "client: a read that was ended says that the server was silent",
+   "edits": [
+    {
+     "file": "lib/client/body.ml",
+     "old": "    (* [end_use] may have ended this read. *)\n    check_use t;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: a body has a new failure each time",
+   "edits": [
+    {
+     "file": "lib/client/body.ml",
+     "old": "    | Some failure -> failure\n    (* There is a body, so the server has got the request. *)\n    | None ->",
+     "new": "    | Some _ | None ->"
+    }
+   ]
+  },
+  {
+   "name": "client: a body that has failed gives its first part",
+   "edits": [
+    {
+     "file": "lib/client/body.ml",
+     "old": "  Option.iter raise t.failure;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "client: the names in a certificate go into the log",
+   "edits": [
+    {
+     "file": "lib/client/error.ml",
+     "old": "\"the certificate of the server is refused: \" ^ refusal_to_string why",
+     "new": "Format.asprintf \"the certificate of the server is refused: %a\"\n      X509.Validation.pp_validation_error why"
+    }
+   ]
+  },
+  {
+   "name": "client: the text of an exception has its lines",
+   "edits": [
+    {
+     "file": "lib/client/error.ml",
+     "old": "  on_one_line (reason_to_string reason)\n",
+     "new": "  (ignore on_one_line; reason_to_string reason)\n"
+    }
+   ]
+  },
+  {
+   "name": "client: only line feeds are taken out",
+   "edits": [
+    {
+     "file": "lib/client/error.ml",
+     "old": "let is_control c = c < ' ' || c = '\\x7f' in",
+     "new": "let is_control c = c = '\\n' in"
+    }
+   ]
+  },
+  {
+   "name": "client: a header is named whatever its name is",
+   "edits": [
+    {
+     "file": "lib/client/error.ml",
+     "old": "  | Bad_header name when Kirin_http.Field.is_token name ->",
+     "new": "  | Bad_header name ->"
+    }
+   ]
+  },
+  {
+   "name": "client: HEAD may come as another word",
+   "edits": [
+    {
+     "file": "lib/client/message.ml",
+     "old": "Field.is_token name && Http.Method.of_string name = meth",
+     "new": "Field.is_token name && name <> \"CONNECT\""
+    }
+   ]
+  }
+ ]
+}
