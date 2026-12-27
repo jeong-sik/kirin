@@ -1,4 +1,9 @@
-(* with type login = { user_id : int } *)
+(* with
+   module Api = Kirin.Api
+   module Schema = Kirin.Schema
+   type login = { user_id : int }
+   type user = { id : int; name : string }
+   module Users : sig val rename : int -> string -> unit end *)
 (** Who sends a request, and whether they may.
 
     A check finds that out. It gives the principal, the one who sent the request,
