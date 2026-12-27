@@ -2754,7 +2754,7 @@ the scripts in it. With `Hx.boost`, a click on a link to a download puts the fil
 and perhaps a stranger has uploaded it. So `Hx.only_html` belongs around the router:
 
 ```ocaml
-let () = Kirin.start @@ Kirin.compress () @@ Hx.only_html @@ Kirin.router routes
+let () = Kirin.start @@ Kirin.compress @@ Hx.only_html @@ Kirin.router routes
 ```
 
 Then a download is for the browser, and so is a text or a picture that a boosted link leads to,
