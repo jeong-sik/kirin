@@ -36,8 +36,8 @@ let rec together slices ~room n =
 let used_again buffers ~before =
   List.length (List.filter (fun buffer -> List.exists (is_same buffer) before) buffers)
 
-(* So many are kept: 256 clients can get a short text at the same time. *)
-let kept = [ 100, 256; 10 * kib, 64; 64 * kib, 16 ]
+(* So many are kept: 256 clients can get a short text at the same time, and 64 any other. *)
+let kept = [ 100, 256; 10 * kib, 64; 64 * kib, 64 ]
 
 let used_again_after_use () =
   let slices = Slices.create ~size:(64 * kib) in

@@ -24,21 +24,27 @@ let create ~size =
   { smaller = List.map kind (sizes_from smallest); largest = kind size }
 
 (* With many slow clients there are many buffers at a time. They are not all kept, only so
-   many bytes of each size.
+   many bytes of each size, and of the largest ones so many that this number of clients can be
+   answered at the same time.
 
    To make a buffer costs more than it seems: the garbage collector counts it, and works
    more often. *)
-let max_spare = 1024 * 1024
+let max_spare_bytes = 1024 * 1024
+let min_spare_buffers = 64
+
+let has_room { size; spare } =
+  let buffers = Stack.length spare in
+  buffers < min_spare_buffers || buffers * size < max_spare_bytes
 
 let lend t ~room fn =
-  let { size; spare } =
+  let kind =
     Option.value (List.find_opt (fun { size; _ } -> room <= size) t.smaller) ~default:t.largest
   in
   let buffer =
-    match Stack.pop_opt spare with
+    match Stack.pop_opt kind.spare with
     | Some buffer -> buffer
-    | None -> Cstruct.create_unsafe size
+    | None -> Cstruct.create_unsafe kind.size
   in
   Fun.protect
     (fun () -> fn buffer)
-    ~finally:(fun () -> if Stack.length spare * size < max_spare then Stack.push buffer spare)
+    ~finally:(fun () -> if has_room kind then Stack.push buffer kind.spare)
