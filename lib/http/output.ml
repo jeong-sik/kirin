@@ -19,19 +19,19 @@ type t = {
   sink : Eio.Flow.sink_ty Eio.Resource.t;
   timers : Timers.t;
   slices : Slices.t;
-  unsent : Unsent.t option;
+  load : Load.t option;
   limit : float;
   lock : Eio.Mutex.t;
   mutable failure : failure option;
   mutable sent : int;  (* bytes *)
 }
 
-let create ~timers ~slices ?unsent ~limit sink =
+let create ~timers ~slices ?load ~limit sink =
   {
     sink = (sink :> Eio.Flow.sink_ty Eio.Resource.t);
     timers;
     slices;
-    unsent;
+    load;
     limit;
     lock = Eio.Mutex.create ();
     failure = None;
@@ -111,16 +111,20 @@ let with_slice t fn =
         t.failure <- Some Interrupted;
         raise exn))
 
-let while_unsent t texts fn =
-  match t.unsent with
-  | Some unsent ->
-    (* The others of this domain use it too. *)
-    Timers.check_domain t.timers;
-    Unsent.during unsent texts fn
+let while_sent t texts fn =
+  match t.load with
+  | Some load -> Load.while_sent load texts fn
+  | None -> fn ()
+
+let while_kept t texts fn =
+  match t.load with
+  | Some load -> Load.while_kept load texts fn
   | None -> fn ()
 
 let send t pieces =
-  while_unsent t pieces (fun () -> with_slice t (fun slice -> send_through t slice pieces))
+  (* The slices belong to a domain. *)
+  Timers.check_domain t.timers;
+  while_sent t pieces (fun () -> with_slice t (fun slice -> send_through t slice pieces))
 
 let send_slice t fill =
   with_slice t (fun slice ->

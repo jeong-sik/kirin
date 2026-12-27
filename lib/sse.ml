@@ -128,7 +128,7 @@ let with_heartbeat timers ~seconds ~heartbeat send run =
 
 let respond ~seconds ~heartbeat run =
   if not (seconds > 0.) then invalid_arg "Sse: the time between heartbeats must be positive";
-  let write { Response.send; stopping; timers } =
+  let write { Response.send; stopping; timers; _ } =
     (* The browser takes the stream for open when the head arrives, and the
        first event may be far off. *)
     send "";
