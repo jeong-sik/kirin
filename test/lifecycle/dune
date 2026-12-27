@@ -6,6 +6,7 @@
 
 (test
  (name test_lifecycle)
+ (package kirin)
  (modules test_lifecycle)
  (deps app.exe)
  (libraries alcotest test_responses unix))

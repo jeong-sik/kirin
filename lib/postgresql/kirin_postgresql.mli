@@ -1,10 +1,10 @@
 (** What only PostgreSQL has.
 
-    Add [kirin.postgresql] to the [libraries] of your executable. It brings the
-    driver, [caqti-driver-postgresql], with it. [kirin] itself links no driver,
+    Add [kirin-postgresql] to the [libraries] of your executable. It brings the
+    driver, [caqti-driver-postgresql], with it. [kirin-db] itself links no driver,
     so it cannot look into the errors of one. *)
 
-val sqlstate : [> Kirin.Db.error ] -> string option
+val sqlstate : [> Kirin_db.error ] -> string option
 (** The code of five characters by which PostgreSQL tells its errors apart, such
     as ["23505"] for a duplicate key. Its documentation has
     {{:https://www.postgresql.org/docs/current/errcodes-appendix.html}the list}.
@@ -15,7 +15,7 @@ val sqlstate : [> Kirin.Db.error ] -> string option
     one time to end. Until then PostgreSQL would refuse this one again:
     {[
       let rec serializable ?(pause = 0.01) db f =
-        match Kirin.Db.transaction db ~isolation:Kirin.Db.Serializable f with
+        match Kirin_db.transaction db ~isolation:Kirin_db.Serializable f with
         | Error error
           when pause < 1.
                && List.mem (Kirin_postgresql.sqlstate error) [ Some "40001"; Some "40P01" ] ->

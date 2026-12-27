@@ -21,6 +21,9 @@ opam remove dream
 opam pin add kirin git+https://github.com/jeong-sik/kirin.git
 ```
 
+HTTPS, 데이터베이스, HTTP 클라이언트, GraphQL 은 패키지가 따로 있습니다. 필요한 것만 설치합니다.
+[API 문서의 Packages 장](./API.md#packages)에 표가 있습니다.
+
 ## dune 파일 변경
 
 ```diff
@@ -387,7 +390,7 @@ let () =
 - 마지막에 넣은 `"login"` 은 이 세션을 어디에 쓰는지 적은 이름입니다. 저장소가 같으면 세션 종류마다 이름이 달라야 합니다. 그래야 한 종류의 ID 가 다른 종류로 통하지 않습니다.
 - `Session.start` 는 늘 새 ID 를 만듭니다. `invalidate_session` 을 따로 부르지 않아도 됩니다.
 - `idle` 과 `lifetime` 이 지나면 서버가 세션을 끝냅니다.
-- `Dream.sql_sessions` 대신 `Session_store.database db` 를 씁니다. 표는 `Session_store.migration` 이 만듭니다.
+- `Dream.sql_sessions` 대신 `kirin-db` 패키지의 `Kirin_db.Session_store.create db` 를 씁니다. 표는 `Kirin_db.Session_store.migration` 이 만듭니다.
 - 브라우저는 세션 쿠키를 HTTPS 로만 보냅니다. HTTPS 없이 개발할 때는 `~cookie:(Kirin.Cookie.make ~secure:false "session")` 을 넘깁니다.
 
 ## CSRF 보호
@@ -424,7 +427,7 @@ let () =
 ## SQL (Dream + Caqti)
 
 Kirin도 Caqti를 쓰지만 Lwt 대신 Eio로 실행합니다. 요청(request) 정의는 그대로 쓰고,
-연결은 `Kirin.Db`가 관리합니다. [API 문서의 Database 장](./API.md#database)에 자세한 설명이 있습니다.
+연결은 `kirin-db` 패키지의 `Kirin_db`가 관리합니다. [API 문서의 Database 장](./API.md#database)에 자세한 설명이 있습니다.
 
 ```ocaml
 (* Dream *)
@@ -433,12 +436,12 @@ Dream.run @@ Dream.sql_pool "postgresql://app@db.internal/shop" @@ fun req ->
   ...
 
 (* Kirin *)
-match Kirin.Db.connect ~sw ~env "postgresql://app@db.internal/shop" with
-| Error error -> failwith (Kirin.Db.error_to_string error)
+match Kirin_db.connect ~sw ~env "postgresql://app@db.internal/shop" with
+| Error error -> failwith (Kirin_db.error_to_string error)
 | Ok db -> Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/" (show_user db) ])
 
 let show_user db _req =
-  match Kirin.Db.use db (fun (module C) -> C.find_opt user_name 1) with
+  match Kirin_db.use db (fun (module C) -> C.find_opt user_name 1) with
   ...
 ```
 
@@ -476,7 +479,7 @@ let schedule =
 ## 다른 서버 부르기
 
 Dream 에는 HTTP 클라이언트가 없어서 보통 `cohttp-lwt-unix` 를 같이 씁니다.
-Kirin 에는 `kirin.client` 가 있습니다.
+Kirin 에는 `kirin-client` 패키지가 있습니다.
 
 ### Dream
 ```ocaml
@@ -501,7 +504,7 @@ match Kirin_client.get client url with
 
 ## 마이그레이션 체크리스트
 
-- [ ] `dream` → `kirin` 의존성 변경
+- [ ] `dream` → `kirin` 의존성 변경, 필요하면 `kirin-tls`·`kirin-db` 등 추가
 - [ ] `Dream.run` → `Kirin.start ~port:N`
 - [ ] `Dream.param req "x"` → `Kirin.param "x" req`
 - [ ] `let%lwt` 제거 (전부!)
@@ -514,7 +517,7 @@ match Kirin_client.get client url with
 - [ ] WebSocket API 변경
 - [ ] DB 레이어 재검토 (Lwt → Eio)
 - [ ] `Lwt.async` → `Kirin.Request.background`, 되풀이하는 일은 `Kirin.Schedule`
-- [ ] `cohttp-lwt-unix` 클라이언트 → `kirin.client`
+- [ ] `cohttp-lwt-unix` 클라이언트 → `kirin-client`
 
 ## 점진적 마이그레이션
 

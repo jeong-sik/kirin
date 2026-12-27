@@ -1,0 +1,41 @@
+(copy_files# ../{auth_support,cookie_jar,test_helpers}.ml)
+
+; The databases of these tests are described in db_support.ml.
+
+(tests
+ (names test_db test_db_cluster test_db_connect test_migrate test_schedule_db
+  test_session_store)
+ (package kirin-db)
+ (modules test_db test_db_cluster test_db_connect test_migrate test_schedule_db
+  test_session_store db_support auth_support cookie_jar)
+ (deps
+  (env_var KIRIN_TEST_POSTGRES)
+  (env_var KIRIN_TEST_PGBOUNCER))
+ (libraries kirin kirin.auth kirin-db test_responses alcotest caqti caqti-eio
+  caqti-driver-sqlite3 caqti-driver-postgresql cstruct eio eio.mock eio_main fmt http mtime
+  postgresql unix uri))
+
+; The examples of the documentation. They read the code of an error with kirin-postgresql.
+
+(test
+ (name test_db_examples)
+ (package kirin-postgresql)
+ (modules test_db_examples db_support)
+ (deps
+  (env_var KIRIN_TEST_POSTGRES)
+  (env_var KIRIN_TEST_PGBOUNCER))
+ (libraries kirin kirin-db kirin-postgresql alcotest caqti caqti-eio caqti-driver-sqlite3
+  caqti-driver-postgresql cstruct eio eio.mock eio.unix eio_main hmap mtime postgresql unix
+  uri))
+
+(test
+ (name test_db_without_driver)
+ (package kirin-db)
+ (modules test_db_without_driver test_helpers)
+ (libraries kirin kirin-db alcotest eio eio_main))
+
+(test
+ (name test_sql_script)
+ (package kirin-db)
+ (modules test_sql_script)
+ (libraries kirin_sql_script alcotest fmt qcheck-core qcheck-alcotest))

@@ -6,11 +6,9 @@
   eio.unix
   eio_main
   http
-  kirin_http
+  kirin.http
   yojson
   uri
-  mirage-crypto
-  mirage-crypto-rng
   cstruct
   base64
   digestif
@@ -21,22 +19,11 @@
   lwt-dllist
   mtime.clock.os
   ws-direct-core
-  grpc-direct
-  grpc-direct-core
-  graphql
-  graphql_parser
-  ocaml-webrtc
   hmap
   logs
   mtime
-  caqti
-  caqti-eio
-  caqti-eio.unix
   unix
-  kirin_sql_script
   threads
   str
   dune-build-info)
- (preprocess
-  (pps ppx_deriving.show ppx_deriving_yojson))
  (instrumentation (backend bisect_ppx)))

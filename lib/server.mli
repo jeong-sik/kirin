@@ -6,9 +6,9 @@
       let () =
         Eio_main.run @@ fun env ->
         Eio.Switch.run @@ fun sw ->
-        match Kirin.Db.connect ~sw ~env "sqlite3:app.db" with
+        match Kirin_db.connect ~sw ~env "sqlite3:app.db" with
         | Ok db -> Kirin.run ~sw ~env ~port:8000 (routes db)
-        | Error e -> failwith (Kirin.Db.error_to_string e)
+        | Error e -> failwith (Kirin_db.error_to_string e)
     ]}
 
     {1:stopping Stopping}
@@ -54,7 +54,7 @@ type config = {
           every address. *)
   port : int;  (** 0 takes a free one, see [on_ready]. *)
   tls : Kirin_http.Secure.t option;
-      (** HTTPS, with a certificate: [Kirin_tls.server] in the library [kirin.tls] makes
+      (** HTTPS, with a certificate: [Kirin_tls.server] in the library [kirin-tls] makes
           it. A server has one port, so HTTP and HTTPS are two servers, see {!run}. *)
   http2 : http2;
   backlog : int;  (** Clients that wait to be accepted. *)

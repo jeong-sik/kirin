@@ -1,0 +1,8 @@
+(copy_files# ../{auth_support,cookie_jar}.ml)
+
+(tests
+ (names test_oauth2 test_jwt test_login)
+ (package kirin-oauth)
+ (modules test_oauth2 test_jwt test_login jwt_tokens auth_support cookie_jar)
+ (libraries kirin kirin.auth kirin-oauth test_client test_responses test_served alcotest
+  base64 digestif eio eio.mock fmt http qcheck-core qcheck-alcotest yojson))

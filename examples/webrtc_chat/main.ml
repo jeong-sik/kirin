@@ -4,7 +4,7 @@
    dune exec examples/webrtc_chat/main.exe
    Then open http://127.0.0.1:8000/?name=ann, and the same for bob in another window. *)
 
-let relay = Kirin.WebRTC.Signaling.create ~max_peers:8 ()
+let relay = Kirin.Signaling.create ~max_peers:8 ()
 
 (* Everybody in the room gets it, so nobody may choose a long one. *)
 let name = Kirin.Schema.(field ~default:"somebody" "name" (string ~max_length:40 ()))
@@ -12,7 +12,7 @@ let name = Kirin.Schema.(field ~default:"somebody" "name" (string ~max_length:40
 (* Browsers in different networks need [~ice_servers] too. *)
 let join =
   Kirin.validated_query name (fun name req ->
-    Kirin.WebRTC.Signaling.join relay req
+    Kirin.Signaling.join relay req
       ~room:(Kirin.param "room" req)
       ~about:(`Assoc [ ("name", `String name) ]))
 

@@ -644,7 +644,11 @@ let a_forked_process () =
   in
   check_lines "its own lines, and at once" [ " INFO  from the child" ] lines_of_child
 
-(* A handler that raises would end the thread of the log. *)
+(* A handler that raises would end the thread of the log.
+
+   This comes before all other tests with a server. When one ends, a thread of Eio writes
+   the rest of its log, and nobody waits until that thread is gone. It would get the signal
+   that is for this one. *)
 let signals () =
   let handled = ref 0 in
   let behaviour = Sys.signal Sys.sigusr1 (Signal_handle (fun _ -> incr handled)) in
@@ -670,6 +674,7 @@ let () =
   Alcotest.run "logger"
     [
       ("how it begins", [ test "a file" a_file; test "a terminal" a_terminal ]);
+      ("signals", [ test "who gets them" signals ]);
       ("a forked process", [ test "its log" a_forked_process ]);
       ( "lines",
         [
@@ -704,7 +709,6 @@ let () =
           test "an exception from outside" an_exception_from_outside;
           test "finalisers" finalisers;
           test "another channel" another_channel;
-          test "signals" signals;
           test "several domains" several_domains;
         ] );
     ]
