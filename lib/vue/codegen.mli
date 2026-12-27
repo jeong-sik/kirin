@@ -15,6 +15,5 @@ val generate_types_file :
   routes:Route_def.t list ->
   api_routes:Action.api_route list -> string
 val generate_server_handler_type : unit -> string
-val escape_ts_string : string -> string
 val generate_type_guard :
   name:string -> fields:(string * string) list -> string

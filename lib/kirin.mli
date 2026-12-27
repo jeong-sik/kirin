@@ -46,6 +46,12 @@ val html :
 val json : ?status:Http.Status.t -> Yojson.Safe.t -> Response.t
 val json_string : ?status:Http.Status.t -> string -> Response.t
 
+(** A page that is made with {!Html}, see {!Response.page}. *)
+val page : ?status:Http.Status.t -> Html.t -> Response.t
+
+(** A part of a page, for a script that puts it into one, see {!Response.fragment}. *)
+val fragment : ?status:Http.Status.t -> Html.t -> Response.t
+
 (** A picture, XML, a calendar: everything without a function of its own. *)
 val data : ?status:Http.Status.t -> content_type:string -> string -> Response.t
 
@@ -71,9 +77,6 @@ val problem :
 val not_found : ?detail:string -> unit -> Response.t
 val bad_request : ?detail:string -> unit -> Response.t
 val server_error : ?detail:string -> unit -> Response.t
-val htmx :
-  ?status:Http.Status.t ->
-  ?target:string -> ?swap:string -> string -> Response.t
 
 (** This one header, whatever the response had before under that name. *)
 val set_header : string -> string -> Response.t -> Response.t
@@ -276,6 +279,8 @@ val validated_form :
 
 (** {1 Modules} *)
 
+module Html = Html
+module Url = Url
 module Json = Json
 module Urlencoded = Urlencoded
 module Request = Request

@@ -1,4 +1,4 @@
-(** JSON text to values, strictly as RFC 8259 defines it. *)
+(** JSON text to values, strictly as RFC 8259 defines it, and values to text. *)
 
 type reason =
   | Unexpected_end
@@ -205,3 +205,57 @@ let parse ?(max_depth = default_max_depth) text =
   with
   | json -> Ok json
   | exception Refused error -> Error error
+
+(* {1 Writing} *)
+
+let add_escape out code = Printf.bprintf out "\\u%04x" code
+
+(* The first code point that takes two escapes, one for each half of a surrogate pair. *)
+let first_astral = 0x10000
+
+let add_character ~plain out character =
+  let code = Uchar.to_int character in
+  if plain code then Buffer.add_utf_8_uchar out character
+  else if code < first_astral then add_escape out code
+  else begin
+    let above = code - first_astral in
+    add_escape out (0xD800 lor (above lsr 10));
+    add_escape out (0xDC00 lor (above land 0x3FF))
+  end
+
+(* [json] with escapes for the characters that are not [plain]. All of these are inside of
+   strings: the rest of a JSON text is brackets, commas, colons, digits and three words. A
+   text that needs none, as most do, is not copied. *)
+let with_escapes ~plain json =
+  let length = String.length json and out = Buffer.create 16 in
+  (* What comes before [start] is in [out] already. From there to [i], all stays as it is. *)
+  let rec from start i =
+    if i = length then
+      if start = 0 then json
+      else begin
+        Buffer.add_substring out json start (length - start);
+        Buffer.contents out
+      end
+    else if json.[i] < '\128' && plain (Char.code json.[i]) then from start (i + 1)
+    else begin
+      let decoded = String.get_utf_8_uchar json i in
+      let character = Uchar.utf_decode_uchar decoded in
+      let next = i + Uchar.utf_decode_length decoded in
+      if Uchar.utf_decode_is_valid decoded && plain (Uchar.to_int character) then from start next
+      else begin
+        Buffer.add_substring out json start (i - start);
+        add_character ~plain out character;
+        from next next
+      end
+    end
+  in
+  from 0 0
+
+(* [<], [>] and [&], and two that ended a line in JavaScript before 2019, also inside of a
+   string. *)
+let for_script value =
+  with_escapes (Yojson.Safe.to_string value)
+    ~plain:(function 0x3C | 0x3E | 0x26 | 0x2028 | 0x2029 -> false | _ -> true)
+
+let is_printable_ascii code = code >= Char.code ' ' && code <= Char.code '~'
+let for_header value = with_escapes (Yojson.Safe.to_string value) ~plain:is_printable_ascii

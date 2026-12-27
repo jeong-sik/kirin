@@ -10,12 +10,14 @@ Kirin doesn't reinvent the wheel. It steals the best patterns from the industry 
 - **Relay's Data-fetching** (Protocol)
 
 ```ocaml
+let hello req =
+  let name = Kirin.param "name" req in
+  Kirin.page Kirin.Html.(html [] [ body [] [ h1 [] [ textf "Hello, %s!" name ] ] ])
+
 let () = Kirin.start ~port:8000
   @@ Kirin.router [
-       Kirin.get "/" (fun _ -> Kirin.html "Hello, Kirin!");
-       Kirin.get "/hello/:name" (fun req ->
-         let name = Kirin.param "name" req in
-         Kirin.html ("Hello, " ^ Kirin.Template.html_escape name ^ "!"));
+       Kirin.get "/" (fun _ -> Kirin.text "Hello, Kirin!");
+       Kirin.get "/hello/:name" hello;
        Kirin.get "/api/users/:id" (fun req ->
          match int_of_string_opt (Kirin.param "id" req) with
          | Some id -> Kirin.json (`Assoc [("id", `Int id)])
@@ -41,6 +43,8 @@ let () = Kirin.start ~port:8000
 - **HTTP client** - Asks other servers, with a limit for every wait; reads event streams (`kirin-client`)
 - **MCP** - Tools, resources and prompts for programs that work with language models
 - **WebRTC signaling** - Rooms in which browsers find each other, to talk directly
+- **HTML from functions** - With a type of its own, so what a user has typed cannot become an element
+- **htmx** - One address for a page and for a part of it, with and without JavaScript
 - **Template engine** - Mustache-like syntax with HTML escaping
 - **Cookie handling** - Cookies declared once; signed ones carry their name and an expiry
 - **Sessions and access** - Data of your own type, in memory or in a database; a check gives the user to the handler
@@ -143,7 +147,8 @@ Kirin.get "/assets/*" (fun req -> asset (Kirin.rest req))
 ```
 
 Parameters are decoded: `/users/J%C3%BCrgen` has the `id` `Jürgen`. They are what
-somebody typed, so escape them (`Kirin.Template.html_escape`) before they go into a page.
+somebody typed. `Kirin.Html` and templates show them as they are, and a page that is put
+together from strings needs `Kirin.Template.html_escape` for each of them.
 
 The order of the routes does not matter. `/users/new` goes before `/users/:id`,
 and `/users/:id` before `/users/*`. Two routes for the same requests stop the
@@ -257,8 +262,9 @@ Kirin.html "content"
 Kirin.redirect "/"
 |> Kirin.delete_cookie_signed login
 
-(* HTMX support *)
-Kirin.htmx ~target:"#main" ~swap:"innerHTML" "<div>Updated</div>"
+(* HTML from functions: see "HTML" below *)
+Kirin.page Kirin.Html.(html [] [ body [] [ text "Hello" ] ])
+Kirin.fragment Kirin.Html.(li [] [ text "one more row" ])
 ```
 
 ## Running a Server
@@ -518,10 +524,66 @@ An `Ok` is kept. An `Error` is not, so the next request asks the database again.
 
 [`examples/site`](examples/site/main.ml) has all of this in one program.
 
+## HTML
+
+`Kirin.Html` has a function for each element and each attribute:
+
+```ocaml
+open Kirin.Html
+
+let row seat =
+  li [ a_id ("seat-" ^ seat.id) ]
+    [ a [ a_href (Kirin.Url.path [ "seats"; seat.id ]) ] [ text seat.name ];
+      (if seat.free then empty else em [] [ text "taken" ]) ]
+
+let page seats =
+  html [ a_lang "en" ]
+    [ head [] [ title [] "Seats"; script [ a_src "/app.js"; a_defer ] ];
+      body [] [ h1 [] [ text "Seats" ]; ul [] (List.map row seats) ] ]
+
+let show_seats _req = Kirin.page (page (load_seats ()))
+```
+
+What they make has a type of its own, and a string gets into it with `text`, or as the value
+of an attribute. Both show it as somebody has typed it, whatever is in it.
+
+- `Kirin.Url.path` makes an address from parts that may contain anything. An address that
+  begins with `javascript:` leads nowhere.
+- `json_script` has data for the scripts of the page. Nothing in the data can end it.
+- `raw` takes a string that is HTML already, for example from a Markdown library that removes
+  scripts. `a_on`, `a_style`, `inline_script` and `style` take a piece of a program. Nobody can
+  escape what a user has typed in these, so a search for the five names finds the places that
+  need a second look.
+
+### htmx
+
+With `kirin.htmx` among the `libraries`, one handler sends a part of the page to htmx, and the
+page to everybody else:
+
+```ocaml
+module Hx = Kirin_htmx
+
+let show_seats req =
+  let seats = find_seats (Kirin.query "name" req) in
+  Hx.respond ~layout (ul [ a_id "seats" ] (List.map row seats)) req
+
+let search =
+  form [ a_action "/seats"; Hx.get "/seats"; Hx.target "#seats"; Hx.swap `Outer_html ]
+    [ input [ a_type "search"; a_name "name" ]; button [] [ text "Find" ] ]
+```
+
+htmx reads every answer as HTML, also a text, JSON or a file that somebody has uploaded. So
+`Hx.only_html` belongs around the router. It leaves downloads to the browser, and makes HTML of
+a text.
+
+[`examples/shopping_list`](examples/shopping_list/views.ml) has forms that work with htmx
+and without JavaScript. After a mistake they are there again, with what was typed.
+
 ## Templates
 
-Mustache-like syntax with automatic HTML escaping. A template is parsed once,
-when the program starts, so a mistake in it stops the start and not a request:
+A template is a text with gaps in it, in a Mustache-like syntax with automatic HTML
+escaping. It is parsed once, when the program starts, so a mistake in it stops the start
+and not a request:
 
 ```ocaml
 let page = Kirin.Template.parse_exn {|

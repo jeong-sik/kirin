@@ -162,13 +162,6 @@ export function createRoute<T extends RouteName>(
 
 (** {1 Utility} *)
 
-(** Escape TypeScript string *)
-let escape_ts_string s =
-  s
-  |> Str.global_replace (Str.regexp "\\\\") "\\\\\\\\"
-  |> Str.global_replace (Str.regexp "'") "\\'"
-  |> Str.global_replace (Str.regexp "\n") "\\n"
-
 (** Generate type guard *)
 let generate_type_guard ~name ~fields =
   let checks = List.map (fun (field, type_) ->

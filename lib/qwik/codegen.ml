@@ -188,12 +188,3 @@ let generate_qrl ~chunk ~symbol ~capture =
     | vars -> "[" ^ String.concat "," vars ^ "]"
   in
   Printf.sprintf "%s#%s%s" chunk symbol capture_str
-
-(** {1 Utility} *)
-
-(** Escape TypeScript string *)
-let escape_ts_string s =
-  s
-  |> Str.global_replace (Str.regexp "\\\\") "\\\\\\\\"
-  |> Str.global_replace (Str.regexp "'") "\\'"
-  |> Str.global_replace (Str.regexp "\n") "\\n"

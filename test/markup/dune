@@ -1,0 +1,3 @@
+; Reads HTML like a browser. It knows nothing of Kirin.
+(library
+ (name test_markup))

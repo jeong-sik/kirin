@@ -306,7 +306,10 @@ let middleware () =
   Alcotest.(check (option string)) "without a query it is a page" (Some "text/html; charset=utf-8")
     (Kirin.Response.header "content-type" page);
   Alcotest.(check bool) "that asks the right address" true
-    (Test_responses.contains (body page) "endpoint: '/api'");
+    (Test_responses.contains (body page) "endpoint: \"/api\"");
+  let nasty = G.playground_handler ~endpoint:"</script><b>" (make `GET "/api") in
+  Alcotest.(check bool) "and the address cannot end the script" false
+    (Test_responses.contains (body nasty) "</script><b>");
   let put = answer (make `PUT "/api") in
   Alcotest.(check (pair int (option string))) "another method" (405, Some "GET, HEAD, POST")
     (Kirin.Response.status_code put, Kirin.Response.header "allow" put);

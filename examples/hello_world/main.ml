@@ -18,16 +18,13 @@ let home_handler _req =
 
 (* The name can be any text: "/hello/%3Cscript%3E" is <script>. *)
 let hello_handler req =
-  let name = Kirin.Template.html_escape (Kirin.param "name" req) in
-  Kirin.html (Printf.sprintf {|
-    <html>
-    <head><title>Hello %s</title></head>
-    <body>
-      <h1>Hello, %s! 👋</h1>
-      <a href="/">Back home</a>
-    </body>
-    </html>
-  |} name name)
+  let name = Kirin.param "name" req in
+  Kirin.page
+    Kirin.Html.(
+      html [ a_lang "en" ]
+        [ head [] [ title [] ("Hello " ^ name) ];
+          body []
+            [ h1 [] [ textf "Hello, %s! 👋" name ]; a [ a_href "/" ] [ text "Back home" ] ] ])
 
 let json_handler _req =
   Kirin.json (`Assoc [

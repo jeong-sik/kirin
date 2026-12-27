@@ -100,10 +100,10 @@ let render_internal _engine ~url ?(props = `Null) ?(signals = `Null) () =
     "<p>Rendered: " ^ url ^ "</p>" ^
     (match props with
      | `Null -> ""
-     | _ -> "<script>window.__PROPS__=" ^ Yojson.Safe.to_string props ^ "</script>") ^
+     | _ -> "<script>window.__PROPS__=" ^ Kirin.Json.for_script props ^ "</script>") ^
     (match signals with
      | `Null -> ""
-     | _ -> "<script>window.__SIGNALS__=" ^ Yojson.Safe.to_string signals ^ "</script>") ^
+     | _ -> "<script>window.__SIGNALS__=" ^ Kirin.Json.for_script signals ^ "</script>") ^
     "</div>"
   in
   Ok { html; head = None; signals_state = None }
@@ -136,7 +136,7 @@ let render_with_signals engine ~url ~signals () =
 (** Dehydrate signals for client *)
 let dehydrate_signals signals =
   "<script>window.__PREACT_SIGNALS__=" ^
-  Yojson.Safe.to_string signals ^
+  Kirin.Json.for_script signals ^
   ";</script>"
 
 (** {1 Kirin Integration} *)

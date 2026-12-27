@@ -22,6 +22,7 @@ Complete API documentation for the Kirin OCaml web framework.
 - [Passwords](#passwords)
 - [JSON Web Tokens](#json-web-tokens)
 - [Login with Another Site](#login-with-another-site)
+- [HTML](#html)
 - [Templates](#templates)
 - [Internationalization](#internationalization)
 - [WebSocket](#websocket)
@@ -873,7 +874,7 @@ val rest : Request.t -> string list
 (* GET /users/J%C3%BCrgen *)
 Kirin.get "/users/:name" (fun req ->
   let name = Kirin.param "name" req in          (* "Jürgen" *)
-  Kirin.html ("Hello, " ^ Kirin.Template.html_escape name))
+  Kirin.text ("Hello, " ^ name))
 
 (* GET /assets/css/a%20b.css *)
 Kirin.get "/assets/*" (fun req ->
@@ -1392,18 +1393,18 @@ Kirin.json ~status:`Created user
 `Vary`, `Link` and `Set-Cookie` may be there several times. Of a header such as `Content-Type`
 or `Cache-Control` there has to be one: with two of them, each client takes another one.
 
-### HTMX Support
+### Pages and Parts of Pages
 
 ```ocaml
-(** HTMX-specific response with swap headers *)
-val htmx : ?status:Http.Status.t -> ?target:string -> ?swap:string -> string -> Response.t
+(** A page that is made with Kirin.Html, with the doctype *)
+val page : ?status:Http.Status.t -> Html.t -> Response.t
+
+(** A part of a page, for a script that puts it into one *)
+val fragment : ?status:Http.Status.t -> Html.t -> Response.t
 ```
 
-**Example:**
-```ocaml
-Kirin.htmx ~target:"#content" ~swap:"innerHTML" "<p>Updated!</p>"
-(* Sets HX-Retarget and HX-Reswap headers *)
-```
+A fragment has no doctype, and `X-Robots-Tag: noindex`, so that search engines show the page
+and not the part. [HTML](#html) has examples.
 
 ### Response Inspection
 
@@ -1969,6 +1970,9 @@ let download req =
   Kirin.Static.middleware uploads (fun _ -> Kirin.not_found ()) req
   |> Kirin.attachment "upload"
 ```
+
+Pages with htmx need `Hx.only_html` around the router as well. htmx does not know what a
+download is, and would put it into the page.
 
 ### One File
 
@@ -2563,10 +2567,224 @@ for the time and the size of an answer.
 
 ---
 
+## HTML
+
+### Elements and Attributes
+
+```ocaml
+(* In Kirin.Html *)
+type t
+type attribute
+
+(** Text is shown as it is, whatever is in it *)
+val text : string -> t
+val textf : ('a, unit, string, t) format4 -> 'a
+
+(** HTML that another program has made *)
+val raw : string -> t
+val empty : t
+val concat : t list -> t
+
+(** One function for each element of the HTML standard, for example *)
+val div : attribute list -> t list -> t
+val br : attribute list -> t
+val textarea : attribute list -> string -> t
+
+(** Custom elements, SVG and MathML *)
+val element : string -> attribute list -> t list -> t
+
+(** One for each attribute, for example *)
+val a_class : string -> attribute
+val a_disabled : attribute
+val a_tabindex : int -> attribute
+
+(** Others, and data-* and aria-* *)
+val attribute : string -> string -> attribute
+val a_data : string -> string -> attribute
+val a_aria : string -> string -> attribute
+
+val a_when : bool -> attribute -> attribute
+```
+
+**Example:**
+```ocaml
+open Kirin.Html
+
+let field ~name ~value error =
+  label []
+    [ text name;
+      input [ a_name name; a_value value; a_when (error <> None) (a_aria "invalid" "true") ];
+      (match error with None -> empty | Some error -> strong [ a_role "alert" ] [ text error ]) ]
+```
+
+`text` and the values of attributes are escaped when the page is written. A string cannot be
+used where HTML is wanted, so the compiler finds each place where that would be forgotten.
+`raw` is the exception. It is for the output of a program that you trust: a template, or a
+Markdown library that removes scripts.
+
+- `title` and `textarea` contain nothing but text, so they take a string. Elements without
+  content, such as `br` and `input`, take attributes only.
+- When an element has two attributes with one name, the last one counts. Classes add up:
+  `[ a_class "seat"; a_when taken (a_class "taken") ]`.
+- Names that HTML cannot have raise `Invalid_argument`. So does `attribute "onclick"`:
+  `a_on "click" program` says that its text is a program.
+- Which element may be inside of which is not checked.
+
+### Addresses
+
+```ocaml
+(* In Kirin.Url *)
+val path : ?query:(string * string) list -> ?fragment:string -> string list -> string
+val ascii : string -> string
+val block_script : string -> string
+```
+
+**Example:**
+```ocaml
+Kirin.Url.path [ "seats"; "A/1" ] ~query:[ ("day", "1 May") ]
+(* /seats/A%2F1?day=1+May *)
+```
+
+`path` makes an address of this site from parts that may contain anything: they cannot lead to
+another place or to another site. A browser changes the parts `.` and `..`, also when they are
+escaped, and an empty first part would be the start of a host. These lead to a page that does
+not exist.
+
+`ascii` writes a whole address as a header field needs it: `/경기?q=a b` is
+`/%EA%B2%BD%EA%B8%B0?q=a%20b` there. `Kirin.redirect` does that itself.
+
+A browser runs an address that begins with `javascript:`. In `a_href`, `a_src`, `a_action` and
+`a_formaction`, such an address becomes `about:blank#blocked`. Other places need
+`block_script`.
+
+### Scripts and Styles
+
+```ocaml
+val script : attribute list -> t
+val inline_script : attribute list -> string -> t
+val json_script : attribute list -> Yojson.Safe.t -> t
+val style : attribute list -> string -> t
+```
+
+What is inside of a script is not HTML, and nothing in it can be escaped. So a script gets
+its values from an attribute, or from an element of their own:
+
+```ocaml
+json_script [ a_id "seats" ] (`List (List.map seat_to_json seats))
+```
+
+```javascript
+const seats = JSON.parse(document.getElementById("seats").textContent)
+```
+
+`Kirin.Json.for_script` is the text inside of that element, for HTML that is made in another
+way. `inline_script` and `style` raise `Invalid_argument` for a text that a browser would not
+read to its end.
+
+### htmx
+
+The library `kirin.htmx` is for htmx 2. Its attributes are those of `Kirin.Html`:
+
+```ocaml
+open Kirin.Html
+module Hx = Kirin_htmx
+
+let row seat =
+  li []
+    [ text seat.name;
+      button
+        [ Hx.delete (Kirin.Url.path [ "seats"; seat.id ]); Hx.target "closest li"; Hx.swap `Delete;
+          Hx.confirm (Printf.sprintf "Delete %s?" seat.name) ]
+        [ text "Delete" ] ]
+```
+
+```ocaml
+(** The part for htmx, and the whole page for everybody else *)
+val respond :
+  ?status:Http.Status.t -> layout:(Html.t -> Html.t) -> Html.t -> Request.t -> Response.t
+
+(** Leaves the page, with htmx and without it *)
+val redirect : string -> Request.t -> Response.t
+
+(** Around the router: htmx gets HTML, and nothing else *)
+val only_html : (Request.t -> Response.t) -> Request.t -> Response.t
+
+(** For the head of the page *)
+val config : ?settings:(string * Yojson.Safe.t) list -> unit -> Html.t
+```
+
+**Example:**
+```ocaml
+let page part =
+  html [ a_lang "en" ]
+    [ head [] [ title [] "Seats"; Hx.config (); script [ a_src "/htmx.min.js"; a_defer ] ];
+      body [] [ part ] ]
+
+let show_seats req = Hx.respond ~layout:page (seat_list (load_seats ())) req
+
+let add_seat req =
+  match Kirin.Input.form seat req with
+  | Ok seat -> save seat; Kirin.redirect "/seats"
+  | Error error -> Hx.respond ~status:`Unprocessable_entity ~layout:page (seat_form error) req
+```
+
+A form needs `a_method` and `a_action`, too. Until htmx has loaded, the browser sends the form
+itself. Without the two it puts all fields, a password as well, into the address of the page:
+
+```ocaml
+let log_in =
+  form [ a_method `POST; a_action "/login"; Hx.post "/login" ]
+    [ input [ a_type "password"; a_name "password" ]; button [] [ text "Log in" ] ]
+```
+
+[`examples/shopping_list`](../examples/shopping_list/shopping_list.ml) is a list with such
+forms. It works without JavaScript, too.
+
+By itself, htmx 2 shows no answer with a status from 400 on. `config` makes it show those with
+422, so a form comes back with its mistakes. It also changes two other rules: an element with
+`Hx.swap_oob` has to be at the top of an answer, and when somebody goes back to a page that
+htmx has not kept, the browser loads it again.
+
+After a usual redirect, the browser gets the next page without a word to htmx, which puts it
+where the answer would have been. That is right for the list after `add_seat`. To leave the
+page, for example to log in, there is `Hx.redirect`.
+
+**What is no HTML.** htmx reads every answer as HTML, whatever its `Content-Type` is, and runs
+the scripts in it. With `Hx.boost`, a click on a link to a download puts the file into the page,
+and perhaps a stranger has uploaded it. So `Hx.only_html` belongs around the router:
+
+```ocaml
+let () = Kirin.start @@ Kirin.compress () @@ Hx.only_html @@ Kirin.router routes
+```
+
+Then a download is for the browser, and so is a text or a picture that a boosted link leads to,
+or a redirect to another site. The handler runs once more for these. Every other text arrives as
+HTML that shows it. In a handler for htmx, write `Kirin.fragment (text message)` in place of
+`Kirin.text message`.
+
+**HTML from others.** A program that cleans it has to remove the attributes and elements that
+begin with `hx-` and `data-hx-`, and `template`. An element with `hx-disable` around it is not
+enough: htmx looks for some of them in the whole answer before it looks at that.
+
+**Caches.** Most caches between the server and the browser, such as a CDN, know a response by
+its address only. They would show the part to people who want the page, so `respond` and
+`redirect` keep them out (`Cache-Control: private, no-cache`). A page that they may keep needs
+an address that always gives the page, and other addresses for its parts, with
+`Kirin.fragment`.
+
+`Hx.Request` has what a request says: `is_htmx`, `target`, `trigger`, `prompt` and others.
+`Hx.Response` has what a response can tell htmx:
+
+```ocaml
+Kirin.fragment (row seat)
+|> Hx.Response.trigger "seats-changed" ~detail:[ ("free", `Int free) ]
+|> Hx.Response.push_url (`Address "/seats")
+```
+
 ## Templates
 
-A template is parsed once, when the program starts, and rendered for every
-request.
+A template is a text with gaps in it. It is parsed once, when the program starts, and
+rendered for every request.
 
 ### Parsing
 
@@ -2765,8 +2983,7 @@ through `detect_locale` first: `I18n.detect_locale catalogue "ko-KR"` is `ko`.
 
 Each `{{name}}` in a text is replaced by the value of `name` in `~args`. Values
 are plain text: they are not searched for placeholders, and not HTML-escaped. In
-a page, print a translation with `{{name}}` in a template or with
-`Kirin.Template.html_escape`.
+a page, print a translation with `Kirin.Html.text`, or with `{{name}}` in a template.
 
 A `{{` that belongs to no placeholder, as in `Hello {{name}`, is a mistake of
 the author. `add_translations` and `add_plural` raise `Invalid_argument` for it,
@@ -2960,9 +3177,8 @@ let page req =
   let header = Option.value (Kirin.header "accept-language" req) ~default:"" in
   let locale = I18n.detect_locale catalogue header in
   let t = I18n.translator catalogue ~locale in
-  Kirin.html
-    (Printf.sprintf "<html lang=%S><p>%s</p></html>" locale
-       (Kirin.Template.html_escape (t "greeting" ~args:[ ("name", "Mina") ] ())))
+  let greeting = t "greeting" ~args:[ ("name", "Mina") ] () in
+  Kirin.page Kirin.Html.(html [ a_lang locale ] [ body [] [ p [] [ text greeting ] ] ])
   |> Kirin.add_header "vary" "Accept-Language"
 ```
 

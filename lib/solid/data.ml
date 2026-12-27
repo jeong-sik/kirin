@@ -4,22 +4,8 @@
 
 (** {1 Data Serialization} *)
 
-(** Escape string for safe embedding in HTML/JS *)
-let escape_for_js str =
-  str
-  |> Str.global_replace (Str.regexp_string "\\") "\\\\"
-  |> Str.global_replace (Str.regexp_string "\"") "\\\""
-  |> Str.global_replace (Str.regexp_string "'") "\\'"
-  |> Str.global_replace (Str.regexp_string "\n") "\\n"
-  |> Str.global_replace (Str.regexp_string "\r") "\\r"
-  |> Str.global_replace (Str.regexp_string "<") "\\u003c"
-  |> Str.global_replace (Str.regexp_string ">") "\\u003e"
-  |> Str.global_replace (Str.regexp_string "&") "\\u0026"
-
-(** Serialize JSON for HTML embedding (XSS-safe) *)
-let serialize json =
-  let str = Yojson.Safe.to_string json in
-  escape_for_js str
+(** Serialize JSON for embedding in script *)
+let serialize = Kirin.Json.for_script
 
 (** Generate script tag with initial data *)
 let script_tag ?(var = "__SOLID_DATA__") json =
@@ -57,15 +43,15 @@ type store_value = Yojson.Safe.t
 
 (** Create store data script *)
 let store_data_tag ~store_id value =
-  Printf.sprintf {|<script>window.__SOLID_STORES__=window.__SOLID_STORES__||{};window.__SOLID_STORES__["%s"]=%s;</script>|}
-    store_id (serialize value)
+  Printf.sprintf {|<script>window.__SOLID_STORES__=window.__SOLID_STORES__||{};window.__SOLID_STORES__[%s]=%s;</script>|}
+    (serialize (`String store_id)) (serialize value)
 
 (** {1 Signal Data} *)
 
 (** Create signal data script *)
 let signal_data_tag ~signal_id value =
-  Printf.sprintf {|<script>window.__SOLID_SIGNALS__=window.__SOLID_SIGNALS__||{};window.__SOLID_SIGNALS__["%s"]=%s;</script>|}
-    signal_id (serialize value)
+  Printf.sprintf {|<script>window.__SOLID_SIGNALS__=window.__SOLID_SIGNALS__||{};window.__SOLID_SIGNALS__[%s]=%s;</script>|}
+    (serialize (`String signal_id)) (serialize value)
 
 (** {1 Hydration Markers} *)
 
@@ -136,8 +122,8 @@ let all_scripts data =
 
   (* Resources *)
   let scripts = List.fold_left (fun acc (resource_id, value) ->
-    Printf.sprintf {|<script>window.__SOLID_RESOURCES__=window.__SOLID_RESOURCES__||{};window.__SOLID_RESOURCES__["%s"]=%s;</script>|}
-      resource_id (serialize value) :: acc
+    Printf.sprintf {|<script>window.__SOLID_RESOURCES__=window.__SOLID_RESOURCES__||{};window.__SOLID_RESOURCES__[%s]=%s;</script>|}
+      (serialize (`String resource_id)) (serialize value) :: acc
   ) scripts data.resources in
 
   String.concat "\n" (List.rev scripts)

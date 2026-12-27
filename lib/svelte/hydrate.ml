@@ -203,10 +203,10 @@ let streaming_placeholder ~id ~fallback =
 let streaming_replacement ~id content =
   Printf.sprintf {|<script>
 (function(){
-  var t=document.getElementById("svelte-stream-%s");
+  var t=document.getElementById(%s);
   if(t){var r=document.createRange();r.setStartAfter(t);r.insertNode(r.createContextualFragment(%s));t.remove();}
 })();
-</script>|} id (Printf.sprintf "'%s'" (Data.serialize (`String content)))
+</script>|} (Data.serialize (`String ("svelte-stream-" ^ id))) (Data.serialize (`String content))
 
 (** {1 Partial Hydration} *)
 
@@ -214,11 +214,11 @@ let streaming_replacement ~id content =
 let island ~component_name ~props_json content =
   Printf.sprintf {|<svelte-island data-component="%s" data-props='%s'>%s</svelte-island>|}
     component_name
-    (Data.serialize props_json)
+    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))
     content
 
 (** Generate lazy island *)
 let lazy_island ~component_path ~props_json =
   Printf.sprintf {|<svelte-island data-import="%s" data-props='%s'></svelte-island>|}
     component_path
-    (Data.serialize props_json)
+    (Kirin.Template.html_escape (Yojson.Safe.to_string props_json))
