@@ -73,19 +73,17 @@ let all_that_wait () =
 let calls_without_end () =
   with_owner @@ fun ~env owner ->
   let callers = 20 and enough = 20_000 and is_enough = Atomic.make false in
-  let served = ref 0 and in_a_row = ref 0 and most_in_a_row = ref 0 in
-  let count () =
-    incr served;
-    incr in_a_row;
-    most_in_a_row := Int.max !most_in_a_row !in_a_row
+  let served = ref 0 and most_in_a_row = ref 0 in
+  let call _ () =
+    while not (Atomic.get is_enough) do Owner.run owner (fun () -> incr served) done
   in
-  let call _ () = while not (Atomic.get is_enough) do Owner.run owner count done in
   Eio.Fiber.both
     (fun () -> elsewhere env (fun () -> Eio.Fiber.all (List.init callers call)))
     (fun () ->
       while !served < enough do
-        in_a_row := 0;
-        Eio.Fiber.yield ()
+        let before = !served in
+        Eio.Fiber.yield ();
+        most_in_a_row := Int.max !most_in_a_row (!served - before)
       done;
       Atomic.set is_enough true);
   if !most_in_a_row > callers then
