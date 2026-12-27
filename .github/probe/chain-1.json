@@ -1,0 +1,314 @@
+{
+ "programs": {
+  "lib/calls.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/background.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/owner.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/provided.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/http/timers.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/answer.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/slices.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/output.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/outbox.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/log_text.ml": [
+   [
+    "test/test_logger.exe"
+   ],
+   [
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/ip.ml": [
+   [
+    "test/test_request_peer.exe"
+   ],
+   [
+    "test/test_proxies.exe",
+    "test/test_ratelimit.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/another_domain.ml": [
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ]
+  ]
+ },
+ "also": {
+  "test/lifecycle/test_lifecycle.exe": [
+   "test/lifecycle/app.exe"
+  ]
+ },
+ "bugs": [
+  {
+   "name": "a second pause begins anew",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "  | Some pause -> pause\n",
+     "new": "  | Some { left; _ } ->\n    let pause = { left; holders = 0 } in\n    limit.pause <- Some pause;\n    pause\n"
+    }
+   ]
+  },
+  {
+   "name": "the first who is done lets the limit go on",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "if is_over && pause.holders = 0 then",
+     "new": "if is_over then"
+    }
+   ]
+  },
+  {
+   "name": "a limit that was set in a pause is as before",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "match limit.pause with Some now -> now == pause | None -> false in",
+     "new": "ignore limit.pause; true in"
+    }
+   ]
+  },
+  {
+   "name": "a part next to another one has no limit",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "  | Some { left; _ } -> left\n",
+     "new": "  | Some _ -> infinity\n"
+    }
+   ]
+  },
+  {
+   "name": "a set does not end the pause",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "  limit.pause <- None;\n  limit.due <- from_now",
+     "new": "  limit.due <- from_now"
+    }
+   ]
+  },
+  {
+   "name": "a limit does not stand still",
+   "edits": [
+    {
+     "file": "lib/http/timers.ml",
+     "old": "    limit.due <- never;\n    pause\n",
+     "new": "    pause\n"
+    }
+   ]
+  },
+  {
+   "name": "only the part that began last stands still",
+   "edits": [
+    {
+     "file": "lib/http/answer.ml",
+     "old": "wait_in_time t.handler_times ()",
+     "new": "wait_in_time (List.filteri (fun i _ -> i = 0) t.handler_times) ()"
+    }
+   ]
+  },
+  {
+   "name": "a part that is over takes the others away",
+   "edits": [
+    {
+     "file": "lib/http/answer.ml",
+     "old": "t.handler_times <- List.filter (fun other -> other != inner) t.handler_times",
+     "new": "t.handler_times <- []"
+    }
+   ]
+  },
+  {
+   "name": "a line about what the server has cancelled",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "  | Server, _ | Owner, Calls.Let_go Caller_cancelled -> true\n",
+     "new": "  | Server, _ -> true\n  | Owner, Calls.Let_go Caller_cancelled -> false\n"
+    }
+   ]
+  },
+  {
+   "name": "an owner that ends says nothing",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "  | Owner, _ -> false\n",
+     "new": "  | Owner, _ -> true\n"
+    }
+   ]
+  },
+  {
+   "name": "nobody says that it has not begun",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "  if not (hold (logged place fn)) then\n",
+     "new": "  if not (hold (logged place fn)) && false then\n"
+    }
+   ]
+  },
+  {
+   "name": "a failure is there without its place",
+   "edits": [
+    {
+     "file": "lib/background.ml",
+     "old": "Logger.error ~backtrace \"Failed",
+     "new": "ignore backtrace; Logger.error \"Failed"
+    }
+   ]
+  },
+  {
+   "name": "the reason does not go on",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  | Let_go why, _ -> why\n",
+     "new": "  | Let_go _, _ -> Caller_cancelled\n"
+    }
+   ]
+  },
+  {
+   "name": "an owner in the middle that ends is a caller that leaves",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "(Eio.Switch.get_error sw) -> Not_held\n",
+     "new": "(Eio.Switch.get_error sw) -> Caller_cancelled\n"
+    }
+   ]
+  },
+  {
+   "name": "what is in the line of an owner that ends is forgotten",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "  add held_by { begins; refuse = let_go }",
+     "new": "  ignore let_go; add held_by { begins; refuse = ignore }"
+    }
+   ]
+  },
+  {
+   "name": "the last work of some work is not held",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    let_them_begin held_by\n  in\n",
+     "new": "    ()\n  in\n"
+    }
+   ]
+  },
+  {
+   "name": "the place of an exception is lost",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "      work.backtrace <- Some (Printexc.get_raw_backtrace ());\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "nobody hears that a function is let go",
+   "edits": [
+    {
+     "file": "lib/calls.ml",
+     "old": "    if not !is_held then let_go ()\n",
+     "new": "    if not !is_held then ()\n"
+    }
+   ]
+  },
+  {
+   "name": "an old request ends the owner in the middle",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "            | exception Calls.Gone -> ()\n",
+     "new": "            | exception Calls.Gone -> raise Calls.Gone\n"
+    }
+   ]
+  }
+ ]
+}

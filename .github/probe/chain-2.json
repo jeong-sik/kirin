@@ -1,0 +1,304 @@
+{
+ "programs": {
+  "lib/calls.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/background.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/request.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/owner.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/provided.ml": [
+   [
+    "test/test_owner_requests.exe",
+    "test/test_owner.exe"
+   ],
+   [
+    "test/test_server.exe"
+   ]
+  ],
+  "lib/http/timers.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/answer.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/slices.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/output.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/http/outbox.ml": [
+   [
+    "test/http/test_http.exe"
+   ],
+   [
+    "test/test_server.exe",
+    "test/test_owner_requests.exe"
+   ]
+  ],
+  "lib/log_text.ml": [
+   [
+    "test/test_logger.exe"
+   ],
+   [
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/ip.ml": [
+   [
+    "test/test_request_peer.exe"
+   ],
+   [
+    "test/test_proxies.exe",
+    "test/test_ratelimit.exe",
+    "test/test_finished.exe"
+   ]
+  ],
+  "lib/another_domain.ml": [
+   [
+    "test/lifecycle/test_lifecycle.exe"
+   ]
+  ]
+ },
+ "also": {
+  "test/lifecycle/test_lifecycle.exe": [
+   "test/lifecycle/app.exe"
+  ]
+ },
+ "bugs": [
+  {
+   "name": "a response overtakes the last work",
+   "edits": [
+    {
+     "file": "lib/request.ml",
+     "old": "catch_up = (fun () -> Calls.let_them_begin owner)",
+     "new": "catch_up = ignore"
+    }
+   ]
+  },
+  {
+   "name": "a response does not wait for the work",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "  | response ->\n    Request.Private.catch_up req;\n",
+     "new": "  | response ->\n"
+    }
+   ]
+  },
+  {
+   "name": "an exception does not wait for the work",
+   "edits": [
+    {
+     "file": "lib/owner.ml",
+     "old": "    let backtrace = Printexc.get_raw_backtrace () in\n    Request.Private.catch_up req;\n",
+     "new": "    let backtrace = Printexc.get_raw_backtrace () in\n"
+    }
+   ]
+  },
+  {
+   "name": "what is taken away is there again",
+   "edits": [
+    {
+     "file": "lib/provided.ml",
+     "old": "| None -> fun () -> Eio.Fiber.without_binding key fn",
+     "new": "| None -> fn"
+    }
+   ]
+  },
+  {
+   "name": "a new domain records nothing",
+   "edits": [
+    {
+     "file": "lib/another_domain.ml",
+     "old": "    Printexc.record_backtrace are_recorded;\n",
+     "new": "    ignore are_recorded;\n"
+    }
+   ]
+  },
+  {
+   "name": "a few large buffers only",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": "let min_spare_buffers = 64",
+     "new": "let min_spare_buffers = 16"
+    }
+   ]
+  },
+  {
+   "name": "no more small ones than large ones",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": " || buffers * size < max_spare_bytes",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "a buffer that just fits is too small",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": "room <= size",
+     "new": "room < size"
+    }
+   ]
+  },
+  {
+   "name": "no buffer is used again",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": "if has_room kind then Stack.push buffer kind.spare",
+     "new": "ignore (has_room kind)"
+    }
+   ]
+  },
+  {
+   "name": "all buffers are kept",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": "if has_room kind then Stack.push buffer kind.spare",
+     "new": "ignore (has_room kind); Stack.push buffer kind.spare"
+    }
+   ]
+  },
+  {
+   "name": "an exception loses the buffer",
+   "edits": [
+    {
+     "file": "lib/http/slices.ml",
+     "old": "  Fun.protect\n    (fun () -> fn buffer)\n    ~finally:(fun () -> if has_room kind then Stack.push buffer kind.spare)",
+     "new": "  let result = fn buffer in\n  if has_room kind then Stack.push buffer kind.spare;\n  result"
+    }
+   ]
+  },
+  {
+   "name": "room for the longest piece only",
+   "edits": [
+    {
+     "file": "lib/http/output.ml",
+     "old": "(fun sum piece -> sum + String.length piece) 0 pieces",
+     "new": "(fun sum piece -> max sum (String.length piece)) 0 pieces"
+    }
+   ]
+  },
+  {
+   "name": "no room for the last frame",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "t.senders (waiting t) + Frame.header_size + least_room",
+     "new": "t.senders (waiting t)"
+    }
+   ]
+  },
+  {
+   "name": "no room for what is added",
+   "edits": [
+    {
+     "file": "lib/http/outbox.ml",
+     "old": "t.senders (waiting t) + Frame.header_size",
+     "new": "(ignore (waiting t); t.senders) 0 + Frame.header_size"
+    }
+   ]
+  },
+  {
+   "name": "a quote in quotes is plain",
+   "edits": [
+    {
+     "file": "lib/log_text.ml",
+     "old": "  | '\"' | '\\\\' -> not in_quotes\n",
+     "new": "  | '\"' | '\\\\' -> ignore in_quotes; true\n"
+    }
+   ]
+  },
+  {
+   "name": "DEL is plain",
+   "edits": [
+    {
+     "file": "lib/log_text.ml",
+     "old": "char <= '~'",
+     "new": "char <= '\\127'"
+    }
+   ]
+  },
+  {
+   "name": "nothing follows an odd character",
+   "edits": [
+    {
+     "file": "lib/log_text.ml",
+     "old": "      from (i + Uchar.utf_decode_length decoded)\n",
+     "new": "      ignore from\n"
+    }
+   ]
+  },
+  {
+   "name": "the bytes of an address from behind",
+   "edits": [
+    {
+     "file": "lib/ip.ml",
+     "old": "[ byte 0; byte 1; byte 2; byte 3 ]",
+     "new": "[ byte 3; byte 2; byte 1; byte 0 ]"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,131 @@
+{
+ "programs": {
+  "lib/client/names.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/dial.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ],
+  "lib/client/connections.ml": [
+   [
+    "test/kirin_client/test_kirin_client.exe"
+   ]
+  ]
+ },
+ "bugs": [
+  {
+   "name": "names: each request has a look-up of its own",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "  match Hashtbl.find_opt t.open_questions name with\n",
+     "new": "  match Hashtbl.find_opt t.open_questions (name ^ \" \") with\n"
+    }
+   ]
+  },
+  {
+   "name": "names: also what nobody wants any more",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "if question.asking > 0 then ask t question",
+     "new": "if question.asking >= 0 then ask t question"
+    }
+   ]
+  },
+  {
+   "name": "names: one more at the same time",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "let most_at_once = 64",
+     "new": "let most_at_once = 65"
+    }
+   ]
+  },
+  {
+   "name": "names: one less at the same time",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "let most_at_once = 64",
+     "new": "let most_at_once = 63"
+    }
+   ]
+  },
+  {
+   "name": "names: the answer stays for good",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "    Hashtbl.remove t.open_questions question.name)",
+     "new": "    ignore question.name)"
+    }
+   ]
+  },
+  {
+   "name": "names: forgotten before the answer is there",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "    Eio.Semaphore.acquire places;\n    Fun.protect",
+     "new": "    Eio.Semaphore.acquire places;\n    Hashtbl.remove t.open_questions question.name;\n    Fun.protect"
+    }
+   ]
+  },
+  {
+   "name": "names: who leaves still counts",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "      ~finally:(fun () -> question.asking <- question.asking - 1)",
+     "new": "      ~finally:(fun () -> question.asking <- question.asking - 0)"
+    }
+   ]
+  },
+  {
+   "name": "names: a place is gone after an exception or the end",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "    Fun.protect\n      (fun () -> if question.asking > 0 then ask t question)\n      ~finally:(fun () -> Eio.Semaphore.release places);",
+     "new": "    if question.asking > 0 then ask t question;\n    Eio.Semaphore.release places;"
+    }
+   ]
+  },
+  {
+   "name": "names: an exception is no address",
+   "edits": [
+    {
+     "file": "lib/client/names.ml",
+     "old": "    | exception exn -> Error (exn, Printexc.get_raw_backtrace ())",
+     "new": "    | exception Exit -> Ok []\n    | exception exn -> Error (exn, Printexc.get_raw_backtrace ())"
+    }
+   ]
+  },
+  {
+   "name": "client: a Cancelled of the look-up ends the client",
+   "edits": [
+    {
+     "file": "lib/client/connections.ml",
+     "old": "  | exception exn ->\n    let backtrace = Printexc.get_raw_backtrace () in\n    Eio.Fiber.check ();\n    finish (Raised (exn, backtrace))",
+     "new": "  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn\n  | exception exn ->\n    let backtrace = Printexc.get_raw_backtrace () in\n    finish (Raised (exn, backtrace))"
+    }
+   ]
+  },
+  {
+   "name": "client: a Cancelled of the connection ends the client",
+   "edits": [
+    {
+     "file": "lib/client/dial.ml",
+     "old": "  | exception exn ->\n    Eio.Fiber.check ();\n    Error (Error.Cannot_connect exn)",
+     "new": "  | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn\n  | exception exn -> Error (Error.Cannot_connect exn)"
+    }
+   ]
+  }
+ ]
+}
