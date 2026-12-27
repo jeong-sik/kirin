@@ -1,5 +1,5 @@
-(** Schemas that nobody has chosen, and values that fit most of them more or less, for
-    [test_api_qcheck.ml]. *)
+(** Schemas that nobody has chosen, and values that fit what a document says about them more
+    or less, for [test_api_qcheck.ml]. *)
 
 module Schema = Kirin.Schema
 module Gen = QCheck2.Gen
@@ -10,7 +10,7 @@ type json = Yojson.Safe.t
 
 type need = Required | With_default | Optional
 
-(** What a schema is made of, for a generator of its values. *)
+(** What a schema is made of. *)
 type shape =
   | Text of { min_length : int option; max_length : int option; pattern : string option }
   | Int of { minimum : int option; maximum : int option; multiple_of : int option }
@@ -19,6 +19,7 @@ type shape =
   | Enum of string list
   | Const of Schema.constant
   | Json
+  | File  (** Only a form can have one. *)
   | List of { min_items : int option; max_items : int option; unique_items : bool; item : shape }
   | Nullable of shape
   | Object of { additional : bool; members : member list }
@@ -51,6 +52,7 @@ let rec schema_of fresh shape : unit Schema.t =
   | Enum names -> Schema.enum (List.map (fun name -> (name, ())) names)
   | Const constant -> Schema.const constant
   | Json -> ignoring Schema.json
+  | File -> ignoring Schema.file
   | List { min_items; max_items; unique_items; item } ->
     ignoring (Schema.list ?min_items ?max_items ~unique_items (schema_of fresh item))
   | Nullable shape -> ignoring (Schema.nullable (schema_of fresh shape))
@@ -121,6 +123,8 @@ let simple =
   and const = map (fun constant -> Const constant) (one_of [ `String "a"; `Int 2; `Bool true ]) in
   oneof [ text; int; float; pure Bool; enum; const ]
 
+let named shape = Gen.map (fun shape -> Named shape) shape
+
 let list_of item =
   let open Gen in
   let* min_items, max_items = limits 0 2 in
@@ -138,17 +142,19 @@ let members_of shape =
   let* names = one_of [ []; [ "a" ]; [ "a"; "b" ]; [ "a"; "b"; "c" ] ] in
   all (List.map member names)
 
+let object_of member =
+  let open Gen in
+  let+ additional = bool
+  and+ members = members_of member in
+  Object { additional; members }
+
 (** Everything that JSON can have, in so many levels. *)
 let rec shape depth =
   if depth = 0 then simple
   else
     let open Gen in
     let inner = shape (depth - 1) in
-    let obj =
-      let+ additional = bool
-      and+ members = members_of inner in
-      Object { additional; members }
-    and tagged =
+    let tagged =
       let+ one = members_of inner
       and+ other = members_of inner in
       Tagged [ ("one", one); ("other", other) ]
@@ -158,15 +164,17 @@ let rec shape depth =
         simple;
         pure Json;
         list_of inner;
-        obj;
+        object_of inner;
         tagged;
         map2 (fun one other -> Any_of [ one; other ]) inner inner;
         map (fun shape -> Nullable shape) inner;
-        map (fun shape -> Named shape) inner;
+        named inner;
         map (fun shape -> Tree shape) inner;
       ]
 
 (** {1 Values} *)
+
+let texts : json list = List.map (fun text -> `String text) [ "a"; "ab"; "abb"; "가나"; "7"; "" ]
 
 (* Of every kind, to stand where another one is asked for. *)
 let anything : json list =
@@ -175,48 +183,48 @@ let anything : json list =
     `List [ `Int 3; `Float 3. ]; `Assoc []; `Assoc [ ("a", `String "a"); ("b", `Int 7) ];
   ]
 
-(** Mostly of the kind that the shape asks for, whatever its limits are. *)
-let rec value shape : json Gen.t =
+(* With so many lists and objects in each other. What contains itself has to end. *)
+let rec value_within depth document schema : json Gen.t =
   let open Gen in
-  let of_its_kind =
-    match shape with
-    | Text _ -> map (fun text -> `String text) (one_of [ "a"; "ab"; "abb"; "가나"; "7"; "" ])
-    | Int _ -> oneof [ map (fun n -> `Int n) (int_range (-3) 7); one_of [ `Float 2.; `Float 2.5 ] ]
-    | Float _ -> one_of [ `Int 2; `Int 3; `Int 4; `Float (-2.5); `Float 1.5; `Float 2. ]
-    | Bool -> map (fun value -> `Bool value) bool
-    | Enum names -> map (fun name -> `String name) (one_of names)
-    | Const constant -> pure (constant :> json)
-    | Json -> one_of anything
-    | List { item; _ } -> map (fun items -> `List items) (list_size (int_range 0 3) (value item))
-    | Nullable shape -> oneof [ pure `Null; value shape; value shape ]
-    | Object { members; _ } -> map (fun members -> `Assoc members) (values members)
-    | Tagged cases ->
-      let* name, members = one_of cases in
-      map (fun members -> `Assoc ((tag, `String name) :: members)) (values members)
-    | Any_of shapes -> oneof (List.map value shapes)
-    | Named shape -> value shape
-    | Tree shape ->
-      let rec tree depth =
-        let below = if depth = 0 then pure [] else list_size (int_range 0 2) (tree (depth - 1)) in
-        map2
-          (fun value children -> `Assoc [ ("value", value); ("children", `List children) ])
-          (value shape) below
-      in
-      tree 2
+  let schema = Json_schema.resolved document schema in
+  let of_type = function
+    | "null" -> pure `Null
+    | "boolean" -> map (fun value -> `Bool value) bool
+    | "integer" -> oneof [ map (fun n -> `Int n) (int_range (-3) 7); one_of [ `Float 2.; `Float 2.5 ] ]
+    | "number" -> one_of [ `Int 2; `Int 3; `Int 4; `Float (-2.5); `Float 1.5; `Float 2. ]
+    | "string" -> one_of texts
+    | "array" when depth <= 0 -> pure (`List [])
+    | "array" ->
+      let item = value_within (depth - 1) document (Json_schema.at [ "items" ] schema) in
+      map (fun items -> `List items) (list_size (int_range 0 3) item)
+    | "object" -> map (fun members -> `Assoc members) (members_within (depth - 1) document schema)
+    | name -> failwith (name ^ " is no type")
   in
-  oneof (one_of anything :: List.init 15 (fun _ -> of_its_kind))
+  let mostly of_its_kind = oneof (one_of anything :: List.init 7 (fun _ -> of_its_kind)) in
+  let rule name = Option.map (fun rule -> (name, rule)) (Json_schema.find name schema) in
+  match List.find_map rule [ "const"; "enum"; "anyOf"; "oneOf"; "contentMediaType"; "type" ] with
+  | None -> one_of anything
+  | Some ("const", value) -> mostly (pure value)
+  | Some ("enum", `List allowed) -> mostly (one_of allowed)
+  | Some (("anyOf" | "oneOf"), `List schemas) ->
+    mostly (oneof (List.map (value_within depth document) schemas))
+  (* A file is bytes, and nothing else can be one. *)
+  | Some ("contentMediaType", _) -> one_of texts
+  | Some ("type", `String name) -> mostly (of_type name)
+  | Some (name, rule) -> failwith (name ^ " is " ^ Yojson.Safe.to_string rule)
 
 (* Sometimes one is missing, and sometimes there is one that nobody has declared. *)
-and values members =
+and members_within depth document schema =
   let open Gen in
-  let one { name; need; shape } =
-    let* is_there =
-      match need with
-      | Required -> map (fun n -> n > 0) (int_range 0 9)
-      | With_default | Optional -> bool
-    in
-    if is_there then map (fun value -> [ (name, value) ]) (value shape) else pure []
+  let one (name, is_required, schema) =
+    let* is_there = if is_required then map (fun n -> n > 0) (int_range 0 9) else bool in
+    if is_there then map (fun value -> [ (name, value) ]) (value_within depth document schema)
+    else pure []
   in
-  let+ members = all (List.map one members)
+  let+ members = all (List.map one (Json_schema.properties schema))
   and+ others = one_of [ []; []; []; []; [ ("other", `Int 7) ] ] in
   List.concat members @ others
+
+(** What a client can make that has nothing but the document. Most values are of the kind that
+    [schema] asks for, whatever its limits are. *)
+let value document schema = value_within 4 document schema

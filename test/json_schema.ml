@@ -26,6 +26,23 @@ let resolve document reference =
   | "#" :: path -> at path document
   | _ -> failwith (reference ^ " is not in the document")
 
+(** What a [$ref] stands for, and everything else as it is. *)
+let rec resolved document value =
+  match find "$ref" value with
+  | Some (`String reference) -> resolved document (resolve document reference)
+  | Some _ | None -> value
+
+(** What the schema of an object says about its members: the name of each, whether it has to
+    be there, and its schema. *)
+let properties schema =
+  let required =
+    match find "required" schema with Some (`List names) -> names | Some _ | None -> []
+  in
+  match find "properties" schema with
+  | Some (`Assoc properties) ->
+    List.map (fun (name, schema) -> (name, List.mem (`String name) required, schema)) properties
+  | Some _ | None -> []
+
 (** All members of all objects, however deep. *)
 let rec members (value : json) =
   match value with
@@ -115,7 +132,7 @@ and holds document keywords keyword (rule : json) (value : json) =
     | None, _ -> failwith "a limit is a number"
   in
   match keyword, rule with
-  | "description", `String _ -> true
+  | ("description" | "contentMediaType"), `String _ -> true
   | "$ref", `String reference -> is_valid (resolve document reference) value
   | "type", `String name -> has_type name value
   | "const", _ -> same rule value
