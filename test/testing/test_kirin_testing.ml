@@ -2,6 +2,7 @@ let () =
   Alcotest.run "Kirin_testing"
     [
       "Run", Test_run.tests;
+      "Time", Test_time.tests;
       "Network", Test_network.tests;
       "By_hand", Test_by_hand.tests;
       "Stop", Test_stop.tests;

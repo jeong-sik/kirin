@@ -41,8 +41,9 @@ type t
 
     {b Time} begins at [now] (default: 2000-01-01 00:00 UTC), and goes on when everybody
     waits. So a test of a limit takes no time, however long the limit is.
-    {!Kirin.Time_compat} has this time as well while [fn] runs. It is one for the whole
-    program, so two [run] at the same time, in two domains, would disturb each other.
+    {!Kirin.Time_compat} has this time as well while [fn] runs, and then again the one that
+    it had before. It is one for the whole program, so two [run] at the same time, in two
+    domains, would disturb each other.
 
     {b The end.} When [fn] returns, what still runs is cancelled: the servers, and all that
     was started in {!switch}. When [fn] raises, [run] raises the same. When something in
@@ -52,7 +53,8 @@ type t
 
     {b A test that would never end fails.} When somebody waits for something that does not
     come, the clock goes on. When it has gone on for a week, and the test itself was not in
-    {!sleep}, [run] raises [Failure].
+    {!sleep}, [run] raises [Failure]. It does so as well when the test is over and something
+    waits for ever that cannot be cancelled.
 
     {b Nothing comes from outside.} Eio has no files, sockets, processes and threads here.
     There are none in {!env}, and [Eio_unix.sleep] and [Eio_unix.run_in_systhread] raise
@@ -91,8 +93,24 @@ val create :
 val now : t -> float
 
 (** [sleep t seconds] waits. In {!run}, everything that was due until then has happened
-    when it returns: [sleep t 0.] is enough to see what a server does after its response. *)
+    when it returns, on both clocks of {!env}: [sleep t 0.] is enough to see what a server
+    does after its response. With {!create} it does nothing but wait. *)
 val sleep : t -> float -> unit
+
+(** [wait_until t condition] returns when [condition ()] is [true], such as when a job of the
+    application is done. It works with {!create} too.
+
+    Take it instead of a loop. A loop with {!sleep} never ends when nothing comes, because a
+    test may sleep as long as it wants to. In one with [Eio.Fiber.yield] the clock of {!run}
+    stands still.
+
+    It looks at once, then when everything is done that needs no time, and then again after
+    every ten-thousandth of [within], but not more often than every thousandth of a second.
+    So the clock can have gone on for as much longer than it had to.
+
+    @param within how many seconds this may take (default: 60).
+    @raise Failure if [condition ()] is still [false] then. *)
+val wait_until : ?within:float -> t -> (unit -> bool) -> unit
 
 (** {1 Servers} *)
 

@@ -13,6 +13,33 @@ let create ~sw ~env () = Hosts.create ~sw (Event_loop.time_of env)
 let now t = Eio.Time.now (Hosts.time t).clock
 let sleep t seconds = (Hosts.time t).sleep seconds
 
+(* How often [wait_until] looks, unless that would be more often than every
+   [shortest_pause] seconds. *)
+let looks = 10_000.
+let shortest_pause = 0.001
+
+let wait_until ?(within = 60.) t condition =
+  let { Event_loop.mono_clock; _ } = Hosts.time t in
+  let start = Eio.Time.Mono.now mono_clock in
+  let seconds_left () =
+    let passed = Mtime.span start (Eio.Time.Mono.now mono_clock) in
+    within -. (Mtime.Span.to_float_ns passed /. Mtime.Span.(to_float_ns s))
+  in
+  let rec look_every pause =
+    let left = seconds_left () in
+    if left <= 0. then
+      failwith
+        (Printf.sprintf "Kirin_testing.wait_until: the condition is still false after %g seconds"
+           within);
+    sleep t (Float.min pause left);
+    if not (condition ()) then look_every pause
+  in
+  if not (condition ()) then begin
+    (* What needs no time is done afterwards. *)
+    sleep t 0.;
+    if not (condition ()) then look_every (Float.max shortest_pause (within /. looks))
+  end
+
 (* A line for each request would hide what goes wrong. *)
 let default_config = { Kirin.Server.default_config with on_finished = ignore }
 

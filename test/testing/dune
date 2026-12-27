@@ -2,7 +2,7 @@
 (test
  (name test_kirin_testing)
  (package kirin-testing)
- (modules test_kirin_testing test_run test_network test_by_hand test_stop test_visitor
-  test_websocket test_connection test_create test_documents)
+ (modules test_kirin_testing test_run test_time test_network test_by_hand
+  test_stop test_visitor test_websocket test_connection test_create test_documents)
  (libraries kirin kirin.auth kirin-client kirin-db kirin.http kirin-testing kirin-tls
   test_served alcotest caqti-driver-sqlite3 cstruct eio eio.unix eio_main fmt http tls unix))
