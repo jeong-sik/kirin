@@ -136,7 +136,8 @@ val default_config : config
   error, `Kirin.Server.Cannot_listen`.
 - `domains`: how many cores run handlers. With more than one, two handlers can run
   at the very same time, and what they share needs a lock, every `ref` and
-  `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared.
+  `Hashtbl` included. `Kirin.Db`, `Kirin.Pool` and `Kirin.Hub` may be shared. See
+  [Several Domains](#several-domains).
 - `max_connections`: at the limit new clients wait. For many WebSockets or event streams,
   `max_requests` has to go up with it.
 - `max_requests` and `max_unsent`: see [Too Much to Do](#too-much-to-do).
@@ -397,6 +398,68 @@ let serve () =
 
 With four workers, Prometheus asks 9101 to 9104, and a query with `sum` adds them up. One
 process with several `domains` has one set of numbers and needs none of this.
+
+### Several Domains
+
+A domain of OCaml has one core. Its handlers take turns, so a `ref` or a `Hashtbl` that they
+share needs no lock, but while one of them computes, all others wait. Within one process there
+are two ways to use more cores.
+
+With `domains` above 1, several of them take connections and run handlers. That is for a
+program whose state is in its database, or has locks:
+
+```ocaml
+let () = Kirin.start ~config:{ Kirin.default_config with domains = 4 } routes
+```
+
+`Kirin.Owner` is for a program with state that belongs to one domain, such as a game, or
+something with a queue and timers of its own. The state stays where it is, the server runs in
+another domain, and handlers send there what needs the state:
+
+```ocaml
+let () =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let owner = Kirin.Owner.here ~sw in
+  let rooms = Hashtbl.create 16 in
+  let room req =
+    let name = Kirin.param "name" req in
+    match Kirin.Owner.run owner (fun () -> Hashtbl.find_opt rooms name) with
+    | Some people -> Kirin.json (`Int people)
+    | None -> Kirin.not_found ()
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () -> count_people rooms);
+  Eio.Domain_manager.run (Eio.Stdenv.domain_mgr env) (fun () ->
+    Eio.Switch.run (fun sw ->
+      Kirin.run ~sw ~env (Kirin.router [ Kirin.get "/rooms/:name" room; health ])))
+```
+
+While `count_people` computes, a question about a room waits, and the health check does not.
+
+- `run owner fn` returns what `fn` returns, and raises what it raises. `fn` has a fiber of its
+  own at the owner, so it may wait there, and others go on meanwhile. Nobody comes in between
+  as long as it does not wait, so a few lines without Eio need no lock.
+- What comes back is used in two domains. It has to be a value that nobody changes any more,
+  and not the table itself.
+- When the client leaves, or the time of the request is over, `fn` is cancelled. If it has not
+  begun, it never does.
+- Every call wakes the other domain. One that gets all that a request needs costs less than
+  ten.
+
+`Kirin.Owner.handler` sends whole handlers there, for routes that use the state everywhere:
+
+```ocaml
+let app owner =
+  Kirin.router
+    (Kirin.get "/assets/*" assets
+     :: Kirin.through [ Kirin.Owner.handler owner ] routes_with_state)
+```
+
+- The body is read before, so all of it is in memory.
+- A stream runs at the owner too, and its pieces go to the client through the domain of the
+  connection.
+- A WebSocket stays with its connection. Its handler calls `Kirin.Owner.run` for each message
+  that needs the state; around it, `Kirin.Owner.handler` is a 500.
 
 ### Limits
 
@@ -1592,7 +1655,8 @@ let app = Kirin.provide language language_of @@ Kirin.router routes
 ```
 
 The value is there in handlers, in the function of a stream or an upgrade, in
-`Request.fork` and in `Request.background`. It is not there in another domain.
+`Request.fork` and in `Request.background`. In another domain it is there inside of
+[`Kirin.Owner`](#several-domains) only.
 `Eio.Fiber.get` works only inside of an event loop, so a test of `greeting` needs one.
 
 ### CORS
@@ -4541,7 +4605,8 @@ let sales ~env orders _ =
   `Domain.recommended_domain_count ()`. OCaml stops all domains at once to clean up memory,
   and one that has no core of its own keeps the others waiting.
 - Give the computation values, not the request, a connection or a switch: those belong to
-  the domain of the handler.
+  the domain of the handler. When it needs state that all handlers use, it is the server that
+  can go elsewhere, see [Several Domains](#several-domains).
 - Each call starts a domain and ends it, which took 0.2 to 1.2 milliseconds on the same
   machines. So leave a shorter computation where it is. If there are many of them,
   `Eio.Executor_pool` has domains that stay. In it a computation goes on to its end when

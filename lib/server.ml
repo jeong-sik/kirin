@@ -133,10 +133,12 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
     | `With_tls -> Option.is_some tls
     | `Always -> true
   in
+  (* Around all that uses it. *)
+  Calls.with_here @@ fun home ->
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
     let respond exchange request =
-      let req = Request.of_connection ~server ~exchange request in
+      let req = Request.of_connection ~server ~exchange ~home request in
       Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
     in
     Connection.share ~sw ~limits ~load ~leaving ~clock ~mono_clock ?secure:tls ~http2

@@ -315,6 +315,7 @@ module Logger = Logger
 module Finished = Finished
 module Cluster = Cluster
 module Schedule = Schedule
+module Owner = Owner
 module Health = Health
 module Metrics = Metrics
 module Db = Db

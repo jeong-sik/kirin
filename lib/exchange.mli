@@ -23,6 +23,9 @@ val inside : t -> (unit -> 'a) -> 'a
     loop. *)
 val current : unit -> t option
 
+(** [carried fn] is [fn], {!inside} what is {!current} here, wherever it is called. *)
+val carried : (unit -> 'a) -> unit -> 'a
+
 (** [refused t why] writes down for the line about the request what the client has done
     wrong, or that the server had too much to do. The beginning of a long text is kept. *)
 val refused : t option -> string -> unit

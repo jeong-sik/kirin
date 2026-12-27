@@ -328,6 +328,12 @@
  (libraries kirin alcotest test_client test_frames test_served unix))
 
 (test
+ (name test_owner)
+ (modules test_owner stream_body)
+ (libraries kirin kirin_http alcotest eio eio.unix eio_main test_responses test_served
+  unix))
+
+(test
  (name test_server_load)
  (modules test_server_load)
  (libraries kirin kirin_client alcotest eio eio_main fmt http test_client test_responses

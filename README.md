@@ -31,7 +31,7 @@ let () = Kirin.start ~port:8000
 - **Errors in one place** - A handler returns a problem (RFC 9457), and one function decides how all of them look
 - **Typed input** - One declaration reads JSON, forms and query strings into OCaml values
 - **Middleware composition** - `@@` operator for chaining
-- **Several cores** - `domains = 4` runs handlers on four cores of one process
+- **Several cores** - `domains = 4` runs handlers on four cores of one process, and `Kirin.Owner` lets a program keep its state on one of them without locks
 - **Limits** - For each client, and for all of them together: who reads nothing has to go before anybody is refused
 - **Stopping in order** - After SIGTERM running requests end, then the program cleans up
 - **Logs, metrics and traces** - One line about each request, one id in all that is written for it, numbers for Prometheus, spans for OpenTelemetry
@@ -264,6 +264,7 @@ let () =
   wrong.
 - One core runs the handlers. `{ Kirin.default_config with domains = 4 }` takes
   more. Handlers then run at the very same time, and what they share needs a lock.
+  `Kirin.Owner` is for [state that stays on one core](./docs/API.md#several-domains).
 - `~tls:(Kirin_tls.server certificate)` is HTTPS, and HTTP/2 for clients that can:
   [API.md](./docs/API.md#https).
 - SIGTERM and Ctrl-C stop it. Running requests get their responses, WebSockets and
