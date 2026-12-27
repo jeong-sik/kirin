@@ -40,6 +40,15 @@ let events _ =
 
 let echo req = Kirin.text (Kirin.body req)
 
+(* h2spec sends a request, and then a frame that is wrong as long as the stream is open. An
+   answer before that frame would end the stream, and frames for a stream that has just ended
+   are harmless (RFC 9113, section 5.1). *)
+let after_a_moment handler req =
+  sleep 0.05;
+  handler req
+
+let hello _ = Kirin.text "hello, world"
+
 (* Nothing else happens in its domain meanwhile. *)
 let compute _ = Unix.sleepf 1.; Kirin.text "done"
 
@@ -56,8 +65,9 @@ let routes owner =
   Kirin.router
     (pages
      @ [
-         Kirin.get "/" (fun _ -> Kirin.text "hello, world");
-         Kirin.post "/" echo;
+         Kirin.get "/" hello;
+         Kirin.get "/h2spec" (after_a_moment hello);
+         Kirin.post "/h2spec" (after_a_moment echo);
          Kirin.get "/header/:name" read_header;
          Kirin.get "/listeners" (fun _ -> Kirin.text (string_of_int (Atomic.get listeners)));
          Kirin.get "/slow" (fun _ -> sleep 1.; Kirin.text "done");

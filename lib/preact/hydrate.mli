@@ -12,7 +12,6 @@ type options = {
   signals_data : (string * Yojson.Safe.t) list;
 }
 val default_options : options
-val escape_json : string -> string
 val serialize_data : Yojson.Safe.t -> string
 val data_script : Yojson.Safe.t option -> string
 val signals_script : (string * Yojson.Safe.t) list -> string

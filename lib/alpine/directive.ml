@@ -178,59 +178,61 @@ let modifier_to_string = function
 
 (** {1 Rendering} *)
 
+let written name value = Printf.sprintf "%s=\"%s\"" name (Kirin.Template.html_escape value)
+
 (** Render directive to HTML attribute *)
 let to_attribute = function
-  | Data expr -> Printf.sprintf "x-data=\"%s\"" expr
-  | Init expr -> Printf.sprintf "x-init=\"%s\"" expr
-  | Show expr -> Printf.sprintf "x-show=\"%s\"" expr
-  | If expr -> Printf.sprintf "x-if=\"%s\"" expr
+  | Data expr -> written "x-data" expr
+  | Init expr -> written "x-init" expr
+  | Show expr -> written "x-show" expr
+  | If expr -> written "x-if" expr
   | Bind { attribute; expression } ->
-    Printf.sprintf "x-bind:%s=\"%s\"" attribute expression
+    written ("x-bind:" ^ attribute) expression
   | On { event_name; handler; modifiers } ->
     let mods = match modifiers with
       | [] -> ""
       | ms -> "." ^ (String.concat "." (List.map modifier_to_string ms))
     in
-    Printf.sprintf "x-on:%s%s=\"%s\"" event_name mods handler
-  | Text expr -> Printf.sprintf "x-text=\"%s\"" expr
-  | Html expr -> Printf.sprintf "x-html=\"%s\"" expr
-  | Model expr -> Printf.sprintf "x-model=\"%s\"" expr
-  | ModelNumber expr -> Printf.sprintf "x-model.number=\"%s\"" expr
-  | ModelDebounce (expr, ms) -> Printf.sprintf "x-model.debounce.%dms=\"%s\"" ms expr
+    written ("x-on:" ^ event_name ^ mods) handler
+  | Text expr -> written "x-text" expr
+  | Html expr -> written "x-html" expr
+  | Model expr -> written "x-model" expr
+  | ModelNumber expr -> written "x-model.number" expr
+  | ModelDebounce (expr, ms) -> written (Printf.sprintf "x-model.debounce.%dms" ms) expr
   | For { item; index; items } ->
     let iter = match index with
       | Some i -> Printf.sprintf "(%s, %s)" item i
       | None -> item
     in
-    Printf.sprintf "x-for=\"%s in %s\"" iter items
+    written "x-for" (Printf.sprintf "%s in %s" iter items)
   | Transition None -> "x-transition"
   | Transition (Some config) ->
     let parts = [
-      Option.map (fun v -> Printf.sprintf "x-transition:enter=\"%s\"" v) config.enter;
-      Option.map (fun v -> Printf.sprintf "x-transition:enter-start=\"%s\"" v) config.enter_start;
-      Option.map (fun v -> Printf.sprintf "x-transition:enter-end=\"%s\"" v) config.enter_end;
-      Option.map (fun v -> Printf.sprintf "x-transition:leave=\"%s\"" v) config.leave;
-      Option.map (fun v -> Printf.sprintf "x-transition:leave-start=\"%s\"" v) config.leave_start;
-      Option.map (fun v -> Printf.sprintf "x-transition:leave-end=\"%s\"" v) config.leave_end;
+      Option.map (written "x-transition:enter") config.enter;
+      Option.map (written "x-transition:enter-start") config.enter_start;
+      Option.map (written "x-transition:enter-end") config.enter_end;
+      Option.map (written "x-transition:leave") config.leave;
+      Option.map (written "x-transition:leave-start") config.leave_start;
+      Option.map (written "x-transition:leave-end") config.leave_end;
     ] |> List.filter_map Fun.id in
     String.concat " " parts
-  | Effect expr -> Printf.sprintf "x-effect=\"%s\"" expr
-  | Ref name -> Printf.sprintf "x-ref=\"%s\"" name
+  | Effect expr -> written "x-effect" expr
+  | Ref name -> written "x-ref" name
   | Cloak -> "x-cloak"
   | Ignore -> "x-ignore"
-  | Id names -> Printf.sprintf "x-id=\"%s\"" names
-  | Teleport selector -> Printf.sprintf "x-teleport=\"%s\"" selector
+  | Id names -> written "x-id" names
+  | Teleport selector -> written "x-teleport" selector
 
 (** Render shorthand syntax *)
 let to_shorthand = function
   | Bind { attribute; expression } ->
-    Printf.sprintf ":%s=\"%s\"" attribute expression
+    written (":" ^ attribute) expression
   | On { event_name; handler; modifiers } ->
     let mods = match modifiers with
       | [] -> ""
       | ms -> "." ^ (String.concat "." (List.map modifier_to_string ms))
     in
-    Printf.sprintf "@%s%s=\"%s\"" event_name mods handler
+    written ("@" ^ event_name ^ mods) handler
   | d -> to_attribute d
 
 (** {1 Serialization} *)

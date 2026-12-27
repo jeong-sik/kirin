@@ -5,18 +5,21 @@ This example demonstrates how to build a **Relay-compliant GraphQL Server** with
 ## 1. Backend (Kirin)
 
 The backend implements the Relay Server Specification:
-- **Global Object Identification**: `to_global_id` / `from_global_id`
+- **Global Object Identification**: `to_global_id` / `from_global_id`, and the field
+  `node(id: ID!)` that finds an object by its id
 - **Connections**: Cursor-based pagination (`first`, `after`, `pageInfo`)
-- **Node Interface**: (Partially supported, experimental)
 
 ### Run Server
 
 ```bash
 cd kirin
 dune exec ./main.exe
-# Server running at http://localhost:9000
-# GraphQL Endpoint: http://localhost:9000/graphql
-# Playground: http://localhost:9000/graphql
+# The server answers at http://localhost:9000/graphql
+```
+
+```bash
+curl localhost:9000/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "{ users(first: 2) { edges { node { id name } } } }"}'
 ```
 
 ## 2. Frontend (ReScript + Relay)

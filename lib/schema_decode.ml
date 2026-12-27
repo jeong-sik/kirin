@@ -229,7 +229,6 @@ let all_distinct mode items =
   let _, distinct, _ =
     List.fold_left
       (fun (index, distinct, before) item ->
-        let item = match item with Value value -> Value (canonical value) | Text _ | Upload _ -> item in
         if Items.mem item before then begin
           report (enter (Index index) mode) Duplicate_item;
           (index + 1, false, before)
@@ -249,20 +248,28 @@ let only_known mode names members =
       end)
     true members
 
-(* Whether [null] is a value of the schema. *)
-let rec has_null : type a. a t -> bool = function
-  | Nullable _ -> true
-  | Map (_, schema) -> has_null schema
-  | Any_of { schemas; _ } -> List.exists has_null schemas
-  | Recursive node -> has_null (body_of node)
-  | Text _ | Int _ | Float _ | Bool | Enum _ | Constant _ | Raw | File | List _ | Record _ | Tagged _ -> false
+let as_text = function
+  | Upload { content_type = Some content_type; content; filename = _ }
+    when String.equal (Header_value.main content_type) Schema_parts.plain_type ->
+    Text content
+  | single -> single
 
-(* What was sent for a field that may be missing. A browser sends an empty text
-   for an input that nobody filled in. That is the [null] of a schema that has
-   one, and nothing for any other. *)
-let filled_in name schema found =
+(* What was sent for a field. A script can say that a part of a form is a text only
+   with a [Blob], and a part that is one has the name of a file. So it is a text where
+   the schema has no place for a file. *)
+let sent name schema found =
+  let is_upload = function Upload _ -> true | Text _ | Value _ -> false in
   match Names.find_opt name found with
-  | Some (Entries [ Text "" ]) when not (has_null schema) -> None
+  | Some (Entries entries) when List.exists is_upload entries && not (Schema_parts.has_file schema) ->
+    Some (Entries (List.map as_text entries))
+  | sent -> sent
+
+(* The same for a field that may be missing. A browser sends an empty text for an
+   input that nobody filled in. That is the [null] of a schema that has one, and
+   nothing for any other. *)
+let filled_in name schema found =
+  match sent name schema found with
+  | Some (Entries [ Text "" ]) when not (Schema_parts.has_null schema) -> None
   | sent -> sent
 
 let rec read : type a. mode -> a t -> input -> a option =
@@ -291,7 +298,7 @@ let rec read : type a. mode -> a t -> input -> a option =
   | List { counts; distinct; item } ->
     let* items = items mode input in
     let count = check mode counts (List.length items) in
-    let distinct = (not distinct) || all_distinct mode items in
+    let distinct = (not distinct) || all_distinct mode (List.map (json_value item) items) in
     let* values = read_items mode item items in
     if Option.is_some count && distinct then Some values else None
   | Nullable schema ->
@@ -330,6 +337,31 @@ let rec read : type a. mode -> a t -> input -> a option =
           seen.results <- Result_of (node.id, result) :: seen.results;
           result))
 
+(* An item as the JSON value that its schema reads, to compare it with the others: [2] and
+   [02] in a form are the same number. A text that the schema cannot read stays a text. *)
+and json_value : type a. a t -> single -> single =
+ fun schema item ->
+  match item with
+  | Value value -> Value (canonical value)
+  | Text _ | Upload _ ->
+    let read_by reader to_json =
+      match reader item with Ok value -> Value (canonical (to_json value)) | Error _ -> item
+    in
+    (match schema with
+     | Text _ | Enum _ | File -> item
+     | Int _ -> read_by int_of int_json
+     | Float _ -> read_by float_of float_json
+     | Bool -> read_by bool_of (fun value -> `Bool value)
+     | Constant constant ->
+       if is_constant constant item then Value (canonical (constant :> Yojson.Safe.t)) else item
+     | Raw | List _ | Record _ | Tagged _ -> read_by json_of Fun.id
+     | Nullable schema -> json_value schema item
+     | Map (_, schema) -> json_value schema item
+     | Recursive node -> json_value (body_of node) item
+     | Any_of { schemas; _ } ->
+       let reads schema = Option.is_some (read (Decide None) schema (One item)) in
+       Option.fold ~none:item ~some:(fun schema -> json_value schema item) (List.find_opt reads schemas))
+
 and read_items : type a. mode -> a t -> single list -> a list option =
  fun mode schema items ->
   let rec from index values = function
@@ -348,7 +380,7 @@ and read_fields : type a. mode -> a shape -> input Names.t -> a option =
   match shape with
   | Return value -> Some value
   | Field { name; schema; default = None; description = _ } ->
-    (match Names.find_opt name found with
+    (match sent name schema found with
      | None -> fail (enter (Name name) mode) Required
      | Some input -> read (enter (Name name) mode) schema input)
   | Field { name; schema; default = Some default; description = _ } ->

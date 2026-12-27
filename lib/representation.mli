@@ -4,7 +4,8 @@
 
 type content =
   | From_start of Response.body  (** Can only be sent from its beginning. *)
-  | Anywhere of { length : int; part : Byte_range.part -> Response.body }
+  | Anywhere of { length : int; part : Request.t -> Byte_range.part -> Response.body }
+      (** [part req part] is what this request gets. *)
 
 type t = {
   etag : Etag.t option;

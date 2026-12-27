@@ -23,8 +23,9 @@ _opam/
 .DS_Store
 Thumbs.db
 
-# What examples/https makes
+# What examples/https and examples/board make
 .certificate/
+board.sqlite*
 
 # Logs
 *.log

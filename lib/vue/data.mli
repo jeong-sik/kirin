@@ -1,4 +1,3 @@
-val escape_for_html : string -> string
 val serialize : Yojson.Safe.t -> string
 val payload_var : string
 val state_var : string

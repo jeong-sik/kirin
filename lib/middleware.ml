@@ -30,7 +30,7 @@ let on_response change : t = fun handler req ->
   Request.Private.set_failure None req;
   match Request.Private.within_its_time handler req with
   | Ok response -> change req response
-  | Error `Timeout -> fail Failures.Too_slow (Printexc.get_callstack 0)
+  | Error `Timeout -> fail Kirin_http.Application.Too_slow (Printexc.get_callstack 0)
   | exception exn ->
     let backtrace = Printexc.get_raw_backtrace () in
     if Failures.is_cancelled () then Printexc.raise_with_backtrace exn backtrace

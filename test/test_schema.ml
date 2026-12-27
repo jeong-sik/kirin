@@ -546,6 +546,39 @@ let test_conversions () =
   value (Alcotest.list Alcotest.int) nested "[1,[2,[3]]]" [ 1; 2; 3 ];
   wrong "neither number nor list" nested [ "abc" ] [ No_match ]
 
+(* Somebody who may choose each thing once could write its number in another way. *)
+let test_distinct_texts () =
+  let read schema texts =
+    let fields = Schema.(field "x" (list ~unique_items:true schema)) in
+    match Schema.decode_pairs fields (List.map (fun text -> ("x", text)) texts) with
+    | Ok _ -> []
+    | Error errors -> errors
+  in
+  let compare_with expected schema texts =
+    check (Alcotest.list error) (String.concat " and " texts) expected (read schema texts)
+  in
+  let same schema = compare_with [ { path = [ "x"; "1" ]; code = Duplicate_item } ] schema
+  and different schema = compare_with [] schema in
+  let number = Schema.(map (fun n -> Ok (string_of_int n)) (int ())) in
+  same (Schema.int ()) [ "2"; "02" ];
+  same (Schema.float ()) [ "2"; "2.0" ];
+  same (Schema.float ()) [ "1000"; "1e3" ];
+  same Schema.bool [ "true"; "on" ];
+  same (Schema.const (`Int 2)) [ "2"; "02" ];
+  same number [ "2"; "02" ];
+  same (Schema.nullable number) [ "2"; "02" ];
+  same (Schema.named "Number" number) [ "2"; "02" ];
+  same Schema.json [ "[1]"; "[1.0]" ];
+  same Schema.(obj (return ())) [ {|{"a":1,"b":2}|}; {|{"b":2,"a":1}|} ];
+  different (Schema.int ()) [ "2"; "3" ];
+  different (Schema.string ()) [ "2"; "02" ];
+  different (Schema.nullable number) [ ""; "0" ];
+  (* The first one of a union that reads a text says what it is. *)
+  same Schema.(any_of [ number; string () ]) [ "2"; "02" ];
+  different Schema.(any_of [ string (); number ]) [ "2"; "02" ];
+  let not_a_number index : Error.t = { path = [ "x"; index ]; code = Wrong_type Integer } in
+  compare_with [ not_a_number "0"; not_a_number "1" ] (Schema.int ()) [ "two"; "three" ]
+
 let test_error_index () =
   check (decoded (Alcotest.list Alcotest.int)) "the position of the value"
     (Error [ { path = [ "id"; "1" ]; code = Wrong_type Integer } ])
@@ -613,6 +646,35 @@ let test_files () =
     [ { path = [ "size" ]; code = Not_json (Result.get_error (Kirin.Json.parse a.content)) } ];
   check (Alcotest.list code) "JSON has no files" [ Error.Not_a_file ] (codes (Schema.decode Schema.file (`String "a.png")))
 
+(* A script can give a part of a form the type [text/plain] only with a [Blob], and then the
+   part has the name of a file. *)
+let test_texts_as_files () =
+  let blob ?(content_type = "text/plain") content : string * Kirin.Multipart.file =
+    ("x", { filename = "blob"; content_type = Some content_type; content })
+  in
+  let accepted testable what schema files expected =
+    check (decoded testable) what (Ok expected) (Schema.decode_pairs ~files (Schema.field "x" schema) [])
+  in
+  accepted Alcotest.string "a text" (Schema.string ()) [ blob "민아" ] "민아";
+  accepted Alcotest.string "with parameters" (Schema.string ()) [ blob ~content_type:"Text/Plain;charset=UTF-8" "a" ] "a";
+  accepted Alcotest.int "a number" (Schema.int ()) [ blob "7" ] 7;
+  accepted Alcotest.string "a union" Schema.(any_of [ enum [ ("a", "A") ]; string () ]) [ blob "a" ] "A";
+  accepted (Alcotest.list Alcotest.int) "a list" Schema.(list (int ())) [ blob "1"; blob "2" ] [ 1; 2 ];
+  accepted (Alcotest.list Alcotest.int) "JSON" Schema.(obj (field "x" (list (int ())))) [ blob {|{"x":[1]}|} ] [ 1 ];
+  let color = Schema.(named "Color" (enum [ ("red", "Red") ])) in
+  accepted Alcotest.string "one with a name" color [ blob "red" ] "Red";
+  let read schema files = codes (Schema.decode_pairs ~files (Schema.field "x" schema) []) in
+  let refused what schema files expected = check (Alcotest.list code) what expected (read schema files) in
+  refused "another type" (Schema.string ()) [ blob ~content_type:"text/html" "a" ] [ Error.Wrong_type String ];
+  refused "bytes that are no text" (Schema.string ()) [ blob "\xff" ] [ Not_utf_8 ];
+  refused "what is wrong as a text" (Schema.int ()) [ blob "a" ] [ Wrong_type Integer ];
+  check (decoded (option Alcotest.int)) "an empty one, for a field that may be missing" (Ok None)
+    (Schema.decode_pairs ~files:[ blob "" ] Schema.(optional_field "x" (int ())) []);
+  (* Where a file has a place, it is one. *)
+  let text_or_file = Schema.(any_of [ string (); map (fun _ -> Ok "a file") file ]) in
+  accepted Alcotest.string "a file of this type" text_or_file [ blob "a" ] "a file";
+  accepted (Alcotest.list Alcotest.string) "a list of them" (Schema.list text_or_file) [ blob "a" ] [ "a file" ]
+
 (** {1 Wrong declarations} *)
 
 let test_wrong_declarations () =
@@ -646,6 +708,9 @@ let test_wrong_declarations () =
         ( "itself through another one",
           fun () -> ignore (recursive "A" (fun a -> map Result.ok (recursive "B" (fun _ -> any_of [ bool; a ])))) );
         ("a name for a reference", fun () -> ignore (recursive "a/b" (fun _ -> bool)));
+        ("a name with a space", fun () -> ignore (named "a b" bool));
+        ("no name", fun () -> ignore (named "" bool));
+        ("two schemas with one name", fun () -> ignore (json_schema (any_of [ named "Same" bool; named "Same" bool ])));
         ( "two recursive schemas with one name",
           fun () ->
             let one () = recursive "Same" (fun same -> map (fun _ -> Ok ()) (list same)) in
@@ -674,7 +739,7 @@ let test_json_schema () =
            "status":{"type":"string","enum":["draft","published"]},
            "size":{"anyOf":[{"type":"integer","minimum":1,"maximum":9,"multipleOf":2},{"type":"null"}]},
            "extra":{},
-           "ids":{"anyOf":[{"type":"boolean"},{"type":"array","items":{"const":1},"minItems":1,"uniqueItems":true}]}},
+           "ids":{"anyOf":[{"type":"boolean"},{"type":"array","items":{"type":"integer","const":1},"minItems":1,"uniqueItems":true}]}},
          "required":["name","price","ids"],"additionalProperties":false}|})
     (Schema.json_schema (Schema.obj ~additional:false product));
   let place =
@@ -698,10 +763,11 @@ let test_json_schema () =
   check json "a union with a tag"
     (parse
        {|{"oneOf":[
-           {"type":"object","properties":{"type":{"const":"circle"},"radius":{"type":"number"}},"required":["type","radius"]},
-           {"type":"object","properties":{"type":{"const":"square"},"side":{"type":"number"}},"required":["type","side"]},
-           {"type":"object","properties":{"type":{"const":"nothing"}},"required":["type"]}]}|})
+           {"type":"object","properties":{"type":{"type":"string","const":"circle"},"radius":{"type":"number"}},"required":["type","radius"]},
+           {"type":"object","properties":{"type":{"type":"string","const":"square"},"side":{"type":"number"}},"required":["type","side"]},
+           {"type":"object","properties":{"type":{"type":"string","const":"nothing"}},"required":["type"]}]}|})
     (Schema.json_schema shape);
+  check json "a constant" (parse {|{"type":"boolean","const":true}|}) (Schema.json_schema (Schema.const (`Bool true)));
   check json "a recursive schema"
     (parse
        {|{"type":"array","items":{"$ref":"#/$defs/Tree"},
@@ -709,12 +775,36 @@ let test_json_schema () =
             "properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},
             "required":["value"]}}}|})
     (Schema.json_schema (Schema.list tree));
+  let color = Schema.(named "Color" (enum [ ("red", ()); ("blue", ()) ])) in
+  check json "a schema with a name is there once"
+    (parse
+       {|{"type":"object","properties":{"front":{"$ref":"#/$defs/Color"},"back":{"$ref":"#/$defs/Color"}},
+          "required":["front","back"],
+          "$defs":{"Color":{"type":"string","enum":["red","blue"]}}}|})
+    (Schema.json_schema Schema.(obj (( and+ ) (field "front" color) (field "back" color))));
   check json "a file" (parse {|{"contentMediaType":"application/octet-stream"}|}) (Schema.json_schema Schema.file);
   List.iter
     (fun (format, name) ->
       check json name (`Assoc [ ("type", `String "string"); ("format", `String name) ])
         (Schema.json_schema (Schema.string ~format ())))
     [ (`Email, "email"); (`Uuid, "uuid"); (`Http_url, "uri"); (`Date, "date"); (`Date_time, "date-time") ]
+
+(* A name is for documents, and nobody else notices it. *)
+let test_named () =
+  let some_numbers = Schema.(list ~max_items:2 (int ())) in
+  let named = Schema.named "Numbers" some_numbers in
+  let same what expected read =
+    check (decoded (Alcotest.list int)) what expected (read named);
+    check (decoded (Alcotest.list int)) (what ^ ", without the name") expected (read some_numbers)
+  in
+  same "a value" (Ok [ 1; 2 ]) (fun schema -> decode schema "[1,2]");
+  same "an error"
+    (Error [ { path = [ "1" ]; code = Wrong_type Integer } ])
+    (fun schema -> decode schema {|[1,"2"]|});
+  same "in a form" (Ok [ 1; 2 ]) (fun schema ->
+    Schema.decode_pairs (Schema.field "n" schema) [ ("n", "1"); ("n", "2") ]);
+  same "with nothing in it" (Ok []) (fun schema ->
+    Schema.decode_pairs (Schema.field ~default:[] "n" schema) [ ("n", "") ])
 
 (* Programs compare with these names. *)
 let test_error_names () =
@@ -940,11 +1030,14 @@ let () =
           quick "map" test_map;
           quick "recursive" test_recursive;
           quick "mutually recursive" test_mutually_recursive;
+          quick "named" test_named;
           quick "nested unions read each value once" test_nested_unions ] );
       ( "forms",
         [ quick "conversions" test_conversions;
+          quick "the same item in two texts" test_distinct_texts;
           quick "the position in a repeated name" test_error_index;
-          quick "files" test_files ] );
+          quick "files" test_files;
+          quick "texts that come as files" test_texts_as_files ] );
       ("declarations", [ quick "wrong ones raise" test_wrong_declarations ]);
       ( "documents",
         [ quick "JSON Schema" test_json_schema;

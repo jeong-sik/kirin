@@ -3,7 +3,7 @@
 open Owner_support
 module Request = Kirin.Request
 module Response = Kirin.Response
-module S = Test_served
+module S = Test_observed
 module T = Test_responses
 
 let check = Alcotest.check
@@ -925,6 +925,19 @@ let a_client_that_leaves () =
   check Alcotest.(list string) "that is no failure" []
     (List.map (fun (e : Kirin.Logger.entry) -> e.message) entries)
 
+(* The handler has returned by then, but its client can still get another answer. The domain of
+   the connection knows how much time is left, and the file is read at the owner. *)
+let a_disk_that_hangs () =
+  Temp_files.with_files [ ("report.txt", "42") ] @@ fun dir ->
+  (* This one does not look at the disk before it sends the file. *)
+  let files = Kirin.Static.load_exn ~memory:0 ~at:"/" dir in
+  let limits = { Kirin.Limits.default with handler = 0.1 } in
+  with_owner @@ fun ~env owner ->
+  Hanging_disk.while_it_hangs @@ fun _ ->
+  let app = Owner.handler owner (Kirin.static files (fun _ -> Kirin.not_found ())) in
+  with_server ~config:{ Kirin.default_config with limits } ~env app @@ fun address ->
+  check Alcotest.int "the status" 504 (ask ~env address (get "/report.txt")).status
+
 let an_upgrade () =
   let routes ~where:_ =
     [ Kirin.get "/" (fun _ -> Response.upgrade ~protocol:"echo" (fun _ -> ())) ]
@@ -1013,6 +1026,7 @@ let () =
           case "in turns" a_body_in_turns;
           case "a heartbeat" a_heartbeat;
           case "a client that leaves" a_client_that_leaves;
+          case "a disk that hangs" a_disk_that_hangs;
           case "a server that stops" a_server_that_stops;
         ] );
     ]

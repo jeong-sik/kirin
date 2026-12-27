@@ -184,7 +184,6 @@ val run :
       clock : _ Eio.Time.clock ;
       mono_clock : _ Eio.Time.Mono.t ;
       domain_mgr : _ Eio.Domain_manager.t ;
-      fs : Eio.Fs.dir_ty Eio.Path.t ;
       .. > ->
   (Request.t -> Response.t) ->
   unit
@@ -215,6 +214,10 @@ val go_on : unit -> unit
     ]} *)
 val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
+(** [check config] is what {!run} begins with, for a program that calls {!serve}.
+    @raise Invalid_argument for a [config] that makes no sense, such as no domain. *)
+val check : config -> unit
+
 (** [serve ~env ~socket handler] is the part of {!run} that serves: in this domain,
     on [socket], which the caller is already listening on. It sets up neither the
     log nor signals. Of [config] it uses [tls], [http2], [max_connections], [max_requests],
@@ -222,10 +225,14 @@ val answer : (Request.t -> Response.t) -> Request.t -> Response.t
 
     When [stop] is resolved, no new connection is accepted, running requests get
     their responses, and [serve] returns. To give them only so much time, cancel
-    [serve]. *)
+    [serve].
+
+    @param leaving says that [stop] will be resolved soon. It begins the time that
+    [notice] is for {!run}, and is [stop] itself unless it is given. *)
 val serve :
   ?config:config ->
   ?stop:unit Eio.Promise.t ->
+  ?leaving:unit Eio.Promise.t ->
   env:< clock : _ Eio.Time.clock ; mono_clock : _ Eio.Time.Mono.t ; .. > ->
   socket:_ Eio.Net.listening_socket ->
   (Request.t -> Response.t) ->

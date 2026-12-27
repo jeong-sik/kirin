@@ -3,6 +3,7 @@
 open Alcotest
 open Temp_files
 module Static = Kirin.Static
+module Compress = Kirin.Compress
 module Cache_control = Kirin.Cache_control
 module Etag = Kirin.Etag
 module Response = Kirin.Response
@@ -35,6 +36,9 @@ let refuses what f =
 let both ?hidden ?(at = "/assets") dir test =
   test "load" (Static.load_exn ?hidden ~at dir);
   test "live" (Static.live ?hidden ~at dir)
+
+(* Of a file that nobody has changed for years. *)
+let old_time = 1_000_000_000.
 
 (* [sha256sum] prints 7c98040a... for this. *)
 let css = "body{}"
@@ -266,7 +270,94 @@ let test_inside_compress () =
   let tag = Option.get (header "etag" first) in
   check int (kind ^ ": still good") 304 (status (ask (("If-None-Match", tag) :: with_gzip)))
 
+(* -- Other codings --------------------------------------------------------------------------- *)
+
+(* One of an application. What it writes says that it was this one, and of which text. *)
+let in_zstd text = "zstd: " ^ Digest.to_hex (Digest.string text)
+let zstd = Compress.coding "zstd" in_zstd
+let from_a_browser = "gzip, deflate, br, zstd"
+
+let ask_for ?(tags = []) files target codings =
+  let conditions = List.map (fun tag -> "If-None-Match", tag) tags in
+  ask ~headers:(("Accept-Encoding", codings) :: conditions) files target
+
+let coding_of response = header "content-encoding" response
+
+let test_codings_of_an_application () =
+  with_files [ "app.js", script; "logo.png", script ] @@ fun dir ->
+  let files = Static.load_exn ~codings:[ zstd; Compress.gzip ] ~at:"/" dir in
+  let gets codings expected =
+    let response = ask_for files "/app.js" codings in
+    let is name value = check (option string) (codings ^ ": " ^ name) value (header name response) in
+    is "content-encoding" expected;
+    is "vary" (Some "Accept-Encoding");
+    is "cache-control" (Some "no-cache");
+    is "content-type" (Some "text/javascript; charset=utf-8");
+    is "etag" (Some (Etag.to_string (Etag.generate (body response))));
+    body response
+  in
+  check string "the first one" (in_zstd script) (gets from_a_browser (Some "zstd"));
+  check string "a better one" script (Test_responses.gunzip (gets "zstd;q=0.5, gzip" (Some "gzip")));
+  check string "none of them" script (gets "br" None);
+  let picture = ask_for files "/logo.png" from_a_browser in
+  check (list (option string)) "a picture" [ None; None ] [ coding_of picture; header "vary" picture ]
+
+(* It has the file from a release without the first coding, or it is a cache that asks for several
+   clients. *)
+let test_client_with_another_form () =
+  with_files [ "app.js", script ] @@ fun dir ->
+  let files = Static.load_exn ~codings:[ zstd; Compress.gzip ] ~at:"/" dir in
+  let tag codings = Option.get (header "etag" (ask_for files "/app.js" codings)) in
+  let in_zstd = tag "zstd" and in_gzip = tag "gzip" and plain = tag "" in
+  let is what expected ~tags codings =
+    let response = ask_for ~tags files "/app.js" codings in
+    check (pair int string) what expected (status response, Option.get (header "etag" response))
+  in
+  is "the best one" (304, in_zstd) ~tags:[ in_zstd ] from_a_browser;
+  is "another one" (304, in_gzip) ~tags:[ in_gzip ] from_a_browser;
+  is "the plain one" (304, plain) ~tags:[ plain ] from_a_browser;
+  is "several" (304, in_zstd) ~tags:[ plain; in_gzip; in_zstd ] from_a_browser;
+  is "one that it does not take now" (200, in_gzip) ~tags:[ in_zstd ] "gzip";
+  is "an old one" (200, in_zstd) ~tags:[ {|"old"|} ] from_a_browser
+
+let test_codings_at_the_start () =
+  with_files [ "app.js", script; "app copy.js", script ] @@ fun dir ->
+  let load codings = Static.load_exn ~codings ~at:"/" dir in
+  let calls = ref 0 in
+  let counting = Compress.coding "zstd" (fun text -> incr calls; in_zstd text) in
+  let longer = Compress.coding "br" (fun text -> text ^ ".") in
+  let files = load [ longer; counting ] in
+  check int "one text, one call" 1 !calls;
+  List.iter
+    (fun target ->
+      check (option string) target (Some "zstd") (coding_of (ask_for files target from_a_browser)))
+    [ "/app.js"; "/app%20copy.js" ];
+  let files = load [] in
+  let response = ask_for files "/app.js" from_a_browser in
+  shows "without any" script response;
+  check (list (option string)) "one form" [ None; None ] [ coding_of response; header "vary" response ];
+  let failing = Compress.coding "zstd" (fun _ -> failwith "no memory") in
+  check_raises "a function that fails" (Failure "no memory") (fun () ->
+    ignore (load [ failing ] : Static.t));
+  refuses "a name twice" (fun () -> ignore (load [ Compress.gzip; zstd; zstd ] : Static.t); "loaded")
+
 (* -- Memory ------------------------------------------------------------------------------- *)
+
+(* The files, and what the log says about them. *)
+let load_and_log ?codings ~memory dir =
+  let files = ref None in
+  let log =
+    Logged.by (fun () -> files := Some (Static.load_exn ?codings ~memory ~at:"/" dir))
+  in
+  Option.get !files, log
+
+let says log words =
+  match log with
+  | [ line ] ->
+    List.iter
+      (fun word -> check bool (word ^ " in " ^ line) true (Test_responses.contains line word))
+      words
+  | lines -> failf "%d lines in the log" (List.length lines)
 
 let is_in_memory response =
   match Response.body response with
@@ -299,7 +390,8 @@ let test_memory () =
 (* Most clients take gzip, so this form comes first. *)
 let test_memory_for_gzip () =
   with_files [ "app.js", script ] @@ fun dir ->
-  let plain = String.length script and compressed = String.length (Kirin.Compress.gzip script) in
+  let plain = String.length script in
+  let compressed = String.length (Compress.(encode gzip) script) in
   let test memory ~gzip ~plain:plain_in_memory =
     let files = Static.load_exn ~memory ~at:"/" dir in
     let what = Printf.sprintf "%d bytes" memory in
@@ -315,30 +407,39 @@ let test_memory_for_gzip () =
   test plain ~gzip:true ~plain:false;
   test (plain - 1) ~gzip:false ~plain:false
 
+(* Most clients take the first coding. So the large text in this one comes before the small one in
+   the next. *)
+let test_memory_for_several_codings () =
+  let large = String.concat "" [ script; script; script ] in
+  with_files [ "small.js", script; "large.js", large ] @@ fun dir ->
+  let memory = String.length (in_zstd script) + String.length large in
+  let files, log = load_and_log ~codings:[ zstd; Compress.gzip ] ~memory dir in
+  let is target codings expected =
+    check (option string) (target ^ " for " ^ codings) expected
+      (coding_of (ask_for files target codings))
+  in
+  is "/small.js" from_a_browser (Some "zstd");
+  is "/small.js" "gzip" (Some "gzip");
+  is "/large.js" from_a_browser (Some "zstd");
+  is "/large.js" "gzip" None;
+  shows "from the disk" large (ask_for files "/large.js" "gzip");
+  says log [ {|"WARN"|}; "1 of the 2 files"; "large.js"; "without gzip." ];
+  let _, log = load_and_log ~codings:[ zstd; Compress.gzip ] ~memory:0 dir in
+  says log [ {|"WARN"|}; "small.js"; "without zstd, gzip." ];
+  let _, log = load_and_log ~codings:[] ~memory:0 dir in
+  says log [ {|"INFO"|}; "2 of the 2 files" ]
+
 (* A picture from the disk is sent as fast as one from the memory. A script without gzip is
    several times as long. *)
 let test_memory_for_many_pictures () =
   let picture = String.make 1000 'a' in
   let pictures = List.init 10 (fun i -> Printf.sprintf "%d.png" i, picture) in
   with_files (("app.js", script) :: ("app copy.js", script) :: pictures) @@ fun dir ->
-  let load memory =
-    let files = ref None in
-    let log = Logged.by (fun () -> files := Some (Static.load_exn ~memory ~at:"/" dir)) in
-    Option.get !files, log
-  in
-  let coding files target = header "content-encoding" (ask ~headers:with_gzip files target) in
-  let says log words =
-    match log with
-    | [ line ] ->
-      List.iter
-        (fun word -> check bool (word ^ " in " ^ line) true (Test_responses.contains line word))
-        words
-    | lines -> failf "%d lines in the log" (List.length lines)
-  in
+  let coding files target = coding_of (ask ~headers:with_gzip files target) in
   (* Both scripts are the same, so they need one gzip form. *)
-  let compressed = String.length (Kirin.Compress.gzip script) in
+  let compressed = String.length (Compress.(encode gzip) script) in
   let test ~scripts =
-    let files, log = load ((scripts + 1) * String.length script) in
+    let files, log = load_and_log ~memory:((scripts + 1) * String.length script) dir in
     check (option string) "the script" (Some "gzip") (coding files "/app.js");
     check (option string) "the other one" (Some "gzip") (coding files "/app%20copy.js");
     let count targets =
@@ -352,20 +453,23 @@ let test_memory_for_many_pictures () =
   in
   test ~scripts:0;
   test ~scripts:1;
-  let files, log = load (String.length script - 1) in
+  let files, log = load_and_log ~memory:(String.length script - 1) dir in
   check (option string) "no room to compress it" None (coding files "/app.js");
   says log [ {|"WARN"|}; "app copy.js"; "without gzip" ];
-  let _, log = load 1_000_000 in
+  let _, log = load_and_log ~memory:1_000_000 dir in
   check int "room for all" 0 (List.length log)
 
+(* A file that is not in the memory, and the function that asks for it. *)
+let with_a_file_on_disk content f =
+  with_files [ "a.bin", content ] @@ fun dir ->
+  let path = Filename.concat dir "a.bin" in
+  Unix.utimes path old_time old_time;
+  let files = Static.load_exn ~memory:0 ~at:"/" dir in
+  f path (fun () -> ask files (Static.url files "a.bin"))
+
 let test_changed_on_disk () =
-  let old_time = 1_000_000_000. in
   let changes what change =
-    with_files [ "a.bin", "old" ] @@ fun dir ->
-    let path = Filename.concat dir "a.bin" in
-    Unix.utimes path old_time old_time;
-    let files = Static.load_exn ~memory:0 ~at:"/" dir in
-    let ask () = ask files (Static.url files "a.bin") in
+    with_a_file_on_disk "old" @@ fun path ask ->
     shows (what ^ ": before") "old" (ask ());
     change path;
     check string (what ^ ": nothing of it is sent") "" (Stream_body.sent_before_failure (ask ()))
@@ -377,7 +481,21 @@ let test_changed_on_disk () =
   changes "another file" (fun path ->
     replace path "new";
     Unix.utimes path old_time old_time);
-  changes "gone" Unix.unlink
+  changes "gone" Unix.unlink;
+  (* To open a pipe can mean to wait until somebody opens the other end. *)
+  ignore (Unix.alarm 60 : int);
+  changes "a pipe" (fun path -> Unix.unlink path; Unix.mkfifo path 0o600);
+  ignore (Unix.alarm 0 : int)
+
+(* Somebody copies the next release into the directory of this one. What is mixed of both would
+   stay in browsers for a year. *)
+let test_written_over_while_sending () =
+  let length = 200_000 in
+  with_a_file_on_disk (String.make length 'a') @@ fun path ask ->
+  let write_over _ = write path (String.make length 'b') in
+  let sent = Stream_body.sent_before_failure ~send:write_over (ask ()) in
+  check int "what was read before" 65_536 (String.length sent);
+  check bool "all of it old" true (String.for_all (Char.equal 'a') sent)
 
 (* -- Which files are shown ------------------------------------------------------------------ *)
 
@@ -688,7 +806,6 @@ let test_live () =
   let tag () = Option.get (header "etag" (ask ())) in
   goes_on "no directory yet" (ask ());
   refuses "no file yet" (fun () -> Static.url files "app.css");
-  let old_time = 1_000_000_000. in
   let make content =
     replace path content;
     Unix.utimes path old_time old_time
@@ -771,12 +888,20 @@ let () =
           case "one form" test_one_form;
           case "inside of compress" test_inside_compress;
         ] );
+      ( "other codings",
+        [
+          case "of an application" test_codings_of_an_application;
+          case "a client with another form" test_client_with_another_form;
+          case "what the start does" test_codings_at_the_start;
+        ] );
       ( "memory",
         [
           case "small files first" test_memory;
           case "gzip first" test_memory_for_gzip;
+          case "the first coding first" test_memory_for_several_codings;
           case "many pictures" test_memory_for_many_pictures;
           case "a file that has changed" test_changed_on_disk;
+          case "a file that is written over while it is sent" test_written_over_while_sending;
         ] );
       ( "shown or not",
         [

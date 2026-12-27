@@ -1,4 +1,4 @@
-(** [Kirin.Json]: JSON text as RFC 8259 defines it, and nothing else. *)
+(** [Kirin.Json]: JSON text as RFC 8259 defines it, and nothing else, and how a value becomes one. *)
 
 open Alcotest
 
@@ -157,6 +157,52 @@ let any_text_is_answered =
       | Error { offset; _ } -> offset >= 0 && offset <= String.length text
       | Ok value -> Kirin.Json.parse (Yojson.Safe.to_string value) = Ok value)
 
+(* {1 Writing} *)
+
+(* Both ways to write a value, on texts of any language and with what they have to escape. *)
+let gen_any_json =
+  let open QCheck.Gen in
+  let piece =
+    oneof
+      (List.map return
+         [ "<"; ">"; "&"; "</script>"; "<!--"; "\""; "\\"; "\n"; "\r"; "\000"; "\127"; "a"; "é"; "가";
+           "\u{2028}"; "\u{2029}"; "\u{FFFF}"; "\u{10000}"; "\u{1F3C0}"; "\u{10FFFF}" ])
+  in
+  let text = map (String.concat "") (list_size (int_bound 5) piece) in
+  map2
+    (fun value texts : Yojson.Safe.t ->
+      `List [ value; `Assoc (List.map (fun (name, text) -> (name, `String text)) texts) ])
+    gen_json
+    (list_size (int_bound 4) (pair text text))
+
+let writes_json ~name write is_fine =
+  QCheck.Test.make ~name ~count:5000
+    (QCheck.make ~print:Yojson.Safe.to_string gen_any_json)
+    (fun value ->
+      let text = write value in
+      Kirin.Json.parse text = Ok value && is_fine text)
+
+let for_script_is_harmless =
+  let line_ends = Str.regexp "\u{2028}\\|\u{2029}" in
+  writes_json ~name:"for_script is the value, and has nothing that a browser looks for"
+    Kirin.Json.for_script (fun text ->
+      (not (String.exists (function '<' | '>' | '&' -> true | _ -> false) text))
+      && match Str.search_forward line_ends text 0 with
+         | (_ : int) -> false
+         | exception Not_found -> true)
+
+let for_header_is_ascii =
+  writes_json ~name:"for_header is the value, in printable ASCII" Kirin.Json.for_header
+    (String.for_all (fun c -> c >= ' ' && c <= '~'))
+
+let test_writing () =
+  let value : Yojson.Safe.t = `Assoc [ ("가", `String "</script>&\u{2028}\u{1F3C0}") ] in
+  check string "for a script" {|{"가":"\u003c/script\u003e\u0026\u2028🏀"}|} (Kirin.Json.for_script value);
+  check string "for a header field" {|{"\uac00":"</script>&\u2028\ud83c\udfc0"}|}
+    (Kirin.Json.for_header value);
+  check string "what is not UTF-8" {|"a\ufffdb"|} (Kirin.Json.for_header (`String "a\xFFb"));
+  check string "in a script too" "\"a\u{FFFD}b\"" (Kirin.Json.for_script (`String "a\xFFb"))
+
 let () =
   run "Json"
     [ ( "parse",
@@ -166,4 +212,8 @@ let () =
           test_case "error message" `Quick test_error_message;
           QCheck_alcotest.to_alcotest printed_json_parses_back;
           QCheck_alcotest.to_alcotest any_text_is_answered ] );
+      ( "writing",
+        [ test_case "for scripts and header fields" `Quick test_writing;
+          QCheck_alcotest.to_alcotest for_script_is_harmless;
+          QCheck_alcotest.to_alcotest for_header_is_ascii ] );
       ("Request.json_body", [ test_case "strict and limited" `Quick test_request_body ]) ]

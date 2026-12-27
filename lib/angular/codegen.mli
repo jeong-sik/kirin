@@ -8,6 +8,5 @@ val generate_component_type :
 val generate_guard_type : name:string -> string
 val generate_resolver_type : name:string -> return_type:string -> string
 val generate_types_file : routes:Route_def.t list -> string
-val escape_ts_string : string -> string
 val generate_type_guard :
   name:string -> fields:(string * string) list -> string

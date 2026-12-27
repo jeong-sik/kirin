@@ -71,7 +71,7 @@ let no_tls () =
       [ (400, "This port speaks HTTPS, and this was HTTP without TLS.\n") ] c;
     Alcotest.(check (option string)) "that was all" (Some "close")
       (T.header "connection" (Test_connection.first c));
-    Alcotest.(check (option (float 0.))) "the server ends its side" (Some 0.) c.shut_down_at;
+    Alcotest.(check (option (float 0.))) "the server ends its side" (Some 0.) (C.ended_at c);
     Alcotest.(check bool) "the client can still read it" false (C.is_closed c);
     C.leave c;
     check_time "the client leaves" 1. (C.await_closed c);
@@ -116,7 +116,7 @@ let goodbyes () =
     C.with_client ~secure:(C.agreed None) respond @@ fun c ->
     act c;
     check_time name closed (C.await_closed c);
-    Alcotest.(check (option (float 1.))) (name ^ ": the goodbye") goodbye c.shut_down_at;
+    Alcotest.(check (option (float 1.))) (name ^ ": the goodbye") goodbye (C.ended_at c);
     Alcotest.(check bool) (name ^ ": the reset") is_reset c.was_reset
   in
   let ask ?version ?headers () c = C.send c (C.request ?version ?headers "/") in

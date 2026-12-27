@@ -1,5 +1,5 @@
 (library
  (name kirin_solid)
  (public_name kirin.solid)
- (libraries kirin yojson unix str)
+ (libraries kirin yojson unix)
  (instrumentation (backend bisect_ppx)))

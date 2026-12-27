@@ -284,6 +284,10 @@ let form_body t = Urlencoded.parse (body t)
 let content_type t = header "content-type" t
 let media_type t = Option.map Header_value.main (content_type t)
 
+let preferred media_types t =
+  let accept = Http.Header.get_multi t.headers "accept" in
+  Accept.preferred media_types (Accept.parse (String.concat "," accept))
+
 let is_json t =
   match media_type t with
   | Some name -> name = "application/json" || String.ends_with ~suffix:"+json" name

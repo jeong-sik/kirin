@@ -5,17 +5,7 @@
 *)
 
 (** Escape HTML special characters *)
-let escape_html s =
-  let buf = Buffer.create (String.length s) in
-  String.iter (function
-    | '<' -> Buffer.add_string buf "&lt;"
-    | '>' -> Buffer.add_string buf "&gt;"
-    | '&' -> Buffer.add_string buf "&amp;"
-    | '"' -> Buffer.add_string buf "&quot;"
-    | '\'' -> Buffer.add_string buf "&#x27;"
-    | c -> Buffer.add_char buf c
-  ) s;
-  Buffer.contents buf
+let escape_html = Kirin.Template.html_escape
 
 (** Generate title tag *)
 let title t =
@@ -100,8 +90,7 @@ let dns_prefetch href =
 
 (** Generate JSON-LD structured data script *)
 let json_ld json =
-  let json_str = Yojson.Safe.to_string json in
-  Printf.sprintf {|<script type="application/ld+json">%s</script>|} json_str
+  Printf.sprintf {|<script type="application/ld+json">%s</script>|} (Kirin.Json.for_script json)
 
 (** Meta tag configuration for a page *)
 type config = {

@@ -1,0 +1,19 @@
+; The application is a library, because the program and the tests use it.
+(library
+ (name board)
+ (modules board json_api pages people store task tools web)
+ (libraries kirin kirin.auth kirin.htmx kirin.mcp kirin-db))
+
+(executable
+ (name main)
+ (modules main)
+ (libraries board kirin kirin-db caqti-driver-sqlite3 eio eio_main))
+
+; [package] says with which package of this repository the test is run. In a program of
+; your own, leave it out.
+(test
+ (name test)
+ (package kirin-testing)
+ (modules test)
+ (libraries board kirin kirin-client kirin-db kirin-testing alcotest caqti-driver-sqlite3 eio
+  eio_main http str yojson))

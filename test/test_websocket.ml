@@ -43,7 +43,7 @@ let check_end name ?over expected (c : C.t) =
   if Option.is_some over then C.leave c;
   let done_at = C.await_closed c in
   Option.iter (fun expected -> check_time (name ^ ": over") expected done_at) over;
-  match c.shut_down_at with
+  match C.ended_at c with
   | None -> Alcotest.failf "%s: the client is not told" name
   | Some at -> check_time name expected at
 
@@ -261,16 +261,23 @@ let messages () =
     check_troubles name [] c
   done
 
+(* [news c ()] is what the server has sent since the last time that somebody asked. *)
+let news c =
+  let known = ref 0 in
+  fun () ->
+    let all = seen c in
+    let news = List.filteri (fun i _ -> i >= !known) all in
+    known := List.length all;
+    news
+
 let lengths () =
   connect echo @@ fun c ->
+  let news = news c in
   let check opcode length =
     let payload = String.init length (fun i -> Char.chr (97 + (i mod 23))) in
-    c.sleep 1.;
-    Buffer.clear c.received;
-    Buffer.add_string c.received "\r\n\r\n";
     C.send c (frame opcode payload);
     c.sleep 1.;
-    check_seen (string_of_int length) [ Frame (opcode, payload) ] c
+    Alcotest.check frames (string_of_int length) [ Frame (opcode, payload) ] (news ())
   in
   List.iter (check Binary) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
   List.iter (check Text) [ 0; 1; 125; 126; 127; 65535; 65536; 1024 * 1024 ];
@@ -388,7 +395,7 @@ let the_client_closes_while_the_function_is_busy () =
       c.sleep close_at;
       C.send c (frame Close "");
       ignore (C.await_closed c : float);
-      Alcotest.(check (float 0.01)) "it listens and sends" close_at (Option.get c.shut_down_at))
+      Alcotest.(check (float 0.01)) "it listens and sends" close_at (Option.get (C.ended_at c)))
 
 let the_client_disappears () =
   let check name disappear =
@@ -424,7 +431,8 @@ let the_function_ends () =
     connect ~limits run (fun c ->
       c.sleep 6.;
       check_seen name ending c;
-      Alcotest.(check (option (float 0.))) (name ^ ": it waits for the client") None c.shut_down_at;
+      Alcotest.(check (option (float 0.))) (name ^ ": it waits for the client") None
+        (C.ended_at c);
       (* What crosses the Close frame of the server on the way is dropped. *)
       C.send c (frame Text "a" ^ frame Ping "" ^ frame Close close);
       check_end name 6. c;
@@ -594,22 +602,15 @@ let both_sides_close () =
 
 (* -- pings ------------------------------------------------------------------ *)
 
-(* What the server has sent up to now, which is forgotten. *)
-let news c =
-  let seen = seen c in
-  Buffer.clear c.C.received;
-  Buffer.add_string c.C.received "\r\n\r\n";
-  seen
-
 (* Any sign of life within the time between two pings will do. *)
 let idle_connections () =
   let check name ?ping_every ~about sign =
     connect ?ping_every listen @@ fun c ->
-    let pings = ref 0 in
+    let pings = ref 0 and news = news c in
     while c.now () < 900. do
       c.sleep 1.;
       if C.is_closed c then Alcotest.failf "%s: closed after %g seconds" name (c.now ());
-      match news c with
+      match news () with
       | [] -> ()
       | [ Frame (Ping, "") ] -> incr pings; sign c
       | other -> Alcotest.failf "%s: %a" name Fmt.(Dump.list pp_seen) other
@@ -651,10 +652,10 @@ let slow_clients () =
   connect ~ping_every:3. run @@ fun c ->
   c.sleep 0.5;
   C.take_only c 0;
-  for _ = 1 to 29 do C.take c 10_000; c.sleep 1. done;
+  for _ = 1 to 29 do C.take_only c 10_000; c.sleep 1. done;
   Alcotest.(check bool) "open, and the message is not complete" false (C.is_closed c);
   Alcotest.(check int) "nothing else yet" 1 (List.length (seen c));
-  C.take c max_int;
+  C.take_only c max_int;
   c.sleep 1.;
   C.send c (frame Pong "");
   c.sleep 3.;
@@ -715,12 +716,12 @@ let busy_functions_and_talkative_clients () =
     in
     connect ~max_message run @@ fun c ->
     c.sleep 1.;
-    let before = c.bytes_read in
+    let before = C.bytes_read c in
     let one = frame Binary payload in
     let piece = String.concat "" (List.init 100 (fun _ -> one)) in
     for _ = 1 to count / 100 do C.send c piece done;
     c.sleep 498.;
-    let read = c.bytes_read - before in
+    let read = C.bytes_read c - before in
     if read > most_read then Alcotest.failf "%s: the server has read %d bytes" name read;
     c.sleep 10.;
     Alcotest.(check int) (name ^ ": all of them arrive") count !got;
@@ -753,7 +754,7 @@ let a_flood_of_pings () =
   let count = 50_000 in
   for i = 1 to count do C.send c (frame Ping (string_of_int i)) done;
   c.sleep 1.;
-  C.take c max_int;
+  C.take_only c max_int;
   c.sleep 1.;
   check_seen "the first, which was on its way, and the last"
     [ Frame (Pong, "1"); Frame (Pong, string_of_int count) ] c
@@ -822,7 +823,7 @@ let too_much_or_malformed () =
 (* A client that takes 50 KB every second. *)
 let take_slowly c =
   while not (C.is_closed c) do
-    C.take c 50_000;
+    C.take_only c 50_000;
     c.sleep 1.
   done
 
@@ -988,7 +989,7 @@ let cancelled_while_it_sends () =
     C.take_only c 1000;
     for _ = 1 to close_at do Eio.Fiber.yield () done;
     C.send c (frame Close (code 1000));
-    while not (C.is_closed c) do C.take c 50_000; c.sleep 0.1 done;
+    while not (C.is_closed c) do C.take_only c 50_000; c.sleep 0.1 done;
     match List.rev (seen c) with
     | Frame (Close, payload) :: messages when payload = code 1000 ->
       List.iter
@@ -1082,10 +1083,10 @@ let messages_that_wait () =
   C.take_only c 1000;
   c.sleep 1.;
   check "the client has taken none" ~waiting:1 ~unsent:(300_000 + 200_000);
-  C.take c 550_000;
+  C.take_only c 550_000;
   c.sleep 1.;
   check "it has two of them" ~waiting:1 ~unsent:300_000;
-  C.take c max_int;
+  C.take_only c max_int;
   c.sleep 1.;
   check "it has all, and the connection goes on" ~waiting:0 ~unsent:0
 
@@ -1125,7 +1126,7 @@ let a_room () =
     (fun i word ->
       if i = 300 then C.send closes (frame Close (code 1000));
       if i = 500 then C.break breaks;
-      if i = 700 then C.take is_slow max_int;
+      if i = 700 then C.take_only is_slow max_int;
       talks.sleep 0.005;
       C.send talks (frame Text word);
       talks.sleep 0.005)

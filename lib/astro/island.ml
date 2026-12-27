@@ -163,21 +163,22 @@ let render_wrapper island inner_html =
     island.component
     island.component
     (framework_to_string island.framework)
-    (String.escaped props_json)
+    (Kirin.Template.html_escape props_json)
     directive_attr
     inner_html
 
 (** Render island script *)
 let render_script island =
+  let text value = Kirin.Json.for_script (`String value) in
   Printf.sprintf
     {|<script type="module">
 import { createIsland } from '/_astro/client.js';
-createIsland('%s', '%s', '%s', %s);
+createIsland(%s, %s, %s, %s);
 </script>|}
-    island.id
-    island.component
-    (framework_to_string island.framework)
-    (Yojson.Safe.to_string (`Assoc island.props))
+    (text island.id)
+    (text island.component)
+    (text (framework_to_string island.framework))
+    (Kirin.Json.for_script (`Assoc island.props))
 
 (** {1 Hydration Script} *)
 
