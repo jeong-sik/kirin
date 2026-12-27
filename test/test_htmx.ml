@@ -322,6 +322,9 @@ let test_texts_for_htmx () =
       ("one without a type", Kirin.Response.make (`String nasty_text));
       ("a picture", picture);
       ("a text in pieces", Kirin.stream (one_byte_at_a_time nasty_text)) ];
+  (match (ask (Kirin.stream ~length:12 ignore)).body with
+   | Stream { length; _ } -> check (option int) "nobody knows how long it gets" None length
+   | String _ | Upgrade _ | Problem _ -> fail "a stream stays one");
   shows_the_text "an error" ~status:403
     (ask ~headers:[ from_htmx; boosted ] (Kirin.text ~status:`Forbidden nasty_text));
   (* Nobody can ask for these again. *)
@@ -336,9 +339,12 @@ let test_texts_for_htmx () =
     (ask ~headers:[ going_back ] (Kirin.set_header "HX-Refresh" "true" (Kirin.text nasty_text)));
   check (option string) "the letters are those of the text" (Some "text/html; charset=euc-kr")
     (header "content-type" (ask (Kirin.Response.data ~content_type:"text/plain; charset=euc-kr" "a")));
-  let tagged = Kirin.set_header "ETag" "\"1\"" (Kirin.text nasty_text) in
-  check (option string) "the tag was that of the text" None (header "etag" (ask tagged));
-  one_user_only "a text" (ask tagged)
+  List.iter
+    (fun name ->
+      let of_the_text = Kirin.set_header name "1" (Kirin.text nasty_text) in
+      check (option string) (name ^ " was about the text") None (header name (ask of_the_text)))
+    [ "ETag"; "Last-Modified"; "Accept-Ranges"; "Content-Length"; "Content-Digest"; "Repr-Digest" ];
+  one_user_only "a text" (ask (Kirin.text nasty_text))
 
 let test_json_for_htmx () =
   let value : Yojson.Safe.t = `Assoc [ ("가<&>", `String nasty_text) ] in
@@ -349,14 +355,12 @@ let test_json_for_htmx () =
       let answer = ask response in
       check (option string) (what ^ ": type") (Some content_type) (header "content-type" answer);
       check json what value (parse what (body answer));
-      check bool (what ^ ": no tag") false (String.contains (body answer) '<'))
+      check bool (what ^ ": no tag") false (String.exists (String.contains "<>&") (body answer)))
     [ ("a value", "application/json; charset=utf-8", Kirin.json value);
       ("a text", "application/json; charset=utf-8", Kirin.json_string written);
       ("another type", json_type, Kirin.Response.data ~content_type:json_type written);
       ( "in pieces", json_type,
-        Kirin.stream ~headers:[ ("content-type", json_type) ] (one_byte_at_a_time written) ) ];
-  let problem = Kirin.problem `Unprocessable_entity ~detail:nasty_text in
-  check bool "a problem" false (String.contains (body (ask problem)) '<')
+        Kirin.stream ~headers:[ ("content-type", json_type) ] (one_byte_at_a_time written) ) ]
 
 let test_what_stays () =
   let here = ("Host", "here.example") in
@@ -370,6 +374,12 @@ let test_what_stays () =
         [ [ from_htmx ]; [ from_htmx; boosted ]; [ from_htmx; going_back ] ])
     [ ("a page", Kirin.page (layout part));
       ("a part", Kirin.fragment ~status:`Not_found part);
+      ("HTML in other words", Kirin.Response.data ~content_type:"Text/HTML ; charset=utf-8" "a");
+      ( "HTML about something at another site",
+        Kirin.fragment ~status:`Created part
+        |> Kirin.set_header "Location" "https://elsewhere.example/" );
+      (* The server writes it, and this says already that nobody shall keep it. *)
+      ("a problem", Kirin.problem `Unprocessable_entity ~detail:nasty_text);
       ( "HTML that says where it is shown",
         Kirin.set_header "Content-Disposition" "Inline; x=y" (Kirin.fragment part) );
       ("nothing", Kirin.empty `No_content);
@@ -383,8 +393,11 @@ let test_what_stays () =
       ("the same address", to_ "");
       ("this host", to_ "https://here.example/seats");
       ("this host without TLS", to_ "http://here.example/") ];
-  let told = Kirin.set_header "HX-Redirect" "/seats" (Kirin.text nasty_text) in
-  check bool "htmx does not read this one" true (ask told == told)
+  List.iter
+    (fun name ->
+      let told = Kirin.set_header name "/seats" (Kirin.text nasty_text) in
+      check bool ("htmx reads no more than " ^ name) true (ask told == told))
+    [ "HX-Location"; "HX-Redirect"; "HX-Refresh" ]
 
 (* The browser shows it, or saves it, as if there were no htmx. *)
 let goes_to what expected answer =
@@ -402,6 +415,10 @@ let test_for_the_browser () =
     (fun (what, headers, response) -> goes_to what target (ask ~target ~headers response))
     [ ("a download", [ from_htmx ], download);
       ("one that says that it is HTML", [ from_htmx ], html_download);
+      ( "one that says so in a new word",
+        [ from_htmx ],
+        Kirin.set_header "Content-Disposition" "keep; x=y" (Kirin.html nasty_text) );
+      ("an empty one", [ from_htmx ], Kirin.attachment "empty.txt" (Kirin.text ""));
       ("a download behind a link", by_a_link, download);
       ("a text behind a link", by_a_link, Kirin.text nasty_text);
       ("JSON behind a link", by_a_link, Kirin.json (`String nasty_text)) ];
