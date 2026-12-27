@@ -347,8 +347,11 @@ let example file { opened; values; declared } { line; text } =
      @ [ "end) = struct" ]
      @ opened
      @ List.map unexplained (List.filter (fun name -> not (List.mem name values)) names)
+     (* A comment can open a module that it has declared, and declare what a module that it
+        opens has too. *)
      @ [ "open! Given" ]
      @ List.concat_map opened_by declared
+     @ [ "open! Given" ]
      (* The example may begin with an expression. *)
      @ [ ";;"; at file { line; text }; ";; end\n" ])
 
