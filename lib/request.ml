@@ -218,7 +218,6 @@ module Private = struct
         time = time_there t.time;
         fork = (fun fn -> back (fun () -> t.fork (fun () -> there fn)));
         timers;
-        home = Some owner;
       }
 
   let failure t = t.routing.shared.failure

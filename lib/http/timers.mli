@@ -46,7 +46,8 @@ val after : ?shrinks:bool -> t -> float -> (unit -> unit) -> limit
 
 (** These do nothing to a limit that has ended or was cancelled. *)
 
-(** [set limit seconds] lets it end [seconds] from now. *)
+(** [set limit seconds] lets it end [seconds] from now.
+    @raise Invalid_argument in another domain. *)
 val set : limit -> float -> unit
 
 (** [expire limit] ends it now. *)

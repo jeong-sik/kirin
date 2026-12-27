@@ -207,6 +207,28 @@ let domains_that_hurry () =
   check_load "nothing is left" load;
   Alcotest.(check int) "nobody waits" 0 (Load.waiting load)
 
+(* They ask for nothing but places, so that they meet at the counter and not at a lock. *)
+let the_last_place () =
+  let domains = 3 and times = 100_000 in
+  let in_each fn = List.iter Domain.join (List.init domains (fun _ -> Domain.spawn fn)) in
+  let ask_often ~requests fn =
+    let load = Load.create ~requests ~unsent:1 in
+    in_each (fun () -> for _ = 1 to times do Load.during_request load fn done);
+    check_load "all are over" load
+  in
+  let refused = Atomic.make 0 in
+  ask_often ~requests:domains (function
+    | Ok () -> ()
+    | Error _ -> Atomic.incr refused);
+  Alcotest.(check int) "refused with a place for each of them" 0 (Atomic.get refused);
+  let inside = Atomic.make 0 and too_many = Atomic.make 0 in
+  ask_often ~requests:1 (function
+    | Ok () ->
+      if Atomic.fetch_and_add inside 1 > 0 then Atomic.incr too_many;
+      Atomic.decr inside
+    | Error _ -> ());
+  Alcotest.(check int) "two with the only place" 0 (Atomic.get too_many)
+
 (* A page that is in the memory once does not get larger with those who want it. *)
 let a_page_for_many () =
   let length = 100_000 in
@@ -590,6 +612,7 @@ let tests =
     Alcotest.test_case "texts that look alike" `Quick texts_that_look_alike;
     Alcotest.test_case "one text in several domains" `Quick one_text_in_several_domains;
     Alcotest.test_case "domains that hurry" `Quick domains_that_hurry;
+    Alcotest.test_case "the last place" `Quick the_last_place;
     Alcotest.test_case "a page for many" `Quick a_page_for_many;
     Alcotest.test_case "streams of one client" `Quick streams_of_one_client;
     Alcotest.test_case "a response before the end of the request" `Quick

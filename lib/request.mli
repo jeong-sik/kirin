@@ -142,7 +142,8 @@ val set_body_limit : int -> t -> unit
 
 (** [set_time_limit seconds req] gives the handler [seconds] from now for its
     response, instead of what {!Kirin_http.Limits.t.handler} has left. For a
-    whole route there is {!Middleware.time_limit}. *)
+    whole route there is {!Middleware.time_limit}.
+    @raise Invalid_argument in another domain than that of the handler. *)
 val set_time_limit : float -> t -> unit
 
 (** {1:server The server} *)
