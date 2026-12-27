@@ -32,7 +32,7 @@ let server store =
         match answer (Store.finish store id) with
         | Ok (Some task) -> Ok (task_of task)
         | Ok None -> Error (Printf.sprintf "There is no task %d. See list_tasks." id)
-        | Error _ as error -> error)
+        | Error why -> Error why)
   in
   Mcp.server ~name:"board" ~version:"1.0.0"
     ~instructions:"The tasks of a team. People see at once what you change." [ list; add; finish ]
