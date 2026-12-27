@@ -289,6 +289,27 @@ val media_type : t -> string option
     page of another site may send one. *)
 val is_json : t -> bool
 
+(** {1 What the client can use} *)
+
+(** [preferred media_types req] is the one of [media_types] that the client wants most, as
+    its header Accept says, and [None] when it can use none of them:
+    {[
+      let user req =
+        let user = find_user req in
+        match Request.preferred [ "text/html"; "text/vcard" ] req with
+        | Some "text/vcard" ->
+          Response.data ~content_type:"text/vcard; charset=utf-8" (vcard_of user)
+          |> Response.add_header "vary" "accept"
+        | Some _ -> Response.html (page_of user) |> Response.add_header "vary" "accept"
+        | None -> Response.problem `Not_acceptable
+    ]}
+    Of several that it wants equally, the client gets the one that it names, and not only
+    as [text/*] or [*/*]. Then what it names first counts, and then what stands first in
+    [media_types]. A client without this header takes anything.
+
+    [Vary] tells caches that the answer depends on the header. *)
+val preferred : string list -> t -> string option
+
 (** {1 For the router}
 
     No application needs these. *)
