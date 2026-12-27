@@ -29,7 +29,7 @@ val gzip : coding
     do not know them.
 
     Several domains and threads can call [encode] at the same time. It must not use Eio,
-    and nothing ends it early.
+    and it always goes on to its end, also when the client has left.
     @raise Invalid_argument if [name] is not a token (RFC 9110, 5.6.2), or is ["*"] or
     ["identity"], which stand for something else. *)
 val coding : string -> (string -> string) -> coding
@@ -64,8 +64,19 @@ val coding : string -> (string -> string) -> coding
     around {!Conditional.middleware}, as in the line at the top.
     The files of {!Static} have all of this already, so they can stay outside.
 
-    A Content-Digest and a Repr-Digest are about the bytes that the handler has made
-    (RFC 9530). A compressed response is without them.
+    The tag of a compressed page is strong when the one of the page is. That promises a
+    little too much: a page that is compressed again has the same content, but it can have
+    other bytes. Only somebody who puts parts of two copies together would notice, and
+    [middleware] sends no parts of a compressed page.
+
+    {b Parts.} There are parts of the plain page only. A client that has the beginning of a
+    compressed one could not use them, so it gets all of the page. It says what it has with
+    a tag in [If-Range] or in [If-Match]. A date in [If-Unmodified-Since] does not say which
+    form that is, so there this goes for each client that takes one of [codings]. In the
+    last two cases the handler does not see the [Range] of the request.
+
+    Content-Digest and Repr-Digest (RFC 9530) are about the bytes that the handler has made,
+    and so are the older Digest and Content-MD5. A compressed response is without them.
 
     {b Time.} A body of up to 64 KiB is compressed at once, and nothing else runs on this
     domain in the meantime. While a longer one is compressed, other requests go on:
@@ -73,8 +84,8 @@ val coding : string -> (string -> string) -> coding
     - gzip takes steps of 64 KiB. When the client leaves, it stops after one of them.
     - The function of another coding runs in a thread, and always to its end. This helps the
       others if it lets go of the lock of OCaml while it works, as functions of a C library
-      can. The thread is one of those that {!Fs_compat} has. So while a disk does not answer
-      and all of them wait for it, such a body waits as well.
+      can. As many of them work at the same time as the machine has cores, and the next one
+      waits in line.
     - With a [pool], both are done on another domain, and need no thread.
 
     {b Secrets.} Text that is there twice makes a compressed body shorter. So a

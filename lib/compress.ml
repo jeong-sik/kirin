@@ -51,20 +51,18 @@ let gzip_in_steps ~window ~between text =
 type coding = {
   name : string;  (* in lower case *)
   encode : string -> string;
-  for_response : string -> string;
-  lets_others_go_on : bool;  (* whether [for_response] does that during a long text *)
+  for_response : between:(unit -> unit) -> string -> string;
+  has_steps : bool;  (* whether [for_response] calls [between] during a long text *)
 }
 
 let gzip =
   {
     name = "gzip";
     encode = (fun text -> gzip_in_steps ~window:(clean_window ()) ~between:ignore text);
-    (* Without a clean window, which would cost every response something: nobody gets a part
-       of these bytes, so it does no harm when they are others the next time. *)
-    for_response =
-      (fun text ->
-        gzip_in_steps ~window:(window ()) ~between:With_or_without_eio.yield text);
-    lets_others_go_on = true;
+    (* Without a clean window, which would cost every response something. So the same text can
+       become other bytes the next time, under the same tag: see compress.mli. *)
+    for_response = (fun ~between text -> gzip_in_steps ~window:(window ()) ~between text);
+    has_steps = true;
   }
 
 (* What Accept-Encoding calls a body without a coding, and all that it does not name. *)
@@ -81,7 +79,7 @@ let coding name encode =
   let name = canonical name in
   if (not (Kirin_http.Field.is_token name)) || List.mem name [ identity; any ] then
     invalid_arg (Printf.sprintf "Kirin.Compress.coding: %S is not the name of a coding" name);
-  { name; encode; for_response = encode; lets_others_go_on = false }
+  { name; encode; for_response = (fun ~between:_ text -> encode text); has_steps = false }
 
 let encode coding text = coding.encode text
 let name coding = coding.name
@@ -93,18 +91,30 @@ let distinct codings =
       ("Kirin.Compress: two of these codings have the same name: " ^ String.concat ", " names);
   codings
 
+(* The other domain does not hear that the request was cancelled, so this says it between two
+   steps. The weight says that this needs all of that domain, so it gets no thread there. *)
+let in_pool pool compress =
+  let is_over = Atomic.make false in
+  let between () =
+    Eio.Fiber.yield ();
+    if Atomic.get is_over then raise Exit
+  in
+  Fun.protect
+    (fun () -> Eio.Executor_pool.submit_exn pool ~weight:1.0 (fun () -> compress ~between))
+    ~finally:(fun () -> Atomic.set is_over true)
+
 (* The body in this coding, if it is smaller. The one that is there is good as it is, so the
    client gets it when a function of the application fails. *)
 let smaller ?pool coding text =
-  let compress () = coding.for_response text in
+  let compress ~between = coding.for_response ~between text in
+  let compress_here () = compress ~between:With_or_without_eio.yield in
   let compress_long () =
     match pool with
-    (* The weight says that this needs all of that domain, so it gets no thread there. *)
-    | Some pool -> Eio.Executor_pool.submit_exn pool ~weight:1.0 compress
-    | None when coding.lets_others_go_on -> compress ()
-    | None -> With_or_without_eio.in_thread compress
+    | Some pool -> in_pool pool compress
+    | None when coding.has_steps -> compress_here ()
+    | None -> With_or_without_eio.compute compress_here
   in
-  match if String.length text > step then compress_long () else compress () with
+  match if String.length text > step then compress_long () else compress_here () with
   | compressed ->
     if String.length compressed < String.length text then Some compressed else None
   | exception exn ->
@@ -150,17 +160,44 @@ let original_tag (Etag.Strong text | Etag.Weak text as tag) coding =
     Some (Etag.map (fun text -> String.sub text 0 length) tag)
   else None
 
-let tags (req : Request.t) name =
-  List.concat_map Etag.parse_list (Http.Header.get_multi req.headers name)
+(* All in one line: a handler that reads the field by itself may look at one only. *)
+let add_to_list name members headers =
+  if members = [] then headers
+  else Http.Header.update_all headers name (fun lines -> [ String.concat ", " (lines @ members) ])
 
-(* The tags of bodies in one of [codings] in the field [name], also as the handler knows
-   them. *)
-let with_original_tags codings name (req : Request.t) =
-  match List.concat_map (fun tag -> List.filter_map (original_tag tag) codings) (tags req name) with
-  | [] -> req
-  | originals ->
-    let line = String.concat ", " (List.map Etag.to_string originals) in
-    Request.with_headers (Http.Header.add req.headers name line) req
+let if_match = "if-match"
+let if_none_match = "if-none-match"
+let if_unmodified_since = "if-unmodified-since"
+
+(* The request with the tags of compressed bodies as its handler knows them, beside those that
+   the client has sent. *)
+let for_handler codings ~accepted (req : Request.t) =
+  let { Request.headers; meth; _ } = req in
+  let reads = Precondition.reads meth in
+  let originals name codings =
+    List.concat_map Etag.parse_list (Http.Header.get_multi headers name)
+    |> List.concat_map (fun tag -> List.filter_map (original_tag tag) codings)
+    |> List.map Etag.to_string
+  in
+  (* A condition is about the form that this request selects (RFC 9110, 13.1.1). So a client
+     that does not take a coding now does not hear that its copy in that coding is still good.
+     For a change it only counts which version the client has read, in whatever form. *)
+  let expected = originals if_match (if reads then accepted else codings) in
+  let known = originals if_none_match accepted in
+  (* The client may have the beginning of a compressed body. The rest of that one is not kept,
+     and a part of the plain one would not fit. A server may ignore Range (14.2), so this client
+     gets all of the body. A date does not say which form it has, both have the same (13.1.4). *)
+  let has_a_compressed_part =
+    expected <> []
+    || accepted <> []
+       && Http.Header.mem headers if_unmodified_since
+       && not (Http.Header.mem headers if_match)
+  in
+  let headers = headers |> add_to_list if_match expected |> add_to_list if_none_match known in
+  let headers =
+    if reads && has_a_compressed_part then Http.Header.remove headers "range" else headers
+  in
+  Request.with_headers headers req
 
 let etag_of response = Option.bind (Response.header "etag" response) Etag.parse
 
@@ -182,9 +219,7 @@ let vary = "vary"
 let vary_by_encoding (response : Response.t) =
   let named = Kirin_http.Field.members response.headers vary in
   if List.mem "accept-encoding" named || List.mem "*" named then response
-  else
-    let add fields = [ String.concat ", " (fields @ [ "Accept-Encoding" ]) ] in
-    { response with headers = Http.Header.update_all response.headers vary add }
+  else { response with headers = add_to_list vary [ "Accept-Encoding" ] response.headers }
 
 let may_be_compressed types (response : Response.t) =
   (not (Http.Header.mem response.headers "content-encoding"))
@@ -192,16 +227,20 @@ let may_be_compressed types (response : Response.t) =
   && Option.fold (Response.header "content-type" response) ~none:false
        ~some:(Media_type.compresses types)
 
-(* What the handler has said about the other bytes, with the digests of RFC 9530. There
-   are no parts of these ones, because they are not kept. *)
-let about_other_bytes = [ "content-length"; "accept-ranges"; "content-digest"; "repr-digest" ]
+(* What the handler has said about the other bytes, with the digests of RFC 9530 and the ones
+   before it. There are no parts of these bytes, because they are not kept. *)
+let about_other_bytes =
+  [
+    "content-length"; "accept-ranges"; "content-digest"; "repr-digest"; "digest"; "content-md5";
+    "etag";
+  ]
 
 let with_compressed_body coding (response : Response.t) body : Response.t =
   let headers = List.fold_left Http.Header.remove response.headers about_other_bytes in
   let headers = Http.Header.replace headers "content-encoding" coding.name in
-  let response = { response with headers; body = String body } in
-  Option.fold (etag_of response) ~none:response ~some:(fun tag ->
-    Etag.set (compressed_tag tag coding) response)
+  let compressed = { response with headers; body = String body } in
+  Option.fold (etag_of response) ~none:compressed ~some:(fun tag ->
+    Etag.set (compressed_tag tag coding) compressed)
 
 let default_min_size = 1024
 
@@ -210,11 +249,7 @@ let middleware ?(codings = [ gzip ]) ?(min_size = default_min_size)
   let codings = distinct codings in
   fun (req : Request.t) ->
     let accepted = accepted req codings in
-    let asked = with_original_tags codings "if-match" req in
-    (* A client that does not take a coding now must not hear that its copy in that coding
-       is still good. For [If-Match] it only counts which version it is. *)
-    let asked = with_original_tags accepted "if-none-match" asked in
-    let response : Response.t = handler asked in
+    let response : Response.t = handler (for_handler codings ~accepted req) in
     match response.status, response.body with
     | `Not_modified, _ -> name_what_the_client_has accepted req (vary_by_encoding response)
     | `No_content, _ -> response

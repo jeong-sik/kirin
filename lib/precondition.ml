@@ -19,6 +19,10 @@ let date headers name =
   | [ value ] -> Kirin_http.Date.parse (String.trim value)
   | [] | _ :: _ :: _ -> None
 
+let reads : Http.Method.t -> bool = function
+  | `GET | `HEAD -> true
+  | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> false
+
 let check ?etag ?last_modified (meth : Http.Method.t) headers =
   let is_current ~equal = function
     | Any -> Option.is_some etag || Option.is_some last_modified
@@ -32,11 +36,7 @@ let check ?etag ?last_modified (meth : Http.Method.t) headers =
     | Some changed, Some date -> Some (Float.floor changed <= date)
     | None, (Some _ | None) | Some _, None -> None
   in
-  let reads =
-    match meth with
-    | `GET | `HEAD -> true
-    | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `TRACE | `CONNECT | `Other _ -> false
-  in
+  let reads = reads meth in
   let is_expected =
     match versions headers "if-match" with
     | Some versions -> is_current ~equal:Etag.equal_strong versions

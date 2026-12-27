@@ -4,7 +4,9 @@
     without a body when the tag is still the same: see {!Conditional}. *)
 
 type t = private
-  | Strong of string  (** Two responses with this tag have the same bytes. *)
+  | Strong of string
+      (** Two responses with this tag have the same bytes. (A page that
+          {!Compress.middleware} compresses again can have others, see there.) *)
   | Weak of string
       (** Two responses with this tag say the same, but the bytes may differ. *)
 
