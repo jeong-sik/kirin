@@ -46,7 +46,8 @@ val ( >> ) : t -> t -> t
     goes on.
 
     When the time of the handler is over, [change] gets the 504. When the client has
-    left, it gets nothing.
+    left, it gets nothing. It has seen the response already when a streamed body fails
+    while it is sent.
 
     All middlewares of Kirin that add something to a response are made with this. *)
 val on_response : (Request.t -> Response.t -> Response.t) -> t

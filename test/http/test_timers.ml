@@ -218,6 +218,21 @@ let many_at_once =
         waits
       |> List.for_all Fun.id)
 
+(* The list of the limits belongs to the domain that looks at them. *)
+let another_domain () =
+  with_timers @@ fun ~now:_ ~sleep:_ t ->
+  let limit = Timers.after t 5. ignore in
+  let is_refused fn =
+    Domain.join
+      (Domain.spawn (fun () ->
+         match fn () with () -> false | exception Invalid_argument _ -> true))
+  in
+  Alcotest.(check (list bool)) "it can neither begin a limit nor set one" [ true; true ]
+    [
+      is_refused (fun () -> ignore (Timers.after t 5. ignore : Timers.limit));
+      is_refused (fun () -> Timers.set limit 9.);
+    ]
+
 let tests =
   [
     Alcotest.test_case "a result or a timeout" `Quick result_or_timeout;
@@ -230,5 +245,6 @@ let tests =
     Alcotest.test_case "after" `Quick after;
     Alcotest.test_case "shrinking" `Quick shrinking;
     Alcotest.test_case "rests without limits" `Quick rests;
+    Alcotest.test_case "another domain" `Quick another_domain;
     QCheck_alcotest.to_alcotest many_at_once;
   ]

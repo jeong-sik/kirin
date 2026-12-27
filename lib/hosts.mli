@@ -42,5 +42,5 @@
 
     @raise Invalid_argument if [names] is empty, or one of them is not a host name, an
     IPv4 address or an IPv6 address in brackets: ["https://example.com"],
-    ["example.com:8000"] and ["*.example.com"] are none. *)
+    ["example.com:8000"], ["*.example.com"] and ["a.example,b.example"] are none. *)
 val only : string list -> Middleware.t

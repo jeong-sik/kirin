@@ -19,7 +19,9 @@ let names () =
       "[2001:DB8::7]:8000" ];
   check app 421
     [ "attacker.example"; "www.example.com"; "notexample.com"; "example.com.attacker.example";
-      "example.org"; "192.0.2.70"; "[2001:db8::70]"; "localhost"; "127.0.0.1" ];
+      "example.org"; "192.0.2.70"; "[2001:db8::70]"; "localhost"; "127.0.0.1";
+      (* Browsers take these two for different sites. *)
+      "example.com." ];
   Alcotest.(check int) "a client of HTTP/1.0 may say none" 421 (status app)
 
 let the_own_machine () =
@@ -47,7 +49,8 @@ let behind_a_proxy () =
   let from_the_proxy host = [ "host", "10.0.0.5:8000"; "x-forwarded-host", host ] in
   Alcotest.(check int) "the host that the proxy was asked for" 200
     (status app ~headers:(from_the_proxy "example.com"));
-  Alcotest.(check int) "another one" 421 (status app ~headers:(from_the_proxy "attacker.example"))
+  Alcotest.(check int) "another one" 421 (status app ~headers:(from_the_proxy "attacker.example"));
+  Alcotest.(check int) "none at all" 421 (status app ~headers:(from_the_proxy "example.com/"))
 
 (* What a client gets, and what the log says. *)
 let over_a_connection () =
@@ -73,6 +76,18 @@ let over_a_connection () =
       Alcotest.fail line
   | lines -> Alcotest.failf "%d lines" (List.length lines)
 
+(* A client can also say it in the first line, and then that is what counts (RFC 9112,
+   section 3.2.2). *)
+let in_the_target () =
+  let handler ~sleep:_ = Kirin.hosts [ "example.com" ] ok in
+  let check what wanted ~target ~host =
+    let request = Printf.sprintf "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" target host in
+    let statuses = List.map (fun (r : T.response) -> r.status) (S.responses handler request) in
+    Alcotest.(check (list int)) what [ wanted ] statuses
+  in
+  check "another one than in Host" 421 ~target:"http://attacker.example/" ~host:"example.com";
+  check "the own one" 200 ~target:"http://example.com/" ~host:"attacker.example"
+
 let names_that_are_none () =
   let refused names =
     match Kirin.hosts names with
@@ -83,7 +98,8 @@ let names_that_are_none () =
   List.iter
     (fun name -> refused [ "example.com"; name ])
     [ ""; "https://example.com"; "example.com:8000"; "example.com:"; "*.example.com"; "*"; "exa mple.com";
-      "user@example.com"; "example.com/"; "::1"; "[::1"; "[::1]:80" ]
+      "user@example.com"; "example.com/"; "::1"; "[::1"; "[::1]:80"; "a.example,b.example";
+      "a.example;b.example"; "ex%61mple.com" ]
 
 let () =
   let test name fn = Alcotest.test_case name `Quick fn in
@@ -96,5 +112,6 @@ let () =
       ( "requests",
         [ test "DNS rebinding" dns_rebinding;
           test "behind a proxy" behind_a_proxy;
-          test "over a connection" over_a_connection ] );
+          test "over a connection" over_a_connection;
+          test "in the target" in_the_target ] );
     ]

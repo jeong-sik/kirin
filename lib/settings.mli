@@ -34,6 +34,8 @@ exception Wrong of Schema.Error.t list
 
     The hosts in ["example.com,www.example.com"] are a {!Schema.map} of a text:
     {[ Kirin.Schema.(map (fun text -> Ok (String.split_on_char ',' text)) (string ())) ]}
+    When such a function returns [Error message], the message is in the exception, and so in
+    the log. It should say how the setting has to look, and not what it is.
 
     For a test there is {!Schema.decode_pairs} itself.
     @raise Wrong with everything that is missing or wrong. *)
