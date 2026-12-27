@@ -241,5 +241,5 @@ let () =
           test_case "missing file or directory" `Quick check_files_that_are_not_there;
           test_case "error text" `Quick test_error_text;
         ] );
-      ("eio", [ test_case "with the Eio file system" `Quick test_with_eio ]);
+      ("eio", [ test_case "in an event loop" `Quick test_with_eio ]);
     ]

@@ -6,7 +6,9 @@
 
     What has begun goes on to its end, also when the request is cancelled or has no time
     left, and the request waits for that. With a disk that does not answer, such as one in
-    the network, this can take long.
+    the network, this can take long. In a request that was cancelled before, nothing begins
+    any more: as all of Eio, these functions raise [Eio.Cancel.Cancelled] there. What has to
+    be written even so, such as in [Fun.protect ~finally], needs [Eio.Cancel.protect].
 
     When the system refuses something, these functions raise [Sys_error] with the path
     and the reason, for example ["config.json: No such file or directory"]. *)

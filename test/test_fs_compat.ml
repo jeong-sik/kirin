@@ -316,6 +316,16 @@ let test_cancelled_save () =
   has_new_text "it goes on to its end" (path "file");
   check (list string) "nothing is left behind" [ "file" ] (Fs_compat.readdir (path ""))
 
+(* As in [Fun.protect ~finally], when the client has left. *)
+let test_after_a_cancellation () =
+  in_directory @@ fun path ->
+  let save name = Fs_compat.save (path name) "a" in
+  Eio.Cancel.sub (fun context ->
+    Eio.Cancel.cancel context Exit;
+    check_raises "nothing begins any more" (Eio.Cancel.Cancelled Exit) (fun () -> save "too late");
+    Eio.Cancel.protect (fun () -> save "protected"));
+  check (list string) "what is there" [ "protected" ] (Fs_compat.readdir (path ""))
+
 let cases =
   [
     "save creates parent dirs", test_save_creates_parent_dirs;
@@ -343,6 +353,7 @@ let with_other_requests =
     "a request ends while it loads", test_cancelled_load;
     "a file is read while it is saved", test_read_while_it_is_saved;
     "a request ends while it saves", test_cancelled_save;
+    "a request has ended before", test_after_a_cancellation;
   ]
 
 let () =
