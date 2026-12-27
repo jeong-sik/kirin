@@ -36,9 +36,11 @@
     ]}
 
     {b What comes in} is read before the handler runs, with the same words that the
-    document is made of. So the document cannot say something else than the server does. A
-    request that does not fit gets the answer of {!Input.response}, which names everything
-    that is wrong with this input, and the handler does not run.
+    document is made of. So the document cannot ask for something else than the server does.
+    In a query or a form the server also takes what browsers send, such as [on] for a ticked
+    checkbox, see {!Schema.decode_pairs}. A request that does not fit gets the answer of
+    {!Input.response}, which names everything that is wrong with this input, and the handler
+    does not run.
 
     {b What goes out} is made by the handler, as everywhere, and the server does not compare
     it with [answers]. Tests do that, see {!differs}.
