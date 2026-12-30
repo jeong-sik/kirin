@@ -2,6 +2,7 @@
 
 module Body = Kirin_http.Body
 module Target = Kirin_http.Target
+module Connection = Kirin_http.Connection
 
 type params = (string * string) list
 
@@ -11,6 +12,12 @@ type server = {
   background : (unit -> unit) -> unit;
 }
 
+(* What is found out about a request on its way, for all copies of it. *)
+type shared = {
+  mutable route : string option;
+  mutable failure : (exn * Response.t) option;
+}
+
 type t = {
   meth : Http.Method.t;
   target : Target.t;
@@ -18,16 +25,32 @@ type t = {
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
   server : server;
-  set_time_limit : float -> unit;
+  time : Connection.time;
   params : params;
+  rest : string list;
   ctx : Hmap.t;
+  routing : routing;
 }
+
+and routing = {
+  shared : shared;
+  on_exception : (exn -> Printexc.raw_backtrace -> Response.t) option;
+  next : t -> Response.t;
+}
+
+let not_yet_routed () =
+  let next _ =
+    invalid_arg
+      "Kirin: a middleware calls its handler with the request that it got, or with a copy, and \
+       not with one of its own"
+  in
+  { shared = { route = None; failure = None }; on_exception = None; next }
 
 let no_server =
   let never () = fst (Eio.Promise.create ()) in
   { leaving = never (); stopping = never (); background = (fun fn -> fn ()) }
 
-let of_connection ?(server = no_server) (r : Kirin_http.Connection.request) =
+let of_connection ?(server = no_server) (r : Connection.request) =
   {
     meth = r.head.meth;
     target = r.target;
@@ -35,9 +58,11 @@ let of_connection ?(server = no_server) (r : Kirin_http.Connection.request) =
     body = r.body;
     peer = r.peer;
     server;
-    set_time_limit = r.set_time_limit;
+    time = r.time;
     params = [];
+    rest = [];
     ctx = Hmap.empty;
+    routing = not_yet_routed ();
   }
 
 let loopback = `Tcp (Eio.Net.Ipaddr.V4.loopback, 0)
@@ -53,9 +78,11 @@ let make ?(peer = loopback) ?(server = no_server) ?(headers = []) ?(body = "") m
       body = Body.of_string body;
       peer;
       server;
-      set_time_limit = ignore;
+      time = Connection.no_limit;
       params = [];
+      rest = [];
       ctx = Hmap.empty;
+      routing = not_yet_routed ();
     }
 
 let meth t = t.meth
@@ -81,16 +108,54 @@ let background t fn = t.server.background fn
 let body t = Body.to_string t.body
 let body_source t = Body.source t.body
 let set_body_limit n t = Body.set_limit t.body n
-let set_time_limit seconds t = t.set_time_limit seconds
 
-(* Parameters *)
+(* Time *)
 
-let param name t = List.assoc_opt name t.params
+let set_time_limit seconds t = t.time.set seconds
 
-let param_exn name t =
-  match param name t with
-  | Some v -> v
-  | None -> failwith ("Missing path parameter: " ^ name)
+(* The route *)
+
+let route t = t.routing.shared.route
+let rest t = t.rest
+
+exception No_parameter of { name : string; route : string option }
+
+let () =
+  Printexc.register_printer (function
+    | No_parameter { name; route } ->
+      let where =
+        match route with
+        | Some pattern -> Printf.sprintf "the pattern %S" pattern
+        | None -> "a request without a route"
+      in
+      Some (Printf.sprintf "Kirin.param: there is no parameter %S in %s" name where)
+    | _ -> None)
+
+let param name t =
+  match List.assoc_opt name t.params with
+  | Some value -> value
+  | None -> raise (No_parameter { name; route = route t })
+
+module Private = struct
+  let within_its_time fn t = t.time.inside (fun time -> fn { t with time })
+
+  let on_route ~pattern ~params ~rest t =
+    t.routing.shared.route <- pattern;
+    { t with params; rest }
+
+  let next t = t.routing.next
+  let with_next next t = { t with routing = { t.routing with next } }
+  let on_exception t = t.routing.on_exception
+
+  let with_on_exception on_exception t =
+    let on_exception exn backtrace = on_exception t exn backtrace in
+    { t with routing = { t.routing with on_exception = Some on_exception } }
+
+  let failure t = t.routing.shared.failure
+  let set_failure failure t = t.routing.shared.failure <- failure
+end
+
+(* The query *)
 
 let query_string t = Option.value t.target.query ~default:""
 

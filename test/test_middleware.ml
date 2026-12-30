@@ -4,7 +4,7 @@ open Alcotest
 
 let body_to_string = function
   | Kirin.Response.String s -> s
-  | Kirin.Response.(Stream _ | Upgrade _) -> "<stream>"
+  | Kirin.Response.(Stream _ | Upgrade _ | Problem _) -> "<stream>"
 
 let make_req ?(meth = `GET) ?headers path = Kirin.Request.make ?headers meth path
 
@@ -82,27 +82,6 @@ let test_short_circuit () =
   let resp = handler (make_req "/") in
   check int "403 status" 403 (Kirin.Response.status_code resp);
   check string "blocked body" "blocked" (body_to_string (Kirin.Response.body resp))
-
-(* -- catch --------------------------------------------------------- *)
-
-let test_catch_handles_exception () =
-  let failing_handler _req = failwith "boom" in
-  let error_handler _exn _req = Kirin.Response.text ~status:`Internal_server_error "caught" in
-  let handler = Kirin.Middleware.apply (Kirin.Middleware.catch error_handler) failing_handler in
-  let resp = handler (make_req "/") in
-  check int "500 status" 500 (Kirin.Response.status_code resp);
-  check string "caught body" "caught" (body_to_string (Kirin.Response.body resp))
-
-let test_catch_default () =
-  let failing_handler _req = failwith "unexpected" in
-  let handler = Kirin.Middleware.apply Kirin.Middleware.catch_default failing_handler in
-  let resp = handler (make_req "/") in
-  check int "500 status" 500 (Kirin.Response.status_code resp)
-
-let test_catch_passthrough_on_success () =
-  let handler = Kirin.Middleware.apply Kirin.Middleware.catch_default base_handler in
-  let resp = handler (make_req "/") in
-  check string "normal response" "base" (body_to_string (Kirin.Response.body resp))
 
 (* -- with_headers -------------------------------------------------- *)
 
@@ -235,11 +214,6 @@ let () =
       test_case "multiple middlewares" `Quick test_pipeline_multiple;
     ]);
     ("short-circuit", [test_case "early return" `Quick test_short_circuit]);
-    ("catch", [
-      test_case "catches exception" `Quick test_catch_handles_exception;
-      test_case "catch_default" `Quick test_catch_default;
-      test_case "passthrough on success" `Quick test_catch_passthrough_on_success;
-    ]);
     ("with_headers", [test_case "adds headers" `Quick test_with_headers]);
     ("timing", [test_case "adds timing header" `Quick test_timing_adds_header]);
     ("cors", [

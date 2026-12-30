@@ -10,14 +10,26 @@ idle -----------> reading -------------> running -------------> writing ------->
     connection is cut, so that a body that is not complete does not look like
     one that is. *)
 
+(** The time that a handler has for its response. *)
+type time = {
+  set : float -> unit;
+      (** [set seconds] is that many seconds from now, instead of what
+          {!Limits.t.handler} has left. *)
+  inside : 'a. (time -> 'a) -> ('a, [ `Timeout ]) result;
+      (** [inside fn] gives [fn] the time that is left, and cancels it when that
+          is over. [fn] uses the [time] it gets. Around [fn] the time stands still
+          meanwhile, so there is some left for the answer to a [`Timeout]. *)
+}
+
+(** No end, for a request that did not come over a connection. *)
+val no_limit : time
+
 type request = {
   head : Head.t;
   target : Target.t;
   body : Body.t;
   peer : Eio.Net.Sockaddr.stream;
-  set_time_limit : float -> unit;
-      (** [set_time_limit seconds] gives the handler that many seconds from now,
-          instead of what {!Limits.t.handler} has left. *)
+  time : time;
 }
 
 (** Why a request gets no response from its handler. *)

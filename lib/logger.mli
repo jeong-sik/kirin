@@ -88,9 +88,3 @@ val error :
   ?ctx:(string * Yojson.Safe.t) list ->
   ?trace_id:string ->
   ('a, unit, string, unit) format4 -> 'a
-
-(** {1 Middleware} *)
-
-(** [middleware] logs request start/completion with method, path, status, and
-    duration. Adds a trace ID from the [x-request-id] header or generates one. *)
-val middleware : (Request.t -> Response.t) -> (Request.t -> Response.t)

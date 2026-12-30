@@ -763,6 +763,16 @@ let test_handler () =
     ] in
     let routes = Handler.data_routes ~loaders in
     assert_eq_int 1 (List.length routes) "should create one data route"
+  );
+
+  test "data_routes: path and parameters" (fun () ->
+    let loader ~url ~params =
+      Router.Data (`String (String.concat " " (url :: List.map snd params)))
+    in
+    let app = Kirin.router (Handler.data_routes ~loaders:[ ("/", loader); ("/users/:id", loader) ]) in
+    let body target = Kirin.Response.body_to_string (app (Kirin.Request.make `GET target)) in
+    assert_eq {|{"type":"data","data":"/_data/"}|} (body "/_data/") "the first page";
+    assert_eq {|{"type":"data","data":"/_data/users/7 7"}|} (body "/_data/users/7") "a user"
   )
 
 (* ===========================================

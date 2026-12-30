@@ -1,7 +1,6 @@
 (** Server module - Eio-based HTTP server *)
 
 module Connection = Kirin_http.Connection
-module Head = Kirin_http.Head
 module Limits = Kirin_http.Limits
 module Listener = Kirin_http.Listener
 
@@ -43,42 +42,21 @@ let check config =
   refuse_if (not (config.grace >= 0.)) "grace < 0";
   refuse_if (not (config.cleanup > 0.)) "cleanup <= 0"
 
-(* "GET /path", for the log. The query can hold what does not belong there. *)
-let request_line = function
-  | None -> "a request that could not be read"
-  | Some { Head.meth; target = Resource target; _ } ->
-    Http.Method.to_string meth ^ " " ^ target.path
-  | Some { Head.meth; target = Whole_server; _ } -> Http.Method.to_string meth ^ " *"
+let accept_field = "accept"
 
-let with_backtrace exn backtrace =
-  Printexc.to_string exn ^ "\n" ^ Printexc.raw_backtrace_to_string backtrace |> String.trim
+let answer = Failures.answered
 
-let explain (failure : Connection.failure) =
-  match failure with
-  | Raised (exn, backtrace) -> with_backtrace exn backtrace
-  | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ | Slow_handler | Bad_response _ ->
-    Format.asprintf "%a" Connection.pp_failure failure
-
-(* The client learns what it did wrong, and only that something is wrong with
-   the server. *)
-let on_failure head (failure : Connection.failure) =
-  let line = request_line head and why = explain failure in
-  let message =
-    match failure with
-    | Raised _ | Bad_response _ ->
-      Logger.error "Failed: %s: %s" line why;
-      "Internal server error"
-    | Slow_handler ->
-      Logger.warn "Too slow: %s: %s" line why;
-      "Request timeout"
-    | Bad_head _ | Bad_framing _ | Slow_head | Bad_body _ ->
-      Logger.info "Refused: %s: %s" line why;
-      why
+(* This is for what goes wrong around the handler: the request cannot be read, its
+   time is over and no middleware has asked for the response, the body of the
+   response fails before it begins. *)
+let on_failure head failure =
+  let accept =
+    Option.bind head (fun (head : Kirin_http.Head.t) -> Http.Header.get head.headers accept_field)
   in
-  Response.json ~status:(Connection.failure_status failure) (`Assoc [ ("error", `String message) ])
+  Response.to_http ?accept (Failures.response ~line:(Failures.line_of_head head) failure)
 
 let report head (trouble : Connection.trouble) =
-  let line = request_line head in
+  let line = Failures.line_of_head head and explain = Failures.explain in
   match trouble with
   | Not_taken (Lost exn) ->
     Logger.debug "Connection lost: %s: %s" line (Printexc.to_string exn)
@@ -98,7 +76,7 @@ let on_event (event : Listener.event) =
     Logger.error "Cannot accept a connection, trying again in %gs: %s" Listener.pause
       (Printexc.to_string exn)
   | Failed (exn, backtrace) ->
-    Logger.error "Connection ended by a defect: %s" (with_backtrace exn backtrace)
+    Logger.error "Connection ended by a defect: %s" (Failures.with_backtrace exn backtrace)
 
 (* Serving *)
 
@@ -130,7 +108,7 @@ let background ~sw { in_the_background; _ } fn =
         let backtrace = Printexc.get_raw_backtrace () in
         (match exn with
          | Eio.Cancel.Cancelled _ when Eio.Fiber.is_cancelled () -> ()
-         | _ -> Logger.error "Failed in the background: %s" (with_backtrace exn backtrace));
+         | _ -> Logger.error "Failed in the background: %s" (Failures.with_backtrace exn backtrace));
         (* When it was cancelled, that is what the switch has to see, whatever
            [fn] has made of it. *)
         Eio.Fiber.check ())
@@ -140,7 +118,10 @@ let listen ~config ~leaving ~stop ~counts ~env socket handler =
   let clock = Eio.Stdenv.clock env and mono_clock = Eio.Stdenv.mono_clock env in
   let share sw =
     let server = { Request.leaving; stopping = stop; background = background ~sw counts } in
-    let respond request = handler (Request.of_connection ~server request) in
+    let respond request =
+      let req = Request.of_connection ~server request in
+      Response.to_http ?accept:(Request.header accept_field req) (answer handler req)
+    in
     Connection.share ~sw ~limits:config.limits ~leaving ~clock ~mono_clock
       { respond; on_failure; report }
   in

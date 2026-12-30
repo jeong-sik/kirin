@@ -819,11 +819,11 @@ let test_adapter_tool_exception_not_leaked () =
   let req =
     Kirin.Request.make `POST "/mcp" ~headers:[("content-type", "application/json")] ~body
   in
-  let resp = Kirin.Router.dispatch routes req in
+  let resp = Kirin.router routes req in
   let resp_body =
     match Kirin.Response.body resp with
     | Kirin.Response.String s -> s
-    | Kirin.Response.(Stream _ | Upgrade _) ->
+    | Kirin.Response.(Stream _ | Upgrade _ | Problem _) ->
       fail "expected a string body"
   in
   check bool "exception text not in response" false
@@ -841,13 +841,13 @@ let test_adapter_unreadable_json () =
   let routes = A.routes ~ctx (Kirin_mcp.Server.create ()) in
   List.iteri
     (fun i body ->
-      let response = Kirin.Router.dispatch routes (Kirin.Request.make `POST "/mcp" ~body) in
+      let response = Kirin.router routes (Kirin.Request.make `POST "/mcp" ~body) in
       check int (Printf.sprintf "status, body %d" i) 400 (Kirin.Response.status_code response);
       match Kirin.Response.body response with
       | Kirin.Response.String text ->
         check int (Printf.sprintf "JSON-RPC parse error, body %d" i) (-32700)
           Yojson.Safe.Util.(Yojson.Safe.from_string text |> member "error" |> member "code" |> to_int)
-      | Kirin.Response.(Stream _ | Upgrade _) -> fail "expected a string body")
+      | Kirin.Response.(Stream _ | Upgrade _ | Problem _) -> fail "expected a string body")
     [ ""; "{"; String.make 1_000_000 '['; {|{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":NaN}}|} ]
 
 let adapter_tests = [

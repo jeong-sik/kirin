@@ -129,8 +129,7 @@ let add_rate_limit_headers ~limit ~remaining ~reset_after resp =
 
 (** Create 429 Too Many Requests response *)
 let limit_exceeded_response ~retry_after ~limit =
-  Response.make ~status:`Too_many_requests (`String "Too Many Requests")
-  |> Response.with_header "content-type" "text/plain; charset=utf-8"
+  Response.problem `Too_many_requests
   |> Response.with_header "retry-after" (Printf.sprintf "%.0f" (ceil retry_after))
   |> Response.with_header "x-ratelimit-limit" (string_of_int limit)
   |> Response.with_header "x-ratelimit-remaining" "0"

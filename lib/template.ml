@@ -316,21 +316,7 @@ type partials = string -> t option
 
 let no_partials _ = None
 
-let add_escaped out text =
-  String.iter
-    (function
-      | '&' -> Buffer.add_string out "&amp;"
-      | '<' -> Buffer.add_string out "&lt;"
-      | '>' -> Buffer.add_string out "&gt;"
-      | '"' -> Buffer.add_string out "&quot;"
-      | '\'' -> Buffer.add_string out "&#x27;"
-      | c -> Buffer.add_char out c)
-    text
-
-let html_escape text =
-  let out = Buffer.create (String.length text) in
-  add_escaped out text;
-  Buffer.contents out
+let html_escape = Html_text.escape
 
 (* Partials are looked up while rendering, because a partial that includes
    itself for the children of an item is a normal way to print a tree. A cycle
@@ -361,7 +347,7 @@ and add_node r ~depth scope = function
     | None -> ()
     | Some value ->
       let text = text_of_value value in
-      if escape then add_escaped r.out text else Buffer.add_string r.out text)
+      if escape then Html_text.add_escaped r.out text else Buffer.add_string r.out text)
   | Branch { condition; yes; no } ->
     add_nodes r ~depth scope (if is_true (resolve scope condition) then yes else no)
   | Loop { list; row; empty } -> (

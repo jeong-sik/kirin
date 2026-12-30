@@ -179,8 +179,8 @@
   (env_var KIRIN_TEST_POSTGRES)
   (env_var KIRIN_TEST_PGBOUNCER))
  (libraries kirin kirin.postgresql alcotest caqti caqti-eio caqti-driver-sqlite3
-  caqti-driver-postgresql cstruct postgresql eio eio.mock eio_main mtime unix
-  uri))
+  caqti-driver-postgresql cstruct hmap postgresql eio eio.mock eio_main mtime
+  unix uri))
 
 (test
  (name test_sql_script)
@@ -208,7 +208,13 @@
 
 (test
  (name test_router)
- (libraries kirin alcotest eio eio_main))
+ (modules test_router)
+ (libraries kirin alcotest eio eio.mock http qcheck-core qcheck-alcotest test_client test_responses))
+
+(test
+ (name test_problem)
+ (modules test_problem)
+ (libraries kirin kirin_http alcotest http test_responses yojson))
 
 (test
  (name test_middleware)

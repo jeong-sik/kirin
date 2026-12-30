@@ -1,5 +1,6 @@
 type t = {
   clock : Eio.Time.Mono.ty Eio.Resource.t;
+  domain : Domain.id;
   tick : float;
   limits : limit Lwt_dllist.t;  (* the ones that run *)
   (* Wakes the fiber that looks at the limits. It sleeps when there are none. *)
@@ -37,6 +38,9 @@ let expire limit =
 let set limit seconds = limit.due <- from_now limit.group seconds
 
 let after t seconds on_end =
+  (* The list would break without a word, sooner or later. *)
+  if Domain.self () <> t.domain then
+    invalid_arg "Kirin_http.Timers: a limit begins in another domain than its connection";
   let limit = { group = t; due = from_now t seconds; on_end; place = None } in
   limit.place <- Some (Lwt_dllist.add_r limit t.limits);
   Option.iter (fun wake -> Eio.Promise.resolve wake ()) t.on_first;
@@ -61,6 +65,7 @@ let create ~sw ~tick clock =
   let t =
     {
       clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t);
+      domain = Domain.self ();
       tick;
       limits = Lwt_dllist.create ();
       on_first = None;
@@ -95,3 +100,11 @@ let paused limit fn =
     Fun.protect fn ~finally:(fun () ->
       if limit.due = never then limit.due <- now_ns limit.group + left)
   end
+
+let left limit =
+  if limit.due = never then infinity
+  else float_of_int (limit.due - now_ns limit.group) /. nanoseconds_per_second
+
+let inside limit fn =
+  let seconds = left limit in
+  paused limit (fun () -> within limit.group seconds fn)

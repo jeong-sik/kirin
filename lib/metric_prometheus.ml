@@ -185,22 +185,18 @@ let middleware ?(normalize_path = default_normalize_path) http_metrics handler r
   let meth = Http.Method.to_string (Request.meth req) in
   let path = normalize_path (Request.path req) in
 
-  Metric_gauge.inc http_metrics.requests_in_flight;
-
   let start = Time_compat.now () in
-  let resp = try handler req with
-  | Eio.Cancel.Cancelled _ as exn -> raise exn
-  | exn ->
-    Metric_gauge.dec http_metrics.requests_in_flight;
-    raise exn
+  let count _ resp =
+    let elapsed = Time_compat.now () -. start in
+    let status = string_of_int (Http.Status.to_int (Response.status resp)) in
+    Metric_counter.inc http_metrics.requests_total
+      ~labels:[("method", meth); ("path", path); ("status", status)];
+    Metric_histogram.observe http_metrics.request_duration ~labels:[("method", meth); ("path", path)] elapsed;
+    resp
   in
-  let elapsed = Time_compat.now () -. start in
-
-  Metric_gauge.dec http_metrics.requests_in_flight;
-
-  let status = string_of_int (Http.Status.to_int (Response.status resp)) in
-  Metric_counter.inc http_metrics.requests_total
-    ~labels:[("method", meth); ("path", path); ("status", status)];
-  Metric_histogram.observe http_metrics.request_duration ~labels:[("method", meth); ("path", path)] elapsed;
-
-  resp
+  Metric_gauge.inc http_metrics.requests_in_flight;
+  Fun.protect
+    ~finally:(fun () ->
+      (* The lock would not wait when the client has left. *)
+      Eio.Cancel.protect (fun () -> Metric_gauge.dec http_metrics.requests_in_flight))
+    (fun () -> Middleware.on_response count handler req)

@@ -124,12 +124,15 @@ let ask ?(meth = "GET") ?(version = "1.1") ?(host = "example.com") fields =
   in
   String.concat "\r\n" lines ^ "\r\n\r\n"
 
+(* A handler, for a request that came over a connection. *)
+let serve handler request = Kirin.Response.to_http (handler (Kirin.Request.of_connection request))
+
 (* [connect run fn] calls [fn] with a client that has sent a handshake, and
    [run] with the server's side of its connection. *)
 let connect ?limits ?origins ?protocols ?max_message ?ping_every ?(fields = fields) run fn =
-  let respond ~sleep request =
-    Ws.upgrade ?origins ?protocols ?max_message ?ping_every
-      (Kirin.Request.of_connection request) (run ~sleep)
+  let respond ~sleep =
+    serve (fun req ->
+      Ws.upgrade ?origins ?protocols ?max_message ?ping_every req (run ~sleep))
   in
   C.with_client ?limits respond @@ fun c ->
   C.send c (ask fields);
@@ -198,9 +201,10 @@ let first_answer c =
    it, and how often the function was called. *)
 let answers ?origins wire =
   let calls = ref 0 and handled = ref 0 in
-  let respond ~sleep:_ request =
-    incr handled;
-    Ws.upgrade ?origins (Kirin.Request.of_connection request) (fun _ -> incr calls)
+  let respond ~sleep:_ =
+    serve (fun req ->
+      incr handled;
+      Ws.upgrade ?origins req (fun _ -> incr calls))
   in
   C.with_client respond @@ fun c ->
   C.send c wire;
@@ -357,8 +361,7 @@ let messages () =
   in
   for cut = 0 to String.length wire do
     let name = Printf.sprintf "cut at %d" cut in
-    C.with_client (fun ~sleep request ->
-      Ws.upgrade (Kirin.Request.of_connection request) (echo ~sleep))
+    C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (echo ~sleep)))
     @@ fun c ->
     C.send c (String.sub wire 0 cut);
     c.sleep 0.1;
@@ -627,8 +630,7 @@ let time_after_the_end () =
   let run ~sleep _ =
     try sleep 10_000. with Eio.Cancel.Cancelled _ as exn -> cancelled := true; raise exn
   in
-  C.with_client (fun ~sleep request ->
-    Ws.upgrade (Kirin.Request.of_connection request) (run ~sleep))
+  C.with_client (fun ~sleep -> serve (fun req -> Ws.upgrade req (run ~sleep)))
   @@ fun c ->
   C.send c (ask fields ^ frame Close "");
   C.leave c;
@@ -651,8 +653,9 @@ let the_client_does_not_answer () =
    the end, also when the server is not stopped but cancelled. *)
 let fibers_that_stay () =
   let note, noted = notes () in
-  let respond ~sw ~sleep request =
-    Ws.upgrade (Kirin.Request.of_connection request) (fun ws ->
+  let respond ~sw ~sleep =
+    serve @@ fun req ->
+    Ws.upgrade req (fun ws ->
       Eio.Fiber.fork ~sw (fun () ->
         note (show (Ws.receive ws));
         check_closed "after the end" ws (fun () -> Ws.send ws (Text "a"));
@@ -1162,7 +1165,7 @@ let chat room req =
 (* Whatever the others in a room do, the two who stay get every message. *)
 let a_room () =
   let room = Kirin.Hub.create ~keep:100 () in
-  C.with_clients (fun ~sw:_ ~sleep:_ request -> chat room (Kirin.Request.of_connection request))
+  C.with_clients (fun ~sw:_ ~sleep:_ -> serve (chat room))
   @@ fun connect ->
   let enter () =
     let c = connect () in
