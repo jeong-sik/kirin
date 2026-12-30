@@ -79,7 +79,7 @@ let hand_over t buffer =
 
 (* Joins the pieces in [slice], and hands it over whenever it is full. *)
 let send_through t slice pieces =
-  let used = ref 0 in
+  let size = Cstruct.length slice and used = ref 0 in
   let hand_over_slice () =
     hand_over t (Cstruct.sub slice 0 !used);
     used := 0
@@ -87,8 +87,8 @@ let send_through t slice pieces =
   let rec put piece from =
     let left = String.length piece - from in
     if left > 0 then begin
-      if !used = slice_size then hand_over_slice ();
-      let n = min left (slice_size - !used) in
+      if !used = size then hand_over_slice ();
+      let n = min left (size - !used) in
       Cstruct.blit_from_string piece from slice !used n;
       used := !used + n;
       put piece (from + n)
@@ -103,9 +103,9 @@ let locked t fn =
     fn ())
 
 (* [fn slice], after which nothing can follow if it was cancelled. *)
-let with_slice t fn =
+let with_slice t ~room fn =
   locked t (fun () ->
-    Slices.lend t.slices (fun slice ->
+    Slices.lend t.slices ~room (fun slice ->
       try fn slice
       with exn when Option.is_none t.failure ->
         t.failure <- Some Interrupted;
@@ -124,10 +124,11 @@ let while_kept t texts fn =
 let send t pieces =
   (* The slices belong to a domain. *)
   Timers.check_domain t.timers;
-  while_sent t pieces (fun () -> with_slice t (fun slice -> send_through t slice pieces))
+  let room = List.fold_left (fun sum piece -> sum + String.length piece) 0 pieces in
+  while_sent t pieces (fun () -> with_slice t ~room (fun slice -> send_through t slice pieces))
 
-let send_slice t fill =
-  with_slice t (fun slice ->
+let send_slice t ~room fill =
+  with_slice t ~room (fun slice ->
     match fill slice with
     | 0 -> ()
     | used -> hand_over t (Cstruct.sub slice 0 used))

@@ -103,6 +103,25 @@ let responses () =
   check_state client "which has left" "done" waiting;
   check "the head" client [ {|7: fields "\136"|} ]
 
+(* A buffer that is a bit too short for all would need one more write. *)
+let leaves_together =
+  QCheck2.Test.make ~name:"what is ready leaves in one write" ~count:300
+    ~print:QCheck2.Print.(list int)
+    QCheck2.Gen.(list_size (int_range 1 20) (oneof [ int_range 0 200; int_range 0 3000 ]))
+    (fun sizes ->
+      with_outbox @@ fun ~sw client outbox ->
+      let states =
+        List.mapi
+          (fun i size ->
+            let stream = Outbox.open_stream outbox ((2 * i) + 1) in
+            Outbox.head stream ~ends:false status_200;
+            sends ~sw stream (xs size))
+          sizes
+      in
+      Client.settle client;
+      List.for_all (fun state -> !state = "done") states
+      && List.length (Client.writes client) = 1)
+
 let turns () =
   with_outbox @@ fun ~sw client outbox ->
   check_allowed "enough for all" (Outbox.allow outbox 1_000_000);
@@ -589,6 +608,7 @@ let any_windows =
 let tests =
   [
     Alcotest.test_case "responses" `Quick responses;
+    QCheck_alcotest.to_alcotest leaves_together;
     Alcotest.test_case "turns" `Quick turns;
     Alcotest.test_case "two at once" `Quick two_at_once;
     Alcotest.test_case "the window of a stream" `Quick window_of_a_stream;

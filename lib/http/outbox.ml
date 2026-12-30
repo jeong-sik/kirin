@@ -327,9 +327,15 @@ let rec answer_flushes t =
     answer_flushes t
   | Some _ | None -> ()
 
+(* For all that could leave now. [take_turns] stops when there is less room left than it
+   wants for one frame more. *)
+let room_for_all t =
+  let add (_, item) sum = sum + Frame.header_size + String.length item.data - item.from in
+  Lwt_dllist.fold_l add t.senders (waiting t) + Frame.header_size + least_room
+
 let write_slice t =
   let without_window = ref 0 and finished = ref [] in
-  Output.send_slice t.output (fun slice ->
+  Output.send_slice t.output ~room:(room_for_all t) (fun slice ->
     without_window := take_added t slice;
     (* The data of a stream cannot overtake its head: when that is not in the slice, the
        slice is full. *)

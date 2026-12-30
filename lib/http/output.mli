@@ -23,7 +23,7 @@ val pp_failure : Format.formatter -> failure -> unit
 (** The size of one slice: 64 KiB. *)
 val slice_size : int
 
-(** Buffers of this size for {!create}. *)
+(** Buffers for {!create}, up to this size. *)
 val slices : unit -> Slices.t
 
 (** [create ~timers ~slices ~limit sink]. The client has [limit] seconds to
@@ -47,9 +47,10 @@ val while_sent : t -> string list -> (unit -> 'a) -> 'a
     have to wait for something else than the client. See {!Load.while_kept}. *)
 val while_kept : t -> string list -> (unit -> 'a) -> 'a
 
-(** [send_slice t fill] lends a buffer of {!slice_size} bytes to [fill], and sends the
-    first ones of them, as many as [fill] says. It fails as {!send} does. *)
-val send_slice : t -> (Cstruct.t -> int) -> unit
+(** [send_slice t ~room fill] lends a buffer to [fill], and sends the first bytes of it, as
+    many as [fill] says. The buffer has [room] bytes at least, but not more than
+    {!slice_size}. It fails as {!send} does. *)
+val send_slice : t -> room:int -> (Cstruct.t -> int) -> unit
 
 (** [write t buffers] writes some bytes of [buffers], as
     {!Eio.Flow.single_write} does, with the time limit of {!send}. When it is

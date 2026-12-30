@@ -105,8 +105,10 @@ let send_all c =
       end;
       send slice
   in
+  let room () = Queue.fold (fun sum records -> sum + String.length records) (-c.sent) c.unsent in
   if not (Queue.is_empty c.unsent) then
-    Eio.Mutex.use_ro c.sending (fun () -> Slices.lend (Domain.DLS.get slices) send)
+    Eio.Mutex.use_ro c.sending (fun () ->
+      Slices.lend (Domain.DLS.get slices) ~room:(room ()) send)
 
 (* The first bytes of [buffers], at most [size] of them. *)
 let first size buffers =
